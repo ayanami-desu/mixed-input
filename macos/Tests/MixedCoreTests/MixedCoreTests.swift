@@ -1,0 +1,409 @@
+import Foundation
+import XCTest
+@testable import MixedCore
+
+final class MixedCoreTests: XCTestCase {
+    private func loadXiaoheScheme() throws -> ShuangpinScheme {
+        let thisFile = URL(fileURLWithPath: #filePath)
+        let repoRoot = thisFile
+            .deletingLastPathComponent() // MixedCoreTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // macos
+            .deletingLastPathComponent() // repo root
+        let jsonURL = repoRoot.appendingPathComponent("config/shuangpin/xiaohe.json")
+        return try ShuangpinScheme.load(from: jsonURL)
+    }
+
+    func testXiaoheCodecRoundTrip() throws {
+        let scheme = try loadXiaoheScheme()
+        XCTAssertEqual(scheme.decodeCode("wo"), "wo")
+        XCTAssertEqual(scheme.decodeCode("ys"), "yong")
+        XCTAssertEqual(scheme.decodeCode("hr"), "huan")
+        XCTAssertEqual(scheme.decodeCode("xp"), "xie")
+        XCTAssertEqual(scheme.decodeCode("dd"), "dai")
+        XCTAssertEqual(scheme.decodeCode("lo"), "luo")
+        XCTAssertEqual(scheme.decodeCode("ui"), "shi")
+        XCTAssertEqual(scheme.decodeCode("ts"), "tong")
+        XCTAssertEqual(scheme.encodeSyllable("huan"), "hr")
+        XCTAssertEqual(scheme.encodeSyllable("ang"), "ah")
+    }
+
+    func testMixedLatticeDecodesXiaoheAndEnglish() throws {
+        let scheme = try loadXiaoheScheme()
+        let lexicon = LexiconStore()
+        lexicon.addChineseEntry(spCode: "wo", text: "我", weight: 5000)
+        lexicon.addChineseEntry(spCode: "ys", text: "用", weight: 4000)
+        lexicon.addChineseEntry(spCode: "xp", text: "写", weight: 3000)
+        lexicon.addChineseEntry(spCode: "ddma", text: "代码", weight: 4500)
+        lexicon.loadHotwords([UserHotword(canonical: "PyTorch", aliases: ["pytorch"], weight: 200)])
+
+        let decoder = MixedLatticeDecoder(scheme: scheme, lexicon: lexicon)
+        let candidates = decoder.decode(rawCode: "woyspytorchxpddma")
+
+        XCTAssertEqual(candidates.first?.text, "我用 PyTorch 写代码")
+    }
+
+    func testPanguSpacingAndSmartAutoSpace() {
+        let formatter = MixedTextFormatter()
+        XCTAssertEqual(formatter.applyPanguSpacing("我用PyTorch写代码"), "我用 PyTorch 写代码")
+
+        // Continuous English typing: `git` + Space + `status` -> `git status`
+        let next = formatter.formatForCommit(
+            candidateText: "status",
+            precedingText: "git",
+            pendingEnglishAutoSpace: true
+        )
+        XCTAssertEqual(next, " status")
+
+        // Context-aware punctuation & paired Chinese quotes
+        var quotes = PairedQuoteState()
+        XCTAssertEqual(formatter.formatPunctuation(".", precedingText: "3", quoteState: &quotes), ".")
+        XCTAssertEqual(formatter.formatPunctuation(",", precedingText: "hello", quoteState: &quotes), ",")
+        XCTAssertEqual(formatter.formatPunctuation(",", precedingText: "你好", quoteState: &quotes), "，")
+        XCTAssertEqual(formatter.formatPunctuation("\"", precedingText: "你好", quoteState: &quotes), "“")
+        XCTAssertEqual(formatter.formatPunctuation("\"", precedingText: "你好", quoteState: &quotes), "”")
+        XCTAssertEqual(formatter.formatPunctuation("<", precedingText: "看", quoteState: &quotes), "《")
+        XCTAssertEqual(formatter.formatPunctuation(">", precedingText: "看", quoteState: &quotes), "》")
+        XCTAssertEqual(formatter.formatPunctuation("\\", precedingText: "苹果", quoteState: &quotes), "、")
+        XCTAssertEqual(formatter.formatPunctuation("\"", precedingText: "hello", quoteState: &quotes), "\"")
+    }
+
+    func testMixedEngineProtocolDecode() throws {
+        let scheme = try loadXiaoheScheme()
+        let lexicon = LexiconStore()
+        lexicon.addChineseEntry(spCode: "wo", text: "我", weight: 5000)
+        lexicon.addChineseEntry(spCode: "ys", text: "用", weight: 4000)
+        lexicon.addChineseEntry(spCode: "xp", text: "写", weight: 3000)
+        lexicon.addChineseEntry(spCode: "ddma", text: "代码", weight: 4500)
+        lexicon.loadHotwords([UserHotword(canonical: "PyTorch", aliases: ["pytorch"], weight: 200)])
+
+        let engine: any InputEngine = MixedEngine(scheme: scheme, lexicon: lexicon)
+        let candidates = engine.decode(rawCode: "woyspytorchxpddma", context: TypingContext(), limit: 5)
+        XCTAssertEqual(candidates.first?.text, "我用 PyTorch 写代码")
+    }
+
+    func testWorkspaceIdentifierCollisionTiering() throws {
+        let scheme = try loadXiaoheScheme()
+        // High-collision 2–4 char lowercase tokens (direct syllables, boundary hazards, lowercase acronyms)
+        for colliding in ["ui", "ts", "go", "ai", "db", "api", "log", "http", "json", "code", "data", "make", "push", "sync", "time"] {
+            XCTAssertEqual(
+                WorkspaceIdentifierClassifier.classify(colliding, scheme: scheme),
+                .tier2Colliding,
+                "Expected \(colliding) to be classified as tier2Colliding"
+            )
+        }
+        // Safe OOV/long/CamelCase/digit/symbol tokens are Tier-1
+        for safe in ["MixedLatticeDecoder", "AXUIElement", "k8s", "vLLM", "HTTP", "API", "sha256", "user_id", "traefik", "flyway", "vitest"] {
+            XCTAssertEqual(
+                WorkspaceIdentifierClassifier.classify(safe, scheme: scheme),
+                .tier1Safe,
+                "Expected \(safe) to be classified as tier1Safe"
+            )
+        }
+        // Lowercase Tier-1 workspace token must preserve existing canonical proper-noun casing
+        let lexicon = LexiconStore()
+        lexicon.addEnglishEntry(key: "pytorch", canonical: "PyTorch", weight: 12_000, isProperNoun: true)
+        lexicon.loadWorkspaceIdentifiers(["pytorch"], scheme: scheme, enforceCollisionTiering: true, weight: 60_000)
+        XCTAssertEqual(lexicon.lookupEnglish(key: "pytorch", limit: 1).first?.text, "PyTorch")
+        // Secrets and single-char tokens must be ignored
+        for ignored in ["a", "sk-1234567890abcdef", "ghp_secretTokenValue12345", "deadbeef0123456789abcdef"] {
+            XCTAssertEqual(
+                WorkspaceIdentifierClassifier.classify(ignored, scheme: scheme),
+                .ignored,
+                "Expected \(ignored) to be ignored"
+            )
+        }
+    }
+
+    func testPhoneticRoundTripVerifierBlocksHallucinations() {
+        let lexicon = LexiconStore()
+        lexicon.addChineseEntry(spCode: "bf", text: "本", weight: 1000)
+        lexicon.addChineseEntry(spCode: "di", text: "地", weight: 1000)
+        lexicon.addChineseEntry(spCode: "yy", text: "运", weight: 1000)
+        lexicon.addChineseEntry(spCode: "xk", text: "行", weight: 1000)
+        lexicon.addChineseEntry(spCode: "mo", text: "模", weight: 1000)
+        lexicon.addChineseEntry(spCode: "xk", text: "型", weight: 1000)
+        lexicon.addChineseEntry(spCode: "ai", text: "爱", weight: 1000)
+
+        let rawCode = "bfdiyyxkaimoxk" // 本地运行 AI 模型
+        // Valid mixed-language correction passes
+        XCTAssertTrue(lexicon.verifyPhoneticMatch(candidate: "本地运行 AI 模型", rawCode: rawCode))
+        // English translation hallucination blocked
+        XCTAssertFalse(lexicon.verifyPhoneticMatch(candidate: "Run AI model locally", rawCode: rawCode))
+        // Context echo / added word blocked
+        XCTAssertFalse(lexicon.verifyPhoneticMatch(candidate: "现在本地运行 AI 模型", rawCode: rawCode))
+        // Hallucinated comma blocked
+        XCTAssertFalse(lexicon.verifyPhoneticMatch(candidate: "本地运行，AI 模型", rawCode: rawCode))
+    }
+
+    func testRimeGramCompactEncoding() {
+        XCTAssertEqual(RimeGramLM.encode(string: "$"), [0x24])
+        XCTAssertEqual(RimeGramLM.encode(string: "abc"), [0x61, 0x62, 0x63])
+        // CJK U+4E2D ('中'): (0x4E + 0x40) = 0x8E, low byte = 0x2D
+        XCTAssertEqual(RimeGramLM.encode(string: "中"), [0x8E, 0x2D])
+        // CJK U+6587 ('文'): (0x65 + 0x40) = 0xA5, low byte = 0x87
+        XCTAssertEqual(RimeGramLM.encode(string: "中文"), [0x8E, 0x2D, 0xA5, 0x87])
+    }
+
+    func testStandaloneDigitInMixedSentence() throws {
+        let scheme = try loadXiaoheScheme()
+        let lexicon = LexiconStore()
+        lexicon.addChineseEntry(spCode: "vi", text: "只", weight: 5000)
+        lexicon.addChineseEntry(spCode: "fh", text: "放", weight: 5000)
+        lexicon.addChineseEntry(spCode: "lqll", text: "流量", weight: 5000)
+        lexicon.addEnglishEntry(key: "percent", canonical: "percent", weight: 10_000)
+
+        let decoder = MixedLatticeDecoder(scheme: scheme, lexicon: lexicon)
+        let candidates = decoder.decode(rawCode: "vifh5percentlqll")
+        XCTAssertEqual(candidates.first?.text, "只放 5 percent 流量")
+    }
+
+    func testRimeGramLMCollocationOrderingIfInstalled() {
+        guard let gramURL = SettingsStore.gramModelURL,
+              let lm = RimeGramLM(url: gramURL) else {
+            return
+        }
+        // End-of-sentence particle `吧` must outrank `把`
+        XCTAssertGreaterThan(lm.rearBonus(word: "吧"), lm.rearBonus(word: "把"))
+        // Real collocation `推 + 到` must outrank `推 + 倒`
+        XCTAssertGreaterThan(
+            lm.collocationBonus(context: "推", word: "到"),
+            lm.collocationBonus(context: "推", word: "倒")
+        )
+    }
+
+    func testWorkspaceHotwordServiceTieringAndTTL() throws {
+        let scheme = try loadXiaoheScheme()
+        let service = WorkspaceHotwordService(
+            scheme: scheme,
+            config: .init(ttlSeconds: 60, externalSymbolsURL: nil)
+        )
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        let snap = service.ingestText(
+            "Fixing MixedLatticeDecoder.swift with UI and ts plus sk-1234567890abcdef",
+            now: t0
+        )
+        XCTAssertEqual(snap.tier1Tokens["mixedlatticedecoder"], "MixedLatticeDecoder")
+        // High-collision short codes must stay in Tier-2, never Tier-1
+        XCTAssertNil(snap.tier1Tokens["ui"])
+        XCTAssertNil(snap.tier1Tokens["ts"])
+        XCTAssertTrue(snap.tier2Tokens.contains("ui"))
+        XCTAssertTrue(snap.tier2Tokens.contains("ts"))
+        // Secrets must be completely dropped
+        XCTAssertNil(snap.tier1Tokens["sk-1234567890abcdef"])
+
+        // After TTL expiry, snapshot must cleanly prune transient tokens
+        let expiredSnap = service.currentSnapshot(now: t0.addingTimeInterval(61))
+        XCTAssertTrue(expiredSnap.tier1Tokens.isEmpty)
+        XCTAssertTrue(expiredSnap.tier2Tokens.isEmpty)
+    }
+
+    func testPostLatticeDisambiguatorBidirectionalContext() {
+        let disambiguator = PostLatticeDisambiguator()
+        let cnCand = Candidate(
+            text: "这个是组件太卡了",
+            rawCode: "vegeuizujmtdkale",
+            score: -20.0,
+            source: .l1Lexicon,
+            segments: [
+                DecodedSegment(rawSlice: "vege", text: "这个", isEnglish: false),
+                DecodedSegment(rawSlice: "ui", text: "是", isEnglish: false),
+                DecodedSegment(rawSlice: "zujm", text: "组件", isEnglish: false),
+                DecodedSegment(rawSlice: "tdkale", text: "太卡了", isEnglish: false),
+            ]
+        )
+        let enCand = Candidate(
+            text: "这个 UI 组件太卡了",
+            rawCode: "vegeuizujmtdkale",
+            score: -21.5,
+            source: .l1Lexicon,
+            segments: [
+                DecodedSegment(rawSlice: "vege", text: "这个", isEnglish: false),
+                DecodedSegment(rawSlice: "ui", text: "UI", isEnglish: true, isProperNoun: true),
+                DecodedSegment(rawSlice: "zujm", text: "组件", isEnglish: false),
+                DecodedSegment(rawSlice: "tdkale", text: "太卡了", isEnglish: false),
+            ]
+        )
+        let techCtx = TypingContext(precedingText: "帮我优化一下前端，")
+        let reranked = disambiguator.rerank(candidates: [cnCand, enCand], context: techCtx, limit: 2)
+        XCTAssertEqual(reranked.first?.text, "这个 UI 组件太卡了")
+    }
+
+    func testTrailingIncompleteXiaohePrefixCompletion() throws {
+        let scheme = try loadXiaoheScheme()
+        let lexicon = LexiconStore()
+        lexicon.addChineseEntry(spCode: "ufmeyh", text: "什么样", weight: 65_020)
+        lexicon.addChineseEntry(spCode: "ufmeyhzi", text: "什么样子", weight: 100)
+        lexicon.addChineseEntry(spCode: "zi", text: "子", weight: 8_641_973)
+        lexicon.addChineseEntry(spCode: "zd", text: "在", weight: 19_195_987)
+        lexicon.addChineseEntry(spCode: "keyi", text: "可以", weight: 505_814)
+        lexicon.addChineseEntry(spCode: "ke", text: "可", weight: 5_000_000)
+        lexicon.addChineseEntry(spCode: "yi", text: "一", weight: 35_000_000)
+        lexicon.addEnglishEntry(key: "key", canonical: "key", weight: 5_000)
+
+        let decoder = MixedLatticeDecoder(scheme: scheme, lexicon: lexicon)
+
+        // Trailing incomplete initial `z` in `ufmeyhz` should complete to `什么样子`, never `什么样 z`
+        let incompletePhrase = decoder.decode(rawCode: "ufmeyhz", topK: 5)
+        XCTAssertEqual(incompletePhrase.first?.text, "什么样子")
+        XCTAssertFalse(incompletePhrase.prefix(3).contains(where: { $0.text == "什么样 z" }))
+
+        // Single lowercase letter `z` yields top `z`-initial Chinese characters
+        let singleInitial = decoder.decode(rawCode: "z", topK: 5)
+        XCTAssertEqual(singleInitial.first?.text, "在")
+
+        // Single uppercase letter `Z` stays English
+        let singleUpper = decoder.decode(rawCode: "Z", topK: 5)
+        XCTAssertEqual(singleUpper.first?.text, "Z")
+
+        // Complete 3-letter English word `key` must STILL beat incomplete Chinese prefix `可以` (`keyi`)
+        let completeEnglish = decoder.decode(rawCode: "key", topK: 5)
+        XCTAssertEqual(completeEnglish.first?.text, "key")
+        XCTAssertTrue(completeEnglish.contains(where: { $0.text == "可以" }))
+    }
+
+    func testPreeditFormatterSeparatesShuangpinSyllablesAndKeepsEnglishIntact() {
+        // Pure Chinese multi-word sentence: every 2-letter Shuangpin syllable is spaced
+        let cnCand = Candidate(
+            text: "逗号分开很不习惯",
+            rawCode: "dzhcffkdhfbuxigr",
+            score: -10,
+            source: .l1Lexicon,
+            segments: [
+                DecodedSegment(rawSlice: "dzhc", text: "逗号", isEnglish: false),
+                DecodedSegment(rawSlice: "ffkd", text: "分开", isEnglish: false),
+                DecodedSegment(rawSlice: "hf", text: "很", isEnglish: false),
+                DecodedSegment(rawSlice: "bu", text: "不", isEnglish: false),
+                DecodedSegment(rawSlice: "xigr", text: "习惯", isEnglish: false),
+            ]
+        )
+        XCTAssertEqual(
+            PreeditFormatter.format(rawCode: "dzhcffkdhfbuxigr", candidate: cnCand),
+            "dz'hc'ff'kd'hf'bu'xi'gr"
+        )
+
+        // Mixed CN + EN sentence: Chinese splits into 2-letter syllables, English token stays unbroken
+        let mixedCand = Candidate(
+            text: "我用 PyTorch 写代码",
+            rawCode: "woyspytorchxpddma",
+            score: -10,
+            source: .l1Lexicon,
+            segments: [
+                DecodedSegment(rawSlice: "wo", text: "我", isEnglish: false),
+                DecodedSegment(rawSlice: "ys", text: "用", isEnglish: false),
+                DecodedSegment(rawSlice: "pytorch", text: "PyTorch", isEnglish: true, isProperNoun: true),
+                DecodedSegment(rawSlice: "xp", text: "写", isEnglish: false),
+                DecodedSegment(rawSlice: "ddma", text: "代码", isEnglish: false),
+            ]
+        )
+        XCTAssertEqual(
+            PreeditFormatter.format(rawCode: "woyspytorchxpddma", candidate: mixedCand),
+            "wo'ys'pytorch'xp'dd'ma"
+        )
+
+        // Trailing incomplete Shuangpin initial
+        let incompleteCand = Candidate(
+            text: "什么样子",
+            rawCode: "ufmeyhz",
+            score: -10,
+            source: .l1Lexicon,
+            segments: [
+                DecodedSegment(rawSlice: "ufmeyh", text: "什么样", isEnglish: false),
+                DecodedSegment(rawSlice: "z", text: "子", isEnglish: false),
+            ]
+        )
+        XCTAssertEqual(
+            PreeditFormatter.format(rawCode: "ufmeyhz", candidate: incompleteCand),
+            "uf'me'yh'z"
+        )
+    }
+
+    func testHotwordsReloadAtomicallyReplacesOldEntriesWhilePreservingBaseLexicon() {
+        let lexicon = LexiconStore()
+        lexicon.addEnglishEntry(key: "fastapi", canonical: "fastapi", weight: 1_000, isProperNoun: false)
+
+        lexicon.loadHotwords([
+            UserHotword(canonical: "FastAPI", aliases: ["fastapi", "fapi"], weight: 220),
+            UserHotword(canonical: "OldTool", aliases: ["oldtool"], weight: 200),
+        ])
+        XCTAssertEqual(lexicon.lookupEnglish(key: "fastapi", limit: 1).first?.text, "FastAPI")
+        XCTAssertEqual(lexicon.lookupEnglish(key: "fapi", limit: 1).first?.text, "FastAPI")
+        XCTAssertEqual(lexicon.lookupEnglish(key: "oldtool", limit: 1).first?.text, "OldTool")
+
+        // Reloading without OldTool and with NewTool must remove OldTool immediately
+        lexicon.loadHotwords([
+            UserHotword(canonical: "NewTool", aliases: ["newtool"], weight: 210),
+        ])
+        XCTAssertTrue(lexicon.lookupEnglish(key: "oldtool", limit: 3).isEmpty)
+        XCTAssertTrue(lexicon.lookupEnglish(key: "fapi", limit: 3).isEmpty)
+        XCTAssertEqual(lexicon.lookupEnglish(key: "newtool", limit: 1).first?.text, "NewTool")
+        // Base lexicon entry must remain intact after hotword removal
+        XCTAssertEqual(lexicon.lookupEnglish(key: "fastapi", limit: 1).first?.text, "fastapi")
+
+        // Workspace Tier-1 lowercase overlay must preserve canonical proper-noun casing from hotwordMemory
+        lexicon.setWorkspaceTier1Overlay(["newtool": "newtool"])
+        XCTAssertEqual(lexicon.lookupEnglish(key: "newtool", limit: 1).first?.text, "NewTool")
+    }
+
+    func testHotwordsFileWatcherDetectsDirectEditAndAtomicRename() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mixedinput-hotwords-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let hotwordsURL = tempDir.appendingPathComponent("hotwords.yaml")
+        let lexicon = LexiconStore()
+
+        let createdExp = expectation(description: "Watcher detects initial hotwords.yaml creation")
+        let replacedExp = expectation(description: "Watcher detects atomic-rename update of hotwords.yaml")
+        final class StageBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var stage = 0
+            func advanceIf(expected: Int, next: Int) -> Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                guard stage == expected else { return false }
+                stage = next
+                return true
+            }
+        }
+        let stageBox = StageBox()
+
+        let watcher = HotwordsFileWatcher(url: hotwordsURL, debounceInterval: 0.05) {
+            let hotwords = (try? UserHotwordsLoader.load(from: hotwordsURL)) ?? []
+            lexicon.loadHotwords(hotwords)
+            if !lexicon.lookupEnglish(key: "alphatool", limit: 1).isEmpty,
+               stageBox.advanceIf(expected: 0, next: 1) {
+                createdExp.fulfill()
+            } else if lexicon.lookupEnglish(key: "alphatool", limit: 1).isEmpty,
+                      !lexicon.lookupEnglish(key: "betatool", limit: 1).isEmpty,
+                      stageBox.advanceIf(expected: 1, next: 2) {
+                replacedExp.fulfill()
+            }
+        }
+        defer { watcher.stop() }
+
+        // 1. Create file directly
+        let yamlV1 = """
+        hotwords:
+          - text: AlphaTool
+            aliases: ["alphatool"]
+            weight: 220
+        """
+        try yamlV1.write(to: hotwordsURL, atomically: false, encoding: .utf8)
+        wait(for: [createdExp], timeout: 3.0)
+        XCTAssertEqual(lexicon.lookupEnglish(key: "alphatool", limit: 1).first?.text, "AlphaTool")
+
+        // 2. Replace via atomic rename (mimicking VS Code / vim / TextEdit save)
+        let yamlV2 = """
+        hotwords:
+          - text: BetaTool
+            aliases: ["betatool"]
+            weight: 220
+        """
+        try yamlV2.write(to: hotwordsURL, atomically: true, encoding: .utf8)
+        wait(for: [replacedExp], timeout: 3.0)
+        XCTAssertTrue(lexicon.lookupEnglish(key: "alphatool", limit: 1).isEmpty)
+        XCTAssertEqual(lexicon.lookupEnglish(key: "betatool", limit: 1).first?.text, "BetaTool")
+    }
+}

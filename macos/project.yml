@@ -1,0 +1,59 @@
+name: MixedInput
+options:
+  bundleIdPrefix: io.mixedinput
+  deploymentTarget:
+    macOS: "14.0"
+  xcodeVersion: "16.0"
+
+targets:
+  MixedCore:
+    type: framework
+    platform: macOS
+    sources:
+      - path: Sources/MixedCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.mixedinput.MixedCore
+        SWIFT_VERSION: "5.10"
+        OTHER_LDFLAGS: ["-lsqlite3"]
+        # Statically link the core into the IMK app so it needs no separately embedded framework at runtime.
+        MACH_O_TYPE: staticlib
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGNING_ALLOWED: NO
+
+  MixedInputApp:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources/MixedInputApp
+        excludes:
+          - Info.plist
+          - Resources/**
+      - path: Sources/MixedInputApp/Resources/icon.pdf
+        buildPhase: resources
+      - path: Sources/MixedInputApp/Resources/zh-Hans.lproj
+        buildPhase: resources
+        type: folder
+      - path: Sources/MixedInputApp/Resources/en.lproj
+        buildPhase: resources
+        type: folder
+      - path: Sources/MixedInputApp/Resources/Base.lproj
+        buildPhase: resources
+        type: folder
+      - path: ../config/shuangpin/xiaohe.json
+        buildPhase: resources
+      - path: ../config/user_hotwords.example.yaml
+        buildPhase: resources
+      - path: ../config/disambiguator_weights.json
+        buildPhase: resources
+    dependencies:
+      - target: MixedCore
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.mixedinput.inputmethod.MixedInput
+        SWIFT_VERSION: "5.10"
+        ARCHS: arm64
+        INFOPLIST_FILE: Sources/MixedInputApp/Info.plist
+        LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/../Frameworks"]
+        OTHER_LDFLAGS: ["-framework", "InputMethodKit", "-framework", "ApplicationServices"]

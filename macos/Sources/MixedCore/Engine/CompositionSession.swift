@@ -1,0 +1,206 @@
+import Foundation
+
+/// A single locked prefix piece chosen by the user during incremental/partial candidate selection.
+public struct LockedCompositionSegment: Sendable, Equatable {
+    public let rawCode: String
+    public let text: String
+    public let isExplicitChoice: Bool
+
+    public init(rawCode: String, text: String, isExplicitChoice: Bool = true) {
+        self.rawCode = rawCode
+        self.text = text
+        self.isExplicitChoice = isExplicitChoice
+    }
+}
+
+/// Learning entry emitted when a composition commits, pairing a raw code slice with its committed text.
+public struct LearnedSelection: Sendable, Equatable {
+    public let rawCode: String
+    public let text: String
+
+    public init(rawCode: String, text: String) {
+        self.rawCode = rawCode
+        self.text = text
+    }
+}
+
+/// Finalized commit payload returned by `CompositionSession`.
+public struct CompositionCommitResult: Sendable, Equatable {
+    public let text: String
+    public let fullRawCode: String
+    public let learnedSelections: [LearnedSelection]
+
+    public init(text: String, fullRawCode: String, learnedSelections: [LearnedSelection]) {
+        self.text = text
+        self.fullRawCode = fullRawCode
+        self.learnedSelections = learnedSelections
+    }
+}
+
+/// Outcome of choosing a candidate in `CompositionSession`.
+public enum CompositionSelectionOutcome: Sendable, Equatable {
+    case partialLocked(lockedText: String, remainingRawCode: String)
+    case committed(CompositionCommitResult)
+}
+
+/// Pure, UI-independent state machine for incremental/partial Chinese+English composition.
+/// Supports locking prefix candidates (e.g. `在` -> `输入` -> `长词组` out of `zduuruihcizu`),
+/// unlocking the last locked piece on Backspace, and emitting both full assembled phrases
+/// and explicitly chosen sub-phrases for `LexiconStore` user learning.
+public struct CompositionSession: Sendable, Equatable {
+    public private(set) var lockedSegments: [LockedCompositionSegment] = []
+    public private(set) var remainingRawCode: String = ""
+
+    public init() {}
+
+    public var isComposing: Bool {
+        !lockedSegments.isEmpty || !remainingRawCode.isEmpty
+    }
+
+    public var fullRawCode: String {
+        lockedSegments.map(\.rawCode).joined() + remainingRawCode
+    }
+
+    public func lockedText(formatter: MixedTextFormatter = MixedTextFormatter()) -> String {
+        guard !lockedSegments.isEmpty else { return "" }
+        return formatter.applyPanguSpacing(Self.joinTexts(lockedSegments.map(\.text)))
+    }
+
+    public mutating func append(_ ch: Character) {
+        remainingRawCode.append(ch)
+    }
+
+    /// Delete one character from `remainingRawCode`; if empty, unlock the most recently locked prefix
+    /// back into `remainingRawCode` so the user can re-pick it without losing their input.
+    @discardableResult
+    public mutating func backspace() -> Bool {
+        if !remainingRawCode.isEmpty {
+            remainingRawCode.removeLast()
+            return true
+        }
+        if let last = lockedSegments.popLast() {
+            remainingRawCode = last.rawCode
+            return true
+        }
+        return false
+    }
+
+    /// Select a candidate (either partial prefix or full remaining span).
+    public mutating func select(
+        candidate: Candidate,
+        formatter: MixedTextFormatter = MixedTextFormatter()
+    ) -> CompositionSelectionOutcome {
+        let totalRemaining = remainingRawCode.count
+        let consume = max(1, min(candidate.consumedCodeLength, totalRemaining))
+        let prefixCode = String(remainingRawCode.prefix(consume))
+        let leftover = String(remainingRawCode.dropFirst(consume))
+
+        let wasPartialSession = !lockedSegments.isEmpty || !leftover.isEmpty
+        lockedSegments.append(LockedCompositionSegment(rawCode: prefixCode, text: candidate.text, isExplicitChoice: true))
+        remainingRawCode = leftover
+
+        if remainingRawCode.isEmpty {
+            let result = finalizeCommit(
+                finalCandidateSegments: candidate.segments,
+                wasIncremental: wasPartialSession,
+                formatter: formatter
+            )
+            return .committed(result)
+        }
+        return .partialLocked(lockedText: lockedText(formatter: formatter), remainingRawCode: remainingRawCode)
+    }
+
+    /// Commit the entire active composition immediately (e.g. when typing punctuation or switching focus).
+    /// If the currently highlighted candidate is only a prefix, prefers `fullSpanFallback` so no raw tail is dropped.
+    public mutating func commitAll(
+        highlighted: Candidate?,
+        fullSpanFallback: Candidate?,
+        formatter: MixedTextFormatter = MixedTextFormatter()
+    ) -> CompositionCommitResult {
+        if let highlighted, !highlighted.isPartial {
+            if case .committed(let result) = select(candidate: highlighted, formatter: formatter) {
+                return result
+            }
+        }
+        if let full = fullSpanFallback, !full.isPartial {
+            if case .committed(let result) = select(candidate: full, formatter: formatter) {
+                return result
+            }
+        }
+        return commitRawAll(formatter: formatter)
+    }
+
+    /// Commit `lockedText + remainingRawCode` verbatim (e.g. Return key).
+    public mutating func commitRawAll(formatter: MixedTextFormatter = MixedTextFormatter()) -> CompositionCommitResult {
+        let combinedCode = fullRawCode
+        let text = lockedText(formatter: formatter) + remainingRawCode
+        clear()
+        return CompositionCommitResult(text: text, fullRawCode: combinedCode, learnedSelections: [])
+    }
+
+    public mutating func clear() {
+        lockedSegments.removeAll()
+        remainingRawCode = ""
+    }
+
+    private mutating func finalizeCommit(
+        finalCandidateSegments: [DecodedSegment],
+        wasIncremental: Bool,
+        formatter: MixedTextFormatter
+    ) -> CompositionCommitResult {
+        let pieces = lockedSegments
+        let combinedCode = pieces.map(\.rawCode).joined()
+        let combinedText = formatter.applyPanguSpacing(Self.joinTexts(pieces.map(\.text)))
+
+        var learned: [LearnedSelection] = []
+        var seen: Set<String> = []
+        func addLearned(_ code: String, _ text: String) {
+            let cleanCode = code.lowercased()
+            guard !cleanCode.isEmpty, !text.isEmpty else { return }
+            let dedupKey = "\(cleanCode)\u{0}\(text)"
+            if seen.insert(dedupKey).inserted {
+                learned.append(LearnedSelection(rawCode: cleanCode, text: text))
+            }
+        }
+
+        // 1. Always record the full assembled phrase/selection (creates user phrase / boosts exact code).
+        addLearned(combinedCode, combinedText)
+
+        // 2. If assembled via partial selection, also record every explicitly chosen piece
+        // (e.g. `zd` -> `在`, `uuru` -> `输入`, `ihcizu` -> `长词组`).
+        if wasIncremental {
+            for piece in pieces where piece.isExplicitChoice {
+                addLearned(piece.rawCode, piece.text)
+            }
+        } else {
+            // 3. For single-shot full commits, reinforce multi-character Chinese segments
+            // without polluting single-char/single-initial user preferences.
+            for seg in finalCandidateSegments where !seg.isEnglish && seg.text.count >= 2 {
+                addLearned(seg.rawSlice, seg.text)
+            }
+        }
+
+        clear()
+        return CompositionCommitResult(
+            text: combinedText,
+            fullRawCode: combinedCode,
+            learnedSelections: learned
+        )
+    }
+
+    private static func joinTexts(_ parts: [String]) -> String {
+        var out = ""
+        var prev: String?
+        for part in parts where !part.isEmpty {
+            if let p = prev,
+               let lastCh = p.last, let firstCh = part.first,
+               MixedTextFormatter.isASCIIAlphaNum(lastCh),
+               MixedTextFormatter.isASCIIAlphaNum(firstCh) {
+                out.append(" ")
+            }
+            out.append(part)
+            prev = part
+        }
+        return out
+    }
+}

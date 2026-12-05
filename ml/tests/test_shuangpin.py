@@ -1,0 +1,93 @@
+"""Unit tests for Xiaohe Shuangpin codec, lexicon compiler, and eval benchmark."""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from mixed_ml.eval_benchmark import (
+    compute_casing_score,
+    compute_english_f1,
+    evaluate_predictions,
+    load_benchmark,
+)
+from mixed_ml.lexicon_compiler import compile_lexicon, parse_simple_hotwords_yaml
+from mixed_ml.shuangpin import encode_annotated_segments, load_xiaohe
+
+
+class TestXiaoheShuangpin(unittest.TestCase):
+    def setUp(self) -> None:
+        self.scheme = load_xiaohe()
+
+    def test_common_syllables_roundtrip(self) -> None:
+        pairs = [
+            ("wo", "wo"),
+            ("yong", "ys"),
+            ("huan", "hr"),
+            ("xie", "xp"),
+            ("dai", "dd"),
+            ("shang", "uh"),
+            ("hai", "hd"),
+            ("zhi", "vi"),
+            ("chu", "iu"),
+            ("luo", "lo"),
+            ("lv", "lv"),
+            ("lve", "lt"),
+            ("jue", "jt"),
+            ("ang", "ah"),
+            ("eng", "eg"),
+            ("ai", "ai"),
+            ("er", "er"),
+            ("a", "aa"),
+        ]
+        for pinyin, code in pairs:
+            self.assertEqual(self.scheme.encode_syllable(pinyin), code, pinyin)
+            self.assertEqual(self.scheme.decode_code(code), pinyin, code)
+
+    def test_all_valid_syllables_encodable(self) -> None:
+        for syl in self.scheme.valid_syllables:
+            code = self.scheme.encode_syllable(syl)
+            self.assertIsNotNone(code, f"Missing Xiaohe code for valid syllable: {syl}")
+            self.assertEqual(len(code), 2)
+            self.assertEqual(self.scheme.decode_code(code), syl)
+
+    def test_mixed_segment_encoding(self) -> None:
+        code = encode_annotated_segments(
+            [("wo", "我"), ("yong", "用"), "PyTorch", ("xie", "写"), ("dai", "代"), ("ma", "码")],
+            scheme=self.scheme,
+            lowercase_english=True,
+        )
+        self.assertEqual(code, "woyspytorchxpddma")
+
+    def test_hotwords_and_lexicon_compile(self) -> None:
+        hotwords_path = ROOT.parent / "config" / "user_hotwords.example.yaml"
+        rows = parse_simple_hotwords_yaml(hotwords_path)
+        keys = {r[0] for r in rows}
+        self.assertIn("pytorch", keys)
+        self.assertIn("k8s", keys)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "lexicon.sqlite"
+            stats = compile_lexicon(output_db=db_path, hotwords_yaml=hotwords_path)
+            self.assertTrue(db_path.exists())
+            self.assertGreater(stats["en_entries"], 10)
+
+    def test_eval_metrics_and_seed_benchmark(self) -> None:
+        self.assertEqual(compute_english_f1("我用 PyTorch 写代码", "我用 PyTorch 写代码"), 1.0)
+        self.assertEqual(compute_casing_score("我用 pytorch 写代码", "我用 PyTorch 写代码"), 0.0)
+        self.assertEqual(compute_casing_score("我用 PyTorch 写代码", "我用 PyTorch 写代码"), 1.0)
+
+        cases = load_benchmark(ROOT / "data" / "benchmark_seed.jsonl")
+        self.assertGreaterEqual(len(cases), 30)
+        perfect = evaluate_predictions(cases, lambda c: c.expected)
+        self.assertEqual(perfect.exact_match, 1.0)
+        self.assertEqual(perfect.casing_accuracy, 1.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

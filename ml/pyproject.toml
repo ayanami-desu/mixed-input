@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mixed-input-ml"
+version = "0.1.0"
+description = "Offline lexicon compiler, Xiaohe Shuangpin codec, disambiguator training, and evaluation benchmark for MixedInput."
+readme = "../README.md"
+requires-python = ">=3.10"
+license = { text = "GPL-3.0-or-later" }
+dependencies = []
+
+[project.optional-dependencies]
+pinyin = ["pypinyin>=0.51.0", "PyYAML>=6.0"]
+dev = ["pytest>=8.0"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

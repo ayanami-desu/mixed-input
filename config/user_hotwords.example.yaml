@@ -1,0 +1,89 @@
+# 用户自定义热词 / 专有名词配置示例
+# 复制为 config/user_hotwords.yaml 或 ~/.config/mixed-input/hotwords.yaml 后生效
+# 格式:
+#   - text: 规范显示文本（含大小写）
+#     aliases: 可选的额外触发编码（小写）
+#     weight: 优先级权重（默认 160，越高越优先）
+
+hotwords:
+  - text: PyTorch
+    aliases: ["pytorch", "torch"]
+    weight: 220
+  - text: macOS
+    aliases: ["macos"]
+    weight: 220
+  - text: iOS
+    aliases: ["ios"]
+    weight: 210
+  - text: MLX
+    aliases: ["mlx"]
+    weight: 220
+  - text: Qwen3
+    aliases: ["qwen3", "qwen"]
+    weight: 220
+  - text: ChatGPT
+    aliases: ["chatgpt"]
+    weight: 220
+  - text: GPT-4o
+    aliases: ["gpt4o", "gpt-4o"]
+    weight: 220
+  - text: TypeScript
+    aliases: ["typescript"]
+    weight: 210
+  - text: JavaScript
+    aliases: ["javascript"]
+    weight: 210
+  - text: Kubernetes
+    aliases: ["kubernetes"]
+    weight: 210
+  - text: k8s
+    aliases: ["k8s"]
+    weight: 220
+  - text: Docker
+    aliases: ["docker"]
+    weight: 210
+  - text: GitHub
+    aliases: ["github"]
+    weight: 220
+  - text: FastAPI
+    aliases: ["fastapi"]
+    weight: 220
+  - text: XcodeGen
+    aliases: ["xcodegen"]
+    weight: 210
+  - text: SwiftUI
+    aliases: ["swiftui"]
+    weight: 220
+  - text: InputMethodKit
+    aliases: ["imk", "inputmethodkit"]
+    weight: 220
+  - text: LoRA
+    aliases: ["lora"]
+    weight: 220
+  - text: KV-Cache
+    aliases: ["kvcache", "kv-cache"]
+    weight: 220
+  - text: SQLite
+    aliases: ["sqlite"]
+    weight: 215
+  - text: Antigravity
+    aliases: ["antigravity"]
+    weight: 220
+  - text: PR
+    aliases: ["pr"]
+    weight: 180
+  - text: AI
+    aliases: ["ai"]
+    weight: 160
+  - text: UI
+    aliases: ["ui"]
+    weight: 160
+  - text: TS
+    aliases: ["ts"]
+    weight: 160
+  - text: JS
+    aliases: ["js"]
+    weight: 160
+  - text: Go
+    aliases: ["go"]
+    weight: 160

@@ -1,0 +1,298 @@
+import Foundation
+
+/// Pure, UI-independent keystroke router for the IMK composition & pagination state machine.
+/// Keeps key-routing invariants (such as `-`/`=`/`+` pagination never leaking hyphens into `rawBuffer`,
+/// and macOS-native `↓`/`Tab` candidate-grid expansion & `↑` collapse) directly testable via property tests.
+public enum CompositionKeyAction: Equatable, Sendable {
+    case passThrough
+    case paginate(newSelectedIndex: Int)
+    case selectCandidate(index: Int)
+    case moveSelection(newSelectedIndex: Int)
+    case setExpanded(expanded: Bool, newSelectedIndex: Int)
+    case backspace
+    case clearComposition
+    case commitSelected
+    case commitRawBuffer
+    case appendRawChar(Character)
+    case handlePunctuation(Character)
+}
+
+/// Pure layout calculator for the collapsed (1-row) vs expanded (multi-row grid) candidate window.
+public struct CandidateGridLayout: Sendable, Equatable {
+    public let pageSize: Int
+    public let currentRow: Int
+    public let totalRows: Int
+    public let firstVisibleRow: Int
+    public let lastVisibleRow: Int
+    public let isExpanded: Bool
+
+    public var visibleRowRange: ClosedRange<Int> {
+        firstVisibleRow...lastVisibleRow
+    }
+
+    public static func compute(
+        candidateCount: Int,
+        selectedIndex: Int,
+        pageSize: Int = 5,
+        isExpanded: Bool,
+        maxExpandedRows: Int = 5
+    ) -> CandidateGridLayout {
+        let safePageSize = max(1, pageSize)
+        guard candidateCount > 0 else {
+            return CandidateGridLayout(
+                pageSize: safePageSize,
+                currentRow: 0,
+                totalRows: 0,
+                firstVisibleRow: 0,
+                lastVisibleRow: 0,
+                isExpanded: false
+            )
+        }
+        let clampedSelected = min(max(0, selectedIndex), candidateCount - 1)
+        let totalRows = (candidateCount + safePageSize - 1) / safePageSize
+        let currentRow = clampedSelected / safePageSize
+        let effectiveExpanded = isExpanded && totalRows > 1
+
+        guard effectiveExpanded else {
+            return CandidateGridLayout(
+                pageSize: safePageSize,
+                currentRow: currentRow,
+                totalRows: totalRows,
+                firstVisibleRow: currentRow,
+                lastVisibleRow: currentRow,
+                isExpanded: false
+            )
+        }
+
+        let windowRows = min(max(2, maxExpandedRows), totalRows)
+        // Anchor window near top when on early rows, and slide smoothly to keep `currentRow` always visible.
+        let idealStart = max(0, currentRow - (windowRows - 1))
+        let maxStart = max(0, totalRows - windowRows)
+        let firstRow = min(idealStart, maxStart)
+        let lastRow = min(totalRows - 1, firstRow + windowRows - 1)
+
+        return CandidateGridLayout(
+            pageSize: safePageSize,
+            currentRow: currentRow,
+            totalRows: totalRows,
+            firstVisibleRow: firstRow,
+            lastVisibleRow: lastRow,
+            isExpanded: true
+        )
+    }
+}
+
+/// Pure uniform-column geometry calculator for the vertically scrollable expanded candidate grid.
+/// Guarantees every row has identical width and every column aligns strictly vertically.
+public struct CandidateGridMetrics: Sendable, Equatable {
+    public let columns: Int
+    public let gridRowCount: Int
+    public let visibleGridRows: Int
+    public let panelWidth: Double
+    public let columnWidth: Double
+    public let rowHeight: Double
+    public let viewportHeight: Double
+    public let documentHeight: Double
+
+    /// Returns the 1-based quick-select number (`1...pageSize`) iff `candidateIndex` lies on the
+    /// currently focused row (`selectedIndex / pageSize`), so numbers travel with the active row
+    /// in the expanded grid without leaving stale numbers on Row 0.
+    public static func displayNumber(
+        forCandidateIndex candidateIndex: Int,
+        selectedIndex: Int,
+        pageSize: Int = 5
+    ) -> Int? {
+        let safePageSize = max(1, pageSize)
+        guard candidateIndex >= 0, selectedIndex >= 0 else { return nil }
+        guard candidateIndex / safePageSize == selectedIndex / safePageSize else { return nil }
+        return (candidateIndex % safePageSize) + 1
+    }
+
+    public static func compute(
+        totalCandidates: Int,
+        columns: Int = 5,
+        topRowNaturalWidth: Double,
+        maxGridCellNaturalWidth: Double,
+        horizontalPadding: Double = 10,
+        minColumnWidth: Double = 60,
+        rowHeight: Double = 32,
+        maxVisibleGridRows: Int = 4
+    ) -> CandidateGridMetrics {
+        let safeCols = max(1, columns)
+        let gridItemCount = max(0, totalCandidates - safeCols)
+        let gridRows = (gridItemCount + safeCols - 1) / safeCols
+        let minGridWidth = Double(safeCols) * max(minColumnWidth, ceil(maxGridCellNaturalWidth)) + horizontalPadding * 2
+        let panelWidth = max(ceil(topRowNaturalWidth), minGridWidth)
+        let colWidth = (panelWidth - horizontalPadding * 2) / Double(safeCols)
+        let visibleRows = min(gridRows, max(1, maxVisibleGridRows))
+        let docHeight = Double(gridRows) * rowHeight
+        let vpHeight = Double(visibleRows) * rowHeight
+
+        return CandidateGridMetrics(
+            columns: safeCols,
+            gridRowCount: gridRows,
+            visibleGridRows: visibleRows,
+            panelWidth: panelWidth,
+            columnWidth: colWidth,
+            rowHeight: rowHeight,
+            viewportHeight: vpHeight,
+            documentHeight: docHeight
+        )
+    }
+}
+
+public enum CompositionKeyRouter {
+    /// Route a keyDown event given the current composition state.
+    public static func route(
+        keyCode: UInt16,
+        characters: String,
+        hasCommandControlOption: Bool,
+        isComposing: Bool,
+        rawBufferLastChar: Character?,
+        candidateCount: Int,
+        selectedIndex: Int,
+        pageSize: Int = 5,
+        inputMode: InputMode = .chineseMixed,
+        isCapsLockOn: Bool = false,
+        isExpanded: Bool = false
+    ) -> CompositionKeyAction {
+        if hasCommandControlOption || inputMode == .english {
+            return .passThrough
+        }
+
+        if isCapsLockOn && !isComposing {
+            return .passThrough
+        }
+
+        // Backspace (51)
+        if keyCode == 51 {
+            return isComposing ? .backspace : .passThrough
+        }
+
+        // Escape (53)
+        if keyCode == 53 {
+            return isComposing ? .clearComposition : .passThrough
+        }
+
+        // Space (49)
+        if keyCode == 49 {
+            return isComposing ? .commitSelected : .passThrough
+        }
+
+        // Return / Enter (36)
+        if keyCode == 36 {
+            return isComposing ? .commitRawBuffer : .passThrough
+        }
+
+        let safePageSize = max(1, pageSize)
+
+        // Navigation, expansion & pagination while composing with candidates
+        if isComposing && candidateCount > 0 {
+            let clampedSelected = min(max(0, selectedIndex), candidateCount - 1)
+            let currentPage = clampedSelected / safePageSize
+            let hasMultipleRows = candidateCount > safePageSize
+
+            switch keyCode {
+            case 123: // Left arrow
+                let prev = max(0, clampedSelected - 1)
+                if isExpanded && clampedSelected >= safePageSize && prev < safePageSize {
+                    return .setExpanded(expanded: false, newSelectedIndex: prev)
+                }
+                return .moveSelection(newSelectedIndex: prev)
+            case 124: // Right arrow
+                return .moveSelection(newSelectedIndex: (clampedSelected + 1) % candidateCount)
+            case 126: // Up arrow
+                if isExpanded {
+                    if clampedSelected < safePageSize {
+                        return .setExpanded(expanded: false, newSelectedIndex: clampedSelected)
+                    }
+                    let prevRow = clampedSelected - safePageSize
+                    if prevRow < safePageSize {
+                        return .setExpanded(expanded: false, newSelectedIndex: prevRow)
+                    }
+                    return .moveSelection(newSelectedIndex: prevRow)
+                }
+                return .moveSelection(newSelectedIndex: max(0, clampedSelected - 1))
+            case 125: // Down arrow -> expands into multi-row grid (matching macOS native Chinese IME)
+                if hasMultipleRows {
+                    if !isExpanded {
+                        let target = min(candidateCount - 1, clampedSelected + safePageSize)
+                        return .setExpanded(expanded: true, newSelectedIndex: target)
+                    }
+                    let nextRowTarget = clampedSelected + safePageSize
+                    if nextRowTarget < candidateCount {
+                        return .moveSelection(newSelectedIndex: nextRowTarget)
+                    }
+                    let lastRowStart = ((candidateCount - 1) / safePageSize) * safePageSize
+                    if clampedSelected < lastRowStart {
+                        return .moveSelection(newSelectedIndex: candidateCount - 1)
+                    }
+                    return .moveSelection(newSelectedIndex: clampedSelected)
+                }
+                return .moveSelection(newSelectedIndex: (clampedSelected + 1) % candidateCount)
+            case 48: // Tab -> expands into multi-row grid or advances row
+                if hasMultipleRows {
+                    if !isExpanded {
+                        let target = min(candidateCount - 1, clampedSelected + safePageSize)
+                        return .setExpanded(expanded: true, newSelectedIndex: target)
+                    }
+                    let nextPageStart = (currentPage + 1) * safePageSize
+                    let target = nextPageStart < candidateCount ? nextPageStart : 0
+                    return .moveSelection(newSelectedIndex: target)
+                }
+                return .moveSelection(newSelectedIndex: (clampedSelected + 1) % candidateCount)
+            case 116: // PageUp
+                return .paginate(newSelectedIndex: max(0, clampedSelected - safePageSize))
+            case 121: // PageDown
+                return .paginate(newSelectedIndex: min(candidateCount - 1, clampedSelected + safePageSize))
+            case 24, 69: // '=' or numpad '+' -> next page (always consumed while composing)
+                let nextPageStart = (currentPage + 1) * safePageSize
+                let target = nextPageStart < candidateCount ? nextPageStart : (currentPage * safePageSize)
+                return .paginate(newSelectedIndex: target)
+            case 27, 78: // '-' or numpad '-' -> previous page (always consumed while composing)
+                let prevPageStart = max(0, (currentPage - 1) * safePageSize)
+                return .paginate(newSelectedIndex: prevPageStart)
+            default:
+                break
+            }
+
+            // Fallback character check for '+'/'='/'-' on non-US keyboard layouts
+            if characters == "=" || characters == "+" {
+                let nextPageStart = (currentPage + 1) * safePageSize
+                let target = nextPageStart < candidateCount ? nextPageStart : (currentPage * safePageSize)
+                return .paginate(newSelectedIndex: target)
+            }
+            if characters == "-" {
+                let prevPageStart = max(0, (currentPage - 1) * safePageSize)
+                return .paginate(newSelectedIndex: prevPageStart)
+            }
+
+            // Number selection keys 1..pageSize on current page
+            if characters.count == 1, let digit = Int(characters), (1...safePageSize).contains(digit) {
+                let targetIdx = currentPage * safePageSize + (digit - 1)
+                if targetIdx < candidateCount {
+                    return .selectCandidate(index: targetIdx)
+                }
+            }
+        }
+
+        // Printable ASCII characters
+        if let ch = characters.first, ch.isASCII {
+            // Never append '-' into composition buffer while composing (reserved for pagination)
+            if ch.isLetter || (isComposing && (ch.isNumber || ch == "_")) {
+                return .appendRawChar(ch)
+            }
+            if MixedTextFormatter.handledPunctuationKeys.contains(ch) {
+                if (ch == "." || ch == ":"),
+                   isComposing,
+                   let last = rawBufferLastChar,
+                   (last.isLetter || last.isNumber) {
+                    return .appendRawChar(ch)
+                }
+                return .handlePunctuation(ch)
+            }
+        }
+
+        return .passThrough
+    }
+}

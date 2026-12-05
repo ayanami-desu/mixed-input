@@ -1,0 +1,24 @@
+# macOS / Xcode
+.DS_Store
+*.xcodeproj/
+*.xcworkspace/
+DerivedData/
+macos/.build/
+macos/.swiftpm/
+
+# Python / ML
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+ml/build/
+ml/artifacts/
+ml/models/
+*.sqlite
+*.db
+*.safetensors
+*.gguf
+
+# User local configs
+config/user_hotwords.yaml
+

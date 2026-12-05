@@ -1,0 +1,128 @@
+{"id": "hpn_01", "category": "proper_noun_casing", "context": "我把项目迁到了", "hotwords": ["Bun"], "raw_code": "qmyidcbunyyxkui", "expected": "迁移到 Bun 运行时"}
+{"id": "hpn_02", "category": "proper_noun_casing", "context": "截图工具换成了", "hotwords": ["Raycast"], "raw_code": "ysraycasttihrspotlight", "expected": "用 Raycast 替换 Spotlight"}
+{"id": "hpn_03", "category": "proper_noun_casing", "context": "消息队列选了", "hotwords": ["Kafka", "RabbitMQ"], "raw_code": "dvbikafkaherabbitmqdetytu", "expected": "对比 Kafka 和 RabbitMQ 的吞吐"}
+{"id": "hpn_04", "category": "proper_noun_casing", "context": "缓存层加上", "hotwords": ["Memcached"], "raw_code": "zdmysqlqmmmjxmemcached", "expected": "在 MySQL 前面加 Memcached"}
+{"id": "hpn_05", "category": "proper_noun_casing", "context": "主机安全审计用", "hotwords": ["Fail2ban"], "raw_code": "ysfail2banljjpbclipojp", "expected": "用 Fail2ban 拦截暴力破解"}
+{"id": "hpn_06", "category": "proper_noun_casing", "context": "监控告警接到", "hotwords": ["Slack"], "raw_code": "bagcjktvdcslackpbdc", "expected": "把告警推到 Slack 频道"}
+{"id": "hpn_07", "category": "proper_noun_casing", "context": "前端状态管理", "hotwords": ["Zustand", "Redux"], "raw_code": "csreduxhrigzustand", "expected": "从 Redux 换成 Zustand"}
+{"id": "hpn_08", "category": "proper_noun_casing", "context": "构建工具", "hotwords": ["Vite", "Webpack"], "raw_code": "bawebpackqmyidcvite", "expected": "把 Webpack 迁移到 Vite"}
+{"id": "hpn_09", "category": "proper_noun_casing", "context": "数据库迁移工具", "hotwords": ["Flyway"], "raw_code": "ysflywaygrlibnjpgzbmgg", "expected": "用 Flyway 管理表结构变更"}
+{"id": "hpn_10", "category": "proper_noun_casing", "context": "网关用的是", "hotwords": ["Traefik"], "raw_code": "qmviyicgtraefikzoluyz", "expected": "前置一层 Traefik 做路由"}
+{"id": "hpn_11", "category": "proper_noun_casing", "context": "本地起服务用", "hotwords": ["Colima"], "raw_code": "yscolimatidddockerdesktop", "expected": "用 Colima 替代 Docker Desktop"}
+{"id": "hpn_12", "category": "proper_noun_casing", "context": "包管理换成", "hotwords": ["pnpm"], "raw_code": "yspnpmanvlyildggkk", "expected": "用 pnpm 安装依赖更快"}
+{"id": "hpn_13", "category": "proper_noun_casing", "context": "测试框架", "hotwords": ["Vitest", "Jest"], "raw_code": "bajesthrigvitest", "expected": "把 Jest 换成 Vitest"}
+{"id": "hpn_14", "category": "proper_noun_casing", "context": "日志采集", "hotwords": ["Loki", "Promtail"], "raw_code": "yspromtailbarivissjbloki", "expected": "用 Promtail 把日志送进 Loki"}
+{"id": "hpn_15", "category": "proper_noun_casing", "context": "静态检查", "hotwords": ["ESLint", "Prettier"], "raw_code": "pwvieslintheprettier", "expected": "配置 ESLint 和 Prettier"}
+{"id": "hpn_16", "category": "proper_noun_casing", "context": "密钥托管在", "hotwords": ["Vault"], "raw_code": "csvaultduquuujukukzlk", "expected": "从 Vault 读取数据库口令"}
+{"id": "hpn_17", "category": "proper_noun_casing", "context": "容器镜像用", "hotwords": ["Alpine"], "raw_code": "jiiujkxlhrigalpine", "expected": "基础镜像换成 Alpine"}
+{"id": "hpn_18", "category": "proper_noun_casing", "context": "反向代理", "hotwords": ["Caddy"], "raw_code": "yscaddyzidsufqkvguu", "expected": "用 Caddy 自动申请证书"}
+{"id": "hpn_19", "category": "proper_noun_casing", "context": "任务调度", "hotwords": ["Airflow"], "raw_code": "badkuirfwuqmdcairflow", "expected": "把定时任务迁到 Airflow"}
+{"id": "hpn_20", "category": "proper_noun_casing", "context": "向量检索用", "hotwords": ["Milvus", "pgvector"], "raw_code": "dvbimilvushepgvectordevchv", "expected": "对比 Milvus 和 pgvector 的召回"}
+{"id": "hpn_21", "category": "proper_noun_casing", "context": "推理服务", "hotwords": ["vLLM", "TensorRT"], "raw_code": "ysvllmbuuutiddtensorrt", "expected": "用 vLLM 部署替代 TensorRT"}
+{"id": "hpn_22", "category": "proper_noun_casing", "context": "数据集标注", "hotwords": ["LabelStudio"], "raw_code": "yslabelstudiobnvuyuln", "expected": "用 LabelStudio 标注语料"}
+{"id": "hpn_23", "category": "proper_noun_casing", "context": "版本管理", "hotwords": ["GitLab"], "raw_code": "ddmatogrzdgitlabsiyzchku", "expected": "代码托管在 GitLab 私有仓库"}
+{"id": "hpn_24", "category": "proper_noun_casing", "context": "前端组件库", "hotwords": ["shadcn"], "raw_code": "jiyushadcndkvivuti", "expected": "基于 shadcn 定制主题"}
+{"id": "hpn_25", "category": "proper_noun_casing", "context": "压测工具", "hotwords": ["wrk", "Locust"], "raw_code": "yswrkhelocustzoyace", "expected": "用 wrk 和 Locust 做压测"}
+{"id": "hmix_01", "category": "mixed_multi_en", "context": "合并之前先", "hotwords": [], "raw_code": "pcyibmmakebuildqtrfnggo", "expected": "跑一遍 make build 确认能过"}
+{"id": "hmix_02", "category": "mixed_multi_en", "context": "线上报警说", "hotwords": [], "raw_code": "yzgefixhdmwhebkdcrelease", "expected": "有个 fix 还没合并到 release"}
+{"id": "hmix_03", "category": "mixed_multi_en", "context": "本地复现不了，", "hotwords": [], "raw_code": "xuyckjserverlogcdvidc", "expected": "需要看 server log 才知道"}
+{"id": "hmix_04", "category": "mixed_multi_en", "context": "这个改动", "hotwords": [], "raw_code": "hvbreakdnxmyzdeapi", "expected": "会 break 掉现有的 api"}
+{"id": "hmix_05", "category": "mixed_multi_en", "context": "先别急着上线，", "hotwords": [], "raw_code": "dgqahvgvwjzduo", "expected": "等 qa 回归完再说"}
+{"id": "hmix_06", "category": "mixed_multi_en", "context": "我这边已经", "hotwords": [], "raw_code": "pushdcfeaturebranchle", "expected": "push 到 feature branch 了"}
+{"id": "hmix_07", "category": "mixed_multi_en", "context": "文档写在", "hotwords": [], "raw_code": "docsmuluxxmmdereadme", "expected": "docs 目录下面的 readme"}
+{"id": "hmix_08", "category": "mixed_multi_en", "context": "这个接口", "hotwords": [], "raw_code": "fjhvdeerrorcodebudv", "expected": "返回的 error code 不对"}
+{"id": "hmix_09", "category": "mixed_multi_en", "context": "记得加", "hotwords": [], "raw_code": "unittestfugdlvycgoxm", "expected": "unit test 覆盖率要过线"}
+{"id": "hmix_10", "category": "mixed_multi_en", "context": "排查发现是", "hotwords": [], "raw_code": "memorycachemwuifh", "expected": "memory cache 没释放"}
+{"id": "hmix_11", "category": "mixed_multi_en", "context": "打包配置里", "hotwords": [], "raw_code": "basourcemapgrdn", "expected": "把 source map 关掉"}
+{"id": "hmix_12", "category": "mixed_multi_en", "context": "灰度阶段先", "hotwords": [], "raw_code": "vifh5percentlqll", "expected": "只放 5 percent 流量"}
+{"id": "hmix_13", "category": "mixed_multi_en", "context": "数据库连接池", "hotwords": [], "raw_code": "maxconnectionspwdetdxn", "expected": "max connections 配得太小"}
+{"id": "hmix_14", "category": "mixed_multi_en", "context": "日志里全是", "hotwords": [], "raw_code": "timeouticuidedvvj", "expected": "timeout 超时的堆栈"}
+{"id": "hmix_15", "category": "mixed_multi_en", "context": "这个组件", "hotwords": [], "raw_code": "mwcirenderdzzdvssr", "expected": "每次 render 都在重算"}
+{"id": "hmix_16", "category": "mixed_multi_en", "context": "定时任务", "hotwords": [], "raw_code": "cronbndauixpcole", "expected": "cron 表达式写错了"}
+{"id": "hmix_17", "category": "mixed_multi_en", "context": "前端路由", "hotwords": [], "raw_code": "yslazyloadidbc", "expected": "用 lazy load 拆包"}
+{"id": "hmix_18", "category": "mixed_multi_en", "context": "权限系统", "hotwords": [], "raw_code": "rolebasedqrxmbugzlkho", "expected": "role based 权限不够灵活"}
+{"id": "hmix_19", "category": "mixed_multi_en", "context": "缓存穿透", "hotwords": [], "raw_code": "jxgebloomfilterdhyixx", "expected": "加个 bloom filter 挡一下"}
+{"id": "hmix_20", "category": "mixed_multi_en", "context": "部署脚本", "hotwords": [], "raw_code": "gdigidempotentkeyiisfupc", "expected": "改成 idempotent 可以重复跑"}
+{"id": "hae_01", "category": "short_code_disambig_en", "context": "这个组件库", "hotwords": ["UI"], "raw_code": "uiuejigcggxble", "expected": "UI 设计稿更新了"}
+{"id": "hae_02", "category": "short_code_disambig_en", "context": "前端招聘要求", "hotwords": ["TS"], "raw_code": "uuxitslwxkxits", "expected": "熟悉 TS 类型系统"}
+{"id": "hae_03", "category": "short_code_disambig_en", "context": "服务端用", "hotwords": ["Go"], "raw_code": "goxpdewhgrxknghc", "expected": "Go 写的网关性能好"}
+{"id": "hae_04", "category": "short_code_disambig_en", "context": "端侧推理", "hotwords": ["AI"], "raw_code": "aijxsukagshcdi", "expected": "AI 加速卡功耗低"}
+{"id": "hae_05", "category": "short_code_disambig_en", "context": "浏览器里", "hotwords": ["JS"], "raw_code": "jsybqkzoleyzhx", "expected": "JS 引擎做了优化"}
+{"id": "hae_06", "category": "short_code_disambig_en", "context": "代码评审", "hotwords": ["PR"], "raw_code": "prligdleuijigewfjm", "expected": "PR 里改了十几个文件"}
+{"id": "hae_07", "category": "short_code_disambig_en", "context": "流水线", "hotwords": ["CI"], "raw_code": "cigxleycvspc", "expected": "CI 挂了要重跑"}
+{"id": "hae_08", "category": "short_code_disambig_en", "context": "跨平台", "hotwords": ["OS"], "raw_code": "oscgzoleizxl", "expected": "OS 层做了抽象"}
+{"id": "hae_09", "category": "short_code_disambig_en", "context": "存储", "hotwords": ["DB"], "raw_code": "dbsoybycisjm", "expected": "DB 索引要重建"}
+{"id": "hae_10", "category": "short_code_disambig_en", "context": "模型", "hotwords": ["ML"], "raw_code": "mlxylmjnbfzdpc", "expected": "ML 训练脚本在跑"}
+{"id": "hae_11", "category": "short_code_disambig_en", "context": "测试", "hotwords": ["QA"], "raw_code": "qatilesjgewfti", "expected": "QA 提了三个问题"}
+{"id": "hae_12", "category": "short_code_disambig_en", "context": "需求", "hotwords": ["PM"], "raw_code": "pmqtrflepdqi", "expected": "PM 确认了排期"}
+{"id": "hae_13", "category": "short_code_disambig_en", "context": "后端", "hotwords": ["API"], "raw_code": "apiwfdhycggxb", "expected": "API 文档要更新"}
+{"id": "hae_14", "category": "short_code_disambig_en", "context": "设计", "hotwords": ["UX"], "raw_code": "uxzziafaxmlewfti", "expected": "UX 走查发现了问题"}
+{"id": "hae_15", "category": "short_code_disambig_en", "context": "类型检查", "hotwords": ["TS"], "raw_code": "tsbmyibccole", "expected": "TS 编译报错了"}
+{"id": "hac_01", "category": "short_code_disambig_cn", "context": "你问", "hotwords": ["UI"], "raw_code": "womfuibuuigdzzle", "expected": "我们是不是该走了"}
+{"id": "hac_02", "category": "short_code_disambig_cn", "context": "他说", "hotwords": ["UI"], "raw_code": "vegewftihfyjvs", "expected": "这个问题很严重"}
+{"id": "hac_03", "category": "short_code_disambig_cn", "context": "老师要求", "hotwords": ["TS"], "raw_code": "tsxtmfanuijnzoye", "expected": "同学们按时交作业"}
+{"id": "hac_04", "category": "short_code_disambig_cn", "context": "会议决定", "hotwords": ["TS"], "raw_code": "tiqmyitmkduivybw", "expected": "提前一天开始准备"}
+{"id": "hac_05", "category": "short_code_disambig_cn", "context": "朋友说", "hotwords": ["Go"], "raw_code": "gzlebpzdmdle", "expected": "够了别再买了"}
+{"id": "hac_06", "category": "short_code_disambig_cn", "context": "他没说", "hotwords": ["Go"], "raw_code": "govejmui", "expected": "过这件事"}
+{"id": "hac_07", "category": "short_code_disambig_cn", "context": "奶奶说", "hotwords": ["AI"], "raw_code": "aiiiufmejqzoufme", "expected": "爱吃什么就做什么"}
+{"id": "hac_08", "category": "short_code_disambig_cn", "context": "看书的时候", "hotwords": ["AI"], "raw_code": "aibuuiuz", "expected": "爱不释手"}
+{"id": "hac_09", "category": "short_code_disambig_cn", "context": "这个结果", "hotwords": ["CI"], "raw_code": "cicidzyiyhde", "expected": "次次都一样的"}
+{"id": "hac_10", "category": "short_code_disambig_cn", "context": "轮到我", "hotwords": ["DO"], "raw_code": "dzngzohc", "expected": "都能做好"}
+{"id": "hac_11", "category": "short_code_disambig_cn", "context": "医生说", "hotwords": ["HE"], "raw_code": "hedmreuvjqhc", "expected": "喝点热水就好"}
+{"id": "hac_12", "category": "short_code_disambig_cn", "context": "他觉得", "hotwords": ["RE"], "raw_code": "redeuzbuln", "expected": "热得受不了"}
+{"id": "hac_13", "category": "short_code_disambig_cn", "context": "天色", "hotwords": ["UI"], "raw_code": "ytldytanle", "expected": "越来越暗了"}
+{"id": "hac_14", "category": "short_code_disambig_cn", "context": "比赛", "hotwords": ["TS"], "raw_code": "tdjkcdle", "expected": "太精彩了"}
+{"id": "hac_15", "category": "short_code_disambig_cn", "context": "妹妹", "hotwords": ["AI"], "raw_code": "aiiitmui", "expected": "爱吃甜食"}
+{"id": "hhom_01", "category": "homophone_semantics", "context": "方案评审后", "hotwords": [], "raw_code": "xxwusjdmzddvyici", "expected": "下午三点再对一次"}
+{"id": "hhom_02", "category": "homophone_semantics", "context": "他们打算", "hotwords": [], "raw_code": "mktmuhwuquxmih", "expected": "明天上午去现场"}
+{"id": "hhom_03", "category": "homophone_semantics", "context": "项目组讨论后", "hotwords": [], "raw_code": "jtdkxmzoyiqi", "expected": "决定先做一期"}
+{"id": "hhom_04", "category": "homophone_semantics", "context": "客户反馈说", "hotwords": [], "raw_code": "vegegsnghfuiys", "expected": "这个功能很实用"}
+{"id": "hhom_05", "category": "homophone_semantics", "context": "我说了半天", "hotwords": [], "raw_code": "tahduimwtkds", "expected": "他还是没听懂"}
+{"id": "hhom_06", "category": "homophone_semantics", "context": "开会之前", "hotwords": [], "raw_code": "xmbacdlnvybwqi", "expected": "先把材料准备齐"}
+{"id": "hhom_07", "category": "homophone_semantics", "context": "这次合作", "hotwords": [], "raw_code": "ulfhdzhfyzigyi", "expected": "双方都很有诚意"}
+{"id": "hhom_08", "category": "homophone_semantics", "context": "老师讲课", "hotwords": [], "raw_code": "yudnhfpkhr", "expected": "语调很平缓"}
+{"id": "hhom_09", "category": "homophone_semantics", "context": "这段代码", "hotwords": [], "raw_code": "xpdexldhgjjk", "expected": "写得相当干净"}
+{"id": "hhom_10", "category": "homophone_semantics", "context": "暴雨之后", "hotwords": [], "raw_code": "lummqruijiuv", "expected": "路面全是积水"}
+{"id": "hhom_11", "category": "homophone_semantics", "context": "他一边走", "hotwords": [], "raw_code": "yibmdadmhx", "expected": "一边打电话"}
+{"id": "hhom_12", "category": "homophone_semantics", "context": "你说的", "hotwords": [], "raw_code": "vegeuiqkwojixxle", "expected": "这个事情我记下了"}
+{"id": "hhom_13", "category": "homophone_semantics", "context": "过完年之后", "hotwords": [], "raw_code": "dajxdzhfmh", "expected": "大家都很忙"}
+{"id": "hhom_14", "category": "homophone_semantics", "context": "这台机器", "hotwords": [], "raw_code": "pcqildugybhfda", "expected": "跑起来声音很大"}
+{"id": "hhom_15", "category": "homophone_semantics", "context": "报名截止", "hotwords": [], "raw_code": "dcxxvzwuwwvi", "expected": "到下周五为止"}
+{"id": "hpu_01", "category": "punctuation_url", "context": "文档地址在", "hotwords": [], "raw_code": "docs.example.comveyiye", "expected": "docs.example.com 这一页"}
+{"id": "hpu_02", "category": "punctuation_url", "context": "配置文件叫", "hotwords": [], "raw_code": "config.yamlfhzdgfmulu", "expected": "config.yaml 放在根目录"}
+{"id": "hpu_03", "category": "punctuation_url", "context": "版本号是", "hotwords": [], "raw_code": "v3.2.1vecixqfu", "expected": "v3.2.1 这次修复"}
+{"id": "hpu_04", "category": "punctuation_url", "context": "代码克隆地址", "hotwords": [], "raw_code": "github.comfoobarchku", "expected": "github.com/foo/bar 仓库"}
+{"id": "hpu_05", "category": "punctuation_url", "context": "联系邮箱", "hotwords": [], "raw_code": "supportexample.comuzjm", "expected": "support@example.com 收件"}
+{"id": "hpu_06", "category": "punctuation_url", "context": "本地监听", "hotwords": [], "raw_code": "localhost:8080drkz", "expected": "localhost:8080 端口"}
+{"id": "hpu_07", "category": "punctuation_url", "context": "文件名是", "hotwords": [], "raw_code": "readme.mdbpwhlegd", "expected": "README.md 别忘了改"}
+{"id": "hpu_08", "category": "punctuation_url", "context": "包名", "hotwords": [], "raw_code": "scopepkgsiyzbc", "expected": "@scope/pkg 私有包"}
+{"id": "hpu_09", "category": "punctuation_url", "context": "路径", "hotwords": [], "raw_code": "usrlocalbinxxmm", "expected": "/usr/local/bin 下面"}
+{"id": "hpu_10", "category": "punctuation_url", "context": "查询参数", "hotwords": [], "raw_code": "page2dierye", "expected": "page=2 第二页"}
+{"id": "hup_01", "category": "uppercase_signal", "context": "我们用的是", "hotwords": [], "raw_code": "httpxpyi", "expected": "HTTP 协议"}
+{"id": "hup_02", "category": "uppercase_signal", "context": "这个接口返回", "hotwords": [], "raw_code": "jsongeuiuuju", "expected": "JSON 格式数据"}
+{"id": "hup_03", "category": "uppercase_signal", "context": "配置写成", "hotwords": [], "raw_code": "yamlgghcdu", "expected": "YAML 更好读"}
+{"id": "hup_04", "category": "uppercase_signal", "context": "校验和用", "hotwords": [], "raw_code": "sha256sryixx", "expected": "SHA256 算一下"}
+{"id": "hup_05", "category": "uppercase_signal", "context": "编码格式", "hotwords": [], "raw_code": "utf8bccy", "expected": "UTF8 保存"}
+{"id": "hup_06", "category": "uppercase_signal", "context": "内存占用", "hotwords": [], "raw_code": "rambutdgz", "expected": "RAM 不太够"}
+{"id": "hup_07", "category": "uppercase_signal", "context": "页面渲染", "hotwords": [], "raw_code": "cssjxzdmj", "expected": "CSS 加载慢"}
+{"id": "hup_08", "category": "uppercase_signal", "context": "传输层", "hotwords": [], "raw_code": "tcpsjciwouz", "expected": "TCP 三次握手"}
+{"id": "hup_09", "category": "uppercase_signal", "context": "系统调用", "hotwords": [], "raw_code": "cpuvjysgc", "expected": "CPU 占用高"}
+{"id": "hup_10", "category": "uppercase_signal", "context": "前端框架", "hotwords": [], "raw_code": "domcczotddo", "expected": "DOM 操作太多"}
+{"id": "hcn_01", "category": "pure_chinese", "context": "我昨天", "hotwords": [], "raw_code": "zdtuuugrddleyivgtm", "expected": "在图书馆待了一整天"}
+{"id": "hcn_02", "category": "pure_chinese", "context": "他们两个人", "hotwords": [], "raw_code": "csxnxtjqrfuile", "expected": "从小学就认识了"}
+{"id": "hcn_03", "category": "pure_chinese", "context": "天气预报说", "hotwords": [], "raw_code": "vzmohvxxdayu", "expected": "周末会下大雨"}
+{"id": "hcn_04", "category": "pure_chinese", "context": "这家店的", "hotwords": [], "raw_code": "nqrzmmtebphcii", "expected": "牛肉面特别好吃"}
+{"id": "hcn_05", "category": "pure_chinese", "context": "我打算", "hotwords": [], "raw_code": "mknmhryiffgszo", "expected": "明年换一份工作"}
+{"id": "hcn_06", "category": "pure_chinese", "context": "他花了", "hotwords": [], "raw_code": "hfvhuijmcdxthv", "expected": "很长时间才学会"}
+{"id": "hcn_07", "category": "pure_chinese", "context": "这个周末", "hotwords": [], "raw_code": "womfqukjdmykba", "expected": "我们去看电影吧"}
+{"id": "hcn_08", "category": "pure_chinese", "context": "冰箱里", "hotwords": [], "raw_code": "hdugyidmnqnd", "expected": "还剩一点牛奶"}
+{"id": "hcn_09", "category": "pure_chinese", "context": "公交车", "hotwords": [], "raw_code": "biditpmjhfdo", "expected": "比地铁慢很多"}
+{"id": "hcn_10", "category": "pure_chinese", "context": "孩子放学", "hotwords": [], "raw_code": "yihzycxmxpzoye", "expected": "以后要先写作业"}
+{"id": "hen_01", "category": "pure_english", "context": "", "hotwords": [], "raw_code": "dependency", "expected": "dependency"}
+{"id": "hen_02", "category": "pure_english", "context": "", "hotwords": [], "raw_code": "configuration", "expected": "configuration"}
+{"id": "hen_03", "category": "pure_english", "context": "", "hotwords": [], "raw_code": "payload", "expected": "payload"}
+{"id": "hen_04", "category": "pure_english", "context": "", "hotwords": [], "raw_code": "throttle", "expected": "throttle"}
+{"id": "hen_05", "category": "pure_english", "context": "", "hotwords": [], "raw_code": "handwriting", "expected": "handwriting"}
+{"id": "hen_06", "category": "pure_english", "context": "", "hotwords": ["PostgreSQL"], "raw_code": "postgresql", "expected": "PostgreSQL"}
+{"id": "hen_07", "category": "pure_english", "context": "", "hotwords": [], "raw_code": "middleware", "expected": "middleware"}
+{"id": "hen_08", "category": "pure_english", "context": "", "hotwords": [], "raw_code": "permission", "expected": "permission"}

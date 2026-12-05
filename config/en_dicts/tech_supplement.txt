@@ -1,0 +1,136 @@
+# 技术补充词表：rime-ice 未收录的现代开发工具与技术名词
+# 格式：canonical [weight]（制表符或逗号分隔）
+# 由 ml/tools 的基准评测发现缺失，覆盖 benchmark_all.jsonl 中出现的名词
+# 编译：python -m mixed_ml.lexicon_compiler ... --en-dict config/en_dicts/tech_supplement.txt
+
+# --- 运行时 / 包管理 ---
+Bun	4200
+pnpm	4200
+Deno	4000
+Volta	3500
+corepack	3000
+uv	4000
+
+# --- 基础设施 / 运维 ---
+Caddy	4000
+Traefik	4000
+Colima	3800
+Fail2ban	3500
+Flyway	3500
+Promtail	3800
+Airflow	4200
+Vault	3800
+Loki	3800
+Grafana	4200
+Prometheus	4200
+Nginx	4500
+Consul	3800
+Nomad	3500
+Terraform	4500
+Ansible	4200
+Pulumi	3200
+
+# --- 数据 / 存储 ---
+Milvus	4200
+pgvector	4200
+Memcached	4000
+RabbitMQ	4200
+Kafka	4500
+Elasticsearch	4500
+ClickHouse	4200
+SQLite	4500
+PostgreSQL	4500
+MySQL	4500
+Redis	4500
+DuckDB	3800
+Neo4j	3800
+
+# --- AI / 推理 ---
+TensorRT	4200
+vLLM	4200
+GGUF	4000
+ONNX	4200
+Ollama	4200
+HuggingFace	4500
+llama.cpp	4200
+llama	4000
+CoreML	4200
+MetalKit	3800
+MLX	4200
+LoRA	4000
+KV-Cache	3600
+QLoRA	3400
+safetensors	3600
+
+# --- Python 生态 ---
+NumPy	4200
+Pandas	4200
+PyTorch	4500
+TensorFlow	4200
+JAX	3800
+Raycast	3800
+pip	4200
+Poetry	3800
+pytest	3800
+venv	3600
+conda	3800
+
+# --- JS / 前端 ---
+Vitest	4000
+Jest	4000
+Redux	4000
+Zustand	4000
+Vite	4200
+Webpack	4200
+Babel	3800
+ESLint	4200
+Prettier	4200
+Turbo	3600
+swc	3400
+
+# --- 系统 / 框架 API（CamelCase 需要规范写法）---
+NSXPCConnection	3400
+AXUIElement	3400
+CoreAudio	3600
+AutoLayout	3600
+InputMethodKit	3600
+UIKit	3800
+AppKit	3800
+SwiftUI	4200
+XcodeGen	3400
+
+# --- 通用技术动词 / 名词（rime-ice 漏收）---
+async	4000
+idempotent	3400
+warmup	3400
+latency	4000
+throughput	4000
+middleware	4000
+payload	4000
+throttle	3600
+retry	4000
+backoff	3400
+rollback	3800
+refactor	4000
+dependency	4000
+deployment	4000
+mutation	3600
+
+# --- 扩展名 / 文件名（供原子模式识别）---
+yaml	3600
+yml	3400
+toml	3400
+jsonl	3400
+swift	3600
+cpp	3600
+
+# --- 高频短技术缩写（受短码先验与 PostLatticeDisambiguator 双向语境约束，不会劫持纯中文）---
+DB	5000
+ML	5000
+PM	5000
+UX	5000
+CI	5000
+CD	5000
+QA	5000
+KV	5000
+VM	5000
