@@ -50,6 +50,8 @@ public enum CompositionSelectionOutcome: Sendable, Equatable {
 public struct CompositionSession: Sendable, Equatable {
     public private(set) var lockedSegments: [LockedCompositionSegment] = []
     public private(set) var remainingRawCode: String = ""
+    /// Character index inside `remainingRawCode` (`0...remainingRawCode.count`) where typing/backspace occurs.
+    public private(set) var cursorOffset: Int = 0
 
     public init() {}
 
@@ -61,25 +63,84 @@ public struct CompositionSession: Sendable, Equatable {
         lockedSegments.map(\.rawCode).joined() + remainingRawCode
     }
 
+    /// Character immediately before the current preedit caret.
+    public var charBeforeCursor: Character? {
+        let clamped = min(max(0, cursorOffset), remainingRawCode.count)
+        guard clamped > 0 else { return nil }
+        let idx = remainingRawCode.index(remainingRawCode.startIndex, offsetBy: clamped - 1)
+        return remainingRawCode[idx]
+    }
+
     public func lockedText(formatter: MixedTextFormatter = MixedTextFormatter()) -> String {
         guard !lockedSegments.isEmpty else { return "" }
         return formatter.applyPanguSpacing(Self.joinTexts(lockedSegments.map(\.text)))
     }
 
     public mutating func append(_ ch: Character) {
-        remainingRawCode.append(ch)
+        let clamped = min(max(0, cursorOffset), remainingRawCode.count)
+        if clamped == remainingRawCode.count {
+            remainingRawCode.append(ch)
+        } else {
+            let idx = remainingRawCode.index(remainingRawCode.startIndex, offsetBy: clamped)
+            remainingRawCode.insert(ch, at: idx)
+        }
+        cursorOffset = clamped + 1
     }
 
-    /// Delete one character from `remainingRawCode`; if empty, unlock the most recently locked prefix
-    /// back into `remainingRawCode` so the user can re-pick it without losing their input.
+    /// Move the preedit caret one character to the left inside `remainingRawCode`.
+    @discardableResult
+    public mutating func moveCursorLeft() -> Bool {
+        let clamped = min(max(0, cursorOffset), remainingRawCode.count)
+        guard clamped > 0 else { return false }
+        cursorOffset = clamped - 1
+        return true
+    }
+
+    /// Move the preedit caret one character to the right inside `remainingRawCode`.
+    @discardableResult
+    public mutating func moveCursorRight() -> Bool {
+        let clamped = min(max(0, cursorOffset), remainingRawCode.count)
+        guard clamped < remainingRawCode.count else { return false }
+        cursorOffset = clamped + 1
+        return true
+    }
+
+    /// Delete one character immediately after the caret inside `remainingRawCode` (Fn+Delete / Forward Delete).
+    @discardableResult
+    public mutating func forwardDelete() -> Bool {
+        let clamped = min(max(0, cursorOffset), remainingRawCode.count)
+        guard clamped < remainingRawCode.count else { return false }
+        let idx = remainingRawCode.index(remainingRawCode.startIndex, offsetBy: clamped)
+        remainingRawCode.remove(at: idx)
+        cursorOffset = clamped
+        return true
+    }
+
+    /// Delete one character before the caret in `remainingRawCode`; if caret is at index 0, unlock the most
+    /// recently locked prefix back into `remainingRawCode`. If already at index 0 with no locked prefix,
+    /// remove the leading character so Backspace can never deadlock a non-empty composition.
     @discardableResult
     public mutating func backspace() -> Bool {
-        if !remainingRawCode.isEmpty {
-            remainingRawCode.removeLast()
+        let clamped = min(max(0, cursorOffset), remainingRawCode.count)
+        if clamped > 0 {
+            let idx = remainingRawCode.index(remainingRawCode.startIndex, offsetBy: clamped - 1)
+            remainingRawCode.remove(at: idx)
+            cursorOffset = clamped - 1
             return true
         }
         if let last = lockedSegments.popLast() {
-            remainingRawCode = last.rawCode
+            if remainingRawCode.isEmpty {
+                remainingRawCode = last.rawCode
+                cursorOffset = remainingRawCode.count
+            } else {
+                remainingRawCode = last.rawCode + remainingRawCode
+                cursorOffset = last.rawCode.count
+            }
+            return true
+        }
+        if !remainingRawCode.isEmpty {
+            remainingRawCode.removeFirst()
+            cursorOffset = 0
             return true
         }
         return false
@@ -98,6 +159,7 @@ public struct CompositionSession: Sendable, Equatable {
         let wasPartialSession = !lockedSegments.isEmpty || !leftover.isEmpty
         lockedSegments.append(LockedCompositionSegment(rawCode: prefixCode, text: candidate.text, isExplicitChoice: true))
         remainingRawCode = leftover
+        cursorOffset = remainingRawCode.count
 
         if remainingRawCode.isEmpty {
             let result = finalizeCommit(
@@ -141,6 +203,7 @@ public struct CompositionSession: Sendable, Equatable {
     public mutating func clear() {
         lockedSegments.removeAll()
         remainingRawCode = ""
+        cursorOffset = 0
     }
 
     private mutating func finalizeCommit(

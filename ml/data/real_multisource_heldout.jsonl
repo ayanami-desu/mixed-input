@@ -1,0 +1,999 @@
+{"id": "ms_ho_0001", "source": "v2ex", "category": "proper_noun_casing", "context": "给独立博客加评论区大概有这几条路", "hotwords": [], "raw_code": "-disqusgonwmj", "expected": "- Disqus 国内慢"}
+{"id": "ms_ho_0002", "source": "github", "category": "short_code_disambig_cn", "context": "也不破坏", "hotwords": [], "raw_code": "putskayr", "expected": "普通卡源"}
+{"id": "ms_ho_0003", "source": "github", "category": "pure_chinese", "context": "在该绑定修正前", "hotwords": [], "raw_code": "bfdjiuyuyipddvddpdgsvltd", "expected": "本单处于已排队待派工状态"}
+{"id": "ms_ho_0004", "source": "zhihu", "category": "pure_chinese", "context": "古埃及壁画", "hotwords": [], "raw_code": "guouvzfudn", "expected": "古欧洲浮雕"}
+{"id": "ms_ho_0005", "source": "v2ex", "category": "short_code_disambig_en", "context": "也欢迎提问题和建议", "hotwords": [], "raw_code": "yzqiuiapiueji", "expected": "尤其是 API 设计"}
+{"id": "ms_ho_0006", "source": "zhihu", "category": "short_code_disambig_cn", "context": "另一些人", "hotwords": [], "raw_code": "yzqiuilcnmrf", "expected": "尤其是老年人"}
+{"id": "ms_ho_0007", "source": "segmentfault", "category": "pure_chinese", "context": "复杂的可以用 redis 或者 memcache", "hotwords": [], "raw_code": "vijpcczonwcyyryrbizzwhlofhwfkk", "expected": "直接操作内存远远比走网络访问快"}
+{"id": "ms_ho_0008", "source": "v2ex", "category": "pure_chinese", "context": "可换绑实名和手机", "hotwords": [], "raw_code": "hrbhhzbuketvho", "expected": "换绑后不可退货"}
+{"id": "ms_ho_0009", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "方法的问题吗", "hotwords": [], "raw_code": "vegewftizdfjuednysgzzchjuuuiyehviuxm", "expected": "这个问题在反射调用构造函数时也会出现"}
+{"id": "ms_ho_0010", "source": "v2ex", "category": "pure_chinese", "context": "而 Attributes 则被放入少数几个 Map 列中", "hotwords": [], "raw_code": "xudozidrdevihyzazdyiqi", "expected": "许多字段的值混杂在一起"}
+{"id": "ms_ho_0011", "source": "douban", "category": "short_code_disambig_cn", "context": "外人眼中的著名作家", "hotwords": [], "raw_code": "vjuidgffffvjuirzrrdeyimm", "expected": "战士等纷纷展示柔软的一面"}
+{"id": "ms_ho_0012", "source": "douban", "category": "pure_chinese", "context": "本书图文并茂", "hotwords": [], "raw_code": "vlvfjkll", "expected": "装帧精良"}
+{"id": "ms_ho_0013", "source": "douban", "category": "pure_chinese", "context": "绘本作家", "hotwords": [], "raw_code": "lvhogexldajl", "expected": "屡获各项大奖"}
+{"id": "ms_ho_0014", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "redis 用户不可读", "hotwords": [], "raw_code": "yuuiiuco", "expected": "于是出错"}
+{"id": "ms_ho_0015", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "页面会随着软键盘关闭而下移恢复正常", "hotwords": [], "raw_code": "nbkeyiihuiyixxddma", "expected": "您可以尝试以下代码"}
+{"id": "ms_ho_0016", "source": "zhihu", "category": "pure_chinese", "context": "结合共生的细菌或从细菌那里转移的基因", "hotwords": [], "raw_code": "jqkeyiqiddjljbuudjvifuvozduftibujmuh", "expected": "就可以期待将金属单质附着在身体部件上"}
+{"id": "ms_ho_0017", "source": "zhihu", "category": "pure_chinese", "context": "显示出战斗或逃跑反应", "hotwords": [], "raw_code": "buljiadedg", "expected": "布兰查德等"}
+{"id": "ms_ho_0018", "source": "zhihu", "category": "short_code_disambig_cn", "context": "声非加急也", "hotwords": [], "raw_code": "csdimmcjkcxiuhldkjugybqtuiui", "expected": "从地面参考系上来看声音确实是"}
+{"id": "ms_ho_0019", "source": "segmentfault", "category": "mixed_single_en", "context": "就像大家说的 nagios 是非常好的开源软件", "hotwords": [], "raw_code": "qiuinagiostigsdeyeuiyivsjmksdekljx", "expected": "其实 nagios 提供的也是一种监控的框架"}
+{"id": "ms_ho_0020", "source": "v2ex", "category": "short_code_disambig_en", "context": "一是大件决策光凭感觉不算机会成本", "hotwords": [], "raw_code": "eruixmzdvijpwfaimdufmejibfmwfakjle", "expected": "二是现在直接问 AI 买什么基本没法看了"}
+{"id": "ms_ho_0021", "source": "github", "category": "proper_noun_casing", "context": "登出只把这一个 key 标为 inactive", "hotwords": [], "raw_code": "djjwtvixpdd", "expected": "但 JWT 只携带"}
+{"id": "ms_ho_0022", "source": "github", "category": "punctuation_url", "context": "几点说明", "hotwords": [], "raw_code": "-date.parseqmxmbanamnxnuucddc3ww", "expected": "- Date.parse 前先把纳秒小数裁到 3 位"}
+{"id": "ms_ho_0023", "source": "zhihu", "category": "short_code_disambig_cn", "context": "有 500 只繁殖个体", "hotwords": [], "raw_code": "keyibimmpnbmzcigdebuuiyk", "expected": "可以避免漂变造成的不适应"}
+{"id": "ms_ho_0024", "source": "github", "category": "pure_chinese", "context": "Folo Inobx 收件箱功能无法收取订阅信息", "hotwords": [], "raw_code": "yiiixu4-5tm", "expected": "已持续 4-5 天"}
+{"id": "ms_ho_0025", "source": "github", "category": "short_code_disambig_cn", "context": "该问题还是时不时出现", "hotwords": [], "raw_code": "ihuiqphrjpdm", "expected": "尝试切换节点"}
+{"id": "ms_ho_0026", "source": "v2ex", "category": "pure_chinese", "context": "默认加了一堆热门新闻广告", "hotwords": [], "raw_code": "gwwoeexbhkle", "expected": "给我恶心坏了"}
+{"id": "ms_ho_0027", "source": "zhihu", "category": "short_code_disambig_cn", "context": "- 在中学生物试卷里", "hotwords": [], "raw_code": "nikengjmgo", "expected": "你可能见过"}
+{"id": "ms_ho_0028", "source": "douban", "category": "short_code_disambig_cn", "context": "同时也能够体会中国考古走过的峥嵘岁月", "hotwords": [], "raw_code": "womflbxrleuijmddbnxkwfwu", "expected": "我们遴选了十件代表性文物"}
+{"id": "ms_ho_0029", "source": "douban", "category": "short_code_disambig_cn", "context": "钱钟书逝世", "hotwords": [], "raw_code": "ertaheyhjlwwyidenverqmyryiyuciqm", "expected": "而他和杨绛唯一的女儿钱瑗已于此前"}
+{"id": "ms_ho_0030", "source": "v2ex", "category": "pure_chinese", "context": "订阅后", "hotwords": [], "raw_code": "kemmfwiakjdi169qivzkjdeqrwf", "expected": "可免费查看第 169 期周刊的全文"}
+{"id": "ms_ho_0031", "source": "segmentfault", "category": "mixed_single_en", "context": "然后将这个字符串渲染出来", "hotwords": [], "raw_code": "limmyzgevsvuevilkxuycbhdk", "expected": "里面有各种 vue 指令需要绑定"}
+{"id": "ms_ho_0032", "source": "github", "category": "mixed_single_en", "context": "无论是否开启代理", "hotwords": [], "raw_code": "tsgolqljqifhwfrsslmjpkeyivgihfhwf", "expected": "通过浏览器访问 rss 链接可以正常访问"}
+{"id": "ms_ho_0033", "source": "segmentfault", "category": "proper_noun_casing", "context": "此时 vim 处于正常模式 .", "hotwords": [], "raw_code": "2.nivjtplehello", "expected": "2. 你粘贴了 Hello"}
+{"id": "ms_ho_0034", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "是 newValue 和 oldValue 是一模一样的", "hotwords": [], "raw_code": "dzuixbdevi", "expected": "都是新的值"}
+{"id": "ms_ho_0035", "source": "segmentfault", "category": "pure_chinese", "context": "因为 JS 里函数是一等公民", "hotwords": [], "raw_code": "hjuutiugbibmlltiugggyzxm", "expected": "函数提升比变量提升更优先"}
+{"id": "ms_ho_0036", "source": "v2ex", "category": "short_code_disambig_cn", "context": "工资", "hotwords": [], "raw_code": "uihevibojmrfqiviigvgbigxgzde", "expected": "是和直播间人气值成正比挂钩的"}
+{"id": "ms_ho_0037", "source": "zhihu", "category": "mixed_multi_en", "context": "不到 0.5 摄氏度时 8 到 10 分钟都未必被感觉到", "hotwords": [], "raw_code": "yiuhuujuybzilynettejones", "expected": "以上数据引自 Lynette Jones"}
+{"id": "ms_ho_0038", "source": "douban", "category": "pure_chinese", "context": "象棋的故事", "hotwords": [], "raw_code": "jquuuhmfdeer", "expected": "旧书商门德尔"}
+{"id": "ms_ho_0039", "source": "zhihu", "category": "pure_chinese", "context": "公交车发车很均匀", "hotwords": [], "raw_code": "pkjy10ffvsyibj", "expected": "平均 10 分钟一班"}
+{"id": "ms_ho_0040", "source": "v2ex", "category": "pure_chinese", "context": "提 Issue 或讨论", "hotwords": [], "raw_code": "yzrfhecdkgvijpfjkvjqxk", "expected": "有任何踩坑直接反馈就行"}
+{"id": "ms_ho_0041", "source": "github", "category": "pure_chinese", "context": "也不能跨内核重启复用", "hotwords": [], "raw_code": "-yuljyzyzxnqi", "expected": "- 预览有有效期"}
+{"id": "ms_ho_0042", "source": "v2ex", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "kdyrffxl", "expected": "开源分享"}
+{"id": "ms_ho_0043", "source": "zhihu", "category": "short_code_disambig_cn", "context": "它在世界多地的养老院获得正面反馈", "hotwords": [], "raw_code": "2017nmzdmwgoyhlcyrjbxkdeyjjqxmui", "expected": "2017 年在美国养老院进行的研究显示"}
+{"id": "ms_ho_0044", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "挺不错", "hotwords": [], "raw_code": "5.xmddmoui", "expected": "5. 现代模式"}
+{"id": "ms_ho_0045", "source": "github", "category": "proper_noun_casing", "context": "自动下载安装包等若干设置", "hotwords": [], "raw_code": "zdoobelqigdezvhzyiye", "expected": "在 OOBE 流程的最后一页"}
+{"id": "ms_ho_0046", "source": "douban", "category": "pure_chinese", "context": "用策划的术语来讲就是战术与战略", "hotwords": [], "raw_code": "vijmdeiayiriyimkxm", "expected": "之间的差异日益明显"}
+{"id": "ms_ho_0047", "source": "zhihu", "category": "pure_chinese", "context": "因此缺乏炒菜的香味", "hotwords": [], "raw_code": "gcgslvdepgrfuebw", "expected": "高功率的烹饪设备"}
+{"id": "ms_ho_0048", "source": "douban", "category": "short_code_disambig_cn", "context": "最后以全球视野考察了 20 世纪爱尔兰戏剧与世界的关系", "hotwords": [], "raw_code": "yzqitjdcleaierljxijuruheykxlhdwdjuih", "expected": "尤其谈到了爱尔兰戏剧如何影响海外剧场"}
+{"id": "ms_ho_0049", "source": "douban", "category": "pure_chinese", "context": "中国近代史", "hotwords": [], "raw_code": "uuytnwuzvisibj", "expected": "数月内售至四版"}
+{"id": "ms_ho_0050", "source": "zhihu", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "kevjfuzdtedkdesuvuxibcuh", "expected": "可粘附在特定的宿主细胞上"}
+{"id": "ms_ho_0051", "source": "zhihu", "category": "mixed_single_en", "context": "", "hotwords": [], "raw_code": "tmphvvjkdig", "expected": "tmp 会展开成"}
+{"id": "ms_ho_0052", "source": "v2ex", "category": "short_code_disambig_cn", "context": "再试一个小文件", "hotwords": [], "raw_code": "pctshzzdysyuriihgszo", "expected": "跑通后再用于日常工作"}
+{"id": "ms_ho_0053", "source": "github", "category": "mixed_multi_en", "context": "", "hotwords": [], "raw_code": "windows11hemacossoyz", "expected": "windows 11 和 macos 所有"}
+{"id": "ms_ho_0054", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "就没有问题", "hotwords": [], "raw_code": "heulfhdeyuyjuixmmwyzrfhegrxi", "expected": "和双方的语言实现没有任何关系"}
+{"id": "ms_ho_0055", "source": "douban", "category": "short_code_disambig_cn", "context": "然而", "hotwords": [], "raw_code": "zduejimmglyuykxlliqldetsui", "expected": "在涉及面广与影响力强的同时"}
+{"id": "ms_ho_0056", "source": "segmentfault", "category": "pure_chinese", "context": "如果还有很大影响", "hotwords": [], "raw_code": "uomknicskudejiqipwvitddile", "expected": "说明你从库的机器配置太低了"}
+{"id": "ms_ho_0057", "source": "v2ex", "category": "mixed_cn_en_compounds", "context": "硬编码在 PixActionsBar.dll 里", "hotwords": [], "raw_code": "-yshudpjuiykuegssidewhloqudsqi", "expected": "- 用户 D盘是映射公司的网络驱动器"}
+{"id": "ms_ho_0058", "source": "douban", "category": "pure_chinese", "context": "卖方市场", "hotwords": [], "raw_code": "ziyrxiqt", "expected": "资源稀缺"}
+{"id": "ms_ho_0059", "source": "v2ex", "category": "short_code_disambig_cn", "context": "过去用过很多网络授权", "hotwords": [], "raw_code": "zsuijtdenalidziadmyisi", "expected": "总是觉得哪里都差点意思"}
+{"id": "ms_ho_0060", "source": "github", "category": "pure_chinese", "context": "但有些操作并没有成功跳转到目前的使用功能页面", "hotwords": [], "raw_code": "birubmji", "expected": "比如编辑"}
+{"id": "ms_ho_0061", "source": "v2ex", "category": "short_code_disambig_cn", "context": "做小游戏最怕的就是突然想到一个点子", "hotwords": [], "raw_code": "rjhzkakajqkduizo", "expected": "然后咔咔就开始做"}
+{"id": "ms_ho_0062", "source": "douban", "category": "short_code_disambig_cn", "context": "当代", "hotwords": [], "raw_code": "ihpmxnuonmduzvjxjl", "expected": "长篇小说年度最佳奖"}
+{"id": "ms_ho_0063", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "resolve 看到缓存里又 then 的回调", "hotwords": [], "raw_code": "yuuijxwwrfwu", "expected": "于是加微任务"}
+{"id": "ms_ho_0064", "source": "github", "category": "punctuation_url", "context": "提供一个自己写的解决方案", "hotwords": [], "raw_code": "bugoxpzdgoogle.tsli", "expected": "不过写在 google.ts 里"}
+{"id": "ms_ho_0065", "source": "zhihu", "category": "pure_chinese", "context": "运气不好等因素可能损伤人的膝盖", "hotwords": [], "raw_code": "jnhkdgbuww", "expected": "脚踝等部位"}
+{"id": "ms_ho_0066", "source": "zhihu", "category": "punctuation_url", "context": "- 先定义了 T value", "hotwords": [], "raw_code": "zddkyits...args", "expected": "再定义 Ts... args"}
+{"id": "ms_ho_0067", "source": "douban", "category": "pure_chinese", "context": "高等院校法律顾问", "hotwords": [], "raw_code": "uzpbbwjkdaxt", "expected": "受聘北京大学"}
+{"id": "ms_ho_0068", "source": "github", "category": "pure_chinese", "context": "路由拿不到文章就报空了", "hotwords": [], "raw_code": "jkjiyjjq", "expected": "经济研究"}
+{"id": "ms_ho_0069", "source": "segmentfault", "category": "pure_chinese", "context": "如果操作数之一是 Boolean", "hotwords": [], "raw_code": "zejlbuercczouuvrhrww1ho0", "expected": "则将布尔操作数转换为 1 或 0"}
+{"id": "ms_ho_0070", "source": "segmentfault", "category": "pure_chinese", "context": "这是 vue 脚手架的官方 Webpack 模版", "hotwords": [], "raw_code": "qkwfyixxqivsde", "expected": "请问一下其中的"}
+{"id": "ms_ho_0071", "source": "v2ex", "category": "pure_chinese", "context": "指向本地不存在的位置", "hotwords": [], "raw_code": "wfjmdaxnmwbm", "expected": "文件大小没变"}
+{"id": "ms_ho_0072", "source": "github", "category": "short_code_disambig_en", "context": "内容块被删除", "hotwords": [], "raw_code": "hoveidgdbm", "expected": "或者 ID 改变"}
+{"id": "ms_ho_0073", "source": "zhihu", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "ycdedcvegedaan", "expected": "要得到这个答案"}
+{"id": "ms_ho_0074", "source": "zhihu", "category": "mixed_single_en", "context": "因为 TMAC 的人后来很多都去了玩计算机", "hotwords": [], "raw_code": "hackjqjkihbwtevijpjtjisrjinjti", "expected": "hack 就经常被特指解决计算机难题"}
+{"id": "ms_ho_0075", "source": "douban", "category": "short_code_disambig_cn", "context": "总结历史", "hotwords": [], "raw_code": "grvuxmui", "expected": "关注现实"}
+{"id": "ms_ho_0076", "source": "douban", "category": "pure_chinese", "context": "1983 年调至总政话剧团任编剧", "hotwords": [], "raw_code": "vuyczopbxnuo", "expected": "主要作品小说"}
+{"id": "ms_ho_0077", "source": "douban", "category": "pure_chinese", "context": "书中融合了古老的阿育吠陀医学与先进的科学知识", "hotwords": [], "raw_code": "nggzyzxnbhvunijmfw", "expected": "能够有效帮助你减肥"}
+{"id": "ms_ho_0078", "source": "v2ex", "category": "short_code_disambig_cn", "context": "特别方便年终总结回顾", "hotwords": [], "raw_code": "tsbuuiiucohvyzxlxiiucoxbxi", "expected": "同步时出错会有详细出错信息"}
+{"id": "ms_ho_0079", "source": "zhihu", "category": "short_code_disambig_cn", "context": "基本不会选择用泥沙埋卵", "hotwords": [], "raw_code": "cskdpmdezsjpkevi", "expected": "从开篇的总结可知"}
+{"id": "ms_ho_0080", "source": "zhihu", "category": "short_code_disambig_cn", "context": "然后再水面破裂", "hotwords": [], "raw_code": "uifhdahuuvvgqi", "expected": "释放大户水蒸气"}
+{"id": "ms_ho_0081", "source": "v2ex", "category": "pure_chinese", "context": "这次有了 AI 的帮助", "hotwords": [], "raw_code": "isxbjmqild", "expected": "重新捡起来"}
+{"id": "ms_ho_0082", "source": "v2ex", "category": "short_code_disambig_cn", "context": "- 换用手机 A扫码重新发短信", "hotwords": [], "raw_code": "scmaiggshzbkwwfassdrxb", "expected": "扫码成功后并未发送短信"}
+{"id": "ms_ho_0083", "source": "zhihu", "category": "short_code_disambig_cn", "context": "只要一出现反甲就赢了", "hotwords": [], "raw_code": "2-diercitziufj", "expected": "2 - 第二次投出反"}
+{"id": "ms_ho_0084", "source": "douban", "category": "short_code_disambig_cn", "context": "古老的街道", "hotwords": [], "raw_code": "vejquihddebc", "expected": "这就是海德堡"}
+{"id": "ms_ho_0085", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "只有编译的时候需要", "hotwords": [], "raw_code": "bmyigohzzdyyxkvsuibuxuycde", "expected": "编译过后在运行中是不需要的"}
+{"id": "ms_ho_0086", "source": "v2ex", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "yici12pmvgwf", "expected": "一次 12 篇正文"}
+{"id": "ms_ho_0087", "source": "douban", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "pwuixtuuuiyekdko", "expected": "佩氏学术视野开阔"}
+{"id": "ms_ho_0088", "source": "v2ex", "category": "short_code_disambig_cn", "context": "123 这些也有", "hotwords": [], "raw_code": "gxwjtsyizdyigedifhgr", "expected": "挂完统一在一个地方管"}
+{"id": "ms_ho_0089", "source": "github", "category": "proper_noun_casing", "context": "现有后台孤儿清理回收失去最后一个引用的连接记录", "hotwords": [], "raw_code": "ysqmyihzdesqliteuujuyjvggsxlbhdk", "expected": "用迁移后的 SQLite 数据验证共享绑定"}
+{"id": "ms_ho_0090", "source": "zhihu", "category": "short_code_disambig_cn", "context": "这样的超级长跑似乎会导致人的大脑暂时缩小", "hotwords": [], "raw_code": "uzykxlzvdadeuiuijtpicg", "expected": "受影响最大的是视觉皮层"}
+{"id": "ms_ho_0091", "source": "github", "category": "mixed_multi_en", "context": "rwin 25.5 与 Apple Silicon 架构", "hotwords": [], "raw_code": "pillisfhhrjkwwlinuxx86_64", "expected": "批量重放环境为 Linux x86_64"}
+{"id": "ms_ho_0092", "source": "github", "category": "pure_chinese", "context": "普通排版书页均可", "hotwords": [], "raw_code": "dczilnku", "expected": "到资料库"}
+{"id": "ms_ho_0093", "source": "douban", "category": "short_code_disambig_cn", "context": "几乎都经过长时间的反复修订改写", "hotwords": [], "raw_code": "taiubjdediyibuxnuoui", "expected": "她出版的第一部小说是"}
+{"id": "ms_ho_0094", "source": "douban", "category": "pure_chinese", "context": "原名衡", "hotwords": [], "raw_code": "yzmkxiqr", "expected": "又名锡铨"}
+{"id": "ms_ho_0095", "source": "v2ex", "category": "mixed_single_en", "context": "", "hotwords": [], "raw_code": "vegelpbnyeyzsigeblockzuig", "expected": "这个列表页由四个 block 组成"}
+{"id": "ms_ho_0096", "source": "v2ex", "category": "mixed_single_en", "context": "motty 安装包只有 10m", "hotwords": [], "raw_code": "yruggolang.qidskk", "expected": "原生 golang .启动快"}
+{"id": "ms_ho_0097", "source": "douban", "category": "mixed_multi_en", "context": "", "hotwords": [], "raw_code": "introducethebookthsscigelv", "expected": "Introduce the book 唐宋词格律"}
+{"id": "ms_ho_0098", "source": "v2ex", "category": "mixed_multi_en", "context": "内地激活且正常使用", "hotwords": [], "raw_code": "deyiyuapplecareone", "expected": "得益于 Apple Care One"}
+{"id": "ms_ho_0099", "source": "douban", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "keyijpucyixxfgtmlkdcvevebfuuma", "expected": "可以介绍一下丰田领导者这本书吗"}
+{"id": "ms_ho_0100", "source": "v2ex", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "vinjzdgevhvshvjphevgfjqmmkdvvc", "expected": "指南在各章中会结合正反签名对照"}
+{"id": "ms_ho_0101", "source": "segmentfault", "category": "mixed_single_en", "context": "", "hotwords": [], "raw_code": "vixkhvdcddmacallback", "expected": "执行回调代码 callback"}
+{"id": "ms_ho_0102", "source": "github", "category": "pure_chinese", "context": "3. 悬停该日", "hotwords": [], "raw_code": "qtrfgcysllmoxkpdzdtuliqm", "expected": "确认高用量模型排在图例前"}
+{"id": "ms_ho_0103", "source": "zhihu", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "vekengyzyixxyryb", "expected": "这可能有以下原因"}
+{"id": "ms_ho_0104", "source": "v2ex", "category": "pure_chinese", "context": "无法直连", "hotwords": [], "raw_code": "xuycuevi", "expected": "需要设置"}
+{"id": "ms_ho_0105", "source": "zhihu", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "hvuifhyixpdobaanhecvijsu", "expected": "会释放一些多巴胺和催产素"}
+{"id": "ms_ho_0106", "source": "zhihu", "category": "short_code_disambig_cn", "context": "有时会比 hash 的实现更好", "hotwords": [], "raw_code": "uiheyuyixpuujubuhvjkihbmdsdeqkkl", "expected": "适合于一些数据不会经常变动的情况"}
+{"id": "ms_ho_0107", "source": "github", "category": "proper_noun_casing", "context": "看得到词但打不出来", "hotwords": [], "raw_code": "rimedecikujpgzui", "expected": "Rime 的词库结构是"}
+{"id": "ms_ho_0108", "source": "douban", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "djuividcxmzd", "expected": "但是直到现在"}
+{"id": "ms_ho_0109", "source": "v2ex", "category": "pure_chinese", "context": "多细节请参阅 VictoriaLogs 如何存储你的日志", "hotwords": [], "raw_code": "zdiaxyfhmm", "expected": "在查询方面"}
+{"id": "ms_ho_0110", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "这里先要搞明白 num 允许是哪些值", "hotwords": [], "raw_code": "rugovinguiuuzidehx", "expected": "如果只能是数字的话"}
+{"id": "ms_ho_0111", "source": "v2ex", "category": "mixed_multi_en", "context": "首先", "hotwords": [], "raw_code": "pythonbfufdallvsyckudzuijiyurustde", "expected": "python 本身大量重要库都是基于 rust 得"}
+{"id": "ms_ho_0112", "source": "zhihu", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "bksvhzybbkwuvfvgdewwxmeriuxmhvdc", "expected": "并随后因并无真正的危险而出现回调"}
+{"id": "ms_ho_0113", "source": "segmentfault", "category": "pure_chinese", "context": "先不管 JWT 和 SESSION 机制", "hotwords": [], "raw_code": "woldtclyxxwhloanqrwfti", "expected": "我来讨论下网络安全问题"}
+{"id": "ms_ho_0114", "source": "zhihu", "category": "pure_chinese", "context": "固氮", "hotwords": [], "raw_code": "mwcuyhhxhryrfjyk", "expected": "酶促氧化还原反应"}
+{"id": "ms_ho_0115", "source": "douban", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "hupwhgrfwujmjp", "expected": "胡佩衡人物简介"}
+{"id": "ms_ho_0116", "source": "v2ex", "category": "pure_chinese", "context": "但现在越来越多的检索请求来自 AI Agent", "hotwords": [], "raw_code": "uuruyecsmkqtdefuhcbmiglezirjyuyj", "expected": "输入也从明确的符号变成了自然语言"}
+{"id": "ms_ho_0117", "source": "segmentfault", "category": "mixed_multi_en", "context": "", "hotwords": [], "raw_code": "hvdvtazoruxxdedynamicmapping", "expected": "会对它做如下的 Dynamic Mapping"}
+{"id": "ms_ho_0118", "source": "zhihu", "category": "short_code_disambig_cn", "context": "已知海洋动物生物量不止超过海洋植物生物量", "hotwords": [], "raw_code": "ggicgohdyhugijvedeyiviugwull", "expected": "更超过海洋生产者的已知生物量"}
+{"id": "ms_ho_0119", "source": "segmentfault", "category": "mixed_single_en", "context": "但是 throw 具有不限层次中断的功能", "hotwords": [], "raw_code": "soyivegexuyckengxuycuiysthrowldwjig", "expected": "所以这个需要可能需要使用 throw 来完成"}
+{"id": "ms_ho_0120", "source": "github", "category": "punctuation_url", "context": "", "hotwords": [], "raw_code": ".b3-button--outlinejiqijbystd", "expected": ".b3-button--outline 及其禁用态"}
+{"id": "ms_ho_0121", "source": "douban", "category": "pure_chinese", "context": "可以让读者更好更深入地阅读鲁迅与钱理群", "hotwords": [], "raw_code": "jqxlqmxmugsoyj", "expected": "就像钱先生所言"}
+{"id": "ms_ho_0122", "source": "douban", "category": "short_code_disambig_cn", "context": "德国古典哲学讲演录", "hotwords": [], "raw_code": "vebfuuuijluade", "expected": "这本书是讲啥的"}
+{"id": "ms_ho_0123", "source": "github", "category": "pure_chinese", "context": "在空列表项中按 Enter 会删除该列表项", "hotwords": [], "raw_code": "tviulpbn", "expected": "退出列表"}
+{"id": "ms_ho_0124", "source": "douban", "category": "short_code_disambig_cn", "context": "一个人的狂欢究竟有多寂寞", "hotwords": [], "raw_code": "yigeuiwwxnzivfqsgvdeyrqiucnv", "expected": "一个是伪小资真穷鬼的元气少女"}
+{"id": "ms_ho_0125", "source": "zhihu", "category": "short_code_disambig_cn", "context": "狗眼适合的帧率约 75 赫兹", "hotwords": [], "raw_code": "anvcgznguibpdesecd", "expected": "按照狗能识别的色彩"}
+{"id": "ms_ho_0126", "source": "v2ex", "category": "short_code_disambig_cn", "context": "但我们在另一次单独测试中关闭了这一行为", "hotwords": [], "raw_code": "xprusulvjihumwyzbmhx", "expected": "写入速率几乎没有变化"}
+{"id": "ms_ho_0127", "source": "douban", "category": "pure_chinese", "context": "而各篇著作有其共通之本源", "hotwords": [], "raw_code": "zebfviyudhqmuehvvisiic", "expected": "则本之于当前社会之思潮"}
+{"id": "ms_ho_0128", "source": "v2ex", "category": "pure_chinese", "context": "选择 Codex", "hotwords": [], "raw_code": "tmjxzidkyigsykuh", "expected": "添加自定义供应商"}
+{"id": "ms_ho_0129", "source": "v2ex", "category": "short_code_disambig_cn", "context": "对话不能用中文", "hotwords": [], "raw_code": "qrdzuigvie", "expected": "全都是鬼扯"}
+{"id": "ms_ho_0130", "source": "zhihu", "category": "proper_noun_casing", "context": "不如 B-DNA 适合与蛋白质进行序列特异性的相互作用", "hotwords": [], "raw_code": "rnabudjkeyizdjubuvedpigullmjpgz", "expected": "RNA 不但可以在局部折叠成双链结构"}
+{"id": "ms_ho_0131", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "he 还是 filesystem cache 都是压缩的", "hotwords": [], "raw_code": "yasodeuisoybdejm", "expected": "压缩的是索引的键"}
+{"id": "ms_ho_0132", "source": "v2ex", "category": "pure_chinese", "context": "一个叫拍拍二手 Apple 产品自营旗舰店", "hotwords": [], "raw_code": "yigejnpdpderuzziykqijmdm", "expected": "一个叫拍拍二手自营旗舰店"}
+{"id": "ms_ho_0133", "source": "douban", "category": "pure_chinese", "context": "十八岁时", "hotwords": [], "raw_code": "dcxmmmhxjxgsihzogs", "expected": "到县棉花加工厂做工"}
+{"id": "ms_ho_0134", "source": "segmentfault", "category": "pure_chinese", "context": "一个参数当然还是按照 Collectors.toList", "hotwords": [], "raw_code": "uzjidcvihz", "expected": "收集到之后"}
+{"id": "ms_ho_0135", "source": "zhihu", "category": "short_code_disambig_cn", "context": "比如伤齿龙", "hotwords": [], "raw_code": "taijlrui", "expected": "它产卵时"}
+{"id": "ms_ho_0136", "source": "v2ex", "category": "pure_chinese", "context": "Typora V2 版本真的很不错", "hotwords": [], "raw_code": "keyiugjile", "expected": "可以升级了"}
+{"id": "ms_ho_0137", "source": "v2ex", "category": "short_code_disambig_cn", "context": "基于 Zod4 的统一 Schema", "hotwords": [], "raw_code": "yiffdkyitsuiysyucjuujnyj", "expected": "一份定义同时用于参数校验"}
+{"id": "ms_ho_0138", "source": "zhihu", "category": "short_code_disambig_cn", "context": "机器宠物可以让一部分人觉得足够可爱", "hotwords": [], "raw_code": "ngzodeuiiciuyuqi", "expected": "能做的事超出预期"}
+{"id": "ms_ho_0139", "source": "github", "category": "pure_chinese", "context": "中文摘要", "hotwords": [], "raw_code": "bfdjdeffvfjtdkyiyu2026-12-05hvir", "expected": "本单的分诊决定已于 2026-12-05 回传"}
+{"id": "ms_ho_0140", "source": "github", "category": "proper_noun_casing", "context": "可以正常输出", "hotwords": [], "raw_code": "djzdpowerpointnwuuiubuvgih", "expected": "但在 PowerPoint 内输出不正常"}
+{"id": "ms_ho_0141", "source": "zhihu", "category": "pure_chinese", "context": "淡水豚有基本上同样的结构", "hotwords": [], "raw_code": "keyiyuqiyzlwsihdtydeyesigdlv", "expected": "可以预期有类似海豚的噎死概率"}
+{"id": "ms_ho_0142", "source": "segmentfault", "category": "proper_noun_casing", "context": "如何简洁的处理这种数组转换成对象", "hotwords": [], "raw_code": "yzveyhyigearray", "expected": "有这样一个 Array"}
+{"id": "ms_ho_0143", "source": "github", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "tixmgsng", "expected": "提现功能"}
+{"id": "ms_ho_0144", "source": "douban", "category": "pure_chinese", "context": "广州等地谋生", "hotwords": [], "raw_code": "xmjubwjk", "expected": "现居北京"}
+{"id": "ms_ho_0145", "source": "v2ex", "category": "proper_noun_casing", "context": "", "hotwords": [], "raw_code": "pgyzsslegetavup1s", "expected": "朋友送了个拓竹 P1S"}
+{"id": "ms_ho_0146", "source": "v2ex", "category": "proper_noun_casing", "context": "- 开了双卡双待和自动 5G", "hotwords": [], "raw_code": "dvbi13probuhvfare", "expected": "对比 13 Pro 不会发热"}
+{"id": "ms_ho_0147", "source": "douban", "category": "short_code_disambig_cn", "context": "环环相扣", "hotwords": [], "raw_code": "wwlebchuddxierxiugdegdcibi", "expected": "为了保护黛西而牺牲的盖茨比"}
+{"id": "ms_ho_0148", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "挺有意思的一道题", "hotwords": [], "raw_code": "diyige2buysdojpui", "expected": "第一个 2 不用多解释"}
+{"id": "ms_ho_0149", "source": "github", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "gddshvggxn", "expected": "改动会更小"}
+{"id": "ms_ho_0150", "source": "douban", "category": "pure_chinese", "context": "代表作家", "hotwords": [], "raw_code": "yijqbawunmhzyi", "expected": "一九八五年后以"}
+{"id": "ms_ho_0151", "source": "v2ex", "category": "proper_noun_casing", "context": "这还不算", "hotwords": [], "raw_code": "yivinahvdiqtuiuimwbjuebwa2483", "expected": "已知拿回的确实是美版设备 A2483"}
+{"id": "ms_ho_0152", "source": "github", "category": "short_code_disambig_cn", "context": "另外一个应用还是默认的状态", "hotwords": [], "raw_code": "muqmtsgo", "expected": "目前通过"}
+{"id": "ms_ho_0153", "source": "zhihu", "category": "pure_chinese", "context": "其中自然对流阶段即水刚开始加热时", "hotwords": [], "raw_code": "jihumwyzufmezcug", "expected": "几乎没有什么噪声"}
+{"id": "ms_ho_0154", "source": "douban", "category": "pure_chinese", "context": "之间的差异日益明显", "hotwords": [], "raw_code": "qivsycxkbujbmwyzsihcjldi", "expected": "其重要性不仅没有丝毫降低"}
+{"id": "ms_ho_0155", "source": "douban", "category": "pure_chinese", "context": "Tommy 哥哥", "hotwords": [], "raw_code": "igwwvfxlwdqideddyjrf", "expected": "成为真相外企的代言人"}
+{"id": "ms_ho_0156", "source": "github", "category": "pure_chinese", "context": "Electron 实测了默认窗口", "hotwords": [], "raw_code": "fhkrlpkrhzdevdilkz", "expected": "放宽列宽后的窄窗口"}
+{"id": "ms_ho_0157", "source": "github", "category": "mixed_multi_en", "context": "非目标", "hotwords": [], "raw_code": "bfissuebuzgjxpreview-update", "expected": "本 issue 不增加 preview-update"}
+{"id": "ms_ho_0158", "source": "douban", "category": "short_code_disambig_cn", "context": "得李静斋等人指点", "hotwords": [], "raw_code": "iuuiqufaqkiu", "expected": "初时取法清初"}
+{"id": "ms_ho_0159", "source": "zhihu", "category": "pure_chinese", "context": "发育一半", "hotwords": [], "raw_code": "sovibumk", "expected": "所指不明"}
+{"id": "ms_ho_0160", "source": "github", "category": "mixed_multi_en", "context": "一个具体场景", "hotwords": [], "raw_code": "yshucsmainanvlleskill", "expected": "用户从 main 安装了 skill"}
+{"id": "ms_ho_0161", "source": "douban", "category": "pure_chinese", "context": "随心所欲地自由发挥", "hotwords": [], "raw_code": "vscyhcwfyejtfwlgjkgubjdegriave", "expected": "中村好文也绝非冷静古板的观察者"}
+{"id": "ms_ho_0162", "source": "douban", "category": "short_code_disambig_cn", "context": "决赛", "hotwords": [], "raw_code": "hejb5nmbwjkuidaxtuguuxtjksddeuiti", "expected": "和近 5 年北京市大学生数学竞赛的试题"}
+{"id": "ms_ho_0163", "source": "github", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "muqmxqfuddmayijkwjig", "expected": "目前修复代码已经完成"}
+{"id": "ms_ho_0164", "source": "segmentfault", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "jqngiakjbibc", "expected": "就能查看闭包"}
+{"id": "ms_ho_0165", "source": "segmentfault", "category": "punctuation_url", "context": "换行符是 CR 还是 CRLF 啊", "hotwords": [], "raw_code": "wfjmbmmauibuuiutf-8aavevsde", "expected": "文件编码是不是 UTF-8 啊这种的"}
+{"id": "ms_ho_0166", "source": "v2ex", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "iaxmpcyici", "expected": "插线跑一次"}
+{"id": "ms_ho_0167", "source": "segmentfault", "category": "mixed_single_en", "context": "Promise 就在第一个 nextTick 执行的时候", "hotwords": [], "raw_code": "hzmmdnysdefn2", "expected": "后面调用的 fn2"}
+{"id": "ms_ho_0168", "source": "zhihu", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "hzvevidviumoheugybzoiuxlyk", "expected": "后者只对触摸和声音做出响应"}
+{"id": "ms_ho_0169", "source": "v2ex", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "-dqqipdhhbhrrwf", "expected": "- 丢弃排行榜软文"}
+{"id": "ms_ho_0170", "source": "douban", "category": "short_code_disambig_cn", "context": "这本自己与自己的十二卷对话", "hotwords": [], "raw_code": "nwrsdabuffuitazdanmalcdyvssoxp", "expected": "内容大部分是他在鞍马劳顿中所写"}
+{"id": "ms_ho_0171", "source": "github", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "yiersjsi1234", "expected": "一二三四 1234"}
+{"id": "ms_ho_0172", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "我知道这个 .keyword 和分词有关", "hotwords": [], "raw_code": "djuidvyuvegelizi", "expected": "但是对于这个例子"}
+{"id": "ms_ho_0173", "source": "douban", "category": "pure_chinese", "context": "经典电影十八讲", "hotwords": [], "raw_code": "wwdujnuzgskdkevi", "expected": "为独角兽公开课之"}
+{"id": "ms_ho_0174", "source": "segmentfault", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "gryuqmhzdrffliuujujpkzdewfti", "expected": "关于前后端分离数据接口的问题"}
+{"id": "ms_ho_0175", "source": "zhihu", "category": "pure_chinese", "context": "- 有氧运动可以改善前额叶和顶叶在认知挑战任务中的表现", "hotwords": [], "raw_code": "zdnmqkrfufuh", "expected": "在年轻人身上"}
+{"id": "ms_ho_0176", "source": "segmentfault", "category": "mixed_single_en", "context": "reject 后的东西", "hotwords": [], "raw_code": "yidkhvjbruthenvsdediergehvdc", "expected": "一定会进入 then 中的第二个回调"}
+{"id": "ms_ho_0177", "source": "douban", "category": "pure_chinese", "context": "虽然古典作品陈述并阐明的古典原则并不能直接适用于现代社会", "hotwords": [], "raw_code": "djqxdhlijpgudmzopbsoijmkdenaxpyrze", "expected": "但恰当理解古典作品所阐明的那些原则"}
+{"id": "ms_ho_0178", "source": "v2ex", "category": "short_code_disambig_cn", "context": "更紧凑的索引模式", "hotwords": [], "raw_code": "djjibmruci", "expected": "但即便如此"}
+{"id": "ms_ho_0179", "source": "segmentfault", "category": "mixed_multi_en", "context": "", "hotwords": [], "raw_code": "vuevsgzzihjuuruheuiysasync", "expected": "vue 中钩子函数如何使用 async"}
+{"id": "ms_ho_0180", "source": "segmentfault", "category": "mixed_multi_en", "context": " GC 阶段要进行新生代内存区域交换和老生代内存碎片整理", "hotwords": [], "raw_code": "viyutsihyslddvbivarheconstdeuofa", "expected": "至于通常用来对比 var 和 const 的说法"}
+{"id": "ms_ho_0181", "source": "douban", "category": "short_code_disambig_cn", "context": "这种课程理念创造性地运用了混沌学", "hotwords": [], "raw_code": "goigvextdgsiic", "expected": "过程哲学等思潮"}
+{"id": "ms_ho_0182", "source": "v2ex", "category": "pure_chinese", "context": "看不到警告内容", "hotwords": [], "raw_code": "bungpjdryryb", "expected": "不能判断原因"}
+{"id": "ms_ho_0183", "source": "douban", "category": "short_code_disambig_cn", "context": "十六岁时因家境贫困而辍学", "hotwords": [], "raw_code": "eruiersvuitalikdjxxlduzilddclydy", "expected": "二十二岁时他离开家乡独自来到伦敦"}
+{"id": "ms_ho_0184", "source": "github", "category": "punctuation_url", "context": "尝试过吧 gpt5", "hotwords": [], "raw_code": "grok-4dgzowwzidkyimoxk", "expected": "grok-4 等作为自定义模型"}
+{"id": "ms_ho_0185", "source": "github", "category": "short_code_disambig_cn", "context": "使用前需要自行设置", "hotwords": [], "raw_code": "vegeduybxmjbbuihys", "expected": "这个读音现今不常用"}
+{"id": "ms_ho_0186", "source": "zhihu", "category": "pure_chinese", "context": "经常受到恶劣对待", "hotwords": [], "raw_code": "ykxltamfdexkge", "expected": "影响他们的性格"}
+{"id": "ms_ho_0187", "source": "github", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "glyawhpjxxzdiuco", "expected": "光鸭网盘下载出错"}
+{"id": "ms_ho_0188", "source": "github", "category": "proper_noun_casing", "context": "助手说明只作补充", "hotwords": [], "raw_code": "yruijsonrgbclq", "expected": "原始 JSON 仍保留"}
+{"id": "ms_ho_0189", "source": "douban", "category": "short_code_disambig_cn", "context": "心理学家", "hotwords": [], "raw_code": "xifhxmddjkufffxixtpddeiluirf", "expected": "西方现代精神分析学派的创始人"}
+{"id": "ms_ho_0190", "source": "zhihu", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "diyuvgihtiwf", "expected": "低于正常体温"}
+{"id": "ms_ho_0191", "source": "segmentfault", "category": "short_code_disambig_en", "context": "别人有机会可以看到你的明文密码", "hotwords": [], "raw_code": "apiuiwuvltdde", "expected": "API 是无状态的"}
+{"id": "ms_ho_0192", "source": "douban", "category": "pure_chinese", "context": "启发他们的哲学思考", "hotwords": [], "raw_code": "soyiyejqjljqbulnnamedole", "expected": "所以也就讲究不了那么多了"}
+{"id": "ms_ho_0193", "source": "v2ex", "category": "short_code_disambig_cn", "context": "如果不润的话", "hotwords": [], "raw_code": "yzmwyzufmejmyihoveuijm", "expected": "有没有什么建议或者实践"}
+{"id": "ms_ho_0194", "source": "douban", "category": "pure_chinese", "context": "2001 到 2009 年曾任教于浙江大学法学院", "hotwords": [], "raw_code": "xmrfqkhxdaxtfaxtyrjnuz", "expected": "现任清华大学法学院教授"}
+{"id": "ms_ho_0195", "source": "zhihu", "category": "short_code_disambig_cn", "context": "鸟的迁徙可能首次出现于约八千万年前", "hotwords": [], "raw_code": "zdnnlwyjhxuiuhdociduliiuxm", "expected": "在鸟类演化史上多次独立出现"}
+{"id": "ms_ho_0196", "source": "segmentfault", "category": "pure_chinese", "context": "webpack 等等", "hotwords": [], "raw_code": "zdvevsqkklxxruhequxtxiysbuuhdejiuu", "expected": "在这种情况下如何去学习用不上的技术"}
+{"id": "ms_ho_0197", "source": "v2ex", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "ykwfxits", "expected": "英文系统"}
+{"id": "ms_ho_0198", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "执行效率没什么问题", "hotwords": [], "raw_code": "jquiddmajmhxxpba", "expected": "就是代码简化些吧"}
+{"id": "ms_ho_0199", "source": "zhihu", "category": "pure_chinese", "context": "可定制", "hotwords": [], "raw_code": "keyrigksviybllhedszofudu", "expected": "可远程控制音量和动作幅度"}
+{"id": "ms_ho_0200", "source": "github", "category": "short_code_disambig_en", "context": "今天没用几次就消耗了我 8M 的 AI Credits", "hotwords": [], "raw_code": "1.2mdeaicreditszfmekenggzys", "expected": "1.2M 的 AI Credits 怎么可能够用"}
+{"id": "ms_ho_0201", "source": "segmentfault", "category": "pure_chinese", "context": "那么只要构造一条转账的 URL", "hotwords": [], "raw_code": "vcjihvrhyshuqudm", "expected": "找机会让用户去点"}
+{"id": "ms_ho_0202", "source": "zhihu", "category": "short_code_disambig_cn", "context": "我们来分析一下这两种秤", "hotwords": [], "raw_code": "rugodmziiguigfjuhukedklvlduejide", "expected": "如果电子秤是根据胡克定律来设计的"}
+{"id": "ms_ho_0203", "source": "zhihu", "category": "pure_chinese", "context": "人类的嗅球只是", "hotwords": [], "raw_code": "vjvggencdebilijnxn", "expected": "占整个脑的比例较小"}
+{"id": "ms_ho_0204", "source": "v2ex", "category": "mixed_multi_en", "context": "", "hotwords": [], "raw_code": "ycbuyccsios18ugjidcios27xits", "expected": "要不要从 iOS18 升级到 iOS27 系统"}
+{"id": "ms_ho_0205", "source": "github", "category": "pure_chinese", "context": "好像又有一个条目插进来了", "hotwords": [], "raw_code": "dcvidmcole", "expected": "导致点错了"}
+{"id": "ms_ho_0206", "source": "zhihu", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "mwyzbnvydehaxiuixm", "expected": "没有标准的哈希实现"}
+{"id": "ms_ho_0207", "source": "github", "category": "pure_chinese", "context": "先关闭这条", "hotwords": [], "raw_code": "mubjlidiqtrfxldzmwyzgzxr", "expected": "模板里的确认项都没有勾选"}
+{"id": "ms_ho_0208", "source": "douban", "category": "pure_chinese", "context": "先后主持编辑", "hotwords": [], "raw_code": "mkqkvsyimkvucskj", "expected": "明清中医名著丛刊"}
+{"id": "ms_ho_0209", "source": "douban", "category": "pure_chinese", "context": "等基本概念", "hotwords": [], "raw_code": "yijigevsbilvhelilymoxk", "expected": "以及各种比率和理论模型"}
+{"id": "ms_ho_0210", "source": "github", "category": "pure_chinese", "context": "需要记忆的开关不能设定 reset", "hotwords": [], "raw_code": "buffqmdr", "expected": "部分前端"}
+{"id": "ms_ho_0211", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "但是产品层面可能不太优雅", "hotwords": [], "raw_code": "csgsjivegsjifhuikclv", "expected": "从攻击者攻击方式考虑"}
+{"id": "ms_ho_0212", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "独立运行的服务进程多了", "hotwords": [], "raw_code": "fuwujbigjmdetsxydole", "expected": "服务进程间的通讯多了"}
+{"id": "ms_ho_0213", "source": "v2ex", "category": "short_code_disambig_cn", "context": "因为每个系统都会不时重写数据", "hotwords": [], "raw_code": "yibciiuujujbczbkbmyuszso", "expected": "以保持数据紧凑并便于搜索"}
+{"id": "ms_ho_0214", "source": "github", "category": "proper_noun_casing", "context": "故障发生时", "hotwords": [], "raw_code": "uiysmacbooknwvijmpj", "expected": "使用 MacBook 内置键盘"}
+{"id": "ms_ho_0215", "source": "v2ex", "category": "mixed_single_en", "context": "代理通过", "hotwords": [], "raw_code": "xrzedmitjpdm", "expected": "选择 dmit 节点"}
+{"id": "ms_ho_0216", "source": "douban", "category": "pure_chinese", "context": "内容简介", "hotwords": [], "raw_code": "dvyubukeuodedsxi", "expected": "对于不可说的东西"}
+{"id": "ms_ho_0217", "source": "v2ex", "category": "short_code_disambig_cn", "context": "表单只是给不确定方向的人做初步匹配用", "hotwords": [], "raw_code": "buuibitm", "expected": "不是必填"}
+{"id": "ms_ho_0218", "source": "github", "category": "mixed_single_en", "context": "", "hotwords": [], "raw_code": "lintheugijgzjm", "expected": "lint 和生产构建"}
+{"id": "ms_ho_0219", "source": "github", "category": "short_code_disambig_cn", "context": "消耗的流量也正好等于文件大小", "hotwords": [], "raw_code": "kjyhzixluiiruhqule", "expected": "看样子像是传上去了"}
+{"id": "ms_ho_0220", "source": "github", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "eeyuuilidzngwjvgxmui", "expected": "俄语示例都能完整显示"}
+{"id": "ms_ho_0221", "source": "v2ex", "category": "proper_noun_casing", "context": "", "hotwords": [], "raw_code": "rjhzpwhelocaldevvpnziqm", "expected": "然后配合 LocalDevVPN 自签"}
+{"id": "ms_ho_0222", "source": "segmentfault", "category": "punctuation_url", "context": "转成 json", "hotwords": [], "raw_code": "zdtsgojson.inputhoquxuycdedvxlnwrs", "expected": "再通过 json.input 获取需要的对象内容"}
+{"id": "ms_ho_0223", "source": "segmentfault", "category": "pure_chinese", "context": "数据是动态加载的", "hotwords": [], "raw_code": "zdwhuhiabudchewoxlgrdewftidaan", "expected": "在网上查不到和我相关的问题答案"}
+{"id": "ms_ho_0224", "source": "v2ex", "category": "proper_noun_casing", "context": "是公司配给的 M4 Pro 能够在离职的时候买下来就好了", "hotwords": [], "raw_code": "keyiwjbg3he2077le", "expected": "可以玩 BG3 和 2077 了"}
+{"id": "ms_ho_0225", "source": "douban", "category": "pure_chinese", "context": "两者的结合使阅读过程极为享受", "hotwords": [], "raw_code": "jivfhjyuqijilpdeqkgj", "expected": "既震撼于其激烈的情感"}
+{"id": "ms_ho_0226", "source": "zhihu", "category": "short_code_disambig_cn", "context": "在此基础上", "hotwords": [], "raw_code": "xmdddeyixpxriruijiduwdqude", "expected": "现代的一些宣传是极度歪曲的"}
+{"id": "ms_ho_0227", "source": "zhihu", "category": "short_code_disambig_cn", "context": "涉及上述行为的脑区", "hotwords": [], "raw_code": "yzqiuizdjiyiiulivsyzjibfzoysdehdmati", "expected": "尤其是在记忆处理中有基本作用的海马体"}
+{"id": "ms_ho_0228", "source": "douban", "category": "short_code_disambig_cn", "context": "1961 年 7 月 2 日用猎枪自杀", "hotwords": [], "raw_code": "hdmkwwquuihzfabndeyizo", "expected": "海明威去世后发表的遗作"}
+{"id": "ms_ho_0229", "source": "segmentfault", "category": "mixed_single_en", "context": "以至于被 Python 点名嘲讽", "hotwords": [], "raw_code": "xbyuyjdzbugjysthisvegegrjmzile", "expected": "新语言都不敢用 this 这个关键字了"}
+{"id": "ms_ho_0230", "source": "zhihu", "category": "pure_chinese", "context": "同理", "hotwords": [], "raw_code": "zdsiwwksjmvsyigepkmmyzwuuugefaxmfhxl", "expected": "在四维空间中一个平面有无数个法线方向"}
+{"id": "ms_ho_0231", "source": "zhihu", "category": "pure_chinese", "context": "些细菌在进化史上特化的过程中丢失了很多遗传结构和细胞结构", "hotwords": [], "raw_code": "vevsjiybfjyilvgc", "expected": "这种基因翻译率高"}
+{"id": "ms_ho_0232", "source": "segmentfault", "category": "pure_chinese", "context": "有别的办法吗", "hotwords": [], "raw_code": "qqdalcmfgwgesilu", "expected": "求大佬们给个思路"}
+{"id": "ms_ho_0233", "source": "v2ex", "category": "pure_chinese", "context": "下班了要求开会的是什么心理", "hotwords": [], "raw_code": "vegehvgfbfbuvcji", "expected": "这个会根本不着急"}
+{"id": "ms_ho_0234", "source": "segmentfault", "category": "proper_noun_casing", "context": "就是因为通信两端中间的某些节点发生的攻击", "hotwords": [], "raw_code": "erhttpsycjpjtdejquivegewfti", "expected": "而 HTTPS 要解决的就是这个问题"}
+{"id": "ms_ho_0235", "source": "github", "category": "short_code_disambig_cn", "context": "结果点击后弹出待编辑的闪卡管理窗口", "hotwords": [], "raw_code": "hfrsyiwuiu", "expected": "很容易误触"}
+{"id": "ms_ho_0236", "source": "douban", "category": "pure_chinese", "context": "介绍一下余秋雨评传", "hotwords": [], "raw_code": "yuqqyupkvr", "expected": "余秋雨评传"}
+{"id": "ms_ho_0237", "source": "segmentfault", "category": "pure_chinese", "context": "也就信任它们发的证", "hotwords": [], "raw_code": "cseryejqxbrfyzvguuvexpwhvjle", "expected": "从而也就信任有证书这些网站了"}
+{"id": "ms_ho_0238", "source": "zhihu", "category": "short_code_disambig_cn", "context": "有无乐趣可言", "hotwords": [], "raw_code": "zdzifwyudecgmmuhtsyhwufapjdr", "expected": "在子非鱼的层面上同样无法判断"}
+{"id": "ms_ho_0239", "source": "douban", "category": "short_code_disambig_cn", "context": "饱尝艰辛", "hotwords": [], "raw_code": "ufuzgonjjxizviku", "expected": "深受国难加愁之苦"}
+{"id": "ms_ho_0240", "source": "douban", "category": "short_code_disambig_cn", "context": "写成", "hotwords": [], "raw_code": "ybdutsui", "expected": "印度通史"}
+{"id": "ms_ho_0241", "source": "github", "category": "short_code_disambig_cn", "context": "4. 拼字功能开始按预期工作", "hotwords": [], "raw_code": "uomkjquivegebudkdcvidewfti", "expected": "说明就是这个补丁导致的问题"}
+{"id": "ms_ho_0242", "source": "segmentfault", "category": "proper_noun_casing", "context": "求解答", "hotwords": [], "raw_code": "editorconfiggeuihxdeuibijnjiiudedsxi", "expected": "EditorConfig 格式化的是比较基础的东西"}
+{"id": "ms_ho_0243", "source": "zhihu", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "uiuvgoheuucdzdjxgsheiucyvs", "expected": "是水果和蔬菜在加工和储存中"}
+{"id": "ms_ho_0244", "source": "v2ex", "category": "mixed_single_en", "context": "具体岗位清单", "hotwords": [], "raw_code": "keyifuvixxmmmokalmjpdcwwxbdakd", "expected": "可以复制下面 moka 链接到微信打开"}
+{"id": "ms_ho_0245", "source": "github", "category": "pure_chinese", "context": "那就按官方标准来吧", "hotwords": [], "raw_code": "qkqqtmjx", "expected": "请求添加"}
+{"id": "ms_ho_0246", "source": "zhihu", "category": "short_code_disambig_cn", "context": "同理还有各种资源句柄", "hotwords": [], "raw_code": "jisrjilkyuhfdoykwfci", "expected": "计算机领域很多英文词"}
+{"id": "ms_ho_0247", "source": "zhihu", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "jkgojmdjdejisr", "expected": "经过简单的计算"}
+{"id": "ms_ho_0248", "source": "v2ex", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "vuxmgvhxlelqpmuijqvh", "expected": "主线规划了六篇十九章"}
+{"id": "ms_ho_0249", "source": "segmentfault", "category": "pure_chinese", "context": "而且此时似乎仍旧会造成无限循环. 同时有提示", "hotwords": [], "raw_code": "soyidiergewftiww", "expected": "所以第二个问题为"}
+{"id": "ms_ho_0250", "source": "zhihu", "category": "short_code_disambig_cn", "context": "但果实重量", "hotwords": [], "raw_code": "gopihzdu", "expected": "果皮厚度"}
+{"id": "ms_ho_0251", "source": "douban", "category": "pure_chinese", "context": "又亲手重新绘制了百余幅图片", "hotwords": [], "raw_code": "rhbfuunwrsggjxyjjb", "expected": "让本书内容更加严谨"}
+{"id": "ms_ho_0252", "source": "segmentfault", "category": "mixed_single_en", "context": "", "hotwords": [], "raw_code": "jwtqmdrjxmihzdrjpmi", "expected": "jwt 前端加密后端解密"}
+{"id": "ms_ho_0253", "source": "zhihu", "category": "proper_noun_casing", "context": "将C翻折回去", "hotwords": [], "raw_code": "igkdsjjnxkecf", "expected": "撑开三角形 ECF"}
+{"id": "ms_ho_0254", "source": "v2ex", "category": "pure_chinese", "context": "但具体的效果我们是不知情的", "hotwords": [], "raw_code": "ybwwycvidkmubnma", "expected": "因为要制定目标嘛"}
+{"id": "ms_ho_0255", "source": "douban", "category": "short_code_disambig_cn", "context": "还在计算机杂志担任过美术总监", "hotwords": [], "raw_code": "cs1989nmkduivrvihxhx", "expected": "从 1989 年开始专职画画"}
+{"id": "ms_ho_0256", "source": "segmentfault", "category": "pure_chinese", "context": "那么就不可能根据调用时的实参去自动推断泛型", "hotwords": [], "raw_code": "viyufjxkdeytuutnjm", "expected": "至于泛型的约束条件"}
+{"id": "ms_ho_0257", "source": "github", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "jquizvputsde", "expected": "就是最普通的"}
+{"id": "ms_ho_0258", "source": "zhihu", "category": "pure_chinese", "context": "当救援人员发现她时", "hotwords": [], "raw_code": "targrjirveksjpvifu", "expected": "她仍然穿着空姐制服"}
+{"id": "ms_ho_0259", "source": "v2ex", "category": "pure_chinese", "context": "一份 Schema 定义", "hotwords": [], "raw_code": "siiufuys", "expected": "四处复用"}
+{"id": "ms_ho_0260", "source": "github", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "tsihbuhjfuhclmjp", "expected": "通常不含符号链接"}
+{"id": "ms_ho_0261", "source": "douban", "category": "short_code_disambig_cn", "context": "蜘蛛男孩", "hotwords": [], "raw_code": "zeuiyibfhvrhrfwwxndeuu", "expected": "则是一本会让人微笑的书"}
+{"id": "ms_ho_0262", "source": "douban", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "uusjdamkxq", "expected": "蜀三大名绣"}
+{"id": "ms_ho_0263", "source": "zhihu", "category": "pure_chinese", "context": "在海洋和陆地环境中", "hotwords": [], "raw_code": "dhdiglheugijliytgc", "expected": "当地光合生产力越高"}
+{"id": "ms_ho_0264", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "在最外面加了层绑定 this 的装饰器解决的.", "hotwords": [], "raw_code": "qiuiyemwdouchcjqjpde", "expected": "其实也没多少好纠结的"}
+{"id": "ms_ho_0265", "source": "segmentfault", "category": "pure_chinese", "context": "需要再循环查询数据读出来", "hotwords": [], "raw_code": "gjjtyzdm", "expected": "感觉有点"}
+{"id": "ms_ho_0266", "source": "github", "category": "pure_chinese", "context": "本次仅提供不含标题块制卡的闪卡复习队列", "hotwords": [], "raw_code": "xmdgyiboxqfuffxi", "expected": "先等一波修复分析"}
+{"id": "ms_ho_0267", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "keyijpuixldvlujkhvvcbudcwfjm", "expected": "可以解释相对路径会找不到文件"}
+{"id": "ms_ho_0268", "source": "github", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "fhbmtoyeyids", "expected": "方便拖曳移动"}
+{"id": "ms_ho_0269", "source": "github", "category": "short_code_disambig_cn", "context": "共用了同一套文案", "hotwords": [], "raw_code": "djdicguillcgbutsjivi", "expected": "但底层是两层不同机制"}
+{"id": "ms_ho_0270", "source": "github", "category": "mixed_multi_en", "context": "是不是应该去 trime 反馈啊", "hotwords": [], "raw_code": "fctixforandroidhcyixp", "expected": "fctix for Android 好一些"}
+{"id": "ms_ho_0271", "source": "douban", "category": "pure_chinese", "context": "问题", "hotwords": [], "raw_code": "cyddiawfti", "expected": "存贷差问题"}
+{"id": "ms_ho_0272", "source": "segmentfault", "category": "pure_chinese", "context": "我想起来京东也是做成切换的", "hotwords": [], "raw_code": "tadeuhpbfflwyemmdeszsokl", "expected": "他的商品分类页面的搜索框"}
+{"id": "ms_ho_0273", "source": "github", "category": "short_code_disambig_en", "context": "拿到端口和 token", "hotwords": [], "raw_code": "zdanmcpxpyigzzcqkqq", "expected": "再按 MCP 协议构造请求"}
+{"id": "ms_ho_0274", "source": "github", "category": "short_code_disambig_cn", "context": "只剩 uU", "hotwords": [], "raw_code": "jqhvkjdcidzitiuile", "expected": "就会看到拆字提示了"}
+{"id": "ms_ho_0275", "source": "segmentfault", "category": "mixed_single_en", "context": "默认为 none", "hotwords": [], "raw_code": "xqgdwwinlineuiiufauijm", "expected": "修改为 inline 时触发事件"}
+{"id": "ms_ho_0276", "source": "zhihu", "category": "short_code_disambig_cn", "context": "但蒸发的水分子在大气中运动", "hotwords": [], "raw_code": "bwtduguihvisxblgnk", "expected": "被抬升时会重新冷凝"}
+{"id": "ms_ho_0277", "source": "douban", "category": "pure_chinese", "context": "共分十章", "hotwords": [], "raw_code": "iudiyivhlyuhguybleyiuuvijkufyiwd", "expected": "除第一章论上古音乐艺术之精神以外"}
+{"id": "ms_ho_0278", "source": "github", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "xiwhngjpjbwhpjdetiyj", "expected": "希望能接近网盘的体验"}
+{"id": "ms_ho_0279", "source": "github", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "lwsideqkklhdyzgrlikextxtbc", "expected": "类似的情况还有管理科学学报"}
+{"id": "ms_ho_0280", "source": "segmentfault", "category": "mixed_single_en", "context": "需要经过转换的", "hotwords": [], "raw_code": "cdhvxuycnodevsjmcg", "expected": "才会需要 node 中间层"}
+{"id": "ms_ho_0281", "source": "segmentfault", "category": "mixed_single_en", "context": "初始化 add 函数内部 sum 为 10", "hotwords": [], "raw_code": "2.qihzvixktmp", "expected": "2.其后执行 tmp"}
+{"id": "ms_ho_0282", "source": "github", "category": "pure_chinese", "context": "去除", "hotwords": [], "raw_code": "2.zjtkfuxi", "expected": "2. 暂停复习"}
+{"id": "ms_ho_0283", "source": "douban", "category": "pure_chinese", "context": "因此本书的古代版画插图几乎全为首次引用", "hotwords": [], "raw_code": "lkrfermuyixb", "expected": "令人耳目一新"}
+{"id": "ms_ho_0284", "source": "zhihu", "category": "mixed_single_en", "context": "也可以通过权限检查防止某种危险操作", "hotwords": [], "raw_code": "4.handletsihviuigevguu", "expected": "4. handle 通常只是个整数"}
+{"id": "ms_ho_0285", "source": "segmentfault", "category": "proper_noun_casing", "context": "第三种方式感觉要比前两种简单点", "hotwords": [], "raw_code": "djuiveuiqnyslehatomapfhfa", "expected": "但是这是巧用了哈 toMap 方法"}
+{"id": "ms_ho_0286", "source": "github", "category": "short_code_disambig_cn", "context": "首次打开即可正常输入中文", "hotwords": [], "raw_code": "wuciwfti", "expected": "无此问题"}
+{"id": "ms_ho_0287", "source": "douban", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "jpucyixxqrwudkvijxjuuejiqruu", "expected": "介绍一下全屋定制家居设计全书"}
+{"id": "ms_ho_0288", "source": "v2ex", "category": "short_code_disambig_cn", "context": "切换后重启", "hotwords": [], "raw_code": "uijifaxnxibkhedvysllcdsryjvg", "expected": "实际发消息并核对用量才算验证"}
+{"id": "ms_ho_0289", "source": "douban", "category": "short_code_disambig_cn", "context": "1918 年赴美留学", "hotwords": [], "raw_code": "1921nmhohafodaxtvextuouixtww", "expected": "1921 年获哈佛大学哲学硕士学位"}
+{"id": "ms_ho_0290", "source": "douban", "category": "pure_chinese", "context": "从而提高艾灸疗效的一种新疗法", "hotwords": [], "raw_code": "zddhqmvfjqjpyzvsycykxl", "expected": "在当前针灸界有重要影响"}
+{"id": "ms_ho_0291", "source": "v2ex", "category": "mixed_single_en", "context": "最终还是靠 codex 搞完了", "hotwords": [], "raw_code": "bugovegeyijkhefcitxmwgrxile", "expected": "不过这个已经和 fcitx 没关系了"}
+{"id": "ms_ho_0292", "source": "github", "category": "short_code_disambig_cn", "context": "同名重新安装会替换整个目录", "hotwords": [], "raw_code": "rugozogobfdixqgd", "expected": "如果做过本地修改"}
+{"id": "ms_ho_0293", "source": "github", "category": "proper_noun_casing", "context": "", "hotwords": [], "raw_code": "monichrome120zeiggs", "expected": "模拟 Chrome 120 则成功"}
+{"id": "ms_ho_0294", "source": "douban", "category": "pure_chinese", "context": "都进行过战略策划", "hotwords": [], "raw_code": "vevsykxncehxbkbujmdj", "expected": "这种营销策划并不简单"}
+{"id": "ms_ho_0295", "source": "douban", "category": "pure_chinese", "context": "西班牙 EAE 商学院 MBA 工商管理学硕士", "hotwords": [], "raw_code": "xibjyaouhxbc", "expected": "西班牙欧华报"}
+{"id": "ms_ho_0296", "source": "zhihu", "category": "pure_chinese", "context": "当你不期望看到可爱的东西却看到了", "hotwords": [], "raw_code": "hviufadancdejllijivi", "expected": "会触发大脑的奖励机制"}
+{"id": "ms_ho_0297", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "或者说没篡改", "hotwords": [], "raw_code": "djuibwirhxdetzkjlexnmimi", "expected": "但是被传话的偷看了小秘密"}
+{"id": "ms_ho_0298", "source": "douban", "category": "short_code_disambig_cn", "context": "跟谁都能交朋友", "hotwords": [], "raw_code": "vebfuuuiufmeuuaa", "expected": "这本书是什么书啊"}
+{"id": "ms_ho_0299", "source": "github", "category": "mixed_single_en", "context": "在 plan-round 模式下", "hotwords": [], "raw_code": "yigeyigzagent", "expected": "一个异构 agent"}
+{"id": "ms_ho_0300", "source": "segmentfault", "category": "mixed_multi_en", "context": "如果你的机器内存比较小", "hotwords": [], "raw_code": "xnyu512mtajquiys256mnwcyzohrcy", "expected": "小于 512M 它就使用 256M 内存做缓存"}
+{"id": "ms_ho_0301", "source": "v2ex", "category": "mixed_multi_en", "context": "欢迎在仓库中提交 issue", "hotwords": [], "raw_code": "hozdvictoriametricsdeslackuhlmjiwomf", "expected": "或在 VictoriaMetrics 的 Slack 上联系我们"}
+{"id": "ms_ho_0302", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "而如果是 RPC", "hotwords": [], "raw_code": "namewomfdvwdbuigxmdeuihjuujpkz", "expected": "那么我们对外部呈现的是函数接口"}
+{"id": "ms_ho_0303", "source": "douban", "category": "pure_chinese", "context": "热情好客", "hotwords": [], "raw_code": "ismjlhmjqkqudeuvuu", "expected": "充满浪漫情趣的水鼠"}
+{"id": "ms_ho_0304", "source": "douban", "category": "pure_chinese", "context": "后专注于研究日本", "hotwords": [], "raw_code": "xmrfnqytbadextyr", "expected": "现任纽约巴德学院"}
+{"id": "ms_ho_0305", "source": "github", "category": "short_code_disambig_en", "context": "", "hotwords": [], "raw_code": "grliujkayemmuiuejihekdfa", "expected": "管理闪卡页面 UI 设计和开发"}
+{"id": "ms_ho_0306", "source": "zhihu", "category": "pure_chinese", "context": "或者老年人试图给机器吃饭", "hotwords": [], "raw_code": "heuverrhrfkyrc", "expected": "喝水而让人困扰"}
+{"id": "ms_ho_0307", "source": "douban", "category": "pure_chinese", "context": "世纪大迁徙", "hotwords": [], "raw_code": "mdfhdegemk", "expected": "买房的革命"}
+{"id": "ms_ho_0308", "source": "v2ex", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "xrzexlmu", "expected": "选择项目"}
+{"id": "ms_ho_0309", "source": "douban", "category": "pure_chinese", "context": "南开大学", "hotwords": [], "raw_code": "vsyhdaxt", "expected": "中央大学"}
+{"id": "ms_ho_0310", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "djbutnui", "expected": "单步调试"}
+{"id": "ms_ho_0311", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "vihzhvdquiqrbudeuuju", "expected": "之后会丢失全部的数据"}
+{"id": "ms_ho_0312", "source": "douban", "category": "pure_chinese", "context": "还编著了", "hotwords": [], "raw_code": "gujbxnzijxhx", "expected": "古今孝子佳话"}
+{"id": "ms_ho_0313", "source": "douban", "category": "pure_chinese", "context": "精神分析引论", "hotwords": [], "raw_code": "ziwoyubfwo", "expected": "自我与本我"}
+{"id": "ms_ho_0314", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "需要给调用者提供函数声明文件和链接库", "hotwords": [], "raw_code": "dhwomfdeihjkouheigbfbijngcui", "expected": "当我们的场景耦合成本比较高时"}
+{"id": "ms_ho_0315", "source": "segmentfault", "category": "pure_chinese", "context": "我就是 Bo 丶 niu", "hotwords": [], "raw_code": "wogwnigsyc", "expected": "我给你公钥"}
+{"id": "ms_ho_0316", "source": "zhihu", "category": "short_code_disambig_cn", "context": "可有效地与开花植物互动", "hotwords": [], "raw_code": "yzqiuiddyzziwdxmbnjidehxdo", "expected": "尤其是带有紫外线标记的花朵"}
+{"id": "ms_ho_0317", "source": "github", "category": "short_code_disambig_en", "context": "一个响应都没拿到", "hotwords": [], "raw_code": "ykgduidvfhzdwhlocgljlefuwuqideip", "expected": "应该是对方在网络层拦了服务器的 IP"}
+{"id": "ms_ho_0318", "source": "v2ex", "category": "pure_chinese", "context": "不是要求每个人都选这个模型或档位", "hotwords": [], "raw_code": "4.zdilkzuuruklvsvijpfassrfwu", "expected": "4. 在窗口输入框中直接发送任务"}
+{"id": "ms_ho_0319", "source": "zhihu", "category": "short_code_disambig_cn", "context": "但实际语境中", "hotwords": [], "raw_code": "vivfgfjubkuiyzqubpde", "expected": "指针跟句柄是有区别的"}
+{"id": "ms_ho_0320", "source": "zhihu", "category": "pure_chinese", "context": "所以一周有七天", "hotwords": [], "raw_code": "7bmigleyigeufugdeuuzi", "expected": "7 变成了一个神圣的数字"}
+{"id": "ms_ho_0321", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "如果图片不是特别花哨", "hotwords": [], "raw_code": "ycqqbuuitebpgcdehx", "expected": "要求不是特别高的话"}
+{"id": "ms_ho_0322", "source": "v2ex", "category": "pure_chinese", "context": "而后者则解决了方法返回数据过大的问题", "hotwords": [], "raw_code": "ybwwnikeyivivdqulimmnisoxuycdezidr", "expected": "因为你可以只摘取里面你所需要的字段"}
+{"id": "ms_ho_0323", "source": "github", "category": "mixed_single_en", "context": "只改 mtime 不改内容", "hotwords": [], "raw_code": "jqjiluwufiles", "expected": "旧记录无 files"}
+{"id": "ms_ho_0324", "source": "segmentfault", "category": "pure_chinese", "context": "方法二针对的是菜单结构相对稳定的项目", "hotwords": [], "raw_code": "yibjbuviiijpgzbmds", "expected": "一般不支持结构变动"}
+{"id": "ms_ho_0325", "source": "douban", "category": "pure_chinese", "context": "从小酷爱体育", "hotwords": [], "raw_code": "buyuheuzlp", "expected": "捕鱼和狩猎"}
+{"id": "ms_ho_0326", "source": "v2ex", "category": "short_code_disambig_cn", "context": "选择实际可用的模型 ID", "hotwords": [], "raw_code": "lmjpmoui", "expected": "连接模式"}
+{"id": "ms_ho_0327", "source": "v2ex", "category": "mixed_multi_en", "context": "不需要拼模板", "hotwords": [], "raw_code": "yigedtowfjmjquiyigewjvgdecrudyemm", "expected": "一个 DTO 文件就是一个完整的 CRUD 页面"}
+{"id": "ms_ho_0328", "source": "v2ex", "category": "pure_chinese", "context": "Python 潮流周刊第 3 季总结", "hotwords": [], "raw_code": "fudmziuuxxzd", "expected": "附电子书下载"}
+{"id": "ms_ho_0329", "source": "github", "category": "mixed_cn_en_compounds", "context": "我放在了长文这里", "hotwords": [], "raw_code": "ddagekeyikjxx", "expected": "D大哥可以看下"}
+{"id": "ms_ho_0330", "source": "douban", "category": "short_code_disambig_cn", "context": "这一部分在人的肉体死亡之后", "hotwords": [], "raw_code": "yibukevidefhuicyzd", "expected": "以不可知的方式存在"}
+{"id": "ms_ho_0331", "source": "zhihu", "category": "pure_chinese", "context": "此鱼雄性个体会随社会地位变化改变自己的外观", "hotwords": [], "raw_code": "diwwytgcytxmyj", "expected": "地位越高越鲜艳"}
+{"id": "ms_ho_0332", "source": "v2ex", "category": "short_code_disambig_cn", "context": "第 1019 条和 GDPR 的风险都落在这一侧", "hotwords": [], "raw_code": "ervjuitanghodedeuzyiuifude", "expected": "而展示它能获得的收益是负的"}
+{"id": "ms_ho_0333", "source": "douban", "category": "short_code_disambig_cn", "context": "其中包括色彩渐变的刺绣图案", "hotwords": [], "raw_code": "sijivutidecixqhxyh", "expected": "四季主题的刺绣花样"}
+{"id": "ms_ho_0334", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "求解答", "hotwords": [], "raw_code": "jmyigetupmwfjmbn", "expected": "建一个图片文件表"}
+{"id": "ms_ho_0335", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "concat 是 es5 时就有的", "hotwords": [], "raw_code": "yzdmuijmrsxkgc", "expected": "优点是兼容性高"}
+{"id": "ms_ho_0336", "source": "douban", "category": "short_code_disambig_cn", "context": "奥地利国家欧洲文学奖等", "hotwords": [], "raw_code": "bkzdfaljkefuuuvjuhhodedegouuyehepkjl", "expected": "并在法兰克福书展上获得德国书业和平奖"}
+{"id": "ms_ho_0337", "source": "v2ex", "category": "proper_noun_casing", "context": "", "hotwords": [], "raw_code": "lokiuiysdenwcyytwwtade14bw", "expected": "Loki 使用的内存约为它的 14 倍"}
+{"id": "ms_ho_0338", "source": "segmentfault", "category": "mixed_single_en", "context": "", "hotwords": [], "raw_code": "groupszoysuiufme", "expected": "groups 作用是什么"}
+{"id": "ms_ho_0339", "source": "segmentfault", "category": "mixed_single_en", "context": "而这种情况可以", "hotwords": [], "raw_code": "ybwwuser_idzdlmhesoybdezobm", "expected": "因为 user_id 在联合索引的左边"}
+{"id": "ms_ho_0340", "source": "github", "category": "proper_noun_casing", "context": "但在 GLOBAL 模式下", "hotwords": [], "raw_code": "mihomovijpjlfawh127.0.0.1", "expected": "Mihomo 直接将发往 127.0.0.1"}
+{"id": "ms_ho_0341", "source": "douban", "category": "short_code_disambig_cn", "context": "1976 年 2 月应征入伍", "hotwords": [], "raw_code": "zdbudvlirfvjui", "expected": "在部队历任战士"}
+{"id": "ms_ho_0342", "source": "v2ex", "category": "short_code_disambig_cn", "context": "若要在约 2 秒内得到结果", "hotwords": [], "raw_code": "tsyhdescmndaytxuyc300gehe", "expected": "同样的扫描大约需要 300 个核"}
+{"id": "ms_ho_0343", "source": "douban", "category": "short_code_disambig_cn", "context": "上升的一切必将汇合", "hotwords": [], "raw_code": "ihpmxnuo", "expected": "长篇小说"}
+{"id": "ms_ho_0344", "source": "zhihu", "category": "pure_chinese", "context": "事实上", "hotwords": [], "raw_code": "keyivgmk", "expected": "可以证明"}
+{"id": "ms_ho_0345", "source": "segmentfault", "category": "pure_chinese", "context": "数组索引", "hotwords": [], "raw_code": "uuzubfuf", "expected": "数组本身"}
+{"id": "ms_ho_0346", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "这样写只能删除顶级菜单", "hotwords": [], "raw_code": "qkwfvgqtdesiluuiufme", "expected": "请问正确的思路是什么"}
+{"id": "ms_ho_0347", "source": "v2ex", "category": "proper_noun_casing", "context": "cookie 只当兜底", "hotwords": [], "raw_code": "veyhhrcycdnganqrdeanurlffjm", "expected": "这样缓存才能安全地按 URL 分键"}
+{"id": "ms_ho_0348", "source": "segmentfault", "category": "short_code_disambig_en", "context": "", "hotwords": [], "raw_code": "yidcgryujslwxkvrhrdemmuiti", "expected": "一道关于 js 类型转换的面试题"}
+{"id": "ms_ho_0349", "source": "v2ex", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "bijnuihe", "expected": "比较适合"}
+{"id": "ms_ho_0350", "source": "github", "category": "mixed_single_en", "context": "若要跳过隐藏窗口", "hotwords": [], "raw_code": "xuycxmbcvgybchqmyiflush", "expected": "需要先保证隐藏前已 flush"}
+{"id": "ms_ho_0351", "source": "douban", "category": "short_code_disambig_cn", "context": "儿童读物编辑", "hotwords": [], "raw_code": "ertskjwuvubm", "expected": "儿童刊物主编"}
+{"id": "ms_ho_0352", "source": "v2ex", "category": "mixed_single_en", "context": "为了先让程序跑通", "hotwords": [], "raw_code": "vihcuyvetiuisiiubu.clone", "expected": "只好顺着提示四处补 .clone"}
+{"id": "ms_ho_0353", "source": "github", "category": "proper_noun_casing", "context": "", "hotwords": [], "raw_code": "dglucherryaihzcdnguiyscimoxk", "expected": "登录 CherryAI 后才能使用此模型"}
+{"id": "ms_ho_0354", "source": "v2ex", "category": "pure_chinese", "context": "站点是典型读多写少", "hotwords": [], "raw_code": "womwyzvijppkuzgjjxsoyb", "expected": "我没有直接凭手感加索引"}
+{"id": "ms_ho_0355", "source": "zhihu", "category": "pure_chinese", "context": "你完全不用担心", "hotwords": [], "raw_code": "hduvhvvgfagjjk", "expected": "海水会蒸发干净"}
+{"id": "ms_ho_0356", "source": "zhihu", "category": "short_code_disambig_cn", "context": "水分子是很活泼的", "hotwords": [], "raw_code": "rugotamfngllgc", "expected": "如果他们能量高"}
+{"id": "ms_ho_0357", "source": "douban", "category": "short_code_disambig_cn", "context": "1997 年转业到报社工作", "hotwords": [], "raw_code": "2007nm10ytdndcvsgoyiuuyjjqyrgszo", "expected": "2007 年 10 月调到中国艺术研究院工作"}
+{"id": "ms_ho_0358", "source": "v2ex", "category": "pure_chinese", "context": "就拥有了评论区", "hotwords": [], "raw_code": "bovubuxuycwwhuhzdr", "expected": "博主不需要维护后端"}
+{"id": "ms_ho_0359", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "gfsjciwouzyzgrxima", "expected": "跟三次握手有关系吗"}
+{"id": "ms_ho_0360", "source": "segmentfault", "category": "pure_chinese", "context": "适用于自定义属性", "hotwords": [], "raw_code": "2.djwfjmdefhfa", "expected": "2. 单文件的方法"}
+{"id": "ms_ho_0361", "source": "github", "category": "proper_noun_casing", "context": "改动内容均围绕阴影的高度说明", "hotwords": [], "raw_code": "ihysybykdetokenyuvi", "expected": "常用阴影的 Token 与值"}
+{"id": "ms_ho_0362", "source": "douban", "category": "short_code_disambig_cn", "context": "电视剧", "hotwords": [], "raw_code": "hxjucghogojxjigevsdajl", "expected": "话剧曾获国家级各种大奖"}
+{"id": "ms_ho_0363", "source": "zhihu", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "ugwutikengijugjbuudjvima", "expected": "生物体可能产生金属单质吗"}
+{"id": "ms_ho_0364", "source": "v2ex", "category": "short_code_disambig_cn", "context": "ClickHouse 及其辅助服务", "hotwords": [], "raw_code": "bfwfvstidcdeucuueewdceui", "expected": "本文中提到的少数额外测试"}
+{"id": "ms_ho_0365", "source": "v2ex", "category": "pure_chinese", "context": "然后手工传进去操作", "hotwords": [], "raw_code": "worfmale", "expected": "我人麻了"}
+{"id": "ms_ho_0366", "source": "segmentfault", "category": "pure_chinese", "context": "很简单", "hotwords": [], "raw_code": "womfldffxiyixxvixklqigjike", "expected": "我们来分析一下执行流程即可"}
+{"id": "ms_ho_0367", "source": "github", "category": "proper_noun_casing", "context": "它只是其貌不扬", "hotwords": [], "raw_code": "wogerfrfwwbihomebrewhcys", "expected": "我个人认为比 Homebrew 好用"}
+{"id": "ms_ho_0368", "source": "v2ex", "category": "short_code_disambig_cn", "context": "以前有个", "hotwords": [], "raw_code": "tkhcysdexmzdbuvidcwwuabuhcysle", "expected": "挺好用的现在不知道为啥不好用了"}
+{"id": "ms_ho_0369", "source": "zhihu", "category": "short_code_disambig_cn", "context": "至少就目前而言", "hotwords": [], "raw_code": "hduvuibuhvgjhede", "expected": "海水是不会干涸的"}
+{"id": "ms_ho_0370", "source": "v2ex", "category": "pure_chinese", "context": "后在香港直营店上报工程部重新下发激活策略后解决", "hotwords": [], "raw_code": "wogcvilngcjikefuvegejpjtfhan", "expected": "我告知了高级客服这个解决方案"}
+{"id": "ms_ho_0371", "source": "zhihu", "category": "pure_chinese", "context": "假设一个人从 15 岁生了第一个孩子", "hotwords": [], "raw_code": "jpxxldmwwunmugyige", "expected": "接下来每五年生一个"}
+{"id": "ms_ho_0372", "source": "zhihu", "category": "short_code_disambig_cn", "context": "视力不太差的动物可以观看影视作品", "hotwords": [], "raw_code": "zdbofhdeugybpblv", "expected": "在播放的声音频率"}
+{"id": "ms_ho_0373", "source": "github", "category": "short_code_disambig_cn", "context": "这样用户可以通过连续按 Enter 形成可预测的退出路径", "hotwords": [], "raw_code": "yudjcglpbnxkwwbciiyivi", "expected": "与单层列表行为保持一致"}
+{"id": "ms_ho_0374", "source": "zhihu", "category": "pure_chinese", "context": "健康的心肺功能可以延缓衰老过程中与年龄相关的脑组织", "hotwords": [], "raw_code": "hvvihebdvi", "expected": "灰质和白质"}
+{"id": "ms_ho_0375", "source": "zhihu", "category": "short_code_disambig_cn", "context": "纪录保持者是 Curtis Zy-Keith Means", "hotwords": [], "raw_code": "tayu2020nm7yt5riiuugzdmwgoaalabama", "expected": "他于 2020 年 7 月 5 日出生在美国阿拉巴马"}
+{"id": "ms_ho_0376", "source": "segmentfault", "category": "mixed_single_en", "context": "函数 fn 的上一级就是全局", "hotwords": [], "raw_code": "vegethisvixlqrju", "expected": "这个 this 指向全局"}
+{"id": "ms_ho_0377", "source": "zhihu", "category": "short_code_disambig_cn", "context": "烧烤", "hotwords": [], "raw_code": "yejqngvgfadnuiwubnmmdeuvff", "expected": "也就能蒸发掉食物表面的水分"}
+{"id": "ms_ho_0378", "source": "v2ex", "category": "mixed_multi_en", "context": "最划算的 app 是什么", "hotwords": [], "raw_code": "iosnwviviyzairplay", "expected": "iOS 内置只有 AirPlay"}
+{"id": "ms_ho_0379", "source": "segmentfault", "category": "pure_chinese", "context": "我补充两个漂亮点的方法吧", "hotwords": [], "raw_code": "vggexlmudzngysdefhfa", "expected": "整个项目都能用的方法"}
+{"id": "ms_ho_0380", "source": "github", "category": "mixed_single_en", "context": "已在 dev 增加 MCP 数据库父子项支持", "hotwords": [], "raw_code": "databasegsjukeyiqiysfuzixl", "expected": "database 工具可以启用父子项"}
+{"id": "ms_ho_0381", "source": "zhihu", "category": "pure_chinese", "context": "造成海藻林退化", "hotwords": [], "raw_code": "dalldswusiwh", "expected": "大量动物死亡"}
+{"id": "ms_ho_0382", "source": "github", "category": "short_code_disambig_cn", "context": "并检查了桌面窄窗口", "hotwords": [], "raw_code": "dazihcheufsemouixxdeannqdvqi", "expected": "大字号和深色模式下的按钮对齐"}
+{"id": "ms_ho_0383", "source": "github", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "1.rugoxprunjzo", "expected": "1. 如果写入难做"}
+{"id": "ms_ho_0384", "source": "segmentfault", "category": "proper_noun_casing", "context": "前面一半的记录行会从内存中清理", "hotwords": [], "raw_code": "keyiysgetpersistencemeta", "expected": "可以用 getPersistenceMeta"}
+{"id": "ms_ho_0385", "source": "segmentfault", "category": "mixed_single_en", "context": "返回 true", "hotwords": [], "raw_code": "qitaqkklfjhvtrue", "expected": "其他情况返回 true"}
+{"id": "ms_ho_0386", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "为何都是两个一起使用的", "hotwords": [], "raw_code": "buuigsngisfulema", "expected": "不是功能重复了吗"}
+{"id": "ms_ho_0387", "source": "zhihu", "category": "pure_chinese", "context": "而不直接用指针呢", "hotwords": [], "raw_code": "1.vivfzoystdql", "expected": "1. 指针作用太强"}
+{"id": "ms_ho_0388", "source": "douban", "category": "short_code_disambig_cn", "context": "建筑十书", "hotwords": [], "raw_code": "dguiyubu", "expected": "等十余部"}
+{"id": "ms_ho_0389", "source": "github", "category": "pure_chinese", "context": "均在 1.6.x 时代提出", "hotwords": [], "raw_code": "ihqiwwhoytyibwzidsgrbi", "expected": "长期未活跃已被自动关闭"}
+{"id": "ms_ho_0390", "source": "v2ex", "category": "pure_chinese", "context": "条目页", "hotwords": [], "raw_code": "szsobndj", "expected": "搜索表单"}
+{"id": "ms_ho_0391", "source": "v2ex", "category": "pure_chinese", "context": "每次未能正常释放内存", "hotwords": [], "raw_code": "bnxmwwjidugvzedexmxkxplz", "expected": "表现为极度规则的线性泄漏"}
+{"id": "ms_ho_0392", "source": "douban", "category": "pure_chinese", "context": "不忍耐", "hotwords": [], "raw_code": "zirjerrj", "expected": "自然而然"}
+{"id": "ms_ho_0393", "source": "v2ex", "category": "short_code_disambig_cn", "context": "框架本身不绑 Casbin", "hotwords": [], "raw_code": "hrbpdeceltybqkyiyhuiys", "expected": "换别的策略引擎一样适用"}
+{"id": "ms_ho_0394", "source": "v2ex", "category": "proper_noun_casing", "context": "我会 SpringBoot 和 React", "hotwords": [], "raw_code": "xmzdxlxtxiyixxrust", "expected": "现在想学习一下 Rust"}
+{"id": "ms_ho_0395", "source": "douban", "category": "short_code_disambig_cn", "context": "1978 年考入中国人民大学读本科", "hotwords": [], "raw_code": "1986nmzdmwgopizibcdaxthowfkeuouixtww", "expected": "1986 年在美国匹兹堡大学获文科硕士学位"}
+{"id": "ms_ho_0396", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "在 mongo 的 WiredTiger 缓存机制中", "hotwords": [], "raw_code": "rugobuzopwvidehx", "expected": "如果不做配置的话"}
+{"id": "ms_ho_0397", "source": "github", "category": "punctuation_url", "context": "随机数字串和临时拼接内容", "hotwords": [], "raw_code": "woyscodexgpt-5.6solzowwvuagent", "expected": "我用 Codex GPT-5.6 Sol 作为主 agent"}
+{"id": "ms_ho_0398", "source": "segmentfault", "category": "mixed_single_en", "context": "", "hotwords": [], "raw_code": "gryumogodbhrcy", "expected": "关于 mogodb 缓存"}
+{"id": "ms_ho_0399", "source": "segmentfault", "category": "mixed_single_en", "context": "按照上文说的", "hotwords": [], "raw_code": "rugoniyczoufdudevue-clidkvihx", "expected": "如果你要做深度的 vue-cli 定制化"}
+{"id": "ms_ho_0400", "source": "github", "category": "mixed_multi_en", "context": "2. 打开任意 PDF", "hotwords": [], "raw_code": "devtoolslijmia.textlayerspan", "expected": "DevTools 里检查 .textLayer span"}
+{"id": "ms_ho_0401", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "没登录则跳到登录页", "hotwords": [], "raw_code": "vegezfmeuixm", "expected": "这个怎么实现"}
+{"id": "ms_ho_0402", "source": "douban", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "jmdrjpucxnbdxtyyykvebfuu", "expected": "简短介绍小白学运营这本书"}
+{"id": "ms_ho_0403", "source": "zhihu", "category": "pure_chinese", "context": "天生适合于基于栈的语言", "hotwords": [], "raw_code": "yudcuuzijqjluuziyavj", "expected": "遇到数字就将数字压栈"}
+{"id": "ms_ho_0404", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "请问如何将监听事件改为 promise 的形式", "hotwords": [], "raw_code": "xmzddeddmajpgzuiveyh", "expected": "现在的代码结构是这样"}
+{"id": "ms_ho_0405", "source": "douban", "category": "short_code_disambig_cn", "context": "本来还应该讲得更详细一些", "hotwords": [], "raw_code": "djyzyubfrfgslisoxmyijiuijmbugz", "expected": "但由于本人功力所限以及时间不够"}
+{"id": "ms_ho_0406", "source": "segmentfault", "category": "pure_chinese", "context": "resolve 的时候还没有任何回调要执行", "hotwords": [], "raw_code": "zirjbuhvjxwwrfwu", "expected": "自然不会加微任务"}
+{"id": "ms_ho_0407", "source": "segmentfault", "category": "mixed_single_en", "context": "仔细看错误信息", "hotwords": [], "raw_code": "qtuclepatternszidr", "expected": "缺少了 patterns 字段"}
+{"id": "ms_ho_0408", "source": "zhihu", "category": "short_code_disambig_cn", "context": "根据帧率的差异", "hotwords": [], "raw_code": "kenggfjpmunwrsiuxmjidadepmia", "expected": "可能跟节目内容出现极大的偏差"}
+{"id": "ms_ho_0409", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "的引用", "hotwords": [], "raw_code": "rjhzldkjdierci", "expected": "然后来看第二次"}
+{"id": "ms_ho_0410", "source": "zhihu", "category": "pure_chinese", "context": "鼻子结构", "hotwords": [], "raw_code": "yrhzyamudebiziyzwjqudegzzc", "expected": "原猴亚目的鼻子有弯曲的构造"}
+{"id": "ms_ho_0411", "source": "segmentfault", "category": "mixed_multi_en", "context": "望解答", "hotwords": [], "raw_code": "wocdniuoderesponsevideuiresponsebody", "expected": "我猜你说的 response 指的是 response body"}
+{"id": "ms_ho_0412", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "需要所有数据项都计算一次", "hotwords": [], "raw_code": "yzmwyzufmehcdefhui", "expected": "有没有什么好的方式"}
+{"id": "ms_ho_0413", "source": "v2ex", "category": "proper_noun_casing", "context": "", "hotwords": [], "raw_code": "gexprusulvxxdepkjycpuheuu", "expected": "各写入速率下的平均 CPU 核数"}
+{"id": "ms_ho_0414", "source": "github", "category": "proper_noun_casing", "context": "", "hotwords": [], "raw_code": "jxzdgetproxyviewiaxyvihz", "expected": "加在 getProxyView 查询之后"}
+{"id": "ms_ho_0415", "source": "zhihu", "category": "pure_chinese", "context": "抓伤", "hotwords": [], "raw_code": "yejmzcyb", "expected": "夜间噪音"}
+{"id": "ms_ho_0416", "source": "github", "category": "mixed_single_en", "context": "", "hotwords": [], "raw_code": "yeykjiluref", "expected": "也应记录 ref"}
+{"id": "ms_ho_0417", "source": "github", "category": "short_code_disambig_cn", "context": "我并没有做过任何违规操作", "hotwords": [], "raw_code": "viuiouerwfyixpbmigfhmmdewfti", "expected": "只是偶尔问一些编程方面的问题"}
+{"id": "ms_ho_0418", "source": "segmentfault", "category": "pure_chinese", "context": "就可以拿着 token 去访问你的网盘数据了", "hotwords": [], "raw_code": "veyhnidemimabuhvxplz", "expected": "这样你的密码不会泄露"}
+{"id": "ms_ho_0419", "source": "v2ex", "category": "pure_chinese", "context": "我觉得晚教和少教都没啥问题", "hotwords": [], "raw_code": "djlcpokjdcqitaxnhdzdxt", "expected": "但老婆看到其他小孩在学"}
+{"id": "ms_ho_0420", "source": "douban", "category": "short_code_disambig_cn", "context": "此刻科涅利亚小姐稳重宽阔的身影正在这条路上阔步前进", "hotwords": [], "raw_code": "tauiycdcugmaligelycyqu", "expected": "她是要到圣玛丽格伦村去"}
+{"id": "ms_ho_0421", "source": "zhihu", "category": "short_code_disambig_cn", "context": "脑部或脊髓损伤通常会导致神经胶质细胞形成瘢痕组织", "hotwords": [], "raw_code": "-jnvibjhfyzmijideufjkjnvixibczuig", "expected": "- 胶质瘢痕由密集的神经胶质细胞组成"}
+{"id": "ms_ho_0422", "source": "zhihu", "category": "proper_noun_casing", "context": "俱乐部成员平常活动就是模拟铁路系统", "hotwords": [], "raw_code": "tmacdavifflllwigyr", "expected": "TMAC 大致分两类成员"}
+{"id": "ms_ho_0423", "source": "segmentfault", "category": "pure_chinese", "context": "2. 微信 6.7.3 及其它版本不会有这个问题", "hotwords": [], "raw_code": "yemmhvsvverrjmpjgrbierxxyihvfuvgih", "expected": "页面会随着软键盘关闭而下移恢复正常"}
+{"id": "ms_ho_0424", "source": "douban", "category": "pure_chinese", "context": "擅长环境描写", "hotwords": [], "raw_code": "xijpbivf", "expected": "细节逼真"}
+{"id": "ms_ho_0425", "source": "v2ex", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "jqhfsihxwjig", "expected": "就很丝滑完成"}
+{"id": "ms_ho_0426", "source": "zhihu", "category": "short_code_disambig_cn", "context": "有一定认知能力来辨认猎物死活", "hotwords": [], "raw_code": "mwyzzugzderfvinglilduipovlsi", "expected": "没有足够的认知能力来识破装死"}
+{"id": "ms_ho_0427", "source": "github", "category": "short_code_disambig_cn", "context": "已脱敏", "hotwords": [], "raw_code": "jbbclqwfjmuuyumoui", "expected": "仅保留文件数与模式"}
+{"id": "ms_ho_0428", "source": "v2ex", "category": "mixed_single_en", "context": "装也装不上", "hotwords": [], "raw_code": "zijixpjnbfjpminidump", "expected": "自己写脚本解 minidump"}
+{"id": "ms_ho_0429", "source": "github", "category": "proper_noun_casing", "context": "关联", "hotwords": [], "raw_code": "rfwuybredisyyxkuijmcjlq", "expected": "任务因 Redis 运行时键残留"}
+{"id": "ms_ho_0430", "source": "zhihu", "category": "short_code_disambig_cn", "context": "仔细观察等式左右两端", "hotwords": [], "raw_code": "yzdrbugouibazodrdejixmhcqudn", "expected": "右端不过是把左端的极限号去掉"}
+{"id": "ms_ho_0431", "source": "github", "category": "proper_noun_casing", "context": "", "hotwords": [], "raw_code": "kumkasciiyuvswfdzuigo", "expected": "库名 ASCII 与中文都试过"}
+{"id": "ms_ho_0432", "source": "zhihu", "category": "short_code_disambig_cn", "context": "或汇入江河湖海等地表径流", "hotwords": [], "raw_code": "yibjhvsvdiuizvvszdlqhvhdli", "expected": "一般会随地势最终再流回海里"}
+{"id": "ms_ho_0433", "source": "douban", "category": "short_code_disambig_cn", "context": "舞台剧与动画等不同艺术文化领域", "hotwords": [], "raw_code": "xtjphemwtidociyi", "expected": "学界和媒体多次以"}
+{"id": "ms_ho_0434", "source": "github", "category": "short_code_disambig_en", "context": "PR 描述提到现有快照可能需要更新", "hotwords": [], "raw_code": "vexuycciqtrf", "expected": "这需要 CI 确认"}
+{"id": "ms_ho_0435", "source": "v2ex", "category": "pure_chinese", "context": "安装命令行工具", "hotwords": [], "raw_code": "grfhanvluomk", "expected": "官方安装说明"}
+{"id": "ms_ho_0436", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "xmzdjxuelqjblddeuujuyijkicgole100", "expected": "现在假设流进来的数据已经超过了 100"}
+{"id": "ms_ho_0437", "source": "v2ex", "category": "pure_chinese", "context": "欢迎拍砖", "hotwords": [], "raw_code": "nageybjpfaybbudv", "expected": "哪个音节发音不对"}
+{"id": "ms_ho_0438", "source": "v2ex", "category": "proper_noun_casing", "context": "- instance add 可给多台设备开隔离实例", "hotwords": [], "raw_code": "rhdogeagenttsuigeziksyitduzji", "expected": "让多个 Agent 同时各自控一台手机"}
+{"id": "ms_ho_0439", "source": "douban", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "mzuijpwubdqlvimkpbpduzjiyjfajkli", "expected": "某世界五百强知名品牌手机研发经理"}
+{"id": "ms_ho_0440", "source": "v2ex", "category": "proper_noun_casing", "context": "并在 20k 时崩溃", "hotwords": [], "raw_code": "yihhriviytww930zijpdejson", "expected": "一行日志约为 930 字节的 JSON"}
+{"id": "ms_ho_0441", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "你会放心把账号密码给它用吗", "hotwords": [], "raw_code": "djuinikeyiuzqrwhpjgwyyisybyigelkpd", "expected": "但是你可以授权网盘给云冲印一个令牌"}
+{"id": "ms_ho_0442", "source": "v2ex", "category": "proper_noun_casing", "context": "这样可以极大地减小返回数据的大小", "hotwords": [], "raw_code": "tsuijiyugraphql", "expected": "同时基于 GraphQL"}
+{"id": "ms_ho_0443", "source": "zhihu", "category": "mixed_single_en", "context": "", "hotwords": [], "raw_code": "hoveuomap", "expected": "或者说 map"}
+{"id": "ms_ho_0444", "source": "douban", "category": "pure_chinese", "context": "但他不会亲自来告诉你", "hotwords": [], "raw_code": "viuccsmuqmdeqkklldkj", "expected": "至少从目前的情况来看"}
+{"id": "ms_ho_0445", "source": "v2ex", "category": "proper_noun_casing", "context": "不上传书签", "hotwords": [], "raw_code": "yijkzdwindows", "expected": "已经在 Windows"}
+{"id": "ms_ho_0446", "source": "douban", "category": "short_code_disambig_cn", "context": "深刻鞭挞了卫队长与副主教的虚伪与卑下", "hotwords": [], "raw_code": "xnuotixmleyugode", "expected": "小说体现了雨果的"}
+{"id": "ms_ho_0447", "source": "douban", "category": "short_code_disambig_cn", "context": "然而", "hotwords": [], "raw_code": "vexprfbkbuuiuijpuhzvkebwderf", "expected": "这些人并不是世界上最可悲的人"}
+{"id": "ms_ho_0448", "source": "github", "category": "proper_noun_casing", "context": "", "hotwords": [], "raw_code": "worfwwdeyzhxfhuia", "expected": "我认为的优化方式 A"}
+{"id": "ms_ho_0449", "source": "github", "category": "punctuation_url", "context": "", "hotwords": [], "raw_code": "zddefault.yamlvsvcdclevemeyidrhx", "expected": "在 default.yaml 中找到了这么一段话"}
+{"id": "ms_ho_0450", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "您可以在 Java 8 文档中阅读此内容", "hotwords": [], "raw_code": "zdlqyzxuui", "expected": "在流有序时"}
+{"id": "ms_ho_0451", "source": "github", "category": "mixed_multi_en", "context": "果你的节点类型是 http 的话是不支持 udp 代理的", "hotwords": [], "raw_code": "ybwwhttpzzdeuitcpxpyi", "expected": "因为 http 走的是 tcp 协议"}
+{"id": "ms_ho_0452", "source": "github", "category": "punctuation_url", "context": "", "hotwords": [], "raw_code": "qkwfxmzdngviiiazuredegpt-5moxklema", "expected": "请问现在能支持 azure 的 GPT-5 模型了吗"}
+{"id": "ms_ho_0453", "source": "v2ex", "category": "pure_chinese", "context": "退出全屏的时候就会卡死", "hotwords": [], "raw_code": "vggelqljqidzwufadmji", "expected": "整个浏览器都无法点击"}
+{"id": "ms_ho_0454", "source": "github", "category": "short_code_disambig_cn", "context": "- 若当前卡还没揭晓答案", "hotwords": [], "raw_code": "tnjbgrliyeuilbuimorfgrbi", "expected": "跳进管理页时临时默认关闭"}
+{"id": "ms_ho_0455", "source": "segmentfault", "category": "pure_chinese", "context": "除非你能事先知道这个号码正在被攻击", "hotwords": [], "raw_code": "-dvyueeyidehwkegsjixkww", "expected": "- 对于恶意的黑客攻击行为"}
+{"id": "ms_ho_0456", "source": "segmentfault", "category": "pure_chinese", "context": "加密证书只需要提供 RSA 的公钥不就好了", "hotwords": [], "raw_code": "wwufmexuychxhfdoqmufqkvegevguune", "expected": "为什么需要花很多钱申请这个证书呢"}
+{"id": "ms_ho_0457", "source": "zhihu", "category": "short_code_disambig_cn", "context": "尤其是老年人", "hotwords": [], "raw_code": "hvjtdebprfsszijijiqiiswuuizdfuyjziji", "expected": "会觉得别人送自己机器宠物是在敷衍自己"}
+{"id": "ms_ho_0458", "source": "github", "category": "pure_chinese", "context": "但是从闪卡的观看到闪卡的编辑还是出现不自然的过渡", "hotwords": [], "raw_code": "griafaxm", "expected": "观察发现"}
+{"id": "ms_ho_0459", "source": "github", "category": "mixed_multi_en", "context": "", "hotwords": [], "raw_code": "dgiuvibaveyigekeybnwwinactive", "expected": "登出只把这一个 key 标为 inactive"}
+{"id": "ms_ho_0460", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "联合主键", "hotwords": [], "raw_code": "hduidjyivujm", "expected": "还是单一主键"}
+{"id": "ms_ho_0461", "source": "zhihu", "category": "pure_chinese", "context": "30 种蜘蛛", "hotwords": [], "raw_code": "12vshrjpdswu", "expected": "12 种环节动物"}
+{"id": "ms_ho_0462", "source": "v2ex", "category": "pure_chinese", "context": "选运维部门可以做更专业的筛选和管控", "hotwords": [], "raw_code": "gssinwlkdcrfwwgvuukkji", "expected": "公司内领导认为归属会计"}
+{"id": "ms_ho_0463", "source": "zhihu", "category": "pure_chinese", "context": "脸和身体的吸引力有 0.62 的相关性", "hotwords": [], "raw_code": "zdysvlzu", "expected": "在泳装组"}
+{"id": "ms_ho_0464", "source": "v2ex", "category": "proper_noun_casing", "context": "", "hotwords": [], "raw_code": "tayuclickhouseyzlldmbuts", "expected": "它与 ClickHouse 有两点不同"}
+{"id": "ms_ho_0465", "source": "github", "category": "punctuation_url", "context": "", "hotwords": [], "raw_code": "v3.64.0ljzzyyvhhumouixx", "expected": "v3.64.0 蓝奏云账户模式下"}
+{"id": "ms_ho_0466", "source": "github", "category": "short_code_disambig_cn", "context": "下载即覆盖本地", "hotwords": [], "raw_code": "uiyzyiueji", "expected": "是有意设计"}
+{"id": "ms_ho_0467", "source": "v2ex", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "tsjimzgeykysdecowuuu", "expected": "统计某个应用的错误数"}
+{"id": "ms_ho_0468", "source": "zhihu", "category": "pure_chinese", "context": "恐龙蛋颜色也为研究孵蛋行为提供一定帮助", "hotwords": [], "raw_code": "xmjbcyhodeyhmodswuvs", "expected": "现今存活的羊膜动物中"}
+{"id": "ms_ho_0469", "source": "v2ex", "category": "short_code_disambig_en", "context": "但是工作中", "hotwords": [], "raw_code": "lzvuyirjyzzdrfvfreviewailadeddma", "expected": "楼主依然有在认真 review AI 拉的代码"}
+{"id": "ms_ho_0470", "source": "segmentfault", "category": "mixed_single_en", "context": "例子", "hotwords": [], "raw_code": "yixxllgeasynchjuukkruheuyxujbxk", "expected": "以下两个 async 函数块如何顺序进行"}
+{"id": "ms_ho_0471", "source": "v2ex", "category": "short_code_disambig_cn", "context": "这个项目凝聚着我过去以及未来对网络授权的看法", "hotwords": [], "raw_code": "worfwwtaykgduiveyhde", "expected": "我认为它应该是这样的"}
+{"id": "ms_ho_0472", "source": "segmentfault", "category": "pure_chinese", "context": "就避免了报错", "hotwords": [], "raw_code": "hvdcnidetnjm", "expected": "回到你的条件"}
+{"id": "ms_ho_0473", "source": "github", "category": "proper_noun_casing", "context": "在独立工作空间编译了内核和前端", "hotwords": [], "raw_code": "bkyselectrondevomm", "expected": "并用 Electron 的桌面"}
+{"id": "ms_ho_0474", "source": "github", "category": "proper_noun_casing", "context": "我直接配置文件关了", "hotwords": [], "raw_code": "navegef4kdgr", "expected": "那这个 F4 开关"}
+{"id": "ms_ho_0475", "source": "github", "category": "proper_noun_casing", "context": "以及 18 项制卡相关测试", "hotwords": [], "raw_code": "qivsbchjelectronvsdevjww", "expected": "其中包含 Electron 中的占位"}
+{"id": "ms_ho_0476", "source": "zhihu", "category": "pure_chinese", "context": "延长多种实验动物的寿命", "hotwords": [], "raw_code": "lkyifhmm", "expected": "另一方面"}
+{"id": "ms_ho_0477", "source": "v2ex", "category": "pure_chinese", "context": "超管还会对直播间进行警告", "hotwords": [], "raw_code": "vibouzyi", "expected": "直播收益"}
+{"id": "ms_ho_0478", "source": "github", "category": "proper_noun_casing", "context": "或至少确认此时不会触发订阅更新", "hotwords": [], "raw_code": "3.zdjnbfsozdmuludakdpowershell", "expected": "3. 在脚本所在目录打开 PowerShell"}
+{"id": "ms_ho_0479", "source": "zhihu", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "dvjigeyufadmjmdjlnjphz", "expected": "对几个语法点简单了解后"}
+{"id": "ms_ho_0480", "source": "github", "category": "pure_chinese", "context": "不覆盖用户原本的全局偏好", "hotwords": [], "raw_code": "bimmvijpjutz", "expected": "避免直接剧透"}
+{"id": "ms_ho_0481", "source": "douban", "category": "pure_chinese", "context": "任务", "hotwords": [], "raw_code": "guddwfxmdelqir", "expected": "古代文献的流传"}
+{"id": "ms_ho_0482", "source": "zhihu", "category": "short_code_disambig_cn", "context": "强静磁场可诱发果蝇体细胞 DNA 突变", "hotwords": [], "raw_code": "vwxnykihqiiixudhrjyekeyiviaiyixxlt", "expected": "这效应长期持续当然也可以致癌以下略"}
+{"id": "ms_ho_0483", "source": "v2ex", "category": "pure_chinese", "context": "先说结论", "hotwords": [], "raw_code": "mmdekjdczvhz", "expected": "免得看到最后"}
+{"id": "ms_ho_0484", "source": "zhihu", "category": "short_code_disambig_cn", "context": "而不是比其它动物小", "hotwords": [], "raw_code": "zduiyjuiliceuitedkdeqiwwui", "expected": "在实验室里测试特定的气味时"}
+{"id": "ms_ho_0485", "source": "douban", "category": "short_code_disambig_cn", "context": "我想了解一下", "hotwords": [], "raw_code": "zzjbjmvuuidejx", "expected": "走进建筑师的家"}
+{"id": "ms_ho_0486", "source": "zhihu", "category": "pure_chinese", "context": "和预计的一样", "hotwords": [], "raw_code": "yctybiheuftivillviuuyzxlgrxk", "expected": "腰臀比和身体质量指数有相关性"}
+{"id": "ms_ho_0487", "source": "segmentfault", "category": "pure_chinese", "context": "这就和语言以及平台相关", "hotwords": [], "raw_code": "xuycgwdnysvetigshjuuugmkwfjmhelmjpku", "expected": "需要给调用者提供函数声明文件和链接库"}
+{"id": "ms_ho_0488", "source": "segmentfault", "category": "pure_chinese", "context": "除非是引用了别人的代码", "hotwords": [], "raw_code": "uuwoviyj", "expected": "恕我直言"}
+{"id": "ms_ho_0489", "source": "github", "category": "proper_noun_casing", "context": "", "hotwords": [], "raw_code": "tsbuyrwws3", "expected": "同步源为 S3"}
+{"id": "ms_ho_0490", "source": "zhihu", "category": "pure_chinese", "context": "和很多其它事物一样", "hotwords": [], "raw_code": "jidujnjmlihzisxbjpdulehfdoguddxisu", "expected": "基督教建立后重新解读了很多古代习俗"}
+{"id": "ms_ho_0491", "source": "zhihu", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "yixpugwungjlwurjwuffjpwwwuhdijwu", "expected": "一些生物能将污染物分解为无害产物"}
+{"id": "ms_ho_0492", "source": "github", "category": "pure_chinese", "context": "又因为当前 Folo 上有几位用户订阅了我的博客", "hotwords": [], "raw_code": "svrjbudo", "expected": "虽然不多"}
+{"id": "ms_ho_0493", "source": "v2ex", "category": "short_code_disambig_cn", "context": "无忧行已经长时间暂停托管和通话功能", "hotwords": [], "raw_code": "vsgoyidsgojiyzxmgssidewuyzhh", "expected": "中国移动国际有限公司的无忧行"}
+{"id": "ms_ho_0494", "source": "douban", "category": "short_code_disambig_cn", "context": "但由于本人功力所限以及时间不够", "hotwords": [], "raw_code": "vihcddgole", "expected": "只好带过了"}
+{"id": "ms_ho_0495", "source": "zhihu", "category": "pure_chinese", "context": "因为蛋壳内部的胚胎化石没有保存下来", "hotwords": [], "raw_code": "ninggzviyita", "expected": "你能够质疑它"}
+{"id": "ms_ho_0496", "source": "github", "category": "proper_noun_casing", "context": "", "hotwords": [], "raw_code": "bcluigjson", "expected": "暴露成 JSON"}
+{"id": "ms_ho_0497", "source": "douban", "category": "pure_chinese", "context": "1947 年初入中央研究院社会研究所", "hotwords": [], "raw_code": "lirfvuliyjjqyrhefuyjjqyr", "expected": "历任助理研究员和副研究员"}
+{"id": "ms_ho_0498", "source": "github", "category": "short_code_disambig_cn", "context": "现规", "hotwords": [], "raw_code": "vevscidmdzmwyzuzluvegezi", "expected": "这种词典都没有收录这个字"}
+{"id": "ms_ho_0499", "source": "segmentfault", "category": "pure_chinese", "context": "我们就知道这个数据经过了篡改", "hotwords": [], "raw_code": "rjhzvixkxlykdeiuli.", "expected": "然后执行相应的处理."}
+{"id": "ms_ho_0500", "source": "v2ex", "category": "short_code_disambig_cn", "context": "比如老板说的我们是一个大家庭到底是什么意思", "hotwords": [], "raw_code": "hovezdjxliwomwugqiuiufmeyisi", "expected": "或者在家里我没生气是什么意思"}
+{"id": "ms_ho_0501", "source": "douban", "category": "pure_chinese", "context": "干事", "hotwords": [], "raw_code": "ilzoyrdgvi", "expected": "创作员等职"}
+{"id": "ms_ho_0502", "source": "segmentfault", "category": "mixed_single_en", "context": ". 回调函数为箭头函数时", "hotwords": [], "raw_code": "hvdnhjuudethishvvixltadevijpuhcg", "expected": "回调函数的 this 会指向他的直接上层"}
+{"id": "ms_ho_0503", "source": "v2ex", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "hrykdajxihuiuiys", "expected": "欢迎大家尝试使用"}
+{"id": "ms_ho_0504", "source": "zhihu", "category": "pure_chinese", "context": "尤其是直射光", "hotwords": [], "raw_code": "heboih450namiyiuhdegl", "expected": "和波长 450 纳米以上的光"}
+{"id": "ms_ho_0505", "source": "segmentfault", "category": "proper_noun_casing", "context": "代码简化如下", "hotwords": [], "raw_code": "velirugomwyztmjxuseeffectdeyilduuzu", "expected": "这里如果没有添加 useEffect 的依赖数组"}
+{"id": "ms_ho_0506", "source": "zhihu", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "fghvykxlugybirbosuduma", "expected": "风会影响声音传播速度吗"}
+{"id": "ms_ho_0507", "source": "v2ex", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "wjvgdeffihjkjpgoheuibdyhbfzdveli", "expected": "完整的分场景结果和失败样本在这里"}
+{"id": "ms_ho_0508", "source": "zhihu", "category": "pure_chinese", "context": "三羧酸途径", "hotwords": [], "raw_code": "thgjjmxkig", "expected": "糖苷键形成"}
+{"id": "ms_ho_0509", "source": "zhihu", "category": "pure_chinese", "context": "能不能理解", "hotwords": [], "raw_code": "yzwulequkeyj", "expected": "有无乐趣可言"}
+{"id": "ms_ho_0510", "source": "douban", "category": "pure_chinese", "context": "大量引用相关的史料和今人的研究成果", "hotwords": [], "raw_code": "dvyumwjmwupbdeijug", "expected": "对于每件物品的产生"}
+{"id": "ms_ho_0511", "source": "douban", "category": "short_code_disambig_cn", "context": "中国民主促进会中央副主席", "hotwords": [], "raw_code": "qrgovgxpihwwdgvi", "expected": "全国政协常委等职"}
+{"id": "ms_ho_0512", "source": "douban", "category": "pure_chinese", "context": "泰勒原理", "hotwords": [], "raw_code": "devfvgicyt", "expected": "的真正超越"}
+{"id": "ms_ho_0513", "source": "segmentfault", "category": "proper_noun_casing", "context": "而在 JQueryStatic 里", "hotwords": [], "raw_code": "irrudecjuuyutelementyimcqmgrxidzmwyz", "expected": "传入的参数与 TElement 一毛钱关系都没有"}
+{"id": "ms_ho_0514", "source": "douban", "category": "pure_chinese", "context": "施宾格勒", "hotwords": [], "raw_code": "yasibwsi", "expected": "雅斯贝斯"}
+{"id": "ms_ho_0515", "source": "v2ex", "category": "pure_chinese", "context": "这个模块在如今时代", "hotwords": [], "raw_code": "ykgdlqgwkdyruequ", "expected": "应该留给开源社区"}
+{"id": "ms_ho_0516", "source": "zhihu", "category": "pure_chinese", "context": "这可能与竖琴海豹本身不像狗那样长期与人类互动", "hotwords": [], "raw_code": "iiddvghrveouerhvuo", "expected": "痴呆症患者偶尔会说"}
+{"id": "ms_ho_0517", "source": "douban", "category": "short_code_disambig_cn", "context": "一书是孙机先生的代表之作", "hotwords": [], "raw_code": "bfcixqdk", "expected": "本次修订"}
+{"id": "ms_ho_0518", "source": "zhihu", "category": "short_code_disambig_cn", "context": "尽管过冷沸腾气泡脱离直径比饱和沸腾小一些", "hotwords": [], "raw_code": "djgolgfwtgqipcugvhhrmj", "expected": "但过冷沸腾气泡生长缓慢"}
+{"id": "ms_ho_0519", "source": "v2ex", "category": "pure_chinese", "context": "还是 HR", "hotwords": [], "raw_code": "worfwwgvuuyyww", "expected": "我认为归属运维"}
+{"id": "ms_ho_0520", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "是不是就开始启用 filesystem cache", "hotwords": [], "raw_code": "baciuiuujuhrcyfhzdksxmnwcyuh", "expected": "把此时数据缓存放在空闲内存上"}
+{"id": "ms_ho_0521", "source": "segmentfault", "category": "pure_chinese", "context": "但是此时的调用栈还没有空", "hotwords": [], "raw_code": "jixudgdd", "expected": "继续等待"}
+{"id": "ms_ho_0522", "source": "zhihu", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "uviuyubchefwtgjpdr", "expected": "水处于饱和沸腾阶段"}
+{"id": "ms_ho_0523", "source": "segmentfault", "category": "proper_noun_casing", "context": "", "hotwords": [], "raw_code": "vueuxxbdhqmluyz", "expected": "Vue 刷新当前路由"}
+{"id": "ms_ho_0524", "source": "github", "category": "mixed_multi_en", "context": "则自动回退到当前 Copy 实现", "hotwords": [], "raw_code": "veyhbuhvykxlxmyzstoragedriver", "expected": "这样不会影响现有 Storage Driver"}
+{"id": "ms_ho_0525", "source": "github", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "kexrfjwwnw", "expected": "可选范围内"}
+{"id": "ms_ho_0526", "source": "v2ex", "category": "pure_chinese", "context": "成本多高", "hotwords": [], "raw_code": "yijihdugdoucnwcykeysyuhrcyheiaxy", "expected": "以及还剩多少内存可用于缓存和查询"}
+{"id": "ms_ho_0527", "source": "douban", "category": "short_code_disambig_cn", "context": "后来", "hotwords": [], "raw_code": "yudehvlikdtdbw", "expected": "余德慧离开台北"}
+{"id": "ms_ho_0528", "source": "github", "category": "proper_noun_casing", "context": "", "hotwords": [], "raw_code": "jiuiggxbtoken", "expected": "即使更新 Token"}
+{"id": "ms_ho_0529", "source": "segmentfault", "category": "pure_chinese", "context": "出了点小问题", "hotwords": [], "raw_code": "yclybo5vhtu", "expected": "要轮播 5 张图"}
+{"id": "ms_ho_0530", "source": "zhihu", "category": "pure_chinese", "context": "Miki Ben-Dor 博士和他的同事从遗传学", "hotwords": [], "raw_code": "xbifddxp", "expected": "新陈代谢"}
+{"id": "ms_ho_0531", "source": "douban", "category": "short_code_disambig_cn", "context": "但仍年复一年为他上坟诵经", "hotwords": [], "raw_code": "ybciyejivuletadejiri", "expected": "因此也记住了他的忌日"}
+{"id": "ms_ho_0532", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "Redis 持久化有两种方式 RDB 和 AOF", "hotwords": [], "raw_code": "tavihvzdisqiuikengdquiuuju", "expected": "它只会在重启时可能丢失数据"}
+{"id": "ms_ho_0533", "source": "zhihu", "category": "short_code_disambig_cn", "context": "次要原因是肠道的应激反应", "hotwords": [], "raw_code": "vexpwftikeyibwybui", "expected": "这些问题可以被饮食"}
+{"id": "ms_ho_0534", "source": "v2ex", "category": "short_code_disambig_cn", "context": "任务还在跑", "hotwords": [], "raw_code": "uiwusors", "expected": "时误缩容"}
+{"id": "ms_ho_0535", "source": "v2ex", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "hzxudierpm", "expected": "后续第二篇"}
+{"id": "ms_ho_0536", "source": "github", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "vommkdqijbczmouihz", "expected": "桌面开启紧凑模式后"}
+{"id": "ms_ho_0537", "source": "github", "category": "pure_chinese", "context": "队尾固定在右侧", "hotwords": [], "raw_code": "pdqicddjzobm", "expected": "排期菜单左边"}
+{"id": "ms_ho_0538", "source": "github", "category": "mixed_multi_en", "context": "代理守卫写入", "hotwords": [], "raw_code": "cipjxpruhediskwrites", "expected": "磁盘写入和 disk writes"}
+{"id": "ms_ho_0539", "source": "zhihu", "category": "pure_chinese", "context": "南纬 30 度附近", "hotwords": [], "raw_code": "velijlhvxkigxbdeujhujn", "expected": "这里将会形成新的珊瑚礁"}
+{"id": "ms_ho_0540", "source": "v2ex", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "ijpbxlfa-wwlddeuzjixktd", "expected": "产品想法 - 未来的手机形态"}
+{"id": "ms_ho_0541", "source": "github", "category": "pure_chinese", "context": "所有要求均为文档内容", "hotwords": [], "raw_code": "uuyukejmiadebmmaxlgrfjww", "expected": "属于可检查的编码相关范围"}
+{"id": "ms_ho_0542", "source": "v2ex", "category": "pure_chinese", "context": "其中包含对这个 bug 的修复", "hotwords": [], "raw_code": "djmwyzdedcrfhehvfu", "expected": "但没有得到任何回复"}
+{"id": "ms_ho_0543", "source": "zhihu", "category": "pure_chinese", "context": "反之亦然", "hotwords": [], "raw_code": "2.uftilzdeytdo", "expected": "2. 身体露得越多"}
+{"id": "ms_ho_0544", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "然后展示出来", "hotwords": [], "raw_code": "qivswoxlzodeyigegsngui", "expected": "其中我想做的一个功能是"}
+{"id": "ms_ho_0545", "source": "v2ex", "category": "pure_chinese", "context": " BrandLogo.tsx 是否符合大家平时的工程习惯", "hotwords": [], "raw_code": "2.xxgebjbf", "expected": "2. 下个版本"}
+{"id": "ms_ho_0546", "source": "douban", "category": "short_code_disambig_cn", "context": "方块字跌价了", "hotwords": [], "raw_code": "ybwwzsuiwuyixiwwgv", "expected": "因为总是物以稀为贵"}
+{"id": "ms_ho_0547", "source": "github", "category": "pure_chinese", "context": "打通了复习界面与管理界面", "hotwords": [], "raw_code": "keyiveyhkj", "expected": "可以这样看"}
+{"id": "ms_ho_0548", "source": "segmentfault", "category": "pure_chinese", "context": "r 是 www.duanxingongzhaji.com", "hotwords": [], "raw_code": "niykbuykgdljjpne", "expected": "你应不应该拦截呢"}
+{"id": "ms_ho_0549", "source": "github", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "vguibjbf", "expected": "正式版本"}
+{"id": "ms_ho_0550", "source": "v2ex", "category": "proper_noun_casing", "context": "出差连不上", "hotwords": [], "raw_code": "iavegelujkiufasmbislm", "expected": "查这个路径触发 SMB 重连"}
+{"id": "ms_ho_0551", "source": "github", "category": "proper_noun_casing", "context": ".mp4 等大文件", "hotwords": [], "raw_code": "yzuixuycgvjidcnasbfdi", "expected": "有时需要归集到 NAS 本地"}
+{"id": "ms_ho_0552", "source": "douban", "category": "short_code_disambig_cn", "context": "她也是一个编辑", "hotwords": [], "raw_code": "xmhejxrfjuvuzdmknisudavzugbcloui", "expected": "现和家人居住在明尼苏达州圣保罗市"}
+{"id": "ms_ho_0553", "source": "douban", "category": "short_code_disambig_cn", "context": "柳林风声", "hotwords": [], "raw_code": "uiyidswuwwvujndetshx", "expected": "是以动物为主角的童话"}
+{"id": "ms_ho_0554", "source": "github", "category": "proper_noun_casing", "context": "", "hotwords": [], "raw_code": "icxmanlrudqqizvjqbnqm", "expected": "超限按 LRU 丢弃最旧标签"}
+{"id": "ms_ho_0555", "source": "douban", "category": "pure_chinese", "context": "苏联著名学者", "hotwords": [], "raw_code": "wfxtpklyjx", "expected": "文学评论家"}
+{"id": "ms_ho_0556", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "只有源码中的 scss 文件", "hotwords": [], "raw_code": "uizddeszsobudcdaan", "expected": "实在的搜索不到答案"}
+{"id": "ms_ho_0557", "source": "segmentfault", "category": "short_code_disambig_en", "context": "它就有啥瓶颈", "hotwords": [], "raw_code": "bpuotayefgvlleyixpnativeapi", "expected": "别说它也封装了一些 Native API"}
+{"id": "ms_ho_0558", "source": "v2ex", "category": "pure_chinese", "context": "此外", "hotwords": [], "raw_code": "tamorfbuuenwcyuhxm", "expected": "它默认不设内存上限"}
+{"id": "ms_ho_0559", "source": "douban", "category": "pure_chinese", "context": "是斯多葛派哲学", "hotwords": [], "raw_code": "sidoyavext", "expected": "斯多亚哲学"}
+{"id": "ms_ho_0560", "source": "github", "category": "pure_chinese", "context": "银河麒麟桌面操作系统 V10 SP1 2403", "hotwords": [], "raw_code": "bjbfdeviii", "expected": "版本的支持"}
+{"id": "ms_ho_0561", "source": "douban", "category": "pure_chinese", "context": "如英国航空公司", "hotwords": [], "raw_code": "kekzkele", "expected": "可口可乐"}
+{"id": "ms_ho_0562", "source": "zhihu", "category": "mixed_multi_en", "context": "我们可以用 file handle 去操作 file", "hotwords": [], "raw_code": "djfilehandlebkfwfilebfuf", "expected": "但 file handle 并非 file 本身"}
+{"id": "ms_ho_0563", "source": "github", "category": "pure_chinese", "context": "其绑定的块已失效", "hotwords": [], "raw_code": "lirugdkkhoqisozdwfdhujiuhz", "expected": "例如该块或其所在文档删除后"}
+{"id": "ms_ho_0564", "source": "v2ex", "category": "short_code_disambig_cn", "context": "并把每个字段存储在独立的列中", "hotwords": [], "raw_code": "vebicyiuvghhrivideyasoxngohcdedo", "expected": "这比存储整行日志的压缩效果好得多"}
+{"id": "ms_ho_0565", "source": "segmentfault", "category": "pure_chinese", "context": "仅做参考", "hotwords": [], "raw_code": "xiwhdvnbyzbhvu", "expected": "希望对您有帮助"}
+{"id": "ms_ho_0566", "source": "douban", "category": "pure_chinese", "context": "这不是一本通常意义上的哲学著作", "hotwords": [], "raw_code": "velimwyzjmseufaodelilytjxi", "expected": "这里没有艰涩深奥的理论探析"}
+{"id": "ms_ho_0567", "source": "segmentfault", "category": "punctuation_url", "context": "第一种", "hotwords": [], "raw_code": "hduiyscollectors.mapping", "expected": "还是用 Collectors.mapping"}
+{"id": "ms_ho_0568", "source": "segmentfault", "category": "proper_noun_casing", "context": "比如", "hotwords": [], "raw_code": "-zospaxlmuui", "expected": "- 做 SPA 项目时"}
+{"id": "ms_ho_0569", "source": "zhihu", "category": "pure_chinese", "context": "在鸟纲的五个主要的目级分类群中", "hotwords": [], "raw_code": "qmxixkwwzstiuhyugggcdewuvsxkiglv", "expected": "迁徙行为总体上与更高的物种形成率"}
+{"id": "ms_ho_0570", "source": "github", "category": "mixed_cn_en_compounds", "context": "", "hotwords": [], "raw_code": "-zdbijibfavsbccydejiyi", "expected": "- 在笔记本 A中保存的记忆"}
+{"id": "ms_ho_0571", "source": "v2ex", "category": "mixed_multi_en", "context": "Mac 状态栏不显示图标", "hotwords": [], "raw_code": "zvjbggxbletencentlemonvihz", "expected": "最近更新了 tencent lemon 之后"}
+{"id": "ms_ho_0572", "source": "v2ex", "category": "pure_chinese", "context": "很难在基础开发里收获一些快感", "hotwords": [], "raw_code": "mwufmevgfjkv", "expected": "没什么正反馈"}
+{"id": "ms_ho_0573", "source": "github", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "uzchlpbnvixmui20tndeliuibcgc", "expected": "收藏列表只显示 20 条的历史报告"}
+{"id": "ms_ho_0574", "source": "github", "category": "short_code_disambig_en", "context": "提出过块 ID 预览", "hotwords": [], "raw_code": "dhqmuixmyijkrhcjuulidekkidkeyidmji", "expected": "当前实现已经让参数里的块 ID 可以点击"}
+{"id": "ms_ho_0575", "source": "douban", "category": "short_code_disambig_cn", "context": "他常常不是拿食物来做比", "hotwords": [], "raw_code": "eruizoxk", "expected": "而是做兴"}
+{"id": "ms_ho_0576", "source": "douban", "category": "pure_chinese", "context": "翻译家", "hotwords": [], "raw_code": "ugyudiliyasite", "expected": "生于的里雅斯特"}
+{"id": "ms_ho_0577", "source": "v2ex", "category": "mixed_single_en", "context": "直到接触到无人机要进行影像目标", "hotwords": [], "raw_code": "ffxibnvuhesjwwjmmouikduijpiupython", "expected": "分析标注和三维建模时开始接触 python"}
+{"id": "ms_ho_0578", "source": "github", "category": "proper_noun_casing", "context": "", "hotwords": [], "raw_code": "hovijpkjjbigcpuuijm", "expected": "或直接看进程 CPU 时间"}
+{"id": "ms_ho_0579", "source": "segmentfault", "category": "mixed_multi_en", "context": "不过这样的话", "hotwords": [], "raw_code": "numhdyzkenguinan", "expected": "num 还有可能是 NaN"}
+{"id": "ms_ho_0580", "source": "segmentfault", "category": "pure_chinese", "context": "的 created 会在子组件 mounted 前执行吗", "hotwords": [], "raw_code": "vixkuyxuruxx", "expected": "执行顺序如下"}
+{"id": "ms_ho_0581", "source": "segmentfault", "category": "pure_chinese", "context": "reject 和 catch 是否都会执行", "hotwords": [], "raw_code": "hovevivixkqivsyige", "expected": "或者只执行其中一个"}
+{"id": "ms_ho_0582", "source": "github", "category": "pure_chinese", "context": "Input 使用透明边框", "hotwords": [], "raw_code": "bkyiiueewddezsxlnwbmjutnvg", "expected": "并移除额外的纵向内边距调整"}
+{"id": "ms_ho_0583", "source": "zhihu", "category": "pure_chinese", "context": "4. 建议用中性洗涤剂", "hotwords": [], "raw_code": "dvyursuhhdzvxn", "expected": "对羽绒伤害最小"}
+{"id": "ms_ho_0584", "source": "v2ex", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "jiuuvjfhmm", "expected": "技术栈方面"}
+{"id": "ms_ho_0585", "source": "github", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "qpyzxrvshzxr", "expected": "且有选中候选"}
+{"id": "ms_ho_0586", "source": "v2ex", "category": "pure_chinese", "context": "观众只能看到你画出的箭头", "hotwords": [], "raw_code": "ykglbiheklxr", "expected": "荧光笔和框选"}
+{"id": "ms_ho_0587", "source": "v2ex", "category": "short_code_disambig_cn", "context": "保存", "hotwords": [], "raw_code": "cduitijngsykuhpwvi", "expected": "才是提交供应商配置"}
+{"id": "ms_ho_0588", "source": "zhihu", "category": "short_code_disambig_cn", "context": "坚持体育锻炼似乎可以改善人一生中的认知健康水平", "hotwords": [], "raw_code": "-ufjkykxlxtuujuxmui", "expected": "- 神经影像学数据显示"}
+{"id": "ms_ho_0589", "source": "douban", "category": "pure_chinese", "context": "有人没有金钱", "hotwords": [], "raw_code": "yzrfmwyzhyyb", "expected": "有人没有婚姻"}
+{"id": "ms_ho_0590", "source": "github", "category": "pure_chinese", "context": "无风扇 MacBook Air", "hotwords": [], "raw_code": "mkxmfath", "expected": "明显发烫"}
+{"id": "ms_ho_0591", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "感觉有点", "hotwords": [], "raw_code": "dociyiju", "expected": "多此一举"}
+{"id": "ms_ho_0592", "source": "zhihu", "category": "pure_chinese", "context": "毕竟整天晒太阳", "hotwords": [], "raw_code": "uvffzijpuzldzitdyhdengll", "expected": "水分子接受来自太阳的能量"}
+{"id": "ms_ho_0593", "source": "github", "category": "short_code_disambig_en", "context": "- 禁用全部插件", "hotwords": [], "raw_code": "qrbujsddmapmdrhzyirjiufa", "expected": "全部 JS 代码片段后依然触发"}
+{"id": "ms_ho_0594", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "请实现 test2 函数满足以下四个条件使其通过测试", "hotwords": [], "raw_code": "yizvjmjpdefhuiwjig", "expected": "以最简洁的方式完成"}
+{"id": "ms_ho_0595", "source": "douban", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "60nmdddexijudiercilhic", "expected": "60 年代的戏剧第二次浪潮"}
+{"id": "ms_ho_0596", "source": "zhihu", "category": "mixed_single_en", "context": "比如", "hotwords": [], "raw_code": "zvjmdjuijlkey", "expected": "最简单是将 key"}
+{"id": "ms_ho_0597", "source": "zhihu", "category": "pure_chinese", "context": "声非加急也", "hotwords": [], "raw_code": "erwfvevh", "expected": "而闻者彰"}
+{"id": "ms_ho_0598", "source": "zhihu", "category": "short_code_disambig_cn", "context": "不会", "hotwords": [], "raw_code": "tiuedeiuuicymbrfuu1000yryricgoiuli", "expected": "题设的初始村民人数 1000 远远超过处理"}
+{"id": "ms_ho_0599", "source": "zhihu", "category": "short_code_disambig_cn", "context": "有些时候", "hotwords": [], "raw_code": "jiqiiswuddlddehciukeyiicythodswu", "expected": "机器宠物带来的好处可以超越活动物"}
+{"id": "ms_ho_0600", "source": "zhihu", "category": "pure_chinese", "context": "不一定", "hotwords": [], "raw_code": "gerfzdmzxpjibkmmqmkengxmdemnxn", "expected": "个人在某些疾病面前可能显得渺小"}
+{"id": "ms_ho_0601", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "和主库分开部署", "hotwords": [], "raw_code": "veyhjiuinixmzdveyhzo", "expected": "这样即使你现在这样做"}
+{"id": "ms_ho_0602", "source": "zhihu", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "yjjqrfyrzd136vskyis", "expected": "研究人员在 136 种昆虫"}
+{"id": "ms_ho_0603", "source": "v2ex", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "jqffbpfayitn", "expected": "就分别发一条"}
+{"id": "ms_ho_0604", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "而采用 Collectors.toMap", "hotwords": [], "raw_code": "disjvsfhuigjjtycbiqmllvsjmdjdm", "expected": "第三种方式感觉要比前两种简单点"}
+{"id": "ms_ho_0605", "source": "segmentfault", "category": "mixed_single_en", "context": "- 相当于在 nodejs 环境中跑 webpack", "hotwords": [], "raw_code": "dhrjkeyiuiysnodenwvimokk", "expected": "当然可以使用 node 内置模块"}
+{"id": "ms_ho_0606", "source": "douban", "category": "pure_chinese", "context": "免为庶人", "hotwords": [], "raw_code": "igdijiwwhz", "expected": "成帝即位后"}
+{"id": "ms_ho_0607", "source": "segmentfault", "category": "pure_chinese", "context": "怎么同时满足这四个条件", "hotwords": [], "raw_code": "buvidczaxp", "expected": "不知道咋写"}
+{"id": "ms_ho_0608", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "把图片绘制到一个与图片大小相等的 canvas 上", "hotwords": [], "raw_code": "rjhzzdtupmuhquyh", "expected": "然后在图片上取样"}
+{"id": "ms_ho_0609", "source": "zhihu", "category": "short_code_disambig_cn", "context": "具有四色视觉", "hotwords": [], "raw_code": "xmddjivvdswudedabuffwuvsyzsjseuijt", "expected": "现代脊椎动物的大部分物种有三色视觉"}
+{"id": "ms_ho_0610", "source": "douban", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "jm.aosidk", "expected": "简.奥斯丁"}
+{"id": "ms_ho_0611", "source": "segmentfault", "category": "mixed_single_en", "context": "", "hotwords": [], "raw_code": "namexunidomhdyzyzuima", "expected": "那么虚拟 dom 还有优势吗"}
+{"id": "ms_ho_0612", "source": "zhihu", "category": "short_code_disambig_cn", "context": "高功率的烹饪设备", "hotwords": [], "raw_code": "ufvirhuiwuvijpjpiuhoyj", "expected": "甚至让食物直接接触火焰"}
+{"id": "ms_ho_0613", "source": "segmentfault", "category": "pure_chinese", "context": "已经请求到后端了", "hotwords": [], "raw_code": "wwufmehdyczdququhrcy", "expected": "为什么还要再去取缓存"}
+{"id": "ms_ho_0614", "source": "douban", "category": "pure_chinese", "context": "清华大学教授", "hotwords": [], "raw_code": "fukeyjjqxtvelqbwigzoxutvjm", "expected": "福柯研究学者刘北成作序推荐"}
+{"id": "ms_ho_0615", "source": "zhihu", "category": "pure_chinese", "context": "以尚未观测清楚的奥尔特云计算", "hotwords": [], "raw_code": "tdyhxidebjjkyt1glnm", "expected": "太阳系的半径约 1 光年"}
+{"id": "ms_ho_0616", "source": "github", "category": "pure_chinese", "context": "是最容易被当成", "hotwords": [], "raw_code": "mwbccyiggs", "expected": "没保存成功"}
+{"id": "ms_ho_0617", "source": "github", "category": "mixed_single_en", "context": "之前有 3", "hotwords": [], "raw_code": "4geytmwyzysalist", "expected": "4 个月没有用 alist"}
+{"id": "ms_ho_0618", "source": "zhihu", "category": "pure_chinese", "context": "机器蛇", "hotwords": [], "raw_code": "jiqixpzi", "expected": "机器蝎子"}
+{"id": "ms_ho_0619", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "比如用 jwt 生成的", "hotwords": [], "raw_code": "limmcyiudexbxidzuibujxmide", "expected": "里面存储的信息都是不加密的"}
+{"id": "ms_ho_0620", "source": "douban", "category": "short_code_disambig_cn", "context": "总统情报委员会委员", "hotwords": [], "raw_code": "gofhvgceguwfdgviww", "expected": "国防政策顾问等职位"}
+{"id": "ms_ho_0621", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "assist 工具在类加载器加载这个类之前修改他的字节码", "hotwords": [], "raw_code": "biruxqgdvegefhfadezijpma", "expected": "比如修改这个方法的字节码"}
+{"id": "ms_ho_0622", "source": "zhihu", "category": "pure_chinese", "context": "的时候明明撒腿就跑比僵住动不了任人宰割存活的几率要大得多", "hotwords": [], "raw_code": "wwufmeyirjjbhxigdsbulnne", "expected": "为什么依然进化成动不了呢"}
+{"id": "ms_ho_0623", "source": "segmentfault", "category": "pure_chinese", "context": "并且 IP 都是分散的正常 IP", "hotwords": [], "raw_code": "iuleyjvgma", "expected": "除了验证码"}
+{"id": "ms_ho_0624", "source": "github", "category": "short_code_disambig_en", "context": "没有 Haskell", "hotwords": [], "raw_code": "qtuctuxkapivulkan", "expected": "缺少图形 API Vulkan"}
+{"id": "ms_ho_0625", "source": "github", "category": "mixed_multi_en", "context": "", "hotwords": [], "raw_code": "ysprocdump-mavxqudump", "expected": "用 procdump -ma 抓取 dump"}
+{"id": "ms_ho_0626", "source": "v2ex", "category": "pure_chinese", "context": "不然就别登录了", "hotwords": [], "raw_code": "dvbiqunmgugedekhkd", "expected": "对比去年谷歌的慷慨"}
+{"id": "ms_ho_0627", "source": "github", "category": "pure_chinese", "context": "避免", "hotwords": [], "raw_code": "jpxihzffviyzyids", "expected": "解析后分支又移动"}
+{"id": "ms_ho_0628", "source": "github", "category": "short_code_disambig_cn", "context": "- 本轮连续撤销", "hotwords": [], "raw_code": "rutsyivhkaxmdm", "expected": "如同一张卡先点"}
+{"id": "ms_ho_0629", "source": "v2ex", "category": "pure_chinese", "context": "光圈自定义取色", "hotwords": [], "raw_code": "zoyzjmdulibowfse", "expected": "左右键独立波纹色"}
+{"id": "ms_ho_0630", "source": "zhihu", "category": "pure_chinese", "context": "有规律的体育锻炼可使预期寿命延长 0.4 至 4.2 年", "hotwords": [], "raw_code": "yydsddlddeuftisyhc", "expected": "运动带来的身体损耗"}
+{"id": "ms_ho_0631", "source": "zhihu", "category": "short_code_disambig_cn", "context": "水很容易在这三种状态之间转变", "hotwords": [], "raw_code": "qmllgewftiviuipudm", "expected": "前两个问题只是铺垫"}
+{"id": "ms_ho_0632", "source": "v2ex", "category": "pure_chinese", "context": "- 长宽在 3cmx3cm 以内的", "hotwords": [], "raw_code": "-jxgezd50yryinw", "expected": "- 价格在 50 元以内"}
+{"id": "ms_ho_0633", "source": "github", "category": "proper_noun_casing", "context": "看代码是没被消费过", "hotwords": [], "raw_code": "buqkiuuibuuibug", "expected": "不清楚是不是 BUG"}
+{"id": "ms_ho_0634", "source": "segmentfault", "category": "pure_chinese", "context": "然后将图片设为伪元素的背景", "hotwords": [], "raw_code": "zdjbxkgcsimohujike", "expected": "再进行高斯模糊即可"}
+{"id": "ms_ho_0635", "source": "v2ex", "category": "pure_chinese", "context": "因此这个集群共有 5", "hotwords": [], "raw_code": "000gerivilq", "expected": "000 个日志流"}
+{"id": "ms_ho_0636", "source": "segmentfault", "category": "mixed_multi_en", "context": "错误信息如下", "hotwords": [], "raw_code": "vux2bixupwhevux-loaderuiys", "expected": "vux2 必须配合 vux-loader 使用"}
+{"id": "ms_ho_0637", "source": "github", "category": "pure_chinese", "context": "不包含具体 skill 内容", "hotwords": [], "raw_code": "ldyrchkuhoyshuuuju", "expected": "来源仓库或用户数据"}
+{"id": "ms_ho_0638", "source": "douban", "category": "pure_chinese", "context": "而是将定制柜与各空间属性", "hotwords": [], "raw_code": "wuvuxuqqjbmijphe", "expected": "屋主需求紧密结合"}
+{"id": "ms_ho_0639", "source": "douban", "category": "short_code_disambig_cn", "context": "因此将翻译路基阿诺斯作品作为其最后的心愿", "hotwords": [], "raw_code": "yuyiugwfziwuzuigdc", "expected": "余一生文字无足称道"}
+{"id": "ms_ho_0640", "source": "zhihu", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "lmxutzhfdoci", "expected": "连续投很多次"}
+{"id": "ms_ho_0641", "source": "v2ex", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "tsjimwgeykysdecowuuu", "expected": "统计每个应用的错误数"}
+{"id": "ms_ho_0642", "source": "segmentfault", "category": "pure_chinese", "context": "我怀疑 JS 不太可能跑得起来", "hotwords": [], "raw_code": "xuycdogdjb", "expected": "需要多改进"}
+{"id": "ms_ho_0643", "source": "douban", "category": "short_code_disambig_cn", "context": "义取综合", "hotwords": [], "raw_code": "csvsgodeuehvwfhxyjbm", "expected": "从中国的社会文化演变"}
+{"id": "ms_ho_0644", "source": "github", "category": "mixed_multi_en", "context": "", "hotwords": [], "raw_code": "webdavtsbuhttp405cowu", "expected": "webdav 同步 HTTP 405 错误"}
+{"id": "ms_ho_0645", "source": "segmentfault", "category": "pure_chinese", "context": "但是他没有私钥", "hotwords": [], "raw_code": "soyimwfaugigvgqtdeqmmk", "expected": "所以没法生成正确的签名"}
+{"id": "ms_ho_0646", "source": "github", "category": "short_code_disambig_cn", "context": "排序后顶层键数量不变", "hotwords": [], "raw_code": "dedryjbwiufaleyt4.5wjci", "expected": "的断言被触发了约 4.5 万次"}
+{"id": "ms_ho_0647", "source": "github", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "tmjxkexrxl", "expected": "添加可选项"}
+{"id": "ms_ho_0648", "source": "segmentfault", "category": "mixed_single_en", "context": "", "hotwords": [], "raw_code": "rejecthzdedsxi", "expected": "reject 后的东西"}
+{"id": "ms_ho_0649", "source": "zhihu", "category": "pure_chinese", "context": "则酒盖能换至少 1 瓶新酒", "hotwords": [], "raw_code": "jxuhugxxdoyude1gejqgd", "expected": "加上剩下多余的 1 个酒盖"}
+{"id": "ms_ho_0650", "source": "segmentfault", "category": "mixed_single_en", "context": "则转换为 1", "hotwords": [], "raw_code": "-rugouifalse", "expected": "- 如果是 false"}
+{"id": "ms_ho_0651", "source": "zhihu", "category": "pure_chinese", "context": "声称现在的宽度有任何演化上的好处", "hotwords": [], "raw_code": "dzhfkeyi", "expected": "都很可疑"}
+{"id": "ms_ho_0652", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "姓张的多少人.", "hotwords": [], "raw_code": "veyeviuijugelizi", "expected": "这也只是举个例子"}
+{"id": "ms_ho_0653", "source": "douban", "category": "short_code_disambig_cn", "context": "律师执业以来", "hotwords": [], "raw_code": "cjyugojxdobuvsycfalv", "expected": "参与国家多部重要法律"}
+{"id": "ms_ho_0654", "source": "v2ex", "category": "proper_noun_casing", "context": "翻译插件到了重新选择的时候", "hotwords": [], "raw_code": "wouiysleyinmtrancyhvyr", "expected": "我使用了一年 Trancy 会员"}
+{"id": "ms_ho_0655", "source": "github", "category": "proper_noun_casing", "context": "", "hotwords": [], "raw_code": "veuihehaloxlgrdetexk", "expected": "这是和 Halo 相关的特性"}
+{"id": "ms_ho_0656", "source": "v2ex", "category": "mixed_multi_en", "context": "", "hotwords": [], "raw_code": "jiyuzod4detsyischema", "expected": "基于 Zod4 的统一 Schema"}
+{"id": "ms_ho_0657", "source": "douban", "category": "short_code_disambig_cn", "context": "副院长", "hotwords": [], "raw_code": "uouiugdcui", "expected": "硕士生导师"}
+{"id": "ms_ho_0658", "source": "github", "category": "pure_chinese", "context": "内核仍会认为它 ready", "hotwords": [], "raw_code": "15mnnwnabudcqtrf", "expected": "15 秒内拿不到确认"}
+{"id": "ms_ho_0659", "source": "douban", "category": "short_code_disambig_cn", "context": "研究所副所长", "hotwords": [], "raw_code": "uijpliui", "expected": "世界历史"}
+{"id": "ms_ho_0660", "source": "douban", "category": "pure_chinese", "context": "他人对于这个人的行为不得干涉", "hotwords": [], "raw_code": "vidokeyijbxkvsgc", "expected": "至多可以进行忠告"}
+{"id": "ms_ho_0661", "source": "zhihu", "category": "pure_chinese", "context": "经神经系统处理", "hotwords": [], "raw_code": "zdmzgejpdrjqhvijugsejt", "expected": "在某个阶段就会产生色觉"}
+{"id": "ms_ho_0662", "source": "douban", "category": "pure_chinese", "context": "中国古代门窗", "hotwords": [], "raw_code": "yixlfuliyujmvujiyrlbykzcvivs", "expected": "一向附丽于建筑及园林营造之中"}
+{"id": "ms_ho_0663", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "理了之前那个问题结果中含大量空 children 的问题", "hotwords": [], "raw_code": "bugovebuuizvvsdaan", "expected": "不过这不是最终答案"}
+{"id": "ms_ho_0664", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "那怎么解决呢", "hotwords": [], "raw_code": "xmuivshcbj", "expected": "现实中好办"}
+{"id": "ms_ho_0665", "source": "segmentfault", "category": "pure_chinese", "context": "相对节省内存", "hotwords": [], "raw_code": "vegejqnanpba", "expected": "这个就拿捏吧"}
+{"id": "ms_ho_0666", "source": "v2ex", "category": "proper_noun_casing", "context": "", "hotwords": [], "raw_code": "jptuvsyijkyzyivhlaomachatkapm", "expected": "截图中已经有一张 Laomachat 卡片"}
+{"id": "ms_ho_0667", "source": "github", "category": "mixed_cn_en_compounds", "context": "的老问题了", "hotwords": [], "raw_code": "vegeddagenildkclvxx", "expected": "这个 D大哥你来考虑下"}
+{"id": "ms_ho_0668", "source": "v2ex", "category": "pure_chinese", "context": "新 iPhone 在哪儿买比较有性价比", "hotwords": [], "raw_code": "lcde14ysle3nmdole", "expected": "老的 14 用了 3 年多了"}
+{"id": "ms_ho_0669", "source": "segmentfault", "category": "short_code_disambig_en", "context": "这里涉及到浏览器端的 js 事件循环机制", "hotwords": [], "raw_code": "jsddmayzuhdcxxvixk", "expected": "js 代码由上到下执行"}
+{"id": "ms_ho_0670", "source": "zhihu", "category": "pure_chinese", "context": "- 从 1974 年到 2012 年", "hotwords": [], "raw_code": "iidchdyudeujhumiduyzsoxxjl", "expected": "赤道海域的珊瑚密度有所下降"}
+{"id": "ms_ho_0671", "source": "douban", "category": "short_code_disambig_cn", "context": "罗克萨娜", "hotwords": [], "raw_code": "gonwwdlvxkyzji", "expected": "国内外旅行游记"}
+{"id": "ms_ho_0672", "source": "v2ex", "category": "mixed_single_en", "context": "要用多少", "hotwords": [], "raw_code": "woyzisffdeliyzzdbuffihjkxrzeclaude", "expected": "我有充分的理由在部分场景选择 claude"}
+{"id": "ms_ho_0673", "source": "github", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "1.vybwllgemoxkdeysll", "expected": "1. 准备两个模型的用量"}
+{"id": "ms_ho_0674", "source": "github", "category": "mixed_multi_en", "context": "", "hotwords": [], "raw_code": "uirimeinstallngvgihanvl", "expected": "使 rime install 能正常安装"}
+{"id": "ms_ho_0675", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "加密密码必须采用哈希算法", "hotwords": [], "raw_code": "erbuuidvifjxmi", "expected": "而不是对称加密"}
+{"id": "ms_ho_0676", "source": "v2ex", "category": "pure_chinese", "context": "贵 200 多", "hotwords": [], "raw_code": "zvqimauzhzyzbcvh", "expected": "最起码售后有保障"}
+{"id": "ms_ho_0677", "source": "douban", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "qkjpucyixxifvihx", "expected": "请介绍一下陈之骅"}
+{"id": "ms_ho_0678", "source": "zhihu", "category": "short_code_disambig_cn", "context": "而 AU 之间有两个氢键", "hotwords": [], "raw_code": "zciggevscowu", "expected": "造成各种错误"}
+{"id": "ms_ho_0679", "source": "segmentfault", "category": "mixed_single_en", "context": "所以还是静态方法", "hotwords": [], "raw_code": "dilqgediqigeybwwyznewle", "expected": "第六个第七个因为有 new 了"}
+{"id": "ms_ho_0680", "source": "v2ex", "category": "short_code_disambig_en", "context": "所以就换成了", "hotwords": [], "raw_code": "tvdsvibnugijdeaihx", "expected": "推动指标生产的 AI 化"}
+{"id": "ms_ho_0681", "source": "douban", "category": "pure_chinese", "context": "是作者在多年对重症病人的临终陪护经验中", "hotwords": [], "raw_code": "gryuugsixtdexbwu", "expected": "关于生死学的心悟"}
+{"id": "ms_ho_0682", "source": "segmentfault", "category": "mixed_single_en", "context": "由于 touch 已经可以完成创建文件的功能了", "hotwords": [], "raw_code": "jqbuzdxuycyigedjdudecreatele", "expected": "就不再需要一个单独的 create 了"}
+{"id": "ms_ho_0683", "source": "github", "category": "pure_chinese", "context": "退出预览界面回到添加订阅链接的入口时", "hotwords": [], "raw_code": "faxmlmjpxxfhiuxmigse", "expected": "发现链接下方出现橙色"}
+{"id": "ms_ho_0684", "source": "segmentfault", "category": "mixed_multi_en", "context": "工作原理也几乎相同", "hotwords": [], "raw_code": "ufvikeyiuojavascriptjquiicdepython", "expected": "甚至可以说 Javascript 就是抄的 python"}
+{"id": "ms_ho_0685", "source": "v2ex", "category": "short_code_disambig_cn", "context": "我全程只做了一件事", "hotwords": [], "raw_code": "tarhwofuxmdeuihzjplegetu", "expected": "它让我复现的时候截了个图"}
+{"id": "ms_ho_0686", "source": "douban", "category": "pure_chinese", "context": "文化", "hotwords": [], "raw_code": "mbzufuza", "expected": "民族复杂"}
+{"id": "ms_ho_0687", "source": "segmentfault", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "wfdeyryb", "expected": "问的原因"}
+{"id": "ms_ho_0688", "source": "github", "category": "mixed_multi_en", "context": "的通用习惯键位", "hotwords": [], "raw_code": "uiysclashvergeui", "expected": "使用 Clash Verge 时"}
+{"id": "ms_ho_0689", "source": "v2ex", "category": "short_code_disambig_cn", "context": "提供一些调整思路", "hotwords": [], "raw_code": "xiwhyshudedcdebuviuiyigejmdjdepkff", "expected": "希望用户得到的不只是一个简单的评分"}
+{"id": "ms_ho_0690", "source": "douban", "category": "pure_chinese", "context": "斯多亚哲学", "hotwords": [], "raw_code": "deyigeliigbw", "expected": "的一个里程碑"}
+{"id": "ms_ho_0691", "source": "v2ex", "category": "pure_chinese", "context": "支持英文", "hotwords": [], "raw_code": "vswfhepbyb", "expected": "中文和拼音"}
+{"id": "ms_ho_0692", "source": "zhihu", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "jndodeks", "expected": "较多的孔"}
+{"id": "ms_ho_0693", "source": "douban", "category": "short_code_disambig_cn", "context": "等问题", "hotwords": [], "raw_code": "ihuiiuli", "expected": "尝试处理"}
+{"id": "ms_ho_0694", "source": "zhihu", "category": "short_code_disambig_cn", "context": "地衣类型", "hotwords": [], "raw_code": "dhdiqihzhetmqiuijmdgybsuyzgr", "expected": "当地气候和天气事件等因素有关"}
+{"id": "ms_ho_0695", "source": "github", "category": "mixed_multi_en", "context": "", "hotwords": [], "raw_code": "iggshonosuchtable", "expected": "成功或 no such table"}
+{"id": "ms_ho_0696", "source": "zhihu", "category": "short_code_disambig_cn", "context": "有概率缩短人的寿命", "hotwords": [], "raw_code": "vwtsihuixyhrxitsiuwftidegdlvuhugsovi", "expected": "这通常是循环系统出问题的概率上升所致"}
+{"id": "ms_ho_0697", "source": "douban", "category": "pure_chinese", "context": "让希罗假装死去", "hotwords": [], "raw_code": "dvwdxrigxiloyijksile", "expected": "对外宣称希罗已经死了"}
+{"id": "ms_ho_0698", "source": "segmentfault", "category": "mixed_multi_en", "context": "internal cache 是进程内存", "hotwords": [], "raw_code": "filesystemcacheuicczoxitshrcy", "expected": "filesystem cache 是操作系统缓存"}
+{"id": "ms_ho_0699", "source": "zhihu", "category": "short_code_disambig_cn", "context": "具体用于什么地方呢", "hotwords": [], "raw_code": "boljbndaui", "expected": "波兰表达式"}
+{"id": "ms_ho_0700", "source": "segmentfault", "category": "pure_chinese", "context": "文档里面写了", "hotwords": [], "raw_code": "buxlfuysdehx", "expected": "不想复用的话"}
+{"id": "ms_ho_0701", "source": "zhihu", "category": "pure_chinese", "context": "着色", "hotwords": [], "raw_code": "bchjgzerngtkdcdegcpbugyb", "expected": "包含狗耳能听到的高频声音"}
+{"id": "ms_ho_0702", "source": "zhihu", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "wfuvyzliyuxidijirsjp", "expected": "温水有利于洗涤剂溶解"}
+{"id": "ms_ho_0703", "source": "douban", "category": "pure_chinese", "context": "文学评论", "hotwords": [], "raw_code": "wfyiyjjq", "expected": "文艺研究"}
+{"id": "ms_ho_0704", "source": "douban", "category": "short_code_disambig_cn", "context": "认为对现代国家的治理来说", "hotwords": [], "raw_code": "wfzeuihexbwfti", "expected": "问责是核心问题"}
+{"id": "ms_ho_0705", "source": "douban", "category": "pure_chinese", "context": "形成了苍茫深秀", "hotwords": [], "raw_code": "guvojmpudefgge", "expected": "古拙简朴的风格"}
+{"id": "ms_ho_0706", "source": "v2ex", "category": "proper_noun_casing", "context": "但我自己当年从写了多年的其他语言转到 Rust 做项目", "hotwords": [], "raw_code": "yijihzldgfufbmbuucjava", "expected": "以及后来跟身边不少 Java"}
+{"id": "ms_ho_0707", "source": "segmentfault", "category": "mixed_single_en", "context": "从而再发出来", "hotwords": [], "raw_code": "rugofagwkafka", "expected": "如果发给 kafka"}
+{"id": "ms_ho_0708", "source": "v2ex", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "lmjpvspkhg", "expected": "连接重平衡"}
+{"id": "ms_ho_0709", "source": "douban", "category": "pure_chinese", "context": "一九八六年是讲什么的", "hotwords": [], "raw_code": "yijqbalqnm", "expected": "一九八六年"}
+{"id": "ms_ho_0710", "source": "github", "category": "proper_noun_casing", "context": "间隔复习", "hotwords": [], "raw_code": "hvtvjbfsrsdejmgepdqi", "expected": "会推进 FSRS 的间隔排期"}
+{"id": "ms_ho_0711", "source": "zhihu", "category": "pure_chinese", "context": "配偶", "hotwords": [], "raw_code": "hoqudexbxikeysyuvjdz", "expected": "获取的信息可用于战斗"}
+{"id": "ms_ho_0712", "source": "github", "category": "short_code_disambig_en", "context": "要复制代码还要滑到最上面", "hotwords": [], "raw_code": "aidesikcyemwvedp", "expected": "AI 的思考也没折叠"}
+{"id": "ms_ho_0713", "source": "v2ex", "category": "proper_noun_casing", "context": "机制", "hotwords": [], "raw_code": "qphezigbjbfyiyh", "expected": "且和 Zig 版本一样"}
+{"id": "ms_ho_0714", "source": "zhihu", "category": "pure_chinese", "context": "此后", "hotwords": [], "raw_code": "tajixuyjjqmifg", "expected": "他继续研究蜜蜂"}
+{"id": "ms_ho_0715", "source": "github", "category": "proper_noun_casing", "context": "", "hotwords": [], "raw_code": "cvrceyijkanvegejpgoiuli", "expected": "CVR 侧已经按这个结果处理"}
+{"id": "ms_ho_0716", "source": "douban", "category": "short_code_disambig_cn", "context": "长期在国内外影视传媒行业任职", "hotwords": [], "raw_code": "zopbdocihodegonwwdjlxl", "expected": "作品多次获得国内外奖项"}
+{"id": "ms_ho_0717", "source": "douban", "category": "pure_chinese", "context": "观察建筑师在家里如何放松自我", "hotwords": [], "raw_code": "yujxrfughozdqivs", "expected": "与家人生活在其中"}
+{"id": "ms_ho_0718", "source": "douban", "category": "short_code_disambig_cn", "context": "中学毕业后曾去法国等地旅行", "hotwords": [], "raw_code": "hvgohzdhgojmxijive", "expected": "回国后当过见习记者"}
+{"id": "ms_ho_0719", "source": "segmentfault", "category": "pure_chinese", "context": "那么现在咱俩之间约定一个非对称加密的方式", "hotwords": [], "raw_code": "nixmgwwogegsyc", "expected": "你先给我个公钥"}
+{"id": "ms_ho_0720", "source": "zhihu", "category": "pure_chinese", "context": "仪式", "hotwords": [], "raw_code": "wudcdgxkww", "expected": "舞蹈等行为"}
+{"id": "ms_ho_0721", "source": "zhihu", "category": "pure_chinese", "context": "一部分物种没有阶级分化", "hotwords": [], "raw_code": "vebuzfmevsyc", "expected": "这不怎么重要"}
+{"id": "ms_ho_0722", "source": "segmentfault", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "veyhdedjgeuuzu", "expected": "这样的单个数组"}
+{"id": "ms_ho_0723", "source": "v2ex", "category": "short_code_disambig_en", "context": "", "hotwords": [], "raw_code": "cursordgaiagentuiys", "expected": "Cursor 等 AI Agent 使用"}
+{"id": "ms_ho_0724", "source": "zhihu", "category": "short_code_disambig_cn", "context": "延长多种实验动物的寿命", "hotwords": [], "raw_code": "ycvuyideui", "expected": "要注意的是"}
+{"id": "ms_ho_0725", "source": "douban", "category": "short_code_disambig_cn", "context": "飓风", "hotwords": [], "raw_code": "zduijpfjwwnwxmqigvmohsdade", "expected": "在世界范围内掀起规模宏大的"}
+{"id": "ms_ho_0726", "source": "douban", "category": "short_code_disambig_cn", "context": "做杂役", "hotwords": [], "raw_code": "1588nmqmhzkduiilzojubf", "expected": "1588 年前后开始创作剧本"}
+{"id": "ms_ho_0727", "source": "segmentfault", "category": "proper_noun_casing", "context": "这从根本上解决对称加密的秘钥问题", "hotwords": [], "raw_code": "erjwtwojtdecsgfbfuh", "expected": "而 JWT 我觉得从根本上"}
+{"id": "ms_ho_0728", "source": "segmentfault", "category": "short_code_disambig_en", "context": "", "hotwords": [], "raw_code": "idjqiglesowwdeervedelmhevujm", "expected": "id 就成了所谓的二者的联合主键"}
+{"id": "ms_ho_0729", "source": "zhihu", "category": "pure_chinese", "context": "即腰臀比和身体质量指数越大", "hotwords": [], "raw_code": "uftixiybliytdi", "expected": "身体吸引力越低"}
+{"id": "ms_ho_0730", "source": "github", "category": "pure_chinese", "context": "目前只能拖出页签块", "hotwords": [], "raw_code": "rjhzqphryeqmkk", "expected": "然后切换页签块"}
+{"id": "ms_ho_0731", "source": "douban", "category": "short_code_disambig_cn", "context": "中国式离婚", "hotwords": [], "raw_code": "xbjphyuidd", "expected": "新结婚时代"}
+{"id": "ms_ho_0732", "source": "v2ex", "category": "short_code_disambig_cn", "context": "绿卡", "hotwords": [], "raw_code": "zdyzxnqidehdwdjxuivg", "expected": "在有效期的海外驾驶证"}
+{"id": "ms_ho_0733", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "有人说是同步非阻塞", "hotwords": [], "raw_code": "hdyzrfuouiyibuzuse", "expected": "还有人说是异步阻塞"}
+{"id": "ms_ho_0734", "source": "douban", "category": "short_code_disambig_cn", "context": "长期分享投资理念和思考", "hotwords": [], "raw_code": "vijbyz800dopmyrilwfvh", "expected": "至今有 800 多篇原创文章"}
+{"id": "ms_ho_0735", "source": "v2ex", "category": "short_code_disambig_cn", "context": "如何及时发现这种低级但隐蔽的程序错位", "hotwords": [], "raw_code": "gonwyeyzlwsiqkxk", "expected": "国内也有类似情形"}
+{"id": "ms_ho_0736", "source": "zhihu", "category": "short_code_disambig_cn", "context": "在材料供应充足", "hotwords": [], "raw_code": "xibcgsngvgihuikeyibwuftizixkxqfu", "expected": "细胞功能正常时可以被身体自行修复"}
+{"id": "ms_ho_0737", "source": "github", "category": "mixed_multi_en", "context": " checkSkillUpstream 的 ref 规则", "hotwords": [], "raw_code": "bckomainhvtvmaster", "expected": "包括 main 回退 master"}
+{"id": "ms_ho_0738", "source": "zhihu", "category": "pure_chinese", "context": "这以它们的自由能为代价", "hotwords": [], "raw_code": "zduhuumktivs", "expected": "在上述命题中"}
+{"id": "ms_ho_0739", "source": "segmentfault", "category": "mixed_single_en", "context": "为了保证重复数据不入队列", "hotwords": [], "raw_code": "qtdkngjbrujihedeuujuzdsdruredisdvlp", "expected": "确定能进入集合的数据再塞入 redis 队列"}
+{"id": "ms_ho_0740", "source": "v2ex", "category": "pure_chinese", "context": "最高", "hotwords": [], "raw_code": "woyczovcgc", "expected": "我要做赵高"}
+{"id": "ms_ho_0741", "source": "zhihu", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "vexpjpgzhfxn", "expected": "这些结构很小"}
+{"id": "ms_ho_0742", "source": "zhihu", "category": "pure_chinese", "context": "机器蝎子", "hotwords": [], "raw_code": "jiqivivu", "expected": "机器蜘蛛"}
+{"id": "ms_ho_0743", "source": "github", "category": "mixed_multi_en", "context": "filter 在候选流出口运行更稳妥", "hotwords": [], "raw_code": "wipuixm25hhlua", "expected": "WIP 实现 25 行 lua"}
+{"id": "ms_ho_0744", "source": "github", "category": "short_code_disambig_en", "context": "两条路径对比", "hotwords": [], "raw_code": "zzmihomomkmkgrdcapi", "expected": "走 mihomo 命名管道 API"}
+{"id": "ms_ho_0745", "source": "v2ex", "category": "short_code_disambig_cn", "context": "读研实在迷茫", "hotwords": [], "raw_code": "xmzdxluhuzxtyzxikdfaui49rugojyma", "expected": "现在想上手学游戏开发是 49 入国军吗"}
+{"id": "ms_ho_0746", "source": "zhihu", "category": "pure_chinese", "context": "杰克", "hotwords": [], "raw_code": "ccksjiqi", "expected": "操控机器"}
+{"id": "ms_ho_0747", "source": "douban", "category": "pure_chinese", "context": "不必向社会负责", "hotwords": [], "raw_code": "tarfdvyuvegerfdexkwwbudegjue", "expected": "他人对于这个人的行为不得干涉"}
+{"id": "ms_ho_0748", "source": "github", "category": "mixed_multi_en", "context": "", "hotwords": [], "raw_code": "1grbileblankissue", "expected": "1 关闭了 blank issue"}
+{"id": "ms_ho_0749", "source": "v2ex", "category": "short_code_disambig_cn", "context": "关注等诱导行为", "hotwords": [], "raw_code": "hcxlyrbcviqmyebwvemegcgo", "expected": "好像元宝之前也被这么搞过"}
+{"id": "ms_ho_0750", "source": "v2ex", "category": "punctuation_url", "context": "- 这是开发者自己机器的路径", "hotwords": [], "raw_code": "ykbmmazdpixactionsbar.dllli", "expected": "硬编码在 PixActionsBar.dll 里"}
+{"id": "ms_ho_0751", "source": "zhihu", "category": "pure_chinese", "context": "即地球的水分子不会离开地球", "hotwords": [], "raw_code": "nameuvffzijqvingddzddiqquh", "expected": "那么水分子就只能待在地球上"}
+{"id": "ms_ho_0752", "source": "douban", "category": "short_code_disambig_cn", "context": "艺术史中的原初位置", "hotwords": [], "raw_code": "zdyuduvepbwwdmykvsdevixkhegjxkdetsui", "expected": "在与读者品味电影中的智性和感性的同时"}
+{"id": "ms_ho_0753", "source": "zhihu", "category": "short_code_disambig_cn", "context": "少量岩石", "hotwords": [], "raw_code": "zdicuidiqu", "expected": "在潮湿地区"}
+{"id": "ms_ho_0754", "source": "segmentfault", "category": "pure_chinese", "context": "就是当 touch 一个不存在的文件的时候", "hotwords": [], "raw_code": "tahviljmvegewfjm", "expected": "它会创建这个文件"}
+{"id": "ms_ho_0755", "source": "segmentfault", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "zduhmmdkyivs", "expected": "在上面定义中"}
+{"id": "ms_ho_0756", "source": "zhihu", "category": "pure_chinese", "context": "有一定的防水性能", "hotwords": [], "raw_code": "keyivedhziwdxmbkfhyucauh", "expected": "可以遮挡紫外线并防御擦伤"}
+{"id": "ms_ho_0757", "source": "github", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "vuueviye", "expected": "主设置页"}
+{"id": "ms_ho_0758", "source": "v2ex", "category": "pure_chinese", "context": " 和 mutation 的 GraphQL schema", "hotwords": [], "raw_code": "zdjpheqllwxkdefjhvlwxkmnuu", "expected": "再结合强类型的返回类型描述"}
+{"id": "ms_ho_0759", "source": "douban", "category": "pure_chinese", "context": "未定项", "hotwords": [], "raw_code": "bfuuzdxqdkdejiiuuhyzzgjxle", "expected": "本书在修订的基础上又增加了"}
+{"id": "ms_ho_0760", "source": "douban", "category": "pure_chinese", "context": "自 1951 年后一直任南京大学历史系教授", "hotwords": [], "raw_code": "yiugvixtyjjb", "expected": "一生治学严谨"}
+{"id": "ms_ho_0761", "source": "zhihu", "category": "short_code_disambig_cn", "context": "是水果和蔬菜在加工和储存中", "hotwords": [], "raw_code": "ybwwjixpykliijugdejpgo", "expected": "因为机械应力产生的结果"}
+{"id": "ms_ho_0762", "source": "v2ex", "category": "pure_chinese", "context": "还出现了一条未展开的 warning", "hotwords": [], "raw_code": "kjbudcjkgcnwrs", "expected": "看不到警告内容"}
+{"id": "ms_ho_0763", "source": "github", "category": "mixed_multi_en", "context": "", "hotwords": [], "raw_code": "gdissuebcgczeroruntime", "expected": "该 issue 报告 zeroRuntime"}
+{"id": "ms_ho_0764", "source": "zhihu", "category": "pure_chinese", "context": "胚胎仍能顺利发育", "hotwords": [], "raw_code": "xnbuffuzjnlwksls", "expected": "小部分兽脚类恐龙"}
+{"id": "ms_ho_0765", "source": "zhihu", "category": "pure_chinese", "context": "为一百多种遗传性造血干细胞缺陷患者移植正常造血干细胞", "hotwords": [], "raw_code": "wwyixpyiirxkguykhxvghrveyivivgihgusv", "expected": "为一些遗传性骨硬化症患者移植正常骨髓"}
+{"id": "ms_ho_0766", "source": "douban", "category": "short_code_disambig_cn", "context": "和大朋友", "hotwords": [], "raw_code": "xnpgyzmfffxlvgqtdeysyjhuyjviui", "expected": "小朋友们分享正确的用眼护眼知识"}
+{"id": "ms_ho_0767", "source": "v2ex", "category": "pure_chinese", "context": "开机发现它又正常了", "hotwords": [], "raw_code": "rjhzwojqdayzxiqule", "expected": "然后我就打游戏去了"}
+{"id": "ms_ho_0768", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "且你并未点击 ESC 退出该模式", "hotwords": [], "raw_code": "ybcizdnijixujbxkdiercivjtpdeuihz", "expected": "因此在你继续进行第二次粘贴的时候"}
+{"id": "ms_ho_0769", "source": "segmentfault", "category": "mixed_single_en", "context": "但是如果使用这种方式", "hotwords": [], "raw_code": "ujiule.keywprd", "expected": "删除了 .keywprd"}
+{"id": "ms_ho_0770", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "隐藏复杂的通信处理细节", "hotwords": [], "raw_code": "fhbmuiys", "expected": "方便使用"}
+{"id": "ms_ho_0771", "source": "github", "category": "short_code_disambig_en", "context": "", "hotwords": [], "raw_code": "muqmpikpakwhpjapideyumklpbn", "expected": "目前 PikPak 网盘 API 的域名列表"}
+{"id": "ms_ho_0772", "source": "zhihu", "category": "short_code_disambig_cn", "context": "演化过程中", "hotwords": [], "raw_code": "ugwudekeyiirxkvljkihjmrohoqtui", "expected": "生物的可遗传性状经常减弱或缺失"}
+{"id": "ms_ho_0773", "source": "v2ex", "category": "pure_chinese", "context": "总结重点", "hotwords": [], "raw_code": "1.ufffyjvgjifukr", "expected": "1.身份验证及付款"}
+{"id": "ms_ho_0774", "source": "github", "category": "short_code_disambig_cn", "context": "表格内容会远远大于页面宽度", "hotwords": [], "raw_code": "dhnwrsbijndoui", "expected": "当内容比较多时"}
+{"id": "ms_ho_0775", "source": "v2ex", "category": "mixed_cn_en_compounds", "context": "", "hotwords": [], "raw_code": "-hrysuzjiascmaisxbfadrxb", "expected": "- 换用手机 A扫码重新发短信"}
+{"id": "ms_ho_0776", "source": "douban", "category": "pure_chinese", "context": "淋漓尽致地反映了二十世纪初", "hotwords": [], "raw_code": "ribfvsxnziijjpjidesixlheugho", "expected": "日本中小资产阶级的思想和生活"}
+{"id": "ms_ho_0777", "source": "douban", "category": "short_code_disambig_cn", "context": "他的主要成就是戏剧", "hotwords": [], "raw_code": "bwtsuidddexijujxigww", "expected": "被同时代的戏剧家称为"}
+{"id": "ms_ho_0778", "source": "douban", "category": "pure_chinese", "context": "被誉为", "hotwords": [], "raw_code": "bwdazvuzhryknvjnuz", "expected": "北大最受欢迎女教授"}
+{"id": "ms_ho_0779", "source": "douban", "category": "pure_chinese", "context": "之后他又因同封建社会格格不入", "hotwords": [], "raw_code": "gjdcqmtuwuwherbwffziua", "expected": "感到前途无望而悲愤自杀"}
+{"id": "ms_ho_0780", "source": "douban", "category": "short_code_disambig_cn", "context": "研究员", "hotwords": [], "raw_code": "vsgouehvkextyryjjqugyrjnuz", "expected": "中国社会科学院研究生院教授"}
+{"id": "ms_ho_0781", "source": "github", "category": "mixed_single_en", "context": "只能重新 install", "hotwords": [], "raw_code": "erinstalluivgfftihr", "expected": "而 install 是整份替换"}
+{"id": "ms_ho_0782", "source": "github", "category": "short_code_disambig_cn", "context": "失败时没有观察到插件写入", "hotwords": [], "raw_code": "tsnwhedegcpbxpruceuiyemwyzfuxm", "expected": "同内核的高频写入测试也没有复现"}
+{"id": "ms_ho_0783", "source": "github", "category": "proper_noun_casing", "context": "", "hotwords": [], "raw_code": "-tsyitdmac", "expected": "- 同一台 Mac"}
+{"id": "ms_ho_0784", "source": "douban", "category": "short_code_disambig_cn", "context": "是根据我 2007 年上半学期给哲学系本科生开设的", "hotwords": [], "raw_code": "degogudmvext", "expected": "德国古典哲学"}
+{"id": "ms_ho_0785", "source": "github", "category": "pure_chinese", "context": "需要挂起那一刻进程的 CPU 占用和加载的第三方模块", "hotwords": [], "raw_code": "wozdfaleyigejnbf", "expected": "我在发了一个脚本"}
+{"id": "ms_ho_0786", "source": "github", "category": "pure_chinese", "context": "间隔重复", "hotwords": [], "raw_code": "jbuzxrkabc", "expected": "进首选卡包"}
+{"id": "ms_ho_0787", "source": "douban", "category": "short_code_disambig_cn", "context": "隋唐佛教史论稿", "hotwords": [], "raw_code": "ybduvextuilt", "expected": "印度哲学史略"}
+{"id": "ms_ho_0788", "source": "v2ex", "category": "pure_chinese", "context": "想让我早点教", "hotwords": [], "raw_code": "kjwoyivitove", "expected": "看我一直拖着"}
+{"id": "ms_ho_0789", "source": "zhihu", "category": "short_code_disambig_cn", "context": "就有点滥用了", "hotwords": [], "raw_code": "jutidcddmauixm", "expected": "具体到代码实现"}
+{"id": "ms_ho_0790", "source": "v2ex", "category": "mixed_multi_en", "context": "不再需要初始化 Node.js 运行时和加载 JS 模块", "hotwords": [], "raw_code": "clilgqidscs153msjldc27ms", "expected": "CLI 冷启动从 153 ms 降到 27 ms"}
+{"id": "ms_ho_0791", "source": "v2ex", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "ysxnuoceuiyixx", "expected": "用小说测试一下"}
+{"id": "ms_ho_0792", "source": "github", "category": "short_code_disambig_en", "context": "js 小功能上", "hotwords": [], "raw_code": "rhaiuczzwjlu", "expected": "让 AI 少走弯路"}
+{"id": "ms_ho_0793", "source": "zhihu", "category": "short_code_disambig_cn", "context": "- 使用逗号表达式", "hotwords": [], "raw_code": "uiybwwddmavs", "expected": "是因为代码中"}
+{"id": "ms_ho_0794", "source": "v2ex", "category": "proper_noun_casing", "context": "不要照着截图全部填大或选满", "hotwords": [], "raw_code": "jptulpbnvsyzclaudedgmoxk", "expected": "截图列表中有 Claude 等模型"}
+{"id": "ms_ho_0795", "source": "zhihu", "category": "pure_chinese", "context": "腰部较细可以反映较高的雌激素水平", "hotwords": [], "raw_code": "rflwnjxkdekrjmbh", "expected": "人类男性的宽肩膀"}
+{"id": "ms_ho_0796", "source": "douban", "category": "short_code_disambig_cn", "context": "兼任中国宗教学会理事", "hotwords": [], "raw_code": "vsgouehvkextyrfojnyjjqvsxbteycyjjqyr", "expected": "中国社会科学院佛教研究中心特邀研究员"}
+{"id": "ms_ho_0797", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "旧图片链接名称在数据库中不存在了", "hotwords": [], "raw_code": "djjqtupmdewfjmhdcyzdzdykpjvs", "expected": "但旧图片的文件还存在在硬盘中"}
+{"id": "ms_ho_0798", "source": "zhihu", "category": "pure_chinese", "context": "一部分鱼演化成两栖类", "hotwords": [], "raw_code": "yibuffllqilwyjhxigpaxklw", "expected": "一部分两栖类演化成爬行类"}
+{"id": "ms_ho_0799", "source": "v2ex", "category": "pure_chinese", "context": "前端再对应写一遍表格列", "hotwords": [], "raw_code": "bndjksjm", "expected": "表单控件"}
+{"id": "ms_ho_0800", "source": "segmentfault", "category": "proper_noun_casing", "context": "或框架", "hotwords": [], "raw_code": "soyikeyikclvuiysrpcfgvltsxbgoig", "expected": "所以可以考虑使用 RPC 封装通信过程"}
+{"id": "ms_ho_0801", "source": "segmentfault", "category": "proper_noun_casing", "context": "我原来还以为 rpc 架构是客户端软件和服务器交互用的", "hotwords": [], "raw_code": "rpccsgdnmuhjl", "expected": "RPC 从概念上讲"}
+{"id": "ms_ho_0802", "source": "douban", "category": "pure_chinese", "context": "国有企业改革从松绑扩权", "hotwords": [], "raw_code": "llbuligduv", "expected": "两步利改税"}
+{"id": "ms_ho_0803", "source": "github", "category": "mixed_multi_en", "context": "", "hotwords": [], "raw_code": "screenshotofdirectorymulujptu", "expected": "Screenshot of Directory 目录截图"}
+{"id": "ms_ho_0804", "source": "douban", "category": "short_code_disambig_cn", "context": "中国古代门窗", "hotwords": [], "raw_code": "vsjpucdemfiluili", "expected": "中介绍的门窗实例"}
+{"id": "ms_ho_0805", "source": "v2ex", "category": "short_code_disambig_cn", "context": "当你看到这里说明项目属开源后", "hotwords": [], "raw_code": "ciuijmdrhzdeqryiuuxlmucjyuvemf", "expected": "此时间段后的权益属项目参与者们"}
+{"id": "ms_ho_0806", "source": "douban", "category": "pure_chinese", "context": "他曾写信告诉作者", "hotwords": [], "raw_code": "tayikzqidule3bm", "expected": "他一口气读了 3 遍"}
+{"id": "ms_ho_0807", "source": "zhihu", "category": "pure_chinese", "context": "Pi 即圆周率", "hotwords": [], "raw_code": "dghcwwytdgyu", "expected": "等号为约等于"}
+{"id": "ms_ho_0808", "source": "v2ex", "category": "proper_noun_casing", "context": "节点和标签", "hotwords": [], "raw_code": "uexlyigeyz125gejpdmdekubernetesjiqy", "expected": "设想一个有 125 个节点的 Kubernetes 集群"}
+{"id": "ms_ho_0809", "source": "segmentfault", "category": "mixed_single_en", "context": "down-menu 和 el-dropdown-item", "hotwords": [], "raw_code": "dropdownlimmdenwrsdzzijixpde", "expected": "dropdown 里面的内容都自己写的"}
+{"id": "ms_ho_0810", "source": "segmentfault", "category": "pure_chinese", "context": "但是因为没有附带上 cookies", "hotwords": [], "raw_code": "soyibwljjpqiljjple", "expected": "所以被拦截器拦截了"}
+{"id": "ms_ho_0811", "source": "zhihu", "category": "pure_chinese", "context": "首先指出", "hotwords": [], "raw_code": "wftibuyjjb", "expected": "问题不严谨"}
+{"id": "ms_ho_0812", "source": "github", "category": "short_code_disambig_cn", "context": "膈应", "hotwords": [], "raw_code": "djuigfju", "expected": "但是根据"}
+{"id": "ms_ho_0813", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "实现的功能是", "hotwords": [], "raw_code": "mwdmjiyicitmjxannq", "expected": "每点击一次添加按钮"}
+{"id": "ms_ho_0814", "source": "github", "category": "mixed_single_en", "context": "不一定全靠词库背锅", "hotwords": [], "raw_code": "nszgsmykwwniuizdgjufme", "expected": "nszgsm 应为你是在干什么"}
+{"id": "ms_ho_0815", "source": "zhihu", "category": "pure_chinese", "context": "那么一年的总路程是 1.04 光年多一点", "hotwords": [], "raw_code": "gfbfjqbuysiuds", "expected": "根本就不用出动"}
+{"id": "ms_ho_0816", "source": "douban", "category": "short_code_disambig_cn", "context": "其代表作还有", "hotwords": [], "raw_code": "wwxkuijp", "expected": "微型世界"}
+{"id": "ms_ho_0817", "source": "segmentfault", "category": "mixed_single_en", "context": "只让这个 div 的高为 40px", "hotwords": [], "raw_code": "krww200pxdequyuijugbwjkse", "expected": "宽为 200px 的区域产生背景色"}
+{"id": "ms_ho_0818", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "rpc 服务器是不是一般是服务器内部交互用的", "hotwords": [], "raw_code": "veyhyzufmehciu", "expected": "这样有什么好处"}
+{"id": "ms_ho_0819", "source": "zhihu", "category": "mixed_cn_en_compounds", "context": "", "hotwords": [], "raw_code": "ybciaheckfdkuicode", "expected": "因此A和C肯定是错的"}
+{"id": "ms_ho_0820", "source": "segmentfault", "category": "mixed_single_en", "context": "就相当于有了你的账号和密码", "hotwords": [], "raw_code": "jqkeyinavetokenqufhwfnidewhpjuujule", "expected": "就可以拿着 token 去访问你的网盘数据了"}
+{"id": "ms_ho_0821", "source": "v2ex", "category": "proper_noun_casing", "context": "App 免费下载", "hotwords": [], "raw_code": "buffgsngtigspronwgz", "expected": "部分功能提供 Pro 内购"}
+{"id": "ms_ho_0822", "source": "douban", "category": "short_code_disambig_cn", "context": "我想了解一下", "hotwords": [], "raw_code": "rembjquiysdubf", "expected": "热敏灸实用读本"}
+{"id": "ms_ho_0823", "source": "zhihu", "category": "short_code_disambig_cn", "context": "鉴于合适的筑巢地点有限", "hotwords": [], "raw_code": "lcuugdbmvuicdidmuiyzxmxrzdjqicxtfujb", "expected": "老鼠改变筑巢地点时优先选在旧巢穴附近"}
+{"id": "ms_ho_0824", "source": "douban", "category": "short_code_disambig_cn", "context": "他与世界顶尖的大型企业合作多年", "hotwords": [], "raw_code": "ruykgohhksgssi", "expected": "如英国航空公司"}
+{"id": "ms_ho_0825", "source": "zhihu", "category": "mixed_multi_en", "context": "哈希表仅仅是 dictionary 的实现方式", "hotwords": [], "raw_code": "bunguohashjqdgyudictionary", "expected": "不能说 hash 就等于 dictionary"}
+{"id": "ms_ho_0826", "source": "zhihu", "category": "short_code_disambig_cn", "context": "这和之前的类似研究相符", "hotwords": [], "raw_code": "djuifaxmdexlgrxkggql", "expected": "但是发现的相关性更强"}
+{"id": "ms_ho_0827", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "还是会先输出 2", "hotwords": [], "raw_code": "erbuuidg1uuiuwj", "expected": "而不是等 1 输出完"}
+{"id": "ms_ho_0828", "source": "segmentfault", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "qkwfdajx", "expected": "请问大家"}
+{"id": "ms_ho_0829", "source": "v2ex", "category": "mixed_multi_en", "context": "", "hotwords": [], "raw_code": "jiholevihzfaxmiphone13prodeiosbjbf", "expected": "激活了之后发现 iPhone 13 Pro 的 iOS 版本"}
+{"id": "ms_ho_0830", "source": "douban", "category": "short_code_disambig_cn", "context": "2001 年当选为国际欧亚科学院院士", "hotwords": [], "raw_code": "xtuuvrihwweego", "expected": "学术专长为俄国"}
+{"id": "ms_ho_0831", "source": "v2ex", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "wozijivizcleyigehvtv", "expected": "我自己制造了一个回退"}
+{"id": "ms_ho_0832", "source": "zhihu", "category": "short_code_disambig_cn", "context": "因此会更安全些", "hotwords": [], "raw_code": "jxruxpyigekugstarfuiys", "expected": "假如写一个库供他人使用"}
+{"id": "ms_ho_0833", "source": "zhihu", "category": "short_code_disambig_cn", "context": "彼此有很强的束缚", "hotwords": [], "raw_code": "vejquigutduv", "expected": "这就是固态水"}
+{"id": "ms_ho_0834", "source": "v2ex", "category": "short_code_disambig_cn", "context": "好多人吐槽", "hotwords": [], "raw_code": "xbrfjbqujquigwbwiajixn", "expected": "新人进去就是给被差绩效"}
+{"id": "ms_ho_0835", "source": "douban", "category": "short_code_disambig_cn", "context": "影视编导", "hotwords": [], "raw_code": "lvjufagobaliuiyunm", "expected": "旅居法国巴黎十余年"}
+{"id": "ms_ho_0836", "source": "segmentfault", "category": "pure_chinese", "context": "查阅了资料后", "hotwords": [], "raw_code": "wodasrxmvemezo", "expected": "我打算先这么做"}
+{"id": "ms_ho_0837", "source": "douban", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "vsufhwbdrfwujmjp", "expected": "终身黑白人物简介"}
+{"id": "ms_ho_0838", "source": "segmentfault", "category": "pure_chinese", "context": "是复合还是联合", "hotwords": [], "raw_code": "qqdaufjpdayixxyiho", "expected": "求大神解答一下疑惑"}
+{"id": "ms_ho_0839", "source": "douban", "category": "pure_chinese", "context": "美术教育", "hotwords": [], "raw_code": "bkyzjihvzdlydyvsyhugmadkxtyrxtxiyinm", "expected": "并有机会在伦敦中央圣马丁学院学习一年"}
+{"id": "ms_ho_0840", "source": "github", "category": "pure_chinese", "context": "- 七四三二一五", "hotwords": [], "raw_code": "-sjwulqqijqsj", "expected": "- 三五六七九三"}
+{"id": "ms_ho_0841", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "runtime 指的是 webpack 的运行环境", "hotwords": [], "raw_code": "jutizoysjquimokkjpxi", "expected": "具体作用就是模块解析"}
+{"id": "ms_ho_0842", "source": "zhihu", "category": "pure_chinese", "context": "和 Ts... args 这种语法", "hotwords": [], "raw_code": "keyijldogeuurucjuudabc", "expected": "可以将多个输入参数打包"}
+{"id": "ms_ho_0843", "source": "zhihu", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "ugmkkextdediyixkyrliuiufme", "expected": "生命科学的第一性原理是什么"}
+{"id": "ms_ho_0844", "source": "github", "category": "mixed_single_en", "context": "叶子项", "hotwords": [], "raw_code": "wuchildrendeffvi", "expected": "无 children 的分支"}
+{"id": "ms_ho_0845", "source": "zhihu", "category": "short_code_disambig_cn", "context": "Cocoa 中的 API 设计也是这样的", "hotwords": [], "raw_code": "lbuixkde", "expected": "临时性的"}
+{"id": "ms_ho_0846", "source": "segmentfault", "category": "pure_chinese", "context": "也应该是点击就能出现的", "hotwords": [], "raw_code": "soyizoigyigetucgwojtdemwufmewfti", "expected": "所以做成一个图层我觉得没什么问题"}
+{"id": "ms_ho_0847", "source": "douban", "category": "pure_chinese", "context": "钱先生都是研究鲁迅的大家", "hotwords": [], "raw_code": "tabujbdvyuluxyzopbyzufrudilijpyu", "expected": "他不仅对于鲁迅作品有深入地理解与"}
+{"id": "ms_ho_0848", "source": "v2ex", "category": "short_code_disambig_cn", "context": "我与 Claude 交流", "hotwords": [], "raw_code": "hxlebjgeytuijmxpkdfajihx", "expected": "花了半个月时间写开发计划"}
+{"id": "ms_ho_0849", "source": "segmentfault", "category": "pure_chinese", "context": "如果这两段代码如你所写", "hotwords": [], "raw_code": "namemwbm", "expected": "那么没变"}
+{"id": "ms_ho_0850", "source": "v2ex", "category": "pure_chinese", "context": "CLI 和 MCP 读写的是同一份索引", "hotwords": [], "raw_code": "bkviiizgllggxbhezidsuxxb", "expected": "并支持增量更新和自动刷新"}
+{"id": "ms_ho_0851", "source": "douban", "category": "short_code_disambig_cn", "context": "他的科学认识论主要是通过反思科学史来认识理性问题", "hotwords": [], "raw_code": "rfwwkextuiuiyzyilmirde", "expected": "认为科学史是由一连串的"}
+{"id": "ms_ho_0852", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "您可以尝试以下代码", "hotwords": [], "raw_code": "rugoiuxmtsyemmyzllgeyiuhuurukl", "expected": "如果出现同页面有两个以上输入框"}
+{"id": "ms_ho_0853", "source": "v2ex", "category": "pure_chinese", "context": "Edge 浏览器越来越恶心了", "hotwords": [], "raw_code": "zvjbjkihyudcqlviggxb", "expected": "最近经常遇到强制更新"}
+{"id": "ms_ho_0854", "source": "douban", "category": "pure_chinese", "context": "乌纳穆诺的语言似乎有种魔力", "hotwords": [], "raw_code": "tajiqkpgpd", "expected": "他激情澎湃"}
+{"id": "ms_ho_0855", "source": "segmentfault", "category": "short_code_disambig_en", "context": "直接调用方法报错", "hotwords": [], "raw_code": "gjjtkenghejszidsvlbcyzdmgrxi", "expected": "感觉可能和 js 自动装包有点关系"}
+{"id": "ms_ho_0856", "source": "douban", "category": "short_code_disambig_cn", "context": "书不同于其他关于丰田生产系统和成本管理等方面的技术性图书", "hotwords": [], "raw_code": "eruicsfgtmdeliui", "expected": "而是从丰田的历史"}
+{"id": "ms_ho_0857", "source": "github", "category": "short_code_disambig_cn", "context": "积累到一定数量级", "hotwords": [], "raw_code": "uifzhvdvxkngyzykxl", "expected": "是否会对性能有影响"}
+{"id": "ms_ho_0858", "source": "zhihu", "category": "pure_chinese", "context": "更不擅长处理大量水的性状", "hotwords": [], "raw_code": "buykxlkeyuhzdddeuull", "expected": "不影响可育后代的数量"}
+{"id": "ms_ho_0859", "source": "v2ex", "category": "short_code_disambig_cn", "context": "也不用再叠加一套环境变量认证配置", "hotwords": [], "raw_code": "rugoiakjpwviyulj", "expected": "如果查看配置预览"}
+{"id": "ms_ho_0860", "source": "v2ex", "category": "short_code_disambig_cn", "context": "所以这个站给自己定了个规矩", "hotwords": [], "raw_code": "mwiuiudeuuzibufh", "expected": "没出处的数字不放"}
+{"id": "ms_ho_0861", "source": "douban", "category": "short_code_disambig_cn", "context": "使得克劳狄奥与希罗重归于好", "hotwords": [], "raw_code": "guuidelkyitnxmsoui", "expected": "故事的另一条线索是"}
+{"id": "ms_ho_0862", "source": "zhihu", "category": "short_code_disambig_cn", "context": "色觉有助于更好地识别不同材质的表面", "hotwords": [], "raw_code": "yzvuyujmcebuuive", "expected": "有助于检测捕食者"}
+{"id": "ms_ho_0863", "source": "segmentfault", "category": "proper_noun_casing", "context": "2. 单文件的方法", "hotwords": [], "raw_code": "uiysyujmyipolyfill", "expected": "适用于简易 Polyfill"}
+{"id": "ms_ho_0864", "source": "v2ex", "category": "mixed_multi_en", "context": "", "hotwords": [], "raw_code": "wine11.23yrugviiimacosarm64le", "expected": "wine 11.23 原生支持 macOS arm64 了"}
+{"id": "ms_ho_0865", "source": "v2ex", "category": "pure_chinese", "context": "这个决定让文件数少了一大截", "hotwords": [], "raw_code": "768gexlmuliviyz317tnyztzxl", "expected": "768 个项目里只有 317 条有头像"}
+{"id": "ms_ho_0866", "source": "douban", "category": "short_code_disambig_cn", "context": "所以也就讲究不了那么多了", "hotwords": [], "raw_code": "yzyuyzhfdobnuuuixmihfahv", "expected": "由于有很多表述是现场发挥"}
+{"id": "ms_ho_0867", "source": "v2ex", "category": "short_code_disambig_cn", "context": "而我们保留了这一默认配置", "hotwords": [], "raw_code": "ybcidhtaiulibugoldui", "expected": "因此当它处理不过来时"}
+{"id": "ms_ho_0868", "source": "v2ex", "category": "pure_chinese", "context": "具体取决于速率", "hotwords": [], "raw_code": "veyidmhfvsyc", "expected": "这一点很重要"}
+{"id": "ms_ho_0869", "source": "zhihu", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "naxpvivujuyzqyjuxixk", "expected": "哪些蜘蛛具有群居习性"}
+{"id": "ms_ho_0870", "source": "douban", "category": "short_code_disambig_cn", "context": "先后在荷兰和日本就学", "hotwords": [], "raw_code": "cgyulddydaxtgsduvsgowfxtheliui", "expected": "曾于莱顿大学攻读中国文学和历史"}
+{"id": "ms_ho_0871", "source": "zhihu", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "5debwuudzhfjmdj", "expected": "5 的倍数都很简单"}
+{"id": "ms_ho_0872", "source": "github", "category": "pure_chinese", "context": "标题指出了主要变更", "hotwords": [], "raw_code": "qpwwbchjwugrnwrs", "expected": "且未包含无关内容"}
+{"id": "ms_ho_0873", "source": "github", "category": "short_code_disambig_en", "context": "换 Fcitx5 了没继续 ibus 了", "hotwords": [], "raw_code": "rhaigdhcle", "expected": "让 AI 改好了"}
+{"id": "ms_ho_0874", "source": "v2ex", "category": "short_code_disambig_cn", "context": "快捷键和其他效率工具冲突", "hotwords": [], "raw_code": "hoveyzuyuzdeyjuijnhujmyi", "expected": "或者有顺手的演示交互建议"}
+{"id": "ms_ho_0875", "source": "zhihu", "category": "short_code_disambig_cn", "context": "已经造出使用包括 NAD 和 CoA 在内的辅因子的核酶", "hotwords": [], "raw_code": "uiveugcysoying", "expected": "适者生存所以能"}
+{"id": "ms_ho_0876", "source": "github", "category": "mixed_multi_en", "context": "", "hotwords": [], "raw_code": "mesadecpurrjmgluj", "expected": "Mesa 的 CPU 软件光栅"}
+{"id": "ms_ho_0877", "source": "github", "category": "pure_chinese", "context": "- 成人直播", "hotwords": [], "raw_code": "-xlghigrfwhvj", "expected": "- 香港成人网站"}
+{"id": "ms_ho_0878", "source": "v2ex", "category": "pure_chinese", "context": "但好像软件生态还不够完善", "hotwords": [], "raw_code": "kjdajxdzzdmdtavude", "expected": "看大家都在买拓竹的"}
+{"id": "ms_ho_0879", "source": "github", "category": "pure_chinese", "context": "最后导致容器崩溃重启", "hotwords": [], "raw_code": "iixugrvu", "expected": "持续关注"}
+{"id": "ms_ho_0880", "source": "v2ex", "category": "pure_chinese", "context": "挂完统一在一个地方管", "hotwords": [], "raw_code": "-zidshxrfwu", "expected": "- 自动化任务"}
+{"id": "ms_ho_0881", "source": "zhihu", "category": "short_code_disambig_cn", "context": "也可以形成数十到约 500 只的群体并合作捕猎", "hotwords": [], "raw_code": "tsihzdgjhjhrjklihezojndo", "expected": "通常在干旱环境里合作较多"}
+{"id": "ms_ho_0882", "source": "segmentfault", "category": "mixed_multi_en", "context": ". 回调函数为匿名函数时", "hotwords": [], "raw_code": "hvdnhjuudethishvvixlwindow", "expected": "回调函数的 this 会指向 window"}
+{"id": "ms_ho_0883", "source": "douban", "category": "pure_chinese", "context": "是一篇奇特的小说", "hotwords": [], "raw_code": "tayiyivhmkyt", "expected": "它以一张名曰"}
+{"id": "ms_ho_0884", "source": "douban", "category": "short_code_disambig_cn", "context": "中国科技大学物理学学士", "hotwords": [], "raw_code": "bwjkdaxtkejivextboui", "expected": "北京大学科技哲学博士"}
+{"id": "ms_ho_0885", "source": "github", "category": "pure_chinese", "context": "复习工作空间闪卡", "hotwords": [], "raw_code": "veyikkjpjm", "expected": "这一快捷键"}
+{"id": "ms_ho_0886", "source": "v2ex", "category": "proper_noun_casing", "context": "从工具列表里藏起来但 API 还能调的工具拦不住", "hotwords": [], "raw_code": "rhagentzijixpuomkdeufpiyeljbuvu", "expected": "让 Agent 自己写说明的审批也拦不住"}
+{"id": "ms_ho_0887", "source": "github", "category": "short_code_disambig_en", "context": "除了提议之外", "hotwords": [], "raw_code": "tsyhxiwhaihvdayixxbnti", "expected": "同样希望 AI 回答一下标题"}
+{"id": "ms_ho_0888", "source": "v2ex", "category": "short_code_disambig_cn", "context": "没有任何折扣", "hotwords": [], "raw_code": "-vegehcpkuijkihys", "expected": "- 这个号平时经常用"}
+{"id": "ms_ho_0889", "source": "douban", "category": "short_code_disambig_cn", "context": "也为未来的鲁迅研究打下了坚实的根基", "hotwords": [], "raw_code": "uiyibufwihiuse", "expected": "是一部非常出色"}
+{"id": "ms_ho_0890", "source": "zhihu", "category": "short_code_disambig_cn", "context": "delegate 更重一些", "hotwords": [], "raw_code": "xuycuixmjpkz", "expected": "需要实现接口"}
+{"id": "ms_ho_0891", "source": "github", "category": "mixed_multi_en", "context": "", "hotwords": [], "raw_code": "jmyikdfabkuhjxgoogleantigravity", "expected": "建议开发并上架 Google Antigravity"}
+{"id": "ms_ho_0892", "source": "github", "category": "pure_chinese", "context": "该现象没有消失", "hotwords": [], "raw_code": "worfwwkengyuwhpjjpkzyzgr", "expected": "我认为可能与网盘接口有关"}
+{"id": "ms_ho_0893", "source": "v2ex", "category": "mixed_multi_en", "context": "问题在于", "hotwords": [], "raw_code": "rugogzjmjkxluimwdd--featuress3", "expected": "如果构建镜像时没带 --features s3"}
+{"id": "ms_ho_0894", "source": "douban", "category": "proper_noun_casing", "context": "2007 年入选 Discovery", "hotwords": [], "raw_code": "tdwjrfwuviii", "expected": "台湾人物志 II"}
+{"id": "ms_ho_0895", "source": "douban", "category": "pure_chinese", "context": "积极探索", "hotwords": [], "raw_code": "hvjiyzviziyr", "expected": "汇集优质资源"}
+{"id": "ms_ho_0896", "source": "v2ex", "category": "proper_noun_casing", "context": "", "hotwords": [], "raw_code": "zdvictoriametricsnwbu", "expected": "在 VictoriaMetrics 内部"}
+{"id": "ms_ho_0897", "source": "v2ex", "category": "mixed_single_en", "context": "", "hotwords": [], "raw_code": "uejikeiabadeproviderjpkz", "expected": "设计可插拔的 provider 接口"}
+{"id": "ms_ho_0898", "source": "douban", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "hetrdvrrjmgoig", "expected": "和团队软件过程"}
+{"id": "ms_ho_0899", "source": "segmentfault", "category": "pure_chinese", "context": "JS 源码如下", "hotwords": [], "raw_code": "zdlqljqivsjpxihz", "expected": "在浏览器中解析后"}
+{"id": "ms_ho_0900", "source": "github", "category": "short_code_disambig_en", "context": "下方部分差异可能来自已合并到 feature 的改动", "hotwords": [], "raw_code": "erfwbfpr", "expected": "而非本 PR"}
+{"id": "ms_ho_0901", "source": "segmentfault", "category": "mixed_multi_en", "context": "因为没 new 所以 Foo", "hotwords": [], "raw_code": "lidefjhvvithisuijiuiwindow", "expected": "里的返回值 this 实际是 window"}
+{"id": "ms_ho_0902", "source": "github", "category": "proper_noun_casing", "context": "本机 v1.19.33 使用中", "hotwords": [], "raw_code": "zdmacosfuwumouixxdeuixmyzgr", "expected": "在 macOS 服务模式下的实现有关"}
+{"id": "ms_ho_0903", "source": "v2ex", "category": "short_code_disambig_cn", "context": "直连用户服务器", "hotwords": [], "raw_code": "nwvigskdyjuifukeyijmtiyj", "expected": "内置公开演示服可一键体验"}
+{"id": "ms_ho_0904", "source": "github", "category": "short_code_disambig_cn", "context": "而不是失效锚点", "hotwords": [], "raw_code": "5.bciixmyzdciudevutiyhui", "expected": "5. 保持现有导出的主题样式"}
+{"id": "ms_ho_0905", "source": "segmentfault", "category": "pure_chinese", "context": "因此也需要做一个实现路由重组的递归函数", "hotwords": [], "raw_code": "tovjxkgghc", "expected": "拓展性更好"}
+{"id": "ms_ho_0906", "source": "douban", "category": "pure_chinese", "context": "丰田领导者", "hotwords": [], "raw_code": "iuzirijkxbwfueziufjivezotgvgmkviuz", "expected": "出自日经新闻社资深记者佐藤正明之手"}
+{"id": "ms_ho_0907", "source": "github", "category": "short_code_disambig_cn", "context": "只继承的文档不加粗", "hotwords": [], "raw_code": "vizdhhwwxmuiyigehvsehvbn", "expected": "只在行尾显示一个灰色徽标"}
+{"id": "ms_ho_0908", "source": "github", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "ggdocddj", "expected": "更多菜单"}
+{"id": "ms_ho_0909", "source": "douban", "category": "pure_chinese", "context": "居住在其中的人", "hotwords": [], "raw_code": "ngbungbuzczo", "expected": "能不能不造作"}
+{"id": "ms_ho_0910", "source": "github", "category": "mixed_multi_en", "context": "", "hotwords": [], "raw_code": "modelzujmiulitabjmwfti", "expected": "Model 组件处理 Tab 键问题"}
+{"id": "ms_ho_0911", "source": "v2ex", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "cijisrji", "expected": "此计算机"}
+{"id": "ms_ho_0912", "source": "zhihu", "category": "pure_chinese", "context": "差商", "hotwords": [], "raw_code": "yzleiaffdegdnm", "expected": "有了差分的概念"}
+{"id": "ms_ho_0913", "source": "douban", "category": "short_code_disambig_cn", "context": "米夏尔 15 岁时遇见 36 岁的汉娜", "hotwords": [], "raw_code": "llrfbciileyidryzjixksecddexkaigrxi", "expected": "两人保持了一段有畸形色彩的性爱关系"}
+{"id": "ms_ho_0914", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "7.但是在页面上", "hotwords": [], "raw_code": "xmuideuiwwvifu", "expected": "显示的是未支付"}
+{"id": "ms_ho_0915", "source": "zhihu", "category": "mixed_single_en", "context": "假如采用 block 实现", "hotwords": [], "raw_code": "vevsblockjqxuycihqicyiu", "expected": "这种 block 就需要长期存储"}
+{"id": "ms_ho_0916", "source": "v2ex", "category": "short_code_disambig_cn", "context": "这个 Openxxx 那个 OpenXXX", "hotwords": [], "raw_code": "djuijiqkklkengwjqrbuyiyh", "expected": "但实际情况可能完全不一样"}
+{"id": "ms_ho_0917", "source": "zhihu", "category": "pure_chinese", "context": "知道", "hotwords": [], "raw_code": "jpvi2023nm3yt9ri", "expected": "截止 2023 年 3 月 9 日"}
+{"id": "ms_ho_0918", "source": "douban", "category": "pure_chinese", "context": "商战", "hotwords": [], "raw_code": "ykxngemk", "expected": "营销革命"}
+{"id": "ms_ho_0919", "source": "github", "category": "proper_noun_casing", "context": "黄色高亮块覆盖的区域无法选中文字", "hotwords": [], "raw_code": "uubnuijmbwsvgiidn", "expected": "鼠标事件被 SVG 吃掉"}
+{"id": "ms_ho_0920", "source": "github", "category": "pure_chinese", "context": "机身发烫", "hotwords": [], "raw_code": "isqinwhehzhvfu", "expected": "重启内核后恢复"}
+{"id": "ms_ho_0921", "source": "segmentfault", "category": "pure_chinese", "context": "只是一种编程思路", "hotwords": [], "raw_code": "buysqujqjp", "expected": "不用去纠结"}
+{"id": "ms_ho_0922", "source": "github", "category": "short_code_disambig_en", "context": "只能算初稿", "hotwords": [], "raw_code": "djyuaidexlbi", "expected": "但与 AI 的相比"}
+{"id": "ms_ho_0923", "source": "zhihu", "category": "pure_chinese", "context": "所指不明", "hotwords": [], "raw_code": "xnbduudevgihyyqiww18dc20tm", "expected": "小白鼠的正常孕期为 18 到 20 天"}
+{"id": "ms_ho_0924", "source": "v2ex", "category": "proper_noun_casing", "context": "连接模式和脱敏后的完整报错", "hotwords": [], "raw_code": "clihdketigsvsdrlwxkyubjbfmklkuuiu", "expected": "CLI 还可提供终端类型与版本命令输出"}
+{"id": "ms_ho_0925", "source": "github", "category": "pure_chinese", "context": "是否由扩展导致", "hotwords": [], "raw_code": "yyxkxbxi", "expected": "运行信息"}
+{"id": "ms_ho_0926", "source": "douban", "category": "pure_chinese", "context": "的作品", "hotwords": [], "raw_code": "zdiugcwjigvihz", "expected": "在初稿完成之后"}
+{"id": "ms_ho_0927", "source": "douban", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "sulmvumkxtve", "expected": "苏联著名学者"}
+{"id": "ms_ho_0928", "source": "douban", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "mjsifwerdevlyr", "expected": "曼斯菲尔德庄园"}
+{"id": "ms_ho_0929", "source": "v2ex", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "yzbilwdegssidelpbnma", "expected": "有避雷的公司的列表吗"}
+{"id": "ms_ho_0930", "source": "github", "category": "short_code_disambig_cn", "context": "- 编辑器超链接卡片 1.9.2", "hotwords": [], "raw_code": "-ykysuiih1.19.0", "expected": "- 应用市场 1.19.0"}
+{"id": "ms_ho_0931", "source": "v2ex", "category": "short_code_disambig_cn", "context": "尚处于早期开发中", "hotwords": [], "raw_code": "djuihfdogsngdzyijkuixmle", "expected": "但是很多功能都已经实现了"}
+{"id": "ms_ho_0932", "source": "douban", "category": "short_code_disambig_cn", "context": "应用热敏灸技术治疗 20 余种病症", "hotwords": [], "raw_code": "rujijbmotgtszshevg", "expected": "如肌筋膜疼痛综合征"}
+{"id": "ms_ho_0933", "source": "zhihu", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "dzuoqrqqbmnrdcviyixpujhujndesiwhxnui", "expected": "都说全球变暖导致一些珊瑚礁的死亡消失"}
+{"id": "ms_ho_0934", "source": "github", "category": "proper_noun_casing", "context": "", "hotwords": [], "raw_code": "woqtdkuialistdewfti", "expected": "我确定是 AList 的问题"}
+{"id": "ms_ho_0935", "source": "segmentfault", "category": "mixed_multi_en", "context": "vue 中钩子函数如何使用 async", "hotwords": [], "raw_code": "zdvuevsgwcreateduiysasyncawait", "expected": "在 vue 中给 created 使用 async await"}
+{"id": "ms_ho_0936", "source": "github", "category": "mixed_multi_en", "context": "遇到同样的问题", "hotwords": [], "raw_code": "zdweaseltilebug", "expected": "在 Weasel 提了 bug"}
+{"id": "ms_ho_0937", "source": "douban", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "aodiliyztdrf", "expected": "奥地利犹太人"}
+{"id": "ms_ho_0938", "source": "zhihu", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "qkwfruhevgmkxxmmvegeulvsvidgui", "expected": "请问如何证明下面这个双中值等式"}
+{"id": "ms_ho_0939", "source": "segmentfault", "category": "mixed_multi_en", "context": "不要一堆 div", "hotwords": [], "raw_code": "-ugigdvsearchengineyzhcdesitemap", "expected": "- 生成对 search engine 友好的 sitemap"}
+{"id": "ms_ho_0940", "source": "segmentfault", "category": "pure_chinese", "context": "而 Redis 分步操作", "hotwords": [], "raw_code": "mwbudzkengiuwfti", "expected": "每步都可能出问题"}
+{"id": "ms_ho_0941", "source": "v2ex", "category": "pure_chinese", "context": "打算自己做一个无人机", "hotwords": [], "raw_code": "ysyuriihnstmugvhjmce", "expected": "用于日常农田生长检测"}
+{"id": "ms_ho_0942", "source": "zhihu", "category": "pure_chinese", "context": "那么请问", "hotwords": [], "raw_code": "tamfzvuctzledouclidami", "expected": "它们最少偷了多少粒大米"}
+{"id": "ms_ho_0943", "source": "github", "category": "mixed_cn_en_compounds", "context": "在 A笔记本里形成的背景和约定", "hotwords": [], "raw_code": "hvyryhiuxmzdbbijibfdedvhxli", "expected": "会原样出现在 B笔记本的对话里"}
+{"id": "ms_ho_0944", "source": "zhihu", "category": "pure_chinese", "context": "而海洋的表面积是陆地的两倍以上", "hotwords": [], "raw_code": "hdyhdjwwmmjideugijlijndi", "expected": "海洋单位面积的生产力较低"}
+{"id": "ms_ho_0945", "source": "github", "category": "proper_noun_casing", "context": "描述与变更集相关", "hotwords": [], "raw_code": "mnuuuomklebugxqfulwxk", "expected": "描述说明了 Bug 修复类型"}
+{"id": "ms_ho_0946", "source": "github", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "wfvhvstupmjxruyzjmcddj", "expected": "文章中图片加入右键菜单"}
+{"id": "ms_ho_0947", "source": "v2ex", "category": "short_code_disambig_cn", "context": "nux 内核社区的项目提交的 patch 都没有被合入过", "hotwords": [], "raw_code": "vecisruiyzdmjbbule", "expected": "这次算是有点进步了"}
+{"id": "ms_ho_0948", "source": "douban", "category": "short_code_disambig_cn", "context": "为了不暴露自己是个文盲", "hotwords": [], "raw_code": "tajurjigrfuizijivrxplenaffbcgc", "expected": "她居然承认是自己撰写了那份报告"}
+{"id": "ms_ho_0949", "source": "douban", "category": "short_code_disambig_cn", "context": "以及", "hotwords": [], "raw_code": "tdwuuibcgcdgjnyufukj", "expected": "泰晤士报高等教育副刊"}
+{"id": "ms_ho_0950", "source": "zhihu", "category": "short_code_disambig_cn", "context": "并不会使用 block", "hotwords": [], "raw_code": "biruannquijm", "expected": "比如按钮事件"}
+{"id": "ms_ho_0951", "source": "v2ex", "category": "pure_chinese", "context": "- 自动化任务", "hotwords": [], "raw_code": "wfjmxpjbldkeyianlujk", "expected": "文件写进来可以按路径"}
+{"id": "ms_ho_0952", "source": "github", "category": "short_code_disambig_cn", "context": "到明天", "hotwords": [], "raw_code": "gevitsyrkapm", "expected": "搁置同源卡片"}
+{"id": "ms_ho_0953", "source": "segmentfault", "category": "pure_chinese", "context": "现在来看看 Vue-cli v3 的改进", "hotwords": [], "raw_code": "yijisikcvexpyzufmeyiyine", "expected": "以及思考这些有什么意义呢"}
+{"id": "ms_ho_0954", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "那个 href 中的内容是什么意思啊", "hotwords": [], "raw_code": "uiysufmeiajmwjigde", "expected": "是用什么插件完成的"}
+{"id": "ms_ho_0955", "source": "v2ex", "category": "pure_chinese", "context": "以为这下子总要过了吧", "hotwords": [], "raw_code": "lkdcyzjtde", "expected": "领导又觉得"}
+{"id": "ms_ho_0956", "source": "v2ex", "category": "short_code_disambig_cn", "context": "tibo 今天没发贴说重置", "hotwords": [], "raw_code": "djuiqnqnisvile", "expected": "但是悄悄重置了"}
+{"id": "ms_ho_0957", "source": "v2ex", "category": "pure_chinese", "context": "这次想聊几个打字时真能碰到的改动", "hotwords": [], "raw_code": "xmuoyuyb", "expected": "先说语音"}
+{"id": "ms_ho_0958", "source": "zhihu", "category": "short_code_disambig_cn", "context": "但加热盘周围水温较低", "hotwords": [], "raw_code": "vejquigolgfwtg", "expected": "这就是过冷沸腾"}
+{"id": "ms_ho_0959", "source": "douban", "category": "pure_chinese", "context": "百病缠身", "hotwords": [], "raw_code": "jkufyzyu", "expected": "精神忧郁"}
+{"id": "ms_ho_0960", "source": "zhihu", "category": "pure_chinese", "context": "恐龙蛋被沉积物掩埋后", "hotwords": [], "raw_code": "pwtdrgnguylifayu", "expected": "胚胎仍能顺利发育"}
+{"id": "ms_ho_0961", "source": "zhihu", "category": "short_code_disambig_cn", "context": "扁盘动物", "hotwords": [], "raw_code": "cibcdswu", "expected": "刺胞动物"}
+{"id": "ms_ho_0962", "source": "douban", "category": "pure_chinese", "context": "中国出版政府奖提名奖", "hotwords": [], "raw_code": "vshxyzxqiubjwujl", "expected": "中华优秀出版物奖"}
+{"id": "ms_ho_0963", "source": "segmentfault", "category": "pure_chinese", "context": "就被一个更新全清空了", "hotwords": [], "raw_code": "dvyuggxbyalidadeuujukulduo", "expected": "对于更新压力大的数据库来说"}
+{"id": "ms_ho_0964", "source": "v2ex", "category": "short_code_disambig_cn", "context": "因此", "hotwords": [], "raw_code": "eeyiwhlolqllkenghvrcgofhhoqlgvze", "expected": "恶意网络流量可能会绕过防火墙规则"}
+{"id": "ms_ho_0965", "source": "zhihu", "category": "pure_chinese", "context": "医生从他的血液检出细菌和真菌感染", "hotwords": [], "raw_code": "gdvfjybwjmdkwwgubalogdgu", "expected": "该真菌被鉴定为古巴裸盖菇"}
+{"id": "ms_ho_0966", "source": "v2ex", "category": "proper_noun_casing", "context": "加了一层 shim", "hotwords": [], "raw_code": "balinuxyuyifjyiigsuvuyuyi", "expected": "把 Linux 语义翻译成宿主语义"}
+{"id": "ms_ho_0967", "source": "v2ex", "category": "proper_noun_casing", "context": "", "hotwords": [], "raw_code": "bubizdvixkxxmmclideanvlmklk", "expected": "不必再执行下面 CLI 的安装命令"}
+{"id": "ms_ho_0968", "source": "github", "category": "mixed_single_en", "context": "紧接着出现上述同步", "hotwords": [], "raw_code": "-dvstoragekitdde50mnvvzsbuho44", "expected": "- 对 storagekitd 的 50 秒追踪捕获 44"}
+{"id": "ms_ho_0969", "source": "v2ex", "category": "pure_chinese", "context": "几个外部无状态短连接 http 服务", "hotwords": [], "raw_code": "birudgru", "expected": "比如登入"}
+{"id": "ms_ho_0970", "source": "douban", "category": "short_code_disambig_cn", "context": "俄国革命的一面镜子", "hotwords": [], "raw_code": "ddbnzoww", "expected": "代表作为"}
+{"id": "ms_ho_0971", "source": "github", "category": "short_code_disambig_cn", "context": "否则太奇怪了", "hotwords": [], "raw_code": "hovezoveyekeyiihuircgogugevevsjmce", "expected": "或者作者也可以尝试绕过谷歌这种检测"}
+{"id": "ms_ho_0972", "source": "github", "category": "short_code_disambig_cn", "context": "", "hotwords": [], "raw_code": "chkucyzddecowuhoqtuideduyb", "expected": "仓库存在的错误或缺失的读音"}
+{"id": "ms_ho_0973", "source": "zhihu", "category": "pure_chinese", "context": "尤其是在其中一些物种灭绝之后", "hotwords": [], "raw_code": "yiwjdonmqm", "expected": "一万多年前"}
+{"id": "ms_ho_0974", "source": "zhihu", "category": "pure_chinese", "context": "有 Lagrange 证法", "hotwords": [], "raw_code": "hdyznaxpvgmkfhfa", "expected": "还有哪些证明方法"}
+{"id": "ms_ho_0975", "source": "segmentfault", "category": "pure_chinese", "context": "但不用实例话可以直接调用有时又更方便", "hotwords": [], "raw_code": "xldvjpugnwcy", "expected": "相对节省内存"}
+{"id": "ms_ho_0976", "source": "v2ex", "category": "short_code_disambig_en", "context": "一直是 registration erroe", "hotwords": [], "raw_code": "vehvysdstdvuvdip", "expected": "这会用动态住宅 ip"}
+{"id": "ms_ho_0977", "source": "segmentfault", "category": "mixed_cn_en_compounds", "context": "比如你有N个数字比大小", "hotwords": [], "raw_code": "natajqycuurungecjuu", "expected": "哪它就要输入N个参数"}
+{"id": "ms_ho_0978", "source": "douban", "category": "pure_chinese", "context": "空军飞行员", "hotwords": [], "raw_code": "gwyigerfvidexb", "expected": "给一个人质的信"}
+{"id": "ms_ho_0979", "source": "zhihu", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "bwduueycsi", "expected": "被毒蛇咬死"}
+{"id": "ms_ho_0980", "source": "github", "category": "mixed_single_en", "context": "", "hotwords": [], "raw_code": "keyikjiugxfcwufapipwdcyzxnerziciyu", "expected": "可以看出 gxfc 无法匹配到有效二字词语"}
+{"id": "ms_ho_0981", "source": "v2ex", "category": "short_code_disambig_cn", "context": "文本编码和向量计算在原生代码中完成", "hotwords": [], "raw_code": "uiysmkqtdeuuvilwxkhelmxunwcyuuzu", "expected": "使用明确的数值类型和连续内存数组"}
+{"id": "ms_ho_0982", "source": "v2ex", "category": "mixed_single_en", "context": "", "hotwords": [], "raw_code": "effect-solutionsvegebc", "expected": "effect-solutions 这个包"}
+{"id": "ms_ho_0983", "source": "zhihu", "category": "pure_chinese", "context": "有复杂感官的动物通常会朝疑似捕食者所在的方位瞪大眼睛", "hotwords": [], "raw_code": "uuqierdovilw", "expected": "竖起耳朵之类"}
+{"id": "ms_ho_0984", "source": "github", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "djxqfuloji", "expected": "但修复逻辑"}
+{"id": "ms_ho_0985", "source": "zhihu", "category": "short_code_disambig_cn", "context": "可能会调用多次", "hotwords": [], "raw_code": "biruannqdedmjiuijm", "expected": "比如按钮的点击事件"}
+{"id": "ms_ho_0986", "source": "zhihu", "category": "proper_noun_casing", "context": "但是在不同水果和蔬菜中", "hotwords": [], "raw_code": "ppodehoxkuvpkhediwunsducyzdiayi", "expected": "PPO 的活性水平和底物浓度存在差异"}
+{"id": "ms_ho_0987", "source": "douban", "category": "pure_chinese", "context": "为使读者了解数学竞赛", "hotwords": [], "raw_code": "fwuuxtlw", "expected": "非数学类"}
+{"id": "ms_ho_0988", "source": "github", "category": "proper_noun_casing", "context": "那么通常不是输入法引发的", "hotwords": [], "raw_code": "zdpowerpointvsuiyjhz", "expected": "在 PowerPoint 中试验后"}
+{"id": "ms_ho_0989", "source": "segmentfault", "category": "pure_chinese", "context": "我这里说的客户端指移动端", "hotwords": [], "raw_code": "lqljqivevs", "expected": "浏览器这种"}
+{"id": "ms_ho_0990", "source": "zhihu", "category": "short_code_disambig_cn", "context": "海洋生产者的周转速度要快得多", "hotwords": [], "raw_code": "yhlquiyzxmdeykyhwuvizdhdyhvsgcdulqds", "expected": "洋流使有限的营养物质在海洋中高度流动"}
+{"id": "ms_ho_0991", "source": "v2ex", "category": "short_code_disambig_cn", "context": "我自己可以熟悉一下", "hotwords": [], "raw_code": "hzqidasrzdjpruhswduexltz", "expected": "后期打算再接入红外摄像头"}
+{"id": "ms_ho_0992", "source": "douban", "category": "short_code_disambig_cn", "context": "他出生在荷兰鹿特丹", "hotwords": [], "raw_code": "uiiusedetssuzojx", "expected": "是出色的通俗作家"}
+{"id": "ms_ho_0993", "source": "github", "category": "mixed_single_en", "context": "", "hotwords": [], "raw_code": "yyxuxpruputswfdhdetitleuuxk", "expected": "允许写入普通文档的 title 属性"}
+{"id": "ms_ho_0994", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "网上搜了很多", "hotwords": [], "raw_code": "vuychduidzuijpuc2vshrcyde", "expected": "主要还是都是介绍 2 种缓存的"}
+{"id": "ms_ho_0995", "source": "segmentfault", "category": "mixed_multi_en", "context": "的代码中没有直接使用 JDBC Driver 的专有方法", "hotwords": [], "raw_code": "soyibmyideuihzbuxuycjdbcdrivercyzd", "expected": "所以编译的时候不需要 JDBC Driver 存在"}
+{"id": "ms_ho_0996", "source": "douban", "category": "pure_chinese", "context": "在此期间", "hotwords": [], "raw_code": "iubjxnuo", "expected": "出版小说"}
+{"id": "ms_ho_0997", "source": "zhihu", "category": "short_code_disambig_cn", "context": "万代电子鸡", "hotwords": [], "raw_code": "nayhlcuidedmziiswujkihrhxnhduiquxkqu", "expected": "那样老式的电子宠物经常让小孩失去兴趣"}
+{"id": "ms_ho_0998", "source": "v2ex", "category": "pure_chinese", "context": "评论数据和 indi.blog 打通", "hotwords": [], "raw_code": "doyigebcglrukz", "expected": "多一个曝光入口"}
+{"id": "ms_ho_0999", "source": "v2ex", "category": "proper_noun_casing", "context": "是复杂度", "hotwords": [], "raw_code": "gdqmmwciqkqqdeddjxuio", "expected": "改前每次请求的代价是 O"}

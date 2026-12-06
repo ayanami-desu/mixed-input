@@ -1,0 +1,84 @@
+{"id": "fst_01", "category": "fuzzy_shuangpin_transpose", "context": "这个方案", "hotwords": [], "raw_code": "keiyuiui", "expected": "可以试试"}
+{"id": "fst_02", "category": "fuzzy_shuangpin_transpose", "context": "明天", "hotwords": [], "raw_code": "wofmyiqiqu", "expected": "我们一起去"}
+{"id": "fst_03", "category": "fuzzy_shuangpin_transpose", "context": "先看一下", "hotwords": [], "raw_code": "vgeewfti", "expected": "这个问题"}
+{"id": "fst_04", "category": "fuzzy_shuangpin_transpose", "context": "目前还", "hotwords": [], "raw_code": "mywzxnxi", "expected": "没有消息"}
+{"id": "fst_05", "category": "fuzzy_shuangpin_transpose", "context": "本地", "hotwords": [], "raw_code": "hjrkpwvihcle", "expected": "环境配置好了"}
+{"id": "fst_06", "category": "fuzzy_shuangpin_transpose", "context": "这次延迟高是", "hotwords": [], "raw_code": "ywbwhrcywwmkvs", "expected": "因为缓存未命中"}
+{"id": "fst_07", "category": "fuzzy_shuangpin_transpose", "context": "时间紧张", "hotwords": [], "raw_code": "soiyxmveyh", "expected": "所以先这样"}
+{"id": "fst_08", "category": "fuzzy_shuangpin_transpose", "context": "我们", "hotwords": [], "raw_code": "xzmdkduiba", "expected": "现在开始吧"}
+{"id": "fst_09", "category": "fuzzy_shuangpin_transpose", "context": "排查出一个", "hotwords": [], "raw_code": "wtfisozd", "expected": "问题所在"}
+{"id": "fst_10", "category": "fuzzy_shuangpin_transpose", "context": "正在", "hotwords": [], "raw_code": "kdafxbgsng", "expected": "开发新功能"}
+{"id": "fst_11", "category": "fuzzy_shuangpin_transpose", "context": "先跑一遍", "hotwords": [], "raw_code": "ecuikjkj", "expected": "测试看看"}
+{"id": "fst_12", "category": "fuzzy_shuangpin_transpose", "context": "方案", "hotwords": [], "raw_code": "ruogbuxk", "expected": "如果不行"}
+{"id": "fst_13", "category": "fuzzy_shuangpin_transpose", "context": "接下来", "hotwords": [], "raw_code": "ygkdmwwfti", "expected": "应该没问题"}
+{"id": "fst_14", "category": "fuzzy_shuangpin_transpose", "context": "把服务", "hotwords": [], "raw_code": "ubuudcxmuh", "expected": "部署到线上", "app_prior": "balanced"}
+{"id": "fsa_01", "category": "fuzzy_shuangpin_adjacent", "context": "这个模型", "hotwords": [], "raw_code": "zvwlde", "expected": "最强的"}
+{"id": "fsa_02", "category": "fuzzy_shuangpin_adjacent", "context": "这个版本", "hotwords": [], "raw_code": "jeyiysle", "expected": "可以用了"}
+{"id": "fsa_03", "category": "fuzzy_shuangpin_adjacent", "context": "今天", "hotwords": [], "raw_code": "wimfkdhv", "expected": "我们开会"}
+{"id": "fsa_04", "category": "fuzzy_shuangpin_adjacent", "context": "先看一下", "hotwords": [], "raw_code": "begefhan", "expected": "这个方案"}
+{"id": "fsa_05", "category": "fuzzy_shuangpin_adjacent", "context": "家里", "hotwords": [], "raw_code": "msyzwhlo", "expected": "没有网络"}
+{"id": "fsa_06", "category": "fuzzy_shuangpin_adjacent", "context": "项目", "hotwords": [], "raw_code": "yijjwjig", "expected": "已经完成"}
+{"id": "fsa_07", "category": "fuzzy_shuangpin_adjacent", "context": "刚刚延迟高是", "hotwords": [], "raw_code": "yvwwwhsumj", "expected": "因为网速慢"}
+{"id": "fsa_08", "category": "fuzzy_shuangpin_adjacent", "context": "情况比较复杂，", "hotwords": [], "raw_code": "xoyimjyidm", "expected": "所以慢一点"}
+{"id": "fsa_09", "category": "fuzzy_shuangpin_adjacent", "context": "我们", "hotwords": [], "raw_code": "zmzdiufa", "expected": "现在出发"}
+{"id": "fsa_10", "category": "fuzzy_shuangpin_adjacent", "context": "发现了新", "hotwords": [], "raw_code": "wrtixuycgd", "expected": "问题需要改"}
+{"id": "fsa_11", "category": "fuzzy_shuangpin_adjacent", "context": "正在", "hotwords": [], "raw_code": "jdfajpkz", "expected": "开发接口"}
+{"id": "fsa_12", "category": "fuzzy_shuangpin_adjacent", "context": "刚刚跑完", "hotwords": [], "raw_code": "xeuiysli", "expected": "测试用例"}
+{"id": "fsa_13", "category": "fuzzy_shuangpin_adjacent", "context": "写代码的", "hotwords": [], "raw_code": "uijzvuyi", "expected": "时候注意"}
+{"id": "fsa_14", "category": "fuzzy_shuangpin_adjacent", "context": "这里", "hotwords": [], "raw_code": "xjycvsxbpwvi", "expected": "需要重新配置"}
+{"id": "fet_01", "category": "fuzzy_english_typo", "context": "我平时", "hotwords": ["Python"], "raw_code": "yspytohnxpjnbf", "expected": "用 Python 写脚本", "app_prior": "englishHeavy"}
+{"id": "fet_02", "category": "fuzzy_english_typo", "context": "直接问", "hotwords": ["Claude"], "raw_code": "yixxclaudzfmegd", "expected": "一下 Claude 怎么改", "topic_history": ["Claude", "AI"]}
+{"id": "fet_03", "category": "fuzzy_english_typo", "context": "重新构建", "hotwords": ["Docker"], "raw_code": "dockrejkxl", "expected": "Docker 镜像", "app_prior": "englishHeavy"}
+{"id": "fet_04", "category": "fuzzy_english_typo", "context": "正在用", "hotwords": ["Swift"], "raw_code": "swfitxpjpmm", "expected": "Swift 写界面", "app_prior": "englishHeavy"}
+{"id": "fet_05", "category": "fuzzy_english_typo", "context": "先把", "hotwords": ["Redis"], "raw_code": "reidshrcyqkdn", "expected": "Redis 缓存清掉", "app_prior": "englishHeavy"}
+{"id": "fet_06", "category": "fuzzy_english_typo", "context": "本地用", "hotwords": ["SQLite"], "raw_code": "sqlietcyuuju", "expected": "SQLite 存数据"}
+{"id": "fet_07", "category": "fuzzy_english_typo", "context": "优化一下", "hotwords": ["React"], "raw_code": "raectzujmxrrj", "expected": "React 组件渲染", "app_prior": "englishHeavy"}
+{"id": "fet_08", "category": "fuzzy_english_typo", "context": "把代码推到", "hotwords": ["GitHub"], "raw_code": "githbuchku", "expected": "GitHub 仓库"}
+{"id": "fet_09", "category": "fuzzy_english_typo", "context": "后端用", "hotwords": ["FastAPI"], "raw_code": "fastpaixpjpkz", "expected": "FastAPI 写接口"}
+{"id": "fet_10", "category": "fuzzy_english_typo", "context": "项目迁移到", "hotwords": ["TypeScript"], "raw_code": "typescirpthzggwf", "expected": "TypeScript 后更稳"}
+{"id": "fet_11", "category": "fuzzy_english_typo", "context": "把服务部署到", "hotwords": ["Kubernetes"], "raw_code": "kubernetsejiqy", "expected": "Kubernetes 集群"}
+{"id": "fet_12", "category": "fuzzy_english_typo", "context": "通过", "hotwords": ["Nginx"], "raw_code": "ngnixvrfaqkqq", "expected": "Nginx 转发请求"}
+{"id": "fet_13", "category": "fuzzy_english_typo", "context": "模型用", "hotwords": ["PyTorch"], "raw_code": "pytrochxylm", "expected": "PyTorch 训练"}
+{"id": "fet_14", "category": "fuzzy_english_typo", "context": "对比", "hotwords": ["DeepSeek"], "raw_code": "deepsekdexngo", "expected": "DeepSeek 的效果"}
+{"id": "clm_01", "category": "cross_lingual_class_lm", "context": "", "hotwords": ["Claude", "AI"], "raw_code": "claudeyijkuizvqldeaile", "expected": "Claude 已经是最强的 AI 了", "topic_history": ["Claude", "LLM"]}
+{"id": "clm_02", "category": "cross_lingual_class_lm", "context": "对比一下", "hotwords": ["GPT-4o", "Claude", "AI"], "raw_code": "gpt4oheclaudedeaingli", "expected": "GPT-4o 和 Claude 的 AI 能力", "topic_history": ["GPT-4o", "Claude"]}
+{"id": "clm_03", "category": "cross_lingual_class_lm", "context": "后端打算", "hotwords": ["Rust"], "raw_code": "ysrustxpgcbkfafuwu", "expected": "用 Rust 写高并发服务", "app_prior": "englishHeavy"}
+{"id": "clm_04", "category": "cross_lingual_class_lm", "context": "容器直接", "hotwords": ["k8s"], "raw_code": "buuudck8sjiqy", "expected": "部署到 k8s 集群", "app_prior": "englishHeavy"}
+{"id": "clm_05", "category": "cross_lingual_class_lm", "context": "前端反馈", "hotwords": ["React", "UI"], "raw_code": "vegereactdeuikady", "expected": "这个 React 的 UI 卡顿", "app_prior": "englishHeavy"}
+{"id": "clm_06", "category": "cross_lingual_class_lm", "context": "查询慢的话", "hotwords": ["SQLite"], "raw_code": "zdsqlitelijmsoyb", "expected": "在 SQLite 里建索引", "app_prior": "englishHeavy"}
+{"id": "clm_07", "category": "cross_lingual_class_lm", "context": "Mac 客户端", "hotwords": ["SwiftUI"], "raw_code": "ysswiftuixpjmjpjpmm", "expected": "用 SwiftUI 写简洁界面"}
+{"id": "clm_08", "category": "cross_lingual_class_lm", "context": "热点数据", "hotwords": ["Redis"], "raw_code": "baredisdhhrcycg", "expected": "把 Redis 当缓存层"}
+{"id": "clm_09", "category": "cross_lingual_class_lm", "context": "代码提交后", "hotwords": ["GitHub", "PR"], "raw_code": "kjxxgithubuhdepr", "expected": "看下 GitHub 上的 PR"}
+{"id": "clm_10", "category": "cross_lingual_class_lm", "context": "本地用", "hotwords": ["Docker"], "raw_code": "dockerpchvgvceui", "expected": "Docker 跑回归测试"}
+{"id": "clm_11", "category": "cross_lingual_class_lm", "context": "Python 后端", "hotwords": ["FastAPI"], "raw_code": "ysfastapixpjpkz", "expected": "用 FastAPI 写接口", "topic_history": ["Python", "FastAPI"]}
+{"id": "clm_12", "category": "cross_lingual_class_lm", "context": "实验环境", "hotwords": ["PyTorch", "LoRA"], "raw_code": "zdpytorchliwwtnmoxk", "expected": "在 PyTorch 里微调模型"}
+{"id": "clm_13", "category": "cross_lingual_class_lm", "context": "老项目", "hotwords": ["TS"], "raw_code": "qmdrystsisxp", "expected": "前端用 TS 重写", "topic_history": ["React", "TypeScript"]}
+{"id": "clm_14", "category": "cross_lingual_class_lm", "context": "持久化直接", "hotwords": ["PostgreSQL", "DB"], "raw_code": "bauujucyjbdbli", "expected": "把数据存进 DB 里", "topic_history": ["PostgreSQL", "SQL"]}
+{"id": "clm_15", "category": "cross_lingual_class_lm", "context": "微服务网关", "hotwords": ["Go"], "raw_code": "ysgoxphzdrfuwu", "expected": "用 Go 写后端服务", "app_prior": "englishHeavy"}
+{"id": "clm_16", "category": "cross_lingual_class_lm", "context": "每次 push 后自动", "hotwords": ["GitHub", "CI"], "raw_code": "jprucilquvxm", "expected": "接入 CI 流水线", "topic_history": ["GitHub", "CI"]}
+{"id": "mce_01", "category": "mixed_cn_en_compounds", "context": "", "hotwords": [], "raw_code": "upj", "expected": "U盘"}
+{"id": "mce_02", "category": "mixed_cn_en_compounds", "context": "把文件拷到", "hotwords": [], "raw_code": "upjli", "expected": "U盘里"}
+{"id": "mce_03", "category": "mixed_cn_en_compounds", "context": "晚上", "hotwords": [], "raw_code": "zdbvjkjjiuuuipb", "expected": "在B站看技术视频"}
+{"id": "mce_04", "category": "mixed_cn_en_compounds", "context": "夏天", "hotwords": [], "raw_code": "mdleyijmxbtxu", "expected": "买了一件新T恤"}
+{"id": "mce_05", "category": "mixed_cn_en_compounds", "context": "体检去", "hotwords": [], "raw_code": "yiyrpdxgl", "expected": "医院拍X光"}
+{"id": "mce_06", "category": "mixed_cn_en_compounds", "context": "以前", "hotwords": [], "raw_code": "isgohfdoqbi", "expected": "充过很多Q币"}
+{"id": "mce_07", "category": "mixed_cn_en_compounds", "context": "网银转账插上", "hotwords": [], "raw_code": "ybhhudy", "expected": "银行U盾"}
+{"id": "mce_08", "category": "mixed_cn_en_compounds", "context": "游戏圈都在聊", "hotwords": [], "raw_code": "gph", "expected": "G胖"}
+{"id": "mce_09", "category": "mixed_cn_en_compounds", "context": "周末约朋友去", "hotwords": [], "raw_code": "kge", "expected": "K歌"}
+{"id": "mce_10", "category": "mixed_cn_en_compounds", "context": "通知发到", "hotwords": [], "raw_code": "qqqyli", "expected": "QQ 群里"}
+{"id": "mce_11", "category": "mixed_cn_en_compounds", "context": "去官网下载", "hotwords": [], "raw_code": "macosbjanvlbc", "expected": "macOS 版安装包"}
+{"id": "mce_12", "category": "mixed_cn_en_compounds", "context": "先适配", "hotwords": [], "raw_code": "pcdryemm", "expected": "PC 端页面"}
+{"id": "cad_01", "category": "context_app_disambig", "context": "调整一下", "hotwords": ["UI"], "raw_code": "ui", "expected": "UI", "app_prior": "englishHeavy", "topic_history": ["SwiftUI", "React"], "prior_user_selection": {"raw_code": "ui", "chosen": "UI", "skipped": ["是", "时"]}}
+{"id": "cad_02", "category": "context_app_disambig", "context": "今天天气真", "hotwords": ["UI"], "raw_code": "ui", "expected": "是", "app_prior": "chineseHeavy", "topic_history": ["周末", "吃饭"], "prior_user_selection": {"raw_code": "ui", "chosen": "是", "skipped": ["UI"]}}
+{"id": "cad_03", "category": "context_app_disambig", "context": "重构", "hotwords": ["UI"], "raw_code": "vegeui", "expected": "这个 UI", "app_prior": "englishHeavy", "topic_history": ["React", "组件"]}
+{"id": "cad_04", "category": "context_app_disambig", "context": "你看看", "hotwords": ["UI"], "raw_code": "vegeui", "expected": "这个是", "app_prior": "chineseHeavy", "topic_history": ["快递", "地址"]}
+{"id": "cad_05", "category": "context_app_disambig", "context": "迁移到", "hotwords": ["TS"], "raw_code": "ts", "expected": "TS", "app_prior": "englishHeavy", "topic_history": ["TypeScript", "Vite"], "prior_user_selection": {"raw_code": "ts", "chosen": "TS", "skipped": ["同", "通"]}}
+{"id": "cad_06", "category": "context_app_disambig", "context": "我们想法相", "hotwords": ["TS"], "raw_code": "ts", "expected": "同", "app_prior": "chineseHeavy", "topic_history": ["朋友", "聚会"]}
+{"id": "cad_07", "category": "context_app_disambig", "context": "服务端用", "hotwords": ["Go"], "raw_code": "go", "expected": "Go", "app_prior": "englishHeavy", "topic_history": ["gRPC", "Docker"], "prior_user_selection": {"raw_code": "go", "chosen": "Go", "skipped": ["过", "国"]}}
+{"id": "cad_08", "category": "context_app_disambig", "context": "我以前去", "hotwords": ["Go"], "raw_code": "go", "expected": "过", "app_prior": "chineseHeavy", "topic_history": ["旅游", "北京"]}
+{"id": "cad_09", "category": "context_app_disambig", "context": "集成", "hotwords": ["AI"], "raw_code": "ai", "expected": "AI", "app_prior": "englishHeavy", "topic_history": ["LLM", "Agent"]}
+{"id": "cad_10", "category": "context_app_disambig", "context": "她最", "hotwords": ["AI"], "raw_code": "ai", "expected": "爱", "app_prior": "chineseHeavy", "topic_history": ["电影", "火锅"]}
+{"id": "cad_11", "category": "context_app_disambig", "context": "触发", "hotwords": ["CI"], "raw_code": "ci", "expected": "CI", "app_prior": "englishHeavy", "topic_history": ["GitHub", "PR"]}
+{"id": "cad_12", "category": "context_app_disambig", "context": "这是第一", "hotwords": ["CI"], "raw_code": "ci", "expected": "次", "app_prior": "chineseHeavy", "topic_history": ["周末", "散步"]}
+{"id": "cad_13", "category": "context_app_disambig", "context": "帮我看下这个", "hotwords": ["PR"], "raw_code": "pr", "expected": "PR", "app_prior": "englishHeavy", "topic_history": ["GitHub", "git"], "prior_user_selection": {"raw_code": "pr", "chosen": "PR", "skipped": []}}
+{"id": "cad_14", "category": "context_app_disambig", "context": "先连本地", "hotwords": ["DB"], "raw_code": "db", "expected": "DB", "app_prior": "englishHeavy", "topic_history": ["SQLite", "PostgreSQL"], "prior_user_selection": {"raw_code": "db", "chosen": "DB", "skipped": []}}

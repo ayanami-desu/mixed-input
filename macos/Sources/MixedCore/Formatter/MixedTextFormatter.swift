@@ -72,18 +72,31 @@ public struct MixedTextFormatter: Sendable {
     }
 
     /// Insert Pangu spaces between adjacent CJK and ASCII alphanumeric boundaries inside a string.
+    /// Preserves single-letter Chinese-English compounds (`U盘`, `B站`, `T恤`, `X光`, `A股`, `大V`) without splitting them.
     public func applyPanguSpacing(_ text: String) -> String {
         guard settings.enablePanguSpacing, text.count >= 2 else { return text }
+        let chars = Array(text)
         var out = ""
-        out.reserveCapacity(text.count + 4)
+        out.reserveCapacity(chars.count + 4)
 
-        var prev: Character?
-        for ch in text {
-            if let p = prev, needsPanguSpace(left: p, right: ch) {
-                out.append(" ")
+        for idx in 0..<chars.count {
+            let ch = chars[idx]
+            if idx > 0 {
+                let prev = chars[idx - 1]
+                if needsPanguSpace(left: prev, right: ch) {
+                    let isSingleUpperLetterBeforeCJK = prev.isASCII && prev.isUppercase
+                        && Self.isCJK(ch)
+                        && (idx == 1 || !Self.isASCIIAlphaNum(chars[idx - 2]))
+                    let isCJKBeforeSingleUpperLetterCompound = Self.isCJK(prev)
+                        && ch.isASCII && ch.isUppercase
+                        && idx + 1 < chars.count
+                        && Self.isCJK(chars[idx + 1])
+                    if !isSingleUpperLetterBeforeCJK && !isCJKBeforeSingleUpperLetterCompound {
+                        out.append(" ")
+                    }
+                }
             }
             out.append(ch)
-            prev = ch
         }
         return out
     }
@@ -120,10 +133,17 @@ public struct MixedTextFormatter: Sendable {
     public func formatPunctuation(
         _ key: Character,
         precedingText: String,
-        activeRawCode: String = ""
+        activeRawCode: String = "",
+        appPrior: AppLanguagePrior = .balanced
     ) -> String {
         var dummy = PairedQuoteState()
-        return formatPunctuation(key, precedingText: precedingText, activeRawCode: activeRawCode, quoteState: &dummy)
+        return formatPunctuation(
+            key,
+            precedingText: precedingText,
+            activeRawCode: activeRawCode,
+            quoteState: &dummy,
+            appPrior: appPrior
+        )
     }
 
     /// Decide whether a typed punctuation key should output half-width or full-width Chinese punctuation.
@@ -131,27 +151,24 @@ public struct MixedTextFormatter: Sendable {
         _ key: Character,
         precedingText: String,
         activeRawCode: String = "",
-        quoteState: inout PairedQuoteState
+        quoteState: inout PairedQuoteState,
+        appPrior: AppLanguagePrior = .balanced
     ) -> String {
-        let reference = activeRawCode.isEmpty ? precedingText : activeRawCode
-        let lastNonSpace = reference.last(where: { !$0.isWhitespace })
-
         let useHalfWidth: Bool
         if !settings.enableContextPunctuation {
             useHalfWidth = false
-        } else if let last = lastNonSpace {
-            // Protect numeric decimals/times (`3.14`, `12:30`), URLs (`github.com`), and ASCII/code streams
-            if key == "." && last.isASCII && (last.isNumber || last.isLetter) {
-                useHalfWidth = true
-            } else if key == ":" && last.isASCII && last.isNumber {
-                useHalfWidth = true
-            } else if Self.isASCIIAlphaNum(last) {
-                useHalfWidth = true
-            } else {
-                useHalfWidth = false
-            }
         } else {
-            useHalfWidth = false
+            let state = ClauseLanguageAnalyzer.inferState(
+                precedingText: precedingText,
+                activeRawCode: activeRawCode,
+                appPrior: appPrior
+            )
+            useHalfWidth = ClauseLanguageAnalyzer.shouldUseHalfWidthPunctuation(
+                for: key,
+                state: state,
+                precedingText: precedingText,
+                activeRawCode: activeRawCode
+            )
         }
 
         if useHalfWidth {
@@ -206,6 +223,51 @@ public enum PreeditFormatter {
         return lockedPrefix + suffix
     }
 
+    /// Format preedit text and map a character offset inside `remainingRawCode` (`0...remainingRawCode.count`)
+    /// to its exact UTF-16 caret location in the formatted marked text (accounting for inserted `'` separators).
+    public static func formatWithCursor(
+        lockedPrefix: String,
+        remainingRawCode: String,
+        cursorOffset: Int,
+        candidate: Candidate?
+    ) -> (text: String, utf16CursorLocation: Int) {
+        let suffix = format(rawCode: remainingRawCode, candidate: candidate)
+        let fullText: String
+        if lockedPrefix.isEmpty {
+            fullText = suffix
+        } else if suffix.isEmpty {
+            fullText = lockedPrefix
+        } else {
+            fullText = lockedPrefix + suffix
+        }
+
+        let clampedOffset = min(max(0, cursorOffset), remainingRawCode.count)
+        let baseUtf16 = lockedPrefix.utf16.count
+        if clampedOffset == 0 {
+            return (fullText, baseUtf16)
+        }
+        if clampedOffset >= remainingRawCode.count {
+            return (fullText, fullText.utf16.count)
+        }
+
+        // Walk formatted suffix in lockstep with `remainingRawCode`, skipping inserted `'` delimiters.
+        let rawChars = Array(remainingRawCode)
+        var rawIdx = 0
+        var suffixUtf16 = 0
+        for ch in suffix {
+            if rawIdx < rawChars.count && ch == rawChars[rawIdx] {
+                rawIdx += 1
+                suffixUtf16 += ch.utf16.count
+                if rawIdx == clampedOffset {
+                    return (fullText, baseUtf16 + suffixUtf16)
+                }
+            } else {
+                suffixUtf16 += ch.utf16.count
+            }
+        }
+        return (fullText, fullText.utf16.count)
+    }
+
     public static func format(rawCode: String, candidate: Candidate?) -> String {
         guard !rawCode.isEmpty else { return "" }
         guard let candidate,
@@ -223,7 +285,20 @@ public enum PreeditFormatter {
                 appendShuangpinPairs(seg.rawSlice, into: &parts)
             }
         }
-        return parts.isEmpty ? rawCode : parts.joined(separator: "'")
+        guard !parts.isEmpty else { return rawCode }
+        var joined = ""
+        for (idx, part) in parts.enumerated() {
+            if idx > 0 {
+                let prev = parts[idx - 1]
+                let isSep = (part == "-" || part == "." || part == "_" || part == ":")
+                let prevIsSep = (prev == "-" || prev == "." || prev == "_" || prev == ":")
+                if !isSep && !prevIsSep {
+                    joined.append("'")
+                }
+            }
+            joined.append(part)
+        }
+        return joined
     }
 
     private static func splitShuangpinPairs(_ slice: String) -> String {

@@ -28,6 +28,8 @@ public struct Candidate: Sendable, Equatable, Codable {
     /// Number of leading characters of `rawCode` consumed by this candidate.
     /// Full-sentence candidates consume `rawCode.count`; prefix candidates consume a shorter prefix.
     public let consumedCodeLength: Int
+    /// Non-negative spatial/edit fuzzy penalty magnitude (`0.0` for exact matches).
+    public let fuzzyPenalty: Double
 
     public var isPartial: Bool {
         consumedCodeLength < rawCode.count
@@ -39,7 +41,8 @@ public struct Candidate: Sendable, Equatable, Codable {
         score: Double,
         source: CandidateSource,
         segments: [DecodedSegment] = [],
-        consumedCodeLength: Int? = nil
+        consumedCodeLength: Int? = nil,
+        fuzzyPenalty: Double = 0.0
     ) {
         self.text = text
         self.rawCode = rawCode
@@ -47,6 +50,7 @@ public struct Candidate: Sendable, Equatable, Codable {
         self.source = source
         self.segments = segments
         self.consumedCodeLength = consumedCodeLength ?? rawCode.count
+        self.fuzzyPenalty = fuzzyPenalty
     }
 }
 
@@ -59,6 +63,10 @@ public final class MixedLatticeDecoder: Sendable {
     private let formatter: MixedTextFormatter
     private let gramLM: RimeGramLM?
     private let gramWeight: Double
+    private let latticeWeights: LogLinearLatticeWeights
+    private let classLM: CrossLingualClassLM?
+    private let adaptiveMemory: AdaptiveUserMemory?
+    private let enableFuzzyTyping: Bool
 
     private static let highConflictShortTokens: Set<String> = [
         "ui", "ts", "go", "ai", "js", "os", "pr",
@@ -75,13 +83,21 @@ public final class MixedLatticeDecoder: Sendable {
         lexicon: LexiconStore,
         formatter: MixedTextFormatter = MixedTextFormatter(),
         gramLM: RimeGramLM? = nil,
-        gramWeight: Double = 0.8
+        gramWeight: Double = 0.8,
+        latticeWeights: LogLinearLatticeWeights = .default,
+        classLM: CrossLingualClassLM? = .default,
+        adaptiveMemory: AdaptiveUserMemory? = nil,
+        enableFuzzyTyping: Bool = true
     ) {
         self.scheme = scheme
         self.lexicon = lexicon
         self.formatter = formatter
         self.gramLM = gramLM
         self.gramWeight = gramWeight
+        self.latticeWeights = latticeWeights
+        self.classLM = classLM
+        self.adaptiveMemory = adaptiveMemory
+        self.enableFuzzyTyping = enableFuzzyTyping
     }
 
     public func decode(
@@ -91,6 +107,7 @@ public final class MixedLatticeDecoder: Sendable {
     ) -> [Candidate] {
         guard !rawCode.isEmpty else { return [] }
         let chars = Array(rawCode)
+        let lowerChars = Array(rawCode.lowercased())
         let n = chars.count
 
         let beamWidth: Int
@@ -104,27 +121,86 @@ public final class MixedLatticeDecoder: Sendable {
         let initialEncodedCN = (gramLM != nil && !initialTrailingCN.isEmpty)
             ? RimeGramLM.EncodedContext(text: initialTrailingCN, maxScalars: 4)
             : .empty
-        dp[0] = [PathState(score: 0.0, segments: [], trailingChinese: initialEncodedCN)]
+        dp[0] = [
+            PathState(
+                score: 0.0,
+                segments: [],
+                trailingChinese: initialEncodedCN,
+                fuzzyPenalty: 0.0,
+                classBonus: 0.0,
+                hasEnglishSegment: false,
+                lastSegmentWasFuzzy: false
+            )
+        ]
 
         let maxCnCodeLen = 16 // up to 8 Chinese characters per lexicon word
         let maxEnLen = 24
 
-        // Per-segment cost discourages unnecessary over-segmentation (e.g. `stat`+`US` or `带`+`吗`)
-        let segmentBasePenalty = -2.2
+        let effectiveGramWeight = (gramWeight != 0.8) ? gramWeight : latticeWeights.rimeGramWeight
+        let segmentBasePenalty = latticeWeights.segmentPenalty
+        let singleCharPenalty = (gramLM != nil)
+            ? latticeWeights.singleCharCnPenalty
+            : (latticeWeights.singleCharCnPenalty == -3.0 ? -4.5 : latticeWeights.singleCharCnPenalty)
+        let hasPrecedingClass = !(classLM?.precedingClasses(in: context.precedingText).isEmpty ?? true)
+        let hasActiveTopicCache = (adaptiveMemory?.topicTokenCount() ?? 0) > 0
+        let activeMarginCodes: Set<String> = (latticeWeights.userMarginWeight != 0.0)
+            ? (adaptiveMemory?.marginRawCodesSnapshot() ?? [])
+            : []
+        let hasActiveUserMargins = !activeMarginCodes.isEmpty
+        let prevWindowForBonus = String(context.precedingText.suffix(36))
+        let hasPrevTechSignal = !prevWindowForBonus.isEmpty && (
+            Self.hasPrecedingTechEnglishToken(prevWindowForBonus)
+                || Self.techContextHints.contains(where: { prevWindowForBonus.contains($0) })
+        )
+        // Precompute per-index 2-char lowercase Shuangpin validity once per decode to avoid
+        // repeated String/Array allocations inside the O(n * maxCnCodeLen) lattice inner loop.
+        var validLowerPairAt: [Bool] = []
+        if n >= 2 {
+            validLowerPairAt = Array(repeating: false, count: n - 1)
+            for idx in 0..<(n - 1) {
+                if !chars[idx].isUppercase && !chars[idx + 1].isUppercase {
+                    let pair = String(lowerChars[idx..<(idx + 2)])
+                    validLowerPairAt[idx] = (scheme.decodeCode(pair) != nil)
+                }
+            }
+        }
+        // Cache weak-syllable checks across the sentence so 4-char substitution never repeats lookups.
+        var weakSyllableCache: [Bool?] = Array(repeating: nil, count: n)
+        func isSyllableWeakOrInvalid(at startIdx: Int) -> Bool {
+            guard startIdx + 2 <= n else { return false }
+            if let cached = weakSyllableCache[startIdx] {
+                return cached
+            }
+            let weak: Bool
+            if !validLowerPairAt[startIdx] {
+                weak = true
+            } else {
+                let pair = String(lowerChars[startIdx..<(startIdx + 2)])
+                let topWeight = lexicon.lookupChinese(spCode: pair, limit: 1).first?.weight ?? 0.0
+                weak = topWeight < 5_000.0
+            }
+            weakSyllableCache[startIdx] = weak
+            return weak
+        }
 
         for i in 0..<n {
             guard !dp[i].isEmpty else { continue }
+            if dp[i].count > beamWidth {
+                dp[i].sort {
+                    if $0.score != $1.score { return $0.score > $1.score }
+                    return $0.segments.map(\.text).joined() < $1.segments.map(\.text).joined()
+                }
+                dp[i].removeLast(dp[i].count - beamWidth)
+            }
             var addedOutgoing = false
+            var exact4CharPhraseHit = false
+            var twoCharEntriesEmptyOrWeak = false
 
             // 1. Chinese Xiaohe Shuangpin edges (even lengths 2, 4, ..., 16)
             var len = 2
             while len <= maxCnCodeLen && i + len <= n {
-                let slice = String(chars[i..<(i + len)])
-                // Strong uppercase signal: never split uppercase runs into Chinese Shuangpin
-                if slice.contains(where: { $0.isUppercase }) {
-                    break
-                }
-                if isAllValidShuangpinPairs(slice) {
+                if validLowerPairAt[i + len - 2] {
+                    let slice = String(chars[i..<(i + len)])
                     let charCount = len / 2
                     let isFullSpan = (i == 0 && len == n)
                     let lookupLimit: Int
@@ -134,11 +210,18 @@ public final class MixedLatticeDecoder: Sendable {
                         lookupLimit = (charCount == 1 ? 8 : 6)
                     }
                     let entries = lexicon.lookupChinese(spCode: slice, limit: lookupLimit)
+                    if len == 2 {
+                        let weak = entries.isEmpty || (entries.first?.weight ?? 0.0) < 5_000.0
+                        twoCharEntriesEmptyOrWeak = weak
+                        weakSyllableCache[i] = weak
+                    } else if len == 4 && !entries.isEmpty {
+                        exact4CharPhraseHit = true
+                    }
                     // Penalize isolated single-character Chinese edges slightly relative to multi-char words
                     // because single-char dict weights in rime-ice (`8105.dict`) are 100x-1000x larger than phrase weights.
                     let singleCharAdjustment: Double = (charCount == 1)
-                        ? (gramLM != nil ? -3.0 : -4.5)
-                        : Double(charCount - 1) * 1.4
+                        ? singleCharPenalty
+                        : Double(charCount - 1) * latticeWeights.multiCharLengthBonus
                     let isRear = (i + len == n)
                     for entry in entries {
                         let seg = DecodedSegment(rawSlice: slice, text: entry.text, isEnglish: false)
@@ -152,11 +235,18 @@ public final class MixedLatticeDecoder: Sendable {
                             context: context,
                             beamWidth: beamWidth,
                             isRear: isRear,
-                            encodedWord: encodedWord
+                            encodedWord: encodedWord,
+                            effectiveGramWeight: effectiveGramWeight,
+                            hasPrecedingClass: hasPrecedingClass,
+                            activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal
                         )
                         addedOutgoing = true
                     }
                 } else {
+                    if len == 2 {
+                        twoCharEntriesEmptyOrWeak = true
+                        weakSyllableCache[i] = true
+                    }
                     break
                 }
                 len += 2
@@ -177,11 +267,16 @@ public final class MixedLatticeDecoder: Sendable {
                     if remaining == 1 {
                         let initLimit = (n == 1) ? min(max(topK, 10), 20) : 6
                         let entries = lexicon.lookupChineseInitial(initial: lastCh, limit: initLimit)
-                        let singleCharAdjustment: Double = (gramLM != nil) ? -3.0 : -4.5
-                        let incompleteInitialPenalty = -8.5
                         for entry in entries {
+                            let curveBonus = latticeWeights.incompletePrefixFreqCurve
+                                * LatticeFeatureVector.incompletePrefixCurveValue(
+                                    lexiconScore: entry.score,
+                                    prefixCodeLength: 1,
+                                    targetCodeLength: 2
+                                )
                             let seg = DecodedSegment(rawSlice: tailSlice, text: entry.text, isEnglish: false)
-                            let edgeScore = entry.score + segmentBasePenalty + singleCharAdjustment + incompleteInitialPenalty
+                            let edgeScore = entry.score + segmentBasePenalty + singleCharPenalty
+                                + latticeWeights.incompleteInitialPenalty + curveBonus
                             let encodedWord = gramLM?.preencodeWord(entry.text)
                             extend(
                                 from: dp[i],
@@ -191,22 +286,45 @@ public final class MixedLatticeDecoder: Sendable {
                                 context: context,
                                 beamWidth: beamWidth,
                                 isRear: true,
-                                encodedWord: encodedWord
+                                encodedWord: encodedWord,
+                                effectiveGramWeight: effectiveGramWeight,
+                                hasPrecedingClass: hasPrecedingClass,
+                                activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal
                             )
                             addedOutgoing = true
                         }
                     } else {
                         let prefixPairs = String(chars[i..<(n - 1)])
                         if isAllValidShuangpinPairs(prefixPairs) {
-                            let entries = lexicon.lookupChinesePrefix(
+                            var entries = lexicon.lookupChinesePrefix(
                                 spPrefix: tailSlice,
                                 exactCodeLength: remaining + 1,
                                 limit: 3
                             )
+                            let preferredUserCN = lexicon.preferredChineseUserSelection(for: tailSlice)
+                            if let pref = preferredUserCN, !entries.contains(where: { $0.text == pref.text }) {
+                                entries.insert(
+                                    LexiconEntry(
+                                        text: pref.text,
+                                        weight: 2_000_000.0,
+                                        isEnglish: false
+                                    ),
+                                    at: 0
+                                )
+                            }
                             let charCount = (remaining + 1) / 2
-                            let multiCharBonus = Double(charCount - 1) * 1.4
-                            let incompletePhrasePenalty = -10.5
+                            let multiCharBonus = Double(charCount - 1) * latticeWeights.multiCharLengthBonus
                             for entry in entries {
+                                let isPreferredByUser = (preferredUserCN?.text == entry.text)
+                                let curveBonus = latticeWeights.incompletePrefixFreqCurve
+                                    * LatticeFeatureVector.incompletePrefixCurveValue(
+                                        lexiconScore: entry.score,
+                                        prefixCodeLength: tailSlice.count,
+                                        targetCodeLength: remaining + 1
+                                    )
+                                let incompletePhrasePenalty = isPreferredByUser
+                                    ? 2.0
+                                    : (latticeWeights.incompletePhrasePenalty + curveBonus)
                                 let seg = DecodedSegment(rawSlice: tailSlice, text: entry.text, isEnglish: false)
                                 let edgeScore = entry.score + segmentBasePenalty + multiCharBonus + incompletePhrasePenalty
                                 let encodedWord = gramLM?.preencodeWord(entry.text)
@@ -218,7 +336,10 @@ public final class MixedLatticeDecoder: Sendable {
                                     context: context,
                                     beamWidth: beamWidth,
                                     isRear: true,
-                                    encodedWord: encodedWord
+                                    encodedWord: encodedWord,
+                                    effectiveGramWeight: effectiveGramWeight,
+                                    hasPrecedingClass: hasPrecedingClass,
+                                    activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal
                                 )
                                 addedOutgoing = true
                             }
@@ -227,8 +348,39 @@ public final class MixedLatticeDecoder: Sendable {
                 }
             }
 
-            // 2. English / Proper-Noun / Tech-Token edges
+            // 1c. Preloaded mixed CN-EN lexicon edges (e.g. `upj` -> `U盘`, `bvj` -> `B站`, `txu` -> `T恤`)
+            let mixedHits = lexicon.lookupMixedCnEnMatches(in: lowerChars, startingAt: i, maxLength: 12, limitPerLength: 3)
+            for hit in mixedHits {
+                let j = i + hit.length
+                let slice = String(chars[i..<j])
+                for entry in hit.entries {
+                    let seg = DecodedSegment(rawSlice: slice, text: entry.text, isEnglish: false, isProperNoun: entry.isProperNoun)
+                    let multiBonus = Double(max(entry.text.count - 1, 1)) * latticeWeights.multiCharLengthBonus
+                        + latticeWeights.mixedCnEnBonus
+                    let edgeScore = entry.score + segmentBasePenalty + multiBonus
+                    let encodedWord = gramLM?.preencodeWord(entry.text)
+                    extend(
+                        from: dp[i],
+                        into: &dp[j],
+                        segment: seg,
+                        edgeScore: edgeScore,
+                        context: context,
+                        beamWidth: beamWidth,
+                        isRear: (j == n),
+                        encodedWord: encodedWord,
+                        effectiveGramWeight: effectiveGramWeight,
+                        hasPrecedingClass: hasPrecedingClass,
+                        activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal
+                    )
+                    addedOutgoing = true
+                }
+            }
+
+            // 2. English / Proper-Noun / Tech-Token edges (run before fuzzy Chinese so exact English words
+            //    at `i` can short-circuit redundant Shuangpin fuzzy lookups and boundary-stealing English fuzz).
             let maxEnd = min(n, i + maxEnLen)
+            var exactEnLens: Set<Int> = []
+            var fuzzyCandidates: [(end: Int, slice: String)] = []
             for j in (i + 1)...maxEnd {
                 let slice = String(chars[i..<j])
                 let sliceLen = j - i
@@ -240,7 +392,17 @@ public final class MixedLatticeDecoder: Sendable {
                    (i == 0 || !chars[i - 1].isNumber),
                    (j == n || !chars[j].isNumber) {
                     let seg = DecodedSegment(rawSlice: slice, text: slice, isEnglish: true, isProperNoun: false)
-                    extend(from: dp[i], into: &dp[j], segment: seg, edgeScore: -8.5 + segmentBasePenalty, context: context, beamWidth: beamWidth)
+                    extend(
+                        from: dp[i],
+                        into: &dp[j],
+                        segment: seg,
+                        edgeScore: -8.5 + segmentBasePenalty,
+                        context: context,
+                        beamWidth: beamWidth,
+                        effectiveGramWeight: effectiveGramWeight,
+                        hasPrecedingClass: hasPrecedingClass,
+                        activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal
+                    )
                     addedOutgoing = true
                     continue
                 }
@@ -252,22 +414,46 @@ public final class MixedLatticeDecoder: Sendable {
                 if hasTechChar, let atomicScore = atomicDomainOrVersionScore(slice) {
                     let displayText = (slice.lowercased() == "readme.md") ? "README.md" : slice
                     let seg = DecodedSegment(rawSlice: slice, text: displayText, isEnglish: true, isProperNoun: false)
-                    extend(from: dp[i], into: &dp[j], segment: seg, edgeScore: atomicScore + segmentBasePenalty, context: context, beamWidth: beamWidth)
+                    extend(
+                        from: dp[i],
+                        into: &dp[j],
+                        segment: seg,
+                        edgeScore: atomicScore + segmentBasePenalty,
+                        context: context,
+                        beamWidth: beamWidth,
+                        effectiveGramWeight: effectiveGramWeight,
+                        hasPrecedingClass: hasPrecedingClass,
+                        activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal
+                    )
                     addedOutgoing = true
                     continue
                 }
 
                 // Strong CamelCase / PascalCase signal: if user explicitly typed mixed uppercase (e.g. `MetalKit`, `NSXPCConnection`),
                 // preserve the exact typed identifier as an atomic edge so it doesn't get split into `metal` + `kit`.
-                if hasUpper && isExplicitCamelOrAcronymRun(chars: chars, start: i, end: j) {
+                let isCamelOrAcronym = hasUpper && isExplicitCamelOrAcronymRun(chars: chars, start: i, end: j)
+                if isCamelOrAcronym {
                     let seg = DecodedSegment(rawSlice: slice, text: slice, isEnglish: true, isProperNoun: true)
                     let edgeScore = -8.2 + segmentBasePenalty
-                    extend(from: dp[i], into: &dp[j], segment: seg, edgeScore: edgeScore, context: context, beamWidth: beamWidth)
+                    extend(
+                        from: dp[i],
+                        into: &dp[j],
+                        segment: seg,
+                        edgeScore: edgeScore,
+                        context: context,
+                        beamWidth: beamWidth,
+                        effectiveGramWeight: effectiveGramWeight,
+                        hasPrecedingClass: hasPrecedingClass,
+                        activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal
+                    )
                     addedOutgoing = true
                 }
 
                 // Dictionary / hotword lookup
                 let enEntries = lexicon.lookupEnglish(key: slice, limit: 2)
+                if !enEntries.isEmpty {
+                    exactEnLens.insert(sliceLen)
+                }
                 for entry in enEntries {
                     let seg = DecodedSegment(
                         rawSlice: slice,
@@ -276,22 +462,49 @@ public final class MixedLatticeDecoder: Sendable {
                         isProperNoun: entry.isProperNoun || hasUpper
                     )
                     var adjust = 0.0
-                    if hasUpper { adjust += 4.0 }
-                    if hasTechChar { adjust += 3.5 }
-                    if entry.isProperNoun && sliceLen >= 3 { adjust += 1.2 }
+                    if hasUpper { adjust += latticeWeights.englishUppercaseBonus }
+                    if hasTechChar { adjust += latticeWeights.englishTechCharBonus }
+                    if entry.isProperNoun && sliceLen >= 3 { adjust += latticeWeights.englishProperNounBonus }
                     if sliceLen == 2 && !hasUpper {
                         let lowerSlice = slice.lowercased()
                         if Self.highConflictShortTokens.contains(lowerSlice) {
-                            adjust += shortTokenContextBias(context: context, isKnownTechAcronym: true, tokenLower: lowerSlice)
+                            adjust += latticeWeights.shortEnContextDelta
+                                * shortTokenContextBias(context: context, isKnownTechAcronym: true, tokenLower: lowerSlice)
                         } else {
                             // Non-tech 2-letter lowercase words (`he`, `cs`, `to`, `in`, `is`) should not
                             // easily hijack Chinese syllables without explicit English/uppercase context.
-                            adjust += shortTokenContextBias(context: context, isKnownTechAcronym: false, tokenLower: lowerSlice)
+                            adjust += latticeWeights.shortEnContextDelta
+                                * shortTokenContextBias(context: context, isKnownTechAcronym: false, tokenLower: lowerSlice)
                         }
                     }
                     let edgeScore = entry.score + segmentBasePenalty + adjust
-                    extend(from: dp[i], into: &dp[j], segment: seg, edgeScore: edgeScore, context: context, beamWidth: beamWidth)
+                    extend(
+                        from: dp[i],
+                        into: &dp[j],
+                        segment: seg,
+                        edgeScore: edgeScore,
+                        context: context,
+                        beamWidth: beamWidth,
+                        effectiveGramWeight: effectiveGramWeight,
+                        hasPrecedingClass: hasPrecedingClass,
+                        activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal
+                    )
                     addedOutgoing = true
+                }
+
+                // Queue eligible spans for English 1-edit fuzzy matching (evaluated after exact lengths are known
+                // so strict prefixes/extensions of exact English words like `githu`/`githubc` are never fuzzed).
+                if enableFuzzyTyping,
+                   enEntries.isEmpty,
+                   !isCamelOrAcronym,
+                   !hasTechChar,
+                   sliceLen >= KeyboardGeometry.minEnglishFuzzyLength,
+                   sliceLen <= 12,
+                   !slice.allSatisfy({ $0.isUppercase }),
+                   slice.allSatisfy({ $0.isASCII && $0.isLetter }),
+                   !isAllValidShuangpinPairs(slice),
+                   !isInsideValidShuangpinRun(chars: chars, start: i, end: j) {
+                    fuzzyCandidates.append((end: j, slice: slice))
                 }
 
                 // Fallback raw English token ONLY for compact OOV uppercase/digit tech tokens
@@ -299,8 +512,246 @@ public final class MixedLatticeDecoder: Sendable {
                 if enEntries.isEmpty && sliceLen >= 2 && sliceLen <= 12 && isCompactOOVTechToken(slice) {
                     let seg = DecodedSegment(rawSlice: slice, text: slice, isEnglish: true, isProperNoun: hasUpper)
                     let edgeScore = -11.0 - Double(sliceLen) * 2.2
-                    extend(from: dp[i], into: &dp[j], segment: seg, edgeScore: edgeScore, context: context, beamWidth: beamWidth)
+                    extend(
+                        from: dp[i],
+                        into: &dp[j],
+                        segment: seg,
+                        edgeScore: edgeScore,
+                        context: context,
+                        beamWidth: beamWidth,
+                        effectiveGramWeight: effectiveGramWeight,
+                        hasPrecedingClass: hasPrecedingClass,
+                        activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal
+                    )
                     addedOutgoing = true
+                }
+            }
+
+            let hasExactEn4PlusAtI = exactEnLens.contains(where: { $0 >= 4 })
+            let hasLongExactEnAtI = exactEnLens.contains(where: { $0 >= 5 })
+            let hasNonFuzzyAtI = dp[i].contains(where: { $0.fuzzyPenalty == 0.0 })
+
+            // Evaluate queued English 1-edit fuzzy spans (`pytohn -> Python`, `claud -> Claude`, `dockre -> Docker`)
+            if !fuzzyCandidates.isEmpty && !hasLongExactEnAtI && !exact4CharPhraseHit && hasNonFuzzyAtI {
+                for cand in fuzzyCandidates {
+                    let j = cand.end
+                    let slice = cand.slice
+                    let sliceLen = j - i
+                    // Never fuzz a span that is just 1 char shorter than an exact English word at `i` (e.g. `githu` before `github`)
+                    if sliceLen >= 4 && exactEnLens.contains(sliceLen + 1) {
+                        continue
+                    }
+                    let lowerSlice = slice.lowercased()
+                    let fuzzyHits = lexicon.lookupEnglishFuzzy(key: slice, limit: 2)
+                    for hit in fuzzyHits {
+                        let lowerCan = hit.entry.text.lowercased()
+                        if sliceLen < n && (lowerSlice.dropFirst() == lowerCan || lowerSlice.dropLast() == lowerCan) {
+                            continue
+                        }
+                        if sliceLen >= 5 && hit.entry.text.count < sliceLen
+                            && !lexicon.lookupEnglish(key: String(chars[(i + 1)..<j]), limit: 1).isEmpty {
+                            continue
+                        }
+                        if sliceLen == 4 && !hit.entry.isProperNoun && hit.entry.weight < 12_000 {
+                            continue
+                        }
+                        let fuzzyMag = abs(hit.penalty)
+                        let fuzzyCost = latticeWeights.fuzzySpatialPenalty * hit.penalty
+                            + latticeWeights.fuzzyEnglishBias - 0.8
+                        let seg = DecodedSegment(
+                            rawSlice: slice,
+                            text: hit.entry.text,
+                            isEnglish: true,
+                            isProperNoun: hit.entry.isProperNoun
+                        )
+                        let edgeScore = hit.entry.score + segmentBasePenalty + fuzzyCost
+                        extend(
+                            from: dp[i],
+                            into: &dp[j],
+                            segment: seg,
+                            edgeScore: edgeScore,
+                            context: context,
+                            beamWidth: beamWidth,
+                            effectiveGramWeight: effectiveGramWeight,
+                            hasPrecedingClass: hasPrecedingClass,
+                            activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
+                            edgeFuzzyPenalty: fuzzyMag
+                        )
+                        addedOutgoing = true
+                    }
+                }
+            }
+
+            // 1a-fuzzy. Bounded Xiaohe Shuangpin transposition & adjacent-key substitution edges
+            if enableFuzzyTyping && !hasExactEn4PlusAtI && hasNonFuzzyAtI {
+                // 4-char span transposition (`keiy -> keyi`) & bounded adjacent-key substitution (`zvwl -> zvql`)
+                if i + 4 <= n {
+                    let slice4 = String(chars[i..<(i + 4)])
+                    if !exact4CharPhraseHit && slice4.allSatisfy({ $0.isASCII && $0.isLowercase }) {
+                        let p1 = String(chars[i..<(i + 2)])
+                        let p2 = String(chars[(i + 2)..<(i + 4)])
+                        let p1Valid = scheme.decodeCode(p1) != nil
+                        let p2Valid = scheme.decodeCode(p2) != nil
+                        let p1Weak = !p1Valid || twoCharEntriesEmptyOrWeak
+                        let p2Weak = !p2Valid || (p1Weak ? false : isSyllableWeakOrInvalid(at: i + 2))
+                        let bothStrongValidSyllables = !p1Weak && !p2Weak
+
+                        if !bothStrongValidSyllables {
+                            let transpositions = KeyboardGeometry.fuzzyShuangpinTranspositions(
+                                for: slice4,
+                                scheme: scheme,
+                                hasExactPhraseMatch: false
+                            )
+                            for trans in transpositions {
+                                let entries = lexicon.lookupChinese(spCode: trans.code, limit: 3)
+                                let fuzzyMag = abs(trans.penalty)
+                                let fuzzyCost = latticeWeights.fuzzyChineseTransposeBias + (trans.penalty + 4.6)
+                                for entry in entries {
+                                    let seg = DecodedSegment(rawSlice: slice4, text: entry.text, isEnglish: false)
+                                    let edgeScore = entry.score + segmentBasePenalty + latticeWeights.multiCharLengthBonus + fuzzyCost
+                                    let encodedWord = gramLM?.preencodeWord(entry.text)
+                                    extend(
+                                        from: dp[i],
+                                        into: &dp[i + 4],
+                                        segment: seg,
+                                        edgeScore: edgeScore,
+                                        context: context,
+                                        beamWidth: beamWidth,
+                                        isRear: (i + 4 == n),
+                                        encodedWord: encodedWord,
+                                        effectiveGramWeight: effectiveGramWeight,
+                                        hasPrecedingClass: hasPrecedingClass,
+                                        activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
+                                        edgeFuzzyPenalty: fuzzyMag
+                                    )
+                                    addedOutgoing = true
+                                }
+                            }
+                        }
+
+                        // 4-char adjacent-key substitution: only fire when one 2-char half fails exact Shuangpin
+                        // or produces weak single-char fallback while the other half is valid Shuangpin.
+                        // Never mutate known 2-letter tech acronyms (`db`, `pr`, `ui`, `ts`, `go`, `ai`, ...) into Chinese.
+                        var subCandidates: [(code: String, penalty: Double)] = []
+                        if p1Weak && p2Valid && !Self.highConflictShortTokens.contains(p1) {
+                            for sub in KeyboardGeometry.fuzzyShuangpinSubstitutions(
+                                for: p1,
+                                scheme: scheme,
+                                maxNeighborsPerPosition: 4,
+                                maxResults: 6
+                            ) {
+                                subCandidates.append((sub.code + p2, sub.penalty))
+                            }
+                        }
+                        if p2Weak && p1Valid && !Self.highConflictShortTokens.contains(p2) {
+                            for sub in KeyboardGeometry.fuzzyShuangpinSubstitutions(
+                                for: p2,
+                                scheme: scheme,
+                                maxNeighborsPerPosition: 4,
+                                maxResults: 6
+                            ) {
+                                subCandidates.append((p1 + sub.code, sub.penalty))
+                            }
+                        }
+                        for sub in subCandidates {
+                            let entries = lexicon.lookupChinese(spCode: sub.code, limit: 3)
+                            let fuzzyMag = abs(sub.penalty)
+                            let fuzzyCost = latticeWeights.fuzzySpatialPenalty * sub.penalty
+                                + latticeWeights.fuzzyChineseSubBias
+                            for entry in entries {
+                                let seg = DecodedSegment(rawSlice: slice4, text: entry.text, isEnglish: false)
+                                let edgeScore = entry.score + segmentBasePenalty + latticeWeights.multiCharLengthBonus + fuzzyCost
+                                let encodedWord = gramLM?.preencodeWord(entry.text)
+                                extend(
+                                    from: dp[i],
+                                    into: &dp[i + 4],
+                                    segment: seg,
+                                    edgeScore: edgeScore,
+                                    context: context,
+                                    beamWidth: beamWidth,
+                                    isRear: (i + 4 == n),
+                                    encodedWord: encodedWord,
+                                    effectiveGramWeight: effectiveGramWeight,
+                                    hasPrecedingClass: hasPrecedingClass,
+                                    activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
+                                    edgeFuzzyPenalty: fuzzyMag
+                                )
+                                addedOutgoing = true
+                            }
+                        }
+                    }
+                }
+
+                // 2-char single-syllable adjacent-key substitution / transposition ONLY when exact decode fails or is very weak
+                if i + 2 <= n && twoCharEntriesEmptyOrWeak {
+                    let pair = String(chars[i..<(i + 2)])
+                    if pair.allSatisfy({ $0.isASCII && $0.isLowercase }) {
+                        if scheme.decodeCode(pair) == nil {
+                            let twoTrans = KeyboardGeometry.fuzzyShuangpinTranspositions(
+                                for: pair,
+                                scheme: scheme,
+                                allowExactTwoCharCode: false
+                            )
+                            for trans in twoTrans {
+                                let entries = lexicon.lookupChinese(spCode: trans.code, limit: 2)
+                                let fuzzyMag = abs(trans.penalty)
+                                let fuzzyCost = latticeWeights.fuzzyChineseTransposeBias + (trans.penalty + 4.6) - 1.5
+                                for entry in entries {
+                                    let seg = DecodedSegment(rawSlice: pair, text: entry.text, isEnglish: false)
+                                    let edgeScore = entry.score + segmentBasePenalty + singleCharPenalty + fuzzyCost
+                                    let encodedWord = gramLM?.preencodeWord(entry.text)
+                                    extend(
+                                        from: dp[i],
+                                        into: &dp[i + 2],
+                                        segment: seg,
+                                        edgeScore: edgeScore,
+                                        context: context,
+                                        beamWidth: beamWidth,
+                                        isRear: (i + 2 == n),
+                                        encodedWord: encodedWord,
+                                        effectiveGramWeight: effectiveGramWeight,
+                                        hasPrecedingClass: hasPrecedingClass,
+                                        activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
+                                        edgeFuzzyPenalty: fuzzyMag
+                                    )
+                                    addedOutgoing = true
+                                }
+                            }
+                        }
+
+                        let twoSubs = KeyboardGeometry.fuzzyShuangpinSubstitutions(
+                            for: pair,
+                            scheme: scheme,
+                            maxNeighborsPerPosition: 4,
+                            maxResults: 4
+                        )
+                        for sub in twoSubs {
+                            let entries = lexicon.lookupChinese(spCode: sub.code, limit: 2)
+                            let fuzzyMag = abs(sub.penalty)
+                            let fuzzyCost = latticeWeights.fuzzySpatialPenalty * sub.penalty
+                                + latticeWeights.fuzzyChineseSubBias - 1.8
+                            for entry in entries {
+                                let seg = DecodedSegment(rawSlice: pair, text: entry.text, isEnglish: false)
+                                let edgeScore = entry.score + segmentBasePenalty + singleCharPenalty + fuzzyCost
+                                let encodedWord = gramLM?.preencodeWord(entry.text)
+                                extend(
+                                    from: dp[i],
+                                    into: &dp[i + 2],
+                                    segment: seg,
+                                    edgeScore: edgeScore,
+                                    context: context,
+                                    beamWidth: beamWidth,
+                                    isRear: (i + 2 == n),
+                                    encodedWord: encodedWord,
+                                    effectiveGramWeight: effectiveGramWeight,
+                                    hasPrecedingClass: hasPrecedingClass,
+                                    activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
+                                    edgeFuzzyPenalty: fuzzyMag
+                                )
+                                addedOutgoing = true
+                            }
+                        }
+                    }
                 }
             }
 
@@ -308,15 +759,75 @@ public final class MixedLatticeDecoder: Sendable {
             if !addedOutgoing {
                 let single = String(chars[i])
                 let seg = DecodedSegment(rawSlice: single, text: single, isEnglish: true)
-                extend(from: dp[i], into: &dp[i + 1], segment: seg, edgeScore: -24.0, context: context, beamWidth: beamWidth)
+                extend(
+                    from: dp[i],
+                    into: &dp[i + 1],
+                    segment: seg,
+                    edgeScore: -24.0,
+                    context: context,
+                    beamWidth: beamWidth,
+                    effectiveGramWeight: effectiveGramWeight,
+                    hasPrecedingClass: hasPrecedingClass,
+                    activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal
+                )
             }
+        }
+
+        // Apply final path-level ClassLM, topic CacheLM & multi-segment phrase user-margin bonuses before ranking dp[n].
+        let needsClassFinish = (classLM != nil && latticeWeights.classLMWeight != 0.0)
+        let needsMemoryFinish = (adaptiveMemory != nil && (hasActiveTopicCache || (hasActiveUserMargins && latticeWeights.userMarginWeight != 0.0)))
+        let finalStates: [PathState]
+        if needsClassFinish || needsMemoryFinish {
+            finalStates = dp[n].map { path in
+                var delta = 0.0
+                var updatedClassBonus = path.classBonus
+                if let classLM, latticeWeights.classLMWeight != 0.0,
+                   (hasPrecedingClass || path.hasEnglishSegment) {
+                    let fullClassBonus = classLM.crossBoundaryBonus(
+                        precedingText: context.precedingText,
+                        segments: path.segments
+                    )
+                    delta += (fullClassBonus - path.classBonus) * latticeWeights.classLMWeight
+                    updatedClassBonus = fullClassBonus
+                }
+                if let adaptiveMemory {
+                    if hasActiveTopicCache && latticeWeights.cacheLMWeight != 0.0 {
+                        let joined = joinSegments(path.segments)
+                        delta += adaptiveMemory.cacheBonus(forCandidateText: joined, segments: path.segments)
+                            * latticeWeights.cacheLMWeight
+                    }
+                    if hasActiveUserMargins && path.segments.count > 1 && latticeWeights.userMarginWeight != 0.0 {
+                        let joined = joinSegments(path.segments)
+                        delta += adaptiveMemory.contextMarginBonus(
+                            rawCode: rawCode,
+                            text: joined,
+                            precedingText: context.precedingText,
+                            appPrior: context.appPrior
+                        ) * latticeWeights.userMarginWeight
+                    }
+                }
+                if delta == 0.0 {
+                    return path
+                }
+                return PathState(
+                    score: path.score + delta,
+                    segments: path.segments,
+                    trailingChinese: path.trailingChinese,
+                    fuzzyPenalty: path.fuzzyPenalty,
+                    classBonus: updatedClassBonus,
+                    hasEnglishSegment: path.hasEnglishSegment,
+                    lastSegmentWasFuzzy: path.lastSegmentWasFuzzy
+                )
+            }
+        } else {
+            finalStates = dp[n]
         }
 
         // Convert top paths into formatted Candidates.
         // Ties break on the joined text so the output never depends on insertion order.
         var seen: Set<String> = []
         var candidates: [Candidate] = []
-        let ranked = dp[n].sorted {
+        let ranked = finalStates.sorted {
             if $0.score != $1.score { return $0.score > $1.score }
             return joinSegments($0.segments) < joinSegments($1.segments)
         }
@@ -330,7 +841,8 @@ public final class MixedLatticeDecoder: Sendable {
                         rawCode: rawCode,
                         score: path.score,
                         source: .l1Lexicon,
-                        segments: path.segments
+                        segments: path.segments,
+                        fuzzyPenalty: path.fuzzyPenalty
                     )
                 )
                 if candidates.count >= topK { break }
@@ -538,6 +1050,24 @@ public final class MixedLatticeDecoder: Sendable {
         return out
     }
 
+    private func isInsideValidShuangpinRun(chars: [Character], start: Int, end: Int) -> Bool {
+        let sliceLen = end - start
+        if sliceLen >= 6 {
+            let evenLen = sliceLen - (sliceLen % 2)
+            if isAllValidShuangpinPairs(String(chars[start..<(start + evenLen)])) {
+                return true
+            }
+        } else if sliceLen == 5 && end + 1 <= chars.count {
+            if isAllValidShuangpinPairs(String(chars[start..<(end + 1)])) {
+                let firstFour = String(chars[start..<(start + 4)])
+                if !lexicon.lookupChinese(spCode: firstFour, limit: 1).isEmpty {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     private func isAllValidShuangpinPairs(_ slice: String) -> Bool {
         let chars = Array(slice.lowercased())
         guard chars.count % 2 == 0 else { return false }
@@ -560,10 +1090,25 @@ public final class MixedLatticeDecoder: Sendable {
         }
         if slice.count <= 6, first.isLetter, slice.contains(where: \.isNumber),
            slice.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }) {
-            // Do not swallow valid lowercase Xiaohe Chinese + trailing digit (e.g. `vifh5`, `fh5` = `放 5`)
-            let letterPrefix = String(slice.prefix(while: \.isLetter))
-            let rest = slice.dropFirst(letterPrefix.count)
-            if letterPrefix.count >= 2 && isAllValidShuangpinPairs(letterPrefix) && rest.allSatisfy(\.isNumber) {
+            // Do not swallow lowercase Xiaohe Chinese runs adjacent to digits
+            // (e.g. `nm10yt` = `年 10 月`, `zd50yr` = `在 50 元`, `le3bm` = `了 3 遍`, `yt4.5` = `约 4.5`, `xu4-5` = `续 4-5`).
+            // Legitimate compact tech tokens (`k8s`, `i18n`, `v2`, `m4`, `x86`, `mp4`, `utf8`, `sha256`)
+            // never contain a >=2-char valid Xiaohe Shuangpin letter run.
+            if slice.contains(".") || slice.contains("-") {
+                return false
+            }
+            var letterRun = ""
+            for ch in slice {
+                if ch.isLetter {
+                    letterRun.append(ch)
+                } else if !letterRun.isEmpty {
+                    if letterRun.count >= 2 && isAllValidShuangpinPairs(letterRun) {
+                        return false
+                    }
+                    letterRun.removeAll(keepingCapacity: true)
+                }
+            }
+            if letterRun.count >= 2 && isAllValidShuangpinPairs(letterRun) {
                 return false
             }
             return true
@@ -664,14 +1209,44 @@ public final class MixedLatticeDecoder: Sendable {
 
         let workspaceBoost: Double = (!tokenLower.isEmpty && context.workspaceTier2Tokens.contains(tokenLower)) ? 1.8 : 0.0
 
-        // The preceding sentence is a strong signal. A short code like `ui`/`go`/`ts`
-        // is ambiguous on its own, but "前端"/"服务端" right before it settles the intent.
+        // The preceding sentence is a strong signal. A short code like `ui`/`go`/`ts`/`ai`
+        // is ambiguous on its own, but "前端"/"服务端" or a proper English/tech noun like "Claude" right before it settles the intent.
         guard !context.precedingText.isEmpty else { return appBias + workspaceBoost }
-        let window = String(context.precedingText.suffix(28))
-        let tech = Self.techContextHints.reduce(0) { $0 + (window.contains($1) ? 1 : 0) }
+        let window = String(context.precedingText.suffix(36))
+        let cnTech = Self.techContextHints.reduce(0) { $0 + (window.contains($1) ? 1 : 0) }
+        let enTech = Self.hasPrecedingTechEnglishToken(window) ? 1 : 0
+        let tech = cnTech + enTech
         let prose = Self.proseContextHints.reduce(0) { $0 + (window.contains($1) ? 1 : 0) }
 
         return appBias + workspaceBoost + Double(min(tech, 3)) * 2.0 - Double(min(prose, 3)) * 2.0
+    }
+
+    private static let trailingChineseParticlesAfterEnglish: Set<String> = [
+        "了", "的", "吧", "吗", "啊", "呢", "里", "上", "中", "和",
+    ]
+
+    /// Detect English proper nouns / tech acronyms in preceding text (e.g. `Claude`, `Python`, `LLM`, `GPT-4o`).
+    static func hasPrecedingTechEnglishToken(_ text: String) -> Bool {
+        var token = ""
+        func isTechToken(_ tok: String) -> Bool {
+            guard tok.count >= 2 else { return false }
+            let hasDigitOrSep = tok.contains(where: { $0.isNumber || $0 == "-" || $0 == "_" || $0 == "." })
+            if hasDigitOrSep && tok.contains(where: \.isLetter) { return true }
+            if tok.count >= 2 && tok.allSatisfy({ $0.isASCII && $0.isUppercase }) { return true }
+            if tok.count >= 3, let first = tok.first, first.isUppercase, tok.contains(where: \.isLowercase) {
+                return true
+            }
+            return false
+        }
+        for ch in text {
+            if ch.isASCII && (ch.isLetter || ch.isNumber || ch == "-" || ch == "_" || ch == ".") {
+                token.append(ch)
+            } else if !token.isEmpty {
+                if isTechToken(token) { return true }
+                token.removeAll(keepingCapacity: true)
+            }
+        }
+        return !token.isEmpty && isTechToken(token)
     }
 
     /// Words that mark a software-engineering context. Matched as substrings against the
@@ -700,13 +1275,20 @@ public final class MixedLatticeDecoder: Sendable {
         context: TypingContext,
         beamWidth: Int,
         isRear: Bool = false,
-        encodedWord: RimeGramLM.EncodedWord? = nil
+        encodedWord: RimeGramLM.EncodedWord? = nil,
+        effectiveGramWeight: Double = 0.8,
+        hasPrecedingClass: Bool = false,
+        activeMarginCodes: Set<String> = [],
+        hasPrevTechSignal: Bool = false,
+        edgeFuzzyPenalty: Double = 0.0
     ) {
-        let switchPenalty: Double = (context.appPrior == .englishHeavy) ? -0.3 : -0.8
+        let switchPenalty: Double = (context.appPrior == .englishHeavy)
+            ? latticeWeights.crossLangSwitchEnHeavyPenalty
+            : latticeWeights.crossLangSwitchPenalty
         // Strictly smaller than |segmentBasePenalty| (2.2) and requires length >= 3 on both sides
         // so 2-letter tokens (`he`/`cs`) never hijack Chinese `和`/`从`, while multi-word English
         // phrases (`dark mode`, `error code`, `code review`, `make build`) stay contiguous.
-        let enContinuityBonus: Double = 1.6
+        let enContinuityBonus: Double = latticeWeights.englishContinuityBonus
         // Center Rime `.gram` scaleValue around the model's typical valid collocation median:
         // - Zero mean shift preserves the calibrated CN-vs-EN equilibrium (no English hijack drift).
         // - Upper clamp (+1.8) stays strictly below |segmentBasePenalty| (2.2) so over-segmentation
@@ -714,19 +1296,49 @@ public final class MixedLatticeDecoder: Sendable {
         let lmCenter: Double = gramLM?.config.recommendedCenter ?? 8.5
         let lmMaxBonus: Double = 1.8
         let lmMinPenalty: Double = -5.5
+        let isShortTechEnSeg = segment.isEnglish
+            && segment.rawSlice.count == 2
+            && !segment.rawSlice.contains(where: \.isUppercase)
+            && Self.highConflictShortTokens.contains(segment.rawSlice.lowercased())
+        let isTrailingCnParticle = !segment.isEnglish
+            && segment.text.count == 1
+            && Self.trailingChineseParticlesAfterEnglish.contains(segment.text)
+        let needsPriorLongEnCheck = isShortTechEnSeg || isTrailingCnParticle
+        let checkUserMargin = !activeMarginCodes.isEmpty
+            && adaptiveMemory != nil
+            && latticeWeights.userMarginWeight != 0.0
+            && activeMarginCodes.contains(segment.rawSlice.lowercased())
+
         for prev in prevStates {
             var transition = 0.0
             if let lastSeg = prev.segments.last {
                 if lastSeg.isEnglish != segment.isEnglish {
                     transition = switchPenalty
-                } else if lastSeg.isEnglish && segment.isEnglish && lastSeg.text.count >= 3 && segment.text.count >= 3 {
+                } else if lastSeg.isEnglish && segment.isEnglish && lastSeg.text.count >= 3 && segment.text.count >= 3
+                            && edgeFuzzyPenalty == 0.0 && !prev.lastSegmentWasFuzzy {
                     transition = enContinuityBonus
+                }
+            }
+
+            if needsPriorLongEnCheck {
+                let hasPriorLongEnInPath = prev.segments.contains(where: { $0.isEnglish && $0.text.count >= 3 })
+                // Keep short tech acronyms alive in the beam when the same sentence already contains an English/tech noun (e.g. `Claude ... AI`).
+                if isShortTechEnSeg && hasPriorLongEnInPath {
+                    transition += latticeWeights.shortEnInLongEnPathBonus
+                }
+                // Relax stacked single-char + switch penalties when a short Chinese particle (`了`/`的`/`吧`/`吗`)
+                // follows an English token in an English/tech context (e.g. `Claude 已经是最强的 AI 了`).
+                if isTrailingCnParticle,
+                   let lastSeg = prev.segments.last,
+                   lastSeg.isEnglish,
+                   (hasPriorLongEnInPath || hasPrevTechSignal || context.appPrior == .englishHeavy) {
+                    transition += latticeWeights.particleAfterEnglishRelief
                 }
             }
 
             var nextTrailingCN: RimeGramLM.EncodedContext = .empty
             if !segment.isEnglish {
-                if let gramLM, let encodedWord, gramWeight > 0 {
+                if let gramLM, let encodedWord, effectiveGramWeight > 0 {
                     if prev.trailingChinese.scalarCount > 0 {
                         let rawBonus = gramLM.collocationBonus(
                             context: prev.trailingChinese,
@@ -735,24 +1347,52 @@ public final class MixedLatticeDecoder: Sendable {
                         )
                         let centered = rawBonus > 0 ? (rawBonus - lmCenter) : lmMinPenalty
                         let lmDelta = max(lmMinPenalty, min(lmMaxBonus, centered))
-                        transition += lmDelta * gramWeight
+                        transition += lmDelta * effectiveGramWeight
                     } else if isRear {
                         let rear = gramLM.rearBonus(word: encodedWord)
                         if rear > 0 {
                             let rearDelta = max(-2.0, min(lmMaxBonus, (rear - 13.0) * 0.6))
-                            transition += rearDelta * gramWeight
+                            transition += rearDelta * effectiveGramWeight
                         }
                     }
                     nextTrailingCN = prev.trailingChinese.appending(segment.text, maxScalars: 4)
                 }
             }
 
+            let nextSegments = prev.segments + [segment]
+            let nextHasEnglish = prev.hasEnglishSegment || segment.isEnglish
+            var nextClassBonus = prev.classBonus
+            if let classLM, latticeWeights.classLMWeight != 0.0, isShortTechEnSeg {
+                nextClassBonus = classLM.crossBoundaryBonus(
+                    precedingText: context.precedingText,
+                    segments: nextSegments
+                )
+                transition += (nextClassBonus - prev.classBonus) * latticeWeights.classLMWeight
+            }
+
+            if checkUserMargin, let adaptiveMemory {
+                let segPrevText = prev.segments.isEmpty
+                    ? context.precedingText
+                    : (context.precedingText + joinSegments(prev.segments))
+                let margin = adaptiveMemory.contextMarginBonus(
+                    rawCode: segment.rawSlice,
+                    text: segment.text,
+                    precedingText: segPrevText,
+                    appPrior: context.appPrior
+                )
+                transition += margin * latticeWeights.userMarginWeight
+            }
+
             let nextScore = prev.score + edgeScore + transition
             nextBucket.append(
                 PathState(
                     score: nextScore,
-                    segments: prev.segments + [segment],
-                    trailingChinese: nextTrailingCN
+                    segments: nextSegments,
+                    trailingChinese: nextTrailingCN,
+                    fuzzyPenalty: prev.fuzzyPenalty + edgeFuzzyPenalty,
+                    classBonus: nextClassBonus,
+                    hasEnglishSegment: nextHasEnglish,
+                    lastSegmentWasFuzzy: (edgeFuzzyPenalty > 0.0)
                 )
             )
         }
@@ -788,4 +1428,8 @@ private struct PathState {
     let score: Double
     let segments: [DecodedSegment]
     let trailingChinese: RimeGramLM.EncodedContext
+    let fuzzyPenalty: Double
+    let classBonus: Double
+    let hasEnglishSegment: Bool
+    let lastSegmentWasFuzzy: Bool
 }

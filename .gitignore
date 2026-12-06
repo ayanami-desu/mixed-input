@@ -15,10 +15,15 @@ ml/build/
 ml/artifacts/
 ml/models/
 *.sqlite
+*.sqlite-wal
+*.sqlite-shm
 *.db
+*.db-wal
+*.db-shm
 *.safetensors
 *.gguf
 
-# User local configs
+# User local configs and runtime logs
 config/user_hotwords.yaml
+friction_log.jsonl
 

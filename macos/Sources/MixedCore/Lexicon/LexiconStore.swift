@@ -16,10 +16,10 @@ public struct LexiconEntry: Sendable, Equatable {
 
     public static let logNorm: Double = log(1_000_000_000.0) // ~20.723
 
-    public init(text: String, weight: Double, isEnglish: Bool, isProperNoun: Bool = false) {
+    public init(text: String, weight: Double, isEnglish: Bool, isProperNoun: Bool = false, scoreOffset: Double = 0.0) {
         self.text = text
         self.weight = max(weight, 1.0)
-        self.score = log(self.weight + 1.0) - Self.logNorm
+        self.score = log(self.weight + 1.0) - Self.logNorm + scoreOffset
         self.isEnglish = isEnglish
         self.isProperNoun = isProperNoun
     }
@@ -45,6 +45,7 @@ public final class LexiconStore: @unchecked Sendable {
     private var cnPrefixLookupStmt: OpaquePointer?
     private var enLookupStmt: OpaquePointer?
     private var enPreloadedFromDB: Bool = false
+    private var cnChar2PreloadedFromDB: Bool = false
     private let lock = NSLock()
 
     private struct UserFreqRecord {
@@ -54,7 +55,17 @@ public final class LexiconStore: @unchecked Sendable {
 
     // In-memory fallback / hotword cache
     private var cnMemory: [String: [LexiconEntry]] = [:]
+    /// Preloaded 2-char Chinese single-character table (~8.8k rows across ~410 Xiaohe codes) for O(1) lookups.
+    private var cnChar2Memory: [String: [LexiconEntry]] = [:]
+    /// Bounded read-through cache of raw immutable SQLite `cn_entries` queries (including empty misses).
+    private var cnSQLiteCache: [String: (limit: Int, entries: [LexiconEntry])] = [:]
+    /// Bounded read-through cache of raw immutable SQLite `lookupChinesePrefix` queries.
+    private var cnPrefixSQLiteCache: [String: (limit: Int, entries: [LexiconEntry])] = [:]
+    private static let maxCnSQLiteCacheEntries = 16_384
+    private static let maxCnPrefixSQLiteCacheEntries = 4_096
     private var cnInitialTopChars: [Character: [LexiconEntry]] = [:]
+    /// Preloaded mixed CN-EN entries from `cn_entries` (e.g. `upj` -> `U盘`, `bvj` -> `B站`, `txu` -> `T恤`).
+    private var mixedCnEnMemory: [String: [LexiconEntry]] = [:]
     private var enMemory: [String: [LexiconEntry]] = [:]
     /// User hotwords loaded from `hotwords.yaml` (stored separately so reloads atomically replace old entries).
     private var hotwordMemory: [String: [LexiconEntry]] = [:]
@@ -63,8 +74,11 @@ public final class LexiconStore: @unchecked Sendable {
     /// Transient Tier-1 workspace tokens refreshed from `WorkspaceHotwordService` (separate from persistent lexicon).
     private var workspaceTier1Overlay: [String: LexiconEntry] = [:]
     private var hanziToCodes: [Character: Set<String>] = [:]
+    private var cnCode2Set: Set<String> = []
+    private var cnCode4Bitset: [UInt64] = []
     private var userFreqBoost: [String: [String: UserFreqRecord]] = [:]
     private var hotwordCanonicals: [String] = []
+    private var englishFuzzyIndex: EnglishFuzzyIndex?
 
     private static let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
@@ -89,7 +103,7 @@ public final class LexiconStore: @unchecked Sendable {
             return
         }
         self.db = handle
-        sqlite3_exec(handle, "PRAGMA mmap_size = 268435456; PRAGMA cache_size = -16000;", nil, nil, nil)
+        sqlite3_exec(handle, "PRAGMA busy_timeout = 2000; PRAGMA mmap_size = 268435456; PRAGMA cache_size = -16000;", nil, nil, nil)
 
         sqlite3_prepare_v2(
             handle,
@@ -113,20 +127,23 @@ public final class LexiconStore: @unchecked Sendable {
             nil
         )
 
-        // Preload single-character Hanzi -> Shuangpin code map (~8.1k chars) for O(1) phonetic verification
-        // and top single-char candidates per initial (`a`..`z`) for O(1) trailing initial completion.
+        // Preload single-character Hanzi -> Shuangpin code map (~8.8k rows across ~410 Xiaohe codes)
+        // for O(1) phonetic verification, O(1) 2-char lookups, and O(1) trailing initial completion.
         var charStmt: OpaquePointer?
         var initialBestByChar: [Character: [String: Double]] = [:]
         if sqlite3_prepare_v2(handle, "SELECT text, sp_code, weight FROM cn_entries WHERE length(sp_code) = 2", -1, &charStmt, nil) == SQLITE_OK {
             defer { sqlite3_finalize(charStmt) }
+            cnChar2Memory.reserveCapacity(450)
             while sqlite3_step(charStmt) == SQLITE_ROW {
                 if let cText = sqlite3_column_text(charStmt, 0),
                    let cCode = sqlite3_column_text(charStmt, 1) {
                     let s = String(cString: cText)
                     let code = String(cString: cCode).lowercased()
+                    let w = Double(sqlite3_column_int64(charStmt, 2))
+                    cnCode2Set.insert(code)
+                    cnChar2Memory[code, default: []].append(LexiconEntry(text: s, weight: w, isEnglish: false))
                     if s.count == 1, let ch = s.first, let initCh = code.first {
                         hanziToCodes[ch, default: []].insert(code)
-                        let w = Double(sqlite3_column_int64(charStmt, 2))
                         if let existing = initialBestByChar[initCh]?[s], existing >= w {
                             continue
                         }
@@ -134,6 +151,13 @@ public final class LexiconStore: @unchecked Sendable {
                     }
                 }
             }
+            for (code, entries) in cnChar2Memory {
+                cnChar2Memory[code] = entries.sorted {
+                    if $0.score != $1.score { return $0.score > $1.score }
+                    return $0.text < $1.text
+                }
+            }
+            cnChar2PreloadedFromDB = true
         }
         for (initCh, charWeights) in initialBestByChar {
             cnInitialTopChars[initCh] = charWeights
@@ -144,6 +168,20 @@ public final class LexiconStore: @unchecked Sendable {
                 }
                 .prefix(20)
                 .map { $0 }
+        }
+
+        // Preload 4-char Shuangpin code bitset (57 KB L1-cache-resident) so O(1) misses skip SQLite completely.
+        var bitset = [UInt64](repeating: 0, count: (456_976 + 63) / 64)
+        var code4Stmt: OpaquePointer?
+        if sqlite3_prepare_v2(handle, "SELECT DISTINCT sp_code FROM cn_entries WHERE length(sp_code) = 4", -1, &code4Stmt, nil) == SQLITE_OK {
+            defer { sqlite3_finalize(code4Stmt) }
+            while sqlite3_step(code4Stmt) == SQLITE_ROW {
+                if let cCode = sqlite3_column_text(code4Stmt, 0),
+                   let idx = Self.fourCharCodeIndex(String(cString: cCode).lowercased()) {
+                    bitset[idx >> 6] |= (UInt64(1) << (idx & 63))
+                }
+            }
+            self.cnCode4Bitset = bitset
         }
 
         // Preload English/tech lexicon (~23.8k rows, ~3 MB RAM) into in-memory hash table so
@@ -170,10 +208,36 @@ public final class LexiconStore: @unchecked Sendable {
                 }
             }
             enPreloadedFromDB = true
+            englishFuzzyIndex = nil
+        }
+
+        // Preload mixed CN-EN entries (e.g. rime-ice `cn_en_flypy.txt`: `upj` -> `U盘`, `bvj` -> `B站`, `txu` -> `T恤`)
+        // whose codes are odd-length or contain non-Shuangpin ASCII prefixes unreachable by standard even-pair lookup.
+        var mixedStmt: OpaquePointer?
+        if sqlite3_prepare_v2(
+            handle,
+            "SELECT sp_code, text, weight FROM cn_entries WHERE pinyin = sp_code AND (length(sp_code) % 2 = 1 OR text GLOB '*[A-Za-z0-9]*')",
+            -1,
+            &mixedStmt,
+            nil
+        ) == SQLITE_OK {
+            defer { sqlite3_finalize(mixedStmt) }
+            while sqlite3_step(mixedStmt) == SQLITE_ROW {
+                guard let cCode = sqlite3_column_text(mixedStmt, 0),
+                      let cText = sqlite3_column_text(mixedStmt, 1) else { continue }
+                let code = String(cString: cCode).lowercased()
+                let text = String(cString: cText)
+                let hasASCII = text.contains(where: { $0.isASCII && ($0.isLetter || $0.isNumber) })
+                guard hasASCII || code.count % 2 == 1 else { continue }
+                let weight = Double(sqlite3_column_int64(mixedStmt, 2))
+                mixedCnEnMemory[code, default: []].append(
+                    LexiconEntry(text: text, weight: weight, isEnglish: false, isProperNoun: hasASCII)
+                )
+            }
         }
 
         // Preload persisted user frequency & self-coined phrases from `user_freq` so corrections
-        // (e.g. `l` -> `了`) and custom multi-char phrases survive restarts immediately.
+        // (e.g. `l` -> `了`), user-demoted entries (`count < 0`), and custom phrases survive restarts immediately.
         var userStmt: OpaquePointer?
         if sqlite3_prepare_v2(handle, "SELECT raw_code, selected_text, count, last_used_ts FROM user_freq", -1, &userStmt, nil) == SQLITE_OK {
             defer { sqlite3_finalize(userStmt) }
@@ -182,10 +246,12 @@ public final class LexiconStore: @unchecked Sendable {
                       let cText = sqlite3_column_text(userStmt, 1) else { continue }
                 let rawCode = String(cString: cCode).lowercased()
                 let text = String(cString: cText)
-                let count = max(Int(sqlite3_column_int64(userStmt, 2)), 1)
+                let count = Int(sqlite3_column_int64(userStmt, 2))
                 let ts = sqlite3_column_int64(userStmt, 3)
                 userFreqBoost[rawCode, default: [:]][text] = UserFreqRecord(count: count, lastUsedTs: ts)
-                upsertUserPhraseInMemoryLocked(rawCode: rawCode, text: text, count: count)
+                if count > 0 {
+                    upsertUserPhraseInMemoryLocked(rawCode: rawCode, text: text, count: count)
+                }
             }
         }
     }
@@ -195,8 +261,12 @@ public final class LexiconStore: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         let code = spCode.lowercased()
-        let entry = LexiconEntry(text: text, weight: Double(max(weight, 1)), isEnglish: false)
+        let hasASCII = text.contains(where: { $0.isASCII && ($0.isLetter || $0.isNumber) })
+        let entry = LexiconEntry(text: text, weight: Double(max(weight, 1)), isEnglish: false, isProperNoun: hasASCII)
         cnMemory[code, default: []].append(entry)
+        if hasASCII || code.count % 2 == 1 {
+            mixedCnEnMemory[code, default: []].append(entry)
+        }
         if text.count == 1 && code.count == 2, let ch = text.first, let initCh = code.first {
             hanziToCodes[ch, default: []].insert(code)
             var list = cnInitialTopChars[initCh] ?? []
@@ -216,6 +286,7 @@ public final class LexiconStore: @unchecked Sendable {
             isProperNoun: isProperNoun
         )
         enMemory[key.lowercased(), default: []].append(entry)
+        englishFuzzyIndex = nil
     }
 
     /// Atomically replace user hotwords in memory so removed/edited hotwords take effect immediately on reload.
@@ -239,6 +310,7 @@ public final class LexiconStore: @unchecked Sendable {
         lock.lock()
         hotwordCanonicals = hotwords.map(\.canonical)
         hotwordMemory = nextHotwordMemory
+        englishFuzzyIndex = nil
         lock.unlock()
     }
 
@@ -315,6 +387,9 @@ public final class LexiconStore: @unchecked Sendable {
         for (key, entry) in entriesToInsert {
             enMemory[key, default: []].append(entry)
         }
+        if !entriesToInsert.isEmpty {
+            englishFuzzyIndex = nil
+        }
         lock.unlock()
 
         return WorkspaceLoadStats(
@@ -350,25 +425,36 @@ public final class LexiconStore: @unchecked Sendable {
         }
         let boosts = userFreqBoost[key] ?? [:]
 
-        if let stmt = cnLookupStmt {
-            sqlite3_reset(stmt)
-            sqlite3_clear_bindings(stmt)
-            _ = key.withCString { cStr in
-                sqlite3_bind_text(stmt, 1, cStr, -1, Self.sqliteTransient)
+        let fetchLimit = max(limit, 12)
+        if key.count == 2 && cnChar2PreloadedFromDB {
+            if let preloaded = cnChar2Memory[key] {
+                if preloaded.count <= fetchLimit {
+                    results.append(contentsOf: preloaded)
+                } else {
+                    results.append(contentsOf: preloaded.prefix(fetchLimit))
+                }
             }
-            sqlite3_bind_int(stmt, 2, Int32(max(limit, 12)))
-            while sqlite3_step(stmt) == SQLITE_ROW {
-                if let cText = sqlite3_column_text(stmt, 0) {
-                    let text = String(cString: cText)
-                    let weight = Double(sqlite3_column_int64(stmt, 1))
-                    results.append(LexiconEntry(text: text, weight: weight, isEnglish: false))
+        } else {
+            let skipSQLiteLookup: Bool
+            if key.count == 2 && !cnCode2Set.isEmpty {
+                skipSQLiteLookup = !cnCode2Set.contains(key)
+            } else if key.count == 4 && !cnCode4Bitset.isEmpty, let idx = Self.fourCharCodeIndex(key) {
+                skipSQLiteLookup = (cnCode4Bitset[idx >> 6] & (UInt64(1) << (idx & 63))) == 0
+            } else {
+                skipSQLiteLookup = false
+            }
+
+            if !skipSQLiteLookup {
+                let dbRows = queryChineseSQLiteLocked(key: key, fetchLimit: fetchLimit)
+                if !dbRows.isEmpty {
+                    results.append(contentsOf: dbRows)
                 }
             }
         }
         // Ensure any user-boosted single/multi-char entry for this exact code is present even if ranked below SQLite LIMIT.
         if !boosts.isEmpty {
             let existingTexts = Set(results.map(\.text))
-            for (text, rec) in boosts where !existingTexts.contains(text) {
+            for (text, rec) in boosts where rec.count > 0 && !existingTexts.contains(text) {
                 if Self.isLearnableChineseEntry(rawCode: key, text: text) {
                     results.append(
                         LexiconEntry(
@@ -385,6 +471,77 @@ public final class LexiconStore: @unchecked Sendable {
         return rankAndDeduplicate(results, userBoosts: boosts, limit: limit)
     }
 
+    /// Lookup preloaded mixed CN-EN entries (e.g. `upj` -> `U盘`, `bvj` -> `B站`, `txu` -> `T恤`) in O(1).
+    public func lookupMixedCnEn(code: String, limit: Int = 4) -> [LexiconEntry] {
+        let key = code.lowercased()
+        lock.lock()
+        let results = mixedCnEnMemory[key] ?? []
+        let boosts = results.isEmpty ? [:] : (userFreqBoost[key] ?? [:])
+        lock.unlock()
+        if results.isEmpty { return [] }
+        return rankAndDeduplicate(results, userBoosts: boosts, limit: limit)
+    }
+
+    /// Single-lock lookup of all mixed CN-EN entries starting at `startIndex` in `lowerChars`.
+    public func lookupMixedCnEnMatches(
+        in lowerChars: [Character],
+        startingAt startIndex: Int,
+        maxLength: Int = 12,
+        limitPerLength: Int = 3
+    ) -> [(length: Int, entries: [LexiconEntry])] {
+        let maxEnd = min(lowerChars.count, startIndex + maxLength)
+        guard startIndex + 2 <= maxEnd else { return [] }
+        lock.lock()
+        if mixedCnEnMemory.isEmpty {
+            lock.unlock()
+            return []
+        }
+        var rawHits: [(length: Int, entries: [LexiconEntry], boosts: [String: UserFreqRecord])] = []
+        var key = String(lowerChars[startIndex])
+        key.reserveCapacity(maxEnd - startIndex)
+        for j in (startIndex + 1)..<maxEnd {
+            key.append(lowerChars[j])
+            if let found = mixedCnEnMemory[key], !found.isEmpty {
+                rawHits.append((j - startIndex + 1, found, userFreqBoost[key] ?? [:]))
+            }
+        }
+        lock.unlock()
+        return rawHits.map { hit in
+            (hit.length, rankAndDeduplicate(hit.entries, userBoosts: hit.boosts, limit: limitPerLength))
+        }
+    }
+
+    /// Return the most recent explicitly selected Chinese candidate for `rawCode` when the user has
+    /// actively chosen it over any competing English reading (e.g. `key` -> `可以`).
+    public func preferredChineseUserSelection(for rawCode: String) -> (text: String, count: Int, lastUsedTs: Int64)? {
+        let key = rawCode.lowercased()
+        lock.lock()
+        let boosts = userFreqBoost[key] ?? [:]
+        lock.unlock()
+        guard !boosts.isEmpty else { return nil }
+
+        var bestCN: (text: String, count: Int, lastUsedTs: Int64)?
+        var bestNonCNTs: Int64 = -1
+        for (text, rec) in boosts where rec.count > 0 {
+            let isCN = text.contains(where: MixedTextFormatter.isCJK)
+            if isCN {
+                if let cur = bestCN {
+                    if rec.lastUsedTs > cur.lastUsedTs || (rec.lastUsedTs == cur.lastUsedTs && rec.count > cur.count) {
+                        bestCN = (text, rec.count, rec.lastUsedTs)
+                    }
+                } else {
+                    bestCN = (text, rec.count, rec.lastUsedTs)
+                }
+            } else {
+                bestNonCNTs = max(bestNonCNTs, rec.lastUsedTs)
+            }
+        }
+        guard let cn = bestCN else { return nil }
+        // Honor the Chinese selection whenever it is at least as recent as any non-Chinese selection for this code.
+        if bestNonCNTs > cn.lastUsedTs { return nil }
+        return cn
+    }
+
     /// Lookup top single-character Chinese candidates whose 2-letter Shuangpin code starts with `initial` (`a`..`z`).
     /// Served directly from the preloaded in-memory cache (`cnInitialTopChars`) in O(1).
     public func lookupChineseInitial(initial: Character, limit: Int = 6) -> [LexiconEntry] {
@@ -395,7 +552,7 @@ public final class LexiconStore: @unchecked Sendable {
         let boosts = userFreqBoost[key] ?? [:]
         if !boosts.isEmpty {
             let existingTexts = Set(results.map(\.text))
-            for (text, rec) in boosts where !existingTexts.contains(text) && text.count == 1 && text.allSatisfy(MixedTextFormatter.isCJK) {
+            for (text, rec) in boosts where rec.count > 0 && !existingTexts.contains(text) && text.count == 1 && text.allSatisfy(MixedTextFormatter.isCJK) {
                 results.append(
                     LexiconEntry(
                         text: text,
@@ -432,25 +589,94 @@ public final class LexiconStore: @unchecked Sendable {
         }
         let boosts = userFreqBoost[lower] ?? [:]
 
-        if let stmt = cnPrefixLookupStmt {
+        let fetchLimit = max(limit, 6)
+        let prefixCacheKey = "\(lower):\(exactCodeLength)"
+        if let cached = cnPrefixSQLiteCache[prefixCacheKey], cached.limit >= fetchLimit {
+            results.append(contentsOf: cached.entries)
+        } else if exactCodeLength == 4 && !cnCode4Bitset.isEmpty && cnLookupStmt != nil {
+            // Probe the 57 KB L1-resident 4-char bitset across `a`..`z` instead of running a SQLite
+            // range scan + temp B-tree sort over thousands of longer codes starting with `lower`.
+            var merged: [LexiconEntry] = []
+            let baseBytes = Array(lower.utf8)
+            if baseBytes.count == 3 {
+                let b0 = Int(baseBytes[0]) - 97
+                let b1 = Int(baseBytes[1]) - 97
+                let b2 = Int(baseBytes[2]) - 97
+                if b0 >= 0 && b0 < 26 && b1 >= 0 && b1 < 26 && b2 >= 0 && b2 < 26 {
+                    let prefixIdx = ((b0 * 26 + b1) * 26 + b2) * 26
+                    for tail in 0..<26 {
+                        let idx = prefixIdx + tail
+                        if (cnCode4Bitset[idx >> 6] & (UInt64(1) << (idx & 63))) != 0 {
+                            let fullCode = lower + String(UnicodeScalar(97 + tail)!)
+                            let subRows = queryChineseSQLiteLocked(key: fullCode, fetchLimit: 4)
+                            if !subRows.isEmpty {
+                                merged.append(contentsOf: subRows)
+                            }
+                        }
+                    }
+                }
+            }
+            merged.sort {
+                if $0.score != $1.score { return $0.score > $1.score }
+                return $0.text < $1.text
+            }
+            let trimmed = merged.count > fetchLimit ? Array(merged.prefix(fetchLimit)) : merged
+            if cnPrefixSQLiteCache.count >= Self.maxCnPrefixSQLiteCacheEntries {
+                cnPrefixSQLiteCache.removeAll(keepingCapacity: true)
+            }
+            cnPrefixSQLiteCache[prefixCacheKey] = (limit: fetchLimit, entries: trimmed)
+            results.append(contentsOf: trimmed)
+        } else if let stmt = cnPrefixLookupStmt {
+            var scanned: [LexiconEntry] = []
             sqlite3_reset(stmt)
             sqlite3_clear_bindings(stmt)
             _ = lower.withCString { sqlite3_bind_text(stmt, 1, $0, -1, Self.sqliteTransient) }
             _ = upper.withCString { sqlite3_bind_text(stmt, 2, $0, -1, Self.sqliteTransient) }
             sqlite3_bind_int(stmt, 3, Int32(exactCodeLength))
-            sqlite3_bind_int(stmt, 4, Int32(limit))
+            sqlite3_bind_int(stmt, 4, Int32(fetchLimit))
             while sqlite3_step(stmt) == SQLITE_ROW {
                 if let cText = sqlite3_column_text(stmt, 0) {
                     let text = String(cString: cText)
                     let weight = Double(sqlite3_column_int64(stmt, 1))
-                    results.append(LexiconEntry(text: text, weight: weight, isEnglish: false))
+                    scanned.append(LexiconEntry(text: text, weight: weight, isEnglish: false))
                 }
             }
+            if cnPrefixSQLiteCache.count >= Self.maxCnPrefixSQLiteCacheEntries {
+                cnPrefixSQLiteCache.removeAll(keepingCapacity: true)
+            }
+            cnPrefixSQLiteCache[prefixCacheKey] = (limit: fetchLimit, entries: scanned)
+            results.append(contentsOf: scanned)
         }
         lock.unlock()
 
         if results.isEmpty { return [] }
         return rankAndDeduplicate(results, userBoosts: boosts, limit: limit)
+    }
+
+    private func queryChineseSQLiteLocked(key: String, fetchLimit: Int) -> [LexiconEntry] {
+        if let cached = cnSQLiteCache[key], cached.limit >= fetchLimit {
+            return cached.entries
+        }
+        guard let stmt = cnLookupStmt else { return [] }
+        var rows: [LexiconEntry] = []
+        sqlite3_reset(stmt)
+        sqlite3_clear_bindings(stmt)
+        _ = key.withCString { cStr in
+            sqlite3_bind_text(stmt, 1, cStr, -1, Self.sqliteTransient)
+        }
+        sqlite3_bind_int(stmt, 2, Int32(fetchLimit))
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let cText = sqlite3_column_text(stmt, 0) {
+                let text = String(cString: cText)
+                let weight = Double(sqlite3_column_int64(stmt, 1))
+                rows.append(LexiconEntry(text: text, weight: weight, isEnglish: false))
+            }
+        }
+        if cnSQLiteCache.count >= Self.maxCnSQLiteCacheEntries {
+            cnSQLiteCache.removeAll(keepingCapacity: true)
+        }
+        cnSQLiteCache[key] = (limit: fetchLimit, entries: rows)
+        return rows
     }
 
     /// Atomically replace the transient Tier-1 workspace overlay (preserving existing canonical casing).
@@ -478,6 +704,7 @@ public final class LexiconStore: @unchecked Sendable {
             )
         }
         workspaceTier1Overlay = nextOverlay
+        englishFuzzyIndex = nil
         lock.unlock()
     }
 
@@ -521,6 +748,77 @@ public final class LexiconStore: @unchecked Sendable {
 
         if results.isEmpty { return [] }
         return rankAndDeduplicate(results, userBoosts: boosts, limit: limit)
+    }
+
+    /// Sub-millisecond O(1) bucketed 1-edit fuzzy lookup over English lexicon + hotwords + Tier-1 overlay.
+    /// Strictly restricted to lowercase/mixed tokens of length >= 4 that do not have an exact `lookupEnglish` match.
+    public func lookupEnglishFuzzy(key: String, limit: Int = 3) -> [(entry: LexiconEntry, penalty: Double)] {
+        guard limit > 0,
+              key.count >= KeyboardGeometry.minEnglishFuzzyLength,
+              !key.allSatisfy({ $0.isUppercase }),
+              key.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" || $0 == ".") }) else {
+            return []
+        }
+
+        let lower = key.lowercased()
+        lock.lock()
+        let hasExactInMemory = (enMemory[lower] != nil)
+            || (hotwordMemory[lower] != nil)
+            || (workspaceTier1Overlay[lower] != nil)
+        if hasExactInMemory {
+            lock.unlock()
+            return []
+        }
+        let index = ensureEnglishFuzzyIndexLocked()
+        lock.unlock()
+
+        if !enPreloadedFromDB && !lookupEnglish(key: lower, limit: 1).isEmpty {
+            return []
+        }
+
+        let matches = KeyboardGeometry.fuzzyEnglishMatches(
+            for: key,
+            in: index,
+            maxEditDistance: 1,
+            includeExact: false,
+            limit: limit
+        )
+        return matches.compactMap { match in
+            guard match.canonical.lowercased() != lower else { return nil }
+            let entry = LexiconEntry(
+                text: match.canonical,
+                weight: match.weight,
+                isEnglish: true,
+                isProperNoun: match.isProperNoun
+            )
+            return (entry: entry, penalty: match.penalty)
+        }
+    }
+
+    private func ensureEnglishFuzzyIndexLocked() -> EnglishFuzzyIndex {
+        if let cached = englishFuzzyIndex {
+            return cached
+        }
+        var items: [(canonical: String, weight: Double, isProperNoun: Bool)] = []
+        items.reserveCapacity(enMemory.count + hotwordMemory.count + workspaceTier1Overlay.count)
+
+        for entries in enMemory.values {
+            for entry in entries where entry.text.count >= KeyboardGeometry.minEnglishFuzzyLength {
+                items.append((canonical: entry.text, weight: entry.weight, isProperNoun: entry.isProperNoun))
+            }
+        }
+        for entries in hotwordMemory.values {
+            for entry in entries where entry.text.count >= KeyboardGeometry.minEnglishFuzzyLength {
+                items.append((canonical: entry.text, weight: entry.weight, isProperNoun: entry.isProperNoun))
+            }
+        }
+        for entry in workspaceTier1Overlay.values where entry.text.count >= KeyboardGeometry.minEnglishFuzzyLength {
+            items.append((canonical: entry.text, weight: entry.weight, isProperNoun: entry.isProperNoun))
+        }
+
+        let built = EnglishFuzzyIndex(items: items)
+        englishFuzzyIndex = built
+        return built
     }
 
     /// Verify that a candidate string can round-trip back to the user's exact typed `rawCode`
@@ -587,7 +885,7 @@ public final class LexiconStore: @unchecked Sendable {
         let nowTs = timestamp ?? Int64(Date().timeIntervalSince1970)
         lock.lock()
         var rec = userFreqBoost[key]?[text] ?? UserFreqRecord(count: 0, lastUsedTs: 0)
-        rec.count += 1
+        rec.count = (rec.count < 0) ? 1 : (rec.count + 1)
         rec.lastUsedTs = max(rec.lastUsedTs + 1, nowTs)
         userFreqBoost[key, default: [:]][text] = rec
         upsertUserPhraseInMemoryLocked(rawCode: key, text: text, count: rec.count)
@@ -600,7 +898,8 @@ public final class LexiconStore: @unchecked Sendable {
         INSERT INTO user_freq (raw_code, selected_text, count, last_used_ts)
         VALUES (?, ?, 1, ?)
         ON CONFLICT(raw_code, selected_text)
-        DO UPDATE SET count = count + 1, last_used_ts = excluded.last_used_ts;
+        DO UPDATE SET count = CASE WHEN count < 0 THEN 1 ELSE count + 1 END,
+                      last_used_ts = excluded.last_used_ts;
         """
         var stmt: OpaquePointer?
         if sqlite3_prepare_v2(dbHandle, sql, -1, &stmt, nil) == SQLITE_OK {
@@ -609,6 +908,197 @@ public final class LexiconStore: @unchecked Sendable {
             _ = text.withCString { sqlite3_bind_text(stmt, 2, $0, -1, Self.sqliteTransient) }
             sqlite3_bind_int64(stmt, 3, persistedTs)
             sqlite3_step(stmt)
+        }
+    }
+
+    /// Undo the most recent learning increment (e.g. when the user immediately backspaces away an accidental commit).
+    public func revertSelection(rawCode: String, selectedText: String) {
+        let key = rawCode.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = selectedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty, !text.isEmpty else { return }
+
+        lock.lock()
+        var remainingCount: Int?
+        if var rec = userFreqBoost[key]?[text], rec.count > 0 {
+            rec.count -= 1
+            if rec.count <= 0 {
+                userFreqBoost[key]?.removeValue(forKey: text)
+                if userFreqBoost[key]?.isEmpty == true { userFreqBoost.removeValue(forKey: key) }
+                removeUserPhraseInMemoryLocked(rawCode: key, text: text)
+                remainingCount = 0
+            } else {
+                userFreqBoost[key]?[text] = rec
+                upsertUserPhraseInMemoryLocked(rawCode: key, text: text, count: rec.count)
+                remainingCount = rec.count
+            }
+        }
+        let dbHandle = db
+        lock.unlock()
+
+        guard let dbHandle, let newCount = remainingCount else { return }
+        if newCount <= 0 {
+            deleteUserFreqRow(dbHandle: dbHandle, rawCode: key, text: text)
+        } else {
+            let sql = "UPDATE user_freq SET count = ? WHERE raw_code = ? AND selected_text = ?;"
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(dbHandle, sql, -1, &stmt, nil) == SQLITE_OK {
+                defer { sqlite3_finalize(stmt) }
+                sqlite3_bind_int64(stmt, 1, Int64(newCount))
+                _ = key.withCString { sqlite3_bind_text(stmt, 2, $0, -1, Self.sqliteTransient) }
+                _ = text.withCString { sqlite3_bind_text(stmt, 3, $0, -1, Self.sqliteTransient) }
+                sqlite3_step(stmt)
+            }
+        }
+    }
+
+    /// Forget a user-learned word or explicitly demote a built-in candidate (`Shift+Delete` / `Control+Delete`).
+    /// - Pure user-coined phrases are removed cleanly.
+    /// - Built-in lexicon candidates are marked suppressed (`count = -1`) so they immediately drop to the bottom
+    ///   for `rawCode` until explicitly selected again.
+    public func forgetSelection(rawCode: String, selectedText: String) {
+        let key = rawCode.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = selectedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty, !text.isEmpty else { return }
+
+        let nowTs = Int64(Date().timeIntervalSince1970)
+        lock.lock()
+        let wasUserPhraseOnly = (userPhraseMemory[key]?.contains(where: { $0.text == text }) == true)
+            && !(cnMemory[key]?.contains(where: { $0.text == text }) == true)
+            && !(enMemory[key]?.contains(where: { $0.text.caseInsensitiveCompare(text) == .orderedSame }) == true)
+            && !(mixedCnEnMemory[key]?.contains(where: { $0.text == text }) == true)
+        removeUserPhraseInMemoryLocked(rawCode: key, text: text)
+
+        let dbHandle = db
+        let existsInSQLiteCN: Bool
+        if wasUserPhraseOnly, let dbHandle {
+            var checkStmt: OpaquePointer?
+            var found = false
+            if sqlite3_prepare_v2(dbHandle, "SELECT 1 FROM cn_entries WHERE sp_code = ? AND text = ? LIMIT 1", -1, &checkStmt, nil) == SQLITE_OK {
+                defer { sqlite3_finalize(checkStmt) }
+                _ = key.withCString { sqlite3_bind_text(checkStmt, 1, $0, -1, Self.sqliteTransient) }
+                _ = text.withCString { sqlite3_bind_text(checkStmt, 2, $0, -1, Self.sqliteTransient) }
+                found = (sqlite3_step(checkStmt) == SQLITE_ROW)
+            }
+            existsInSQLiteCN = found
+        } else {
+            existsInSQLiteCN = !wasUserPhraseOnly
+        }
+
+        let shouldDeleteOnly = wasUserPhraseOnly && !existsInSQLiteCN
+        if shouldDeleteOnly {
+            userFreqBoost[key]?.removeValue(forKey: text)
+            if userFreqBoost[key]?.isEmpty == true { userFreqBoost.removeValue(forKey: key) }
+        } else {
+            userFreqBoost[key, default: [:]][text] = UserFreqRecord(count: -1, lastUsedTs: nowTs)
+        }
+        lock.unlock()
+
+        guard let dbHandle else { return }
+        if shouldDeleteOnly {
+            deleteUserFreqRow(dbHandle: dbHandle, rawCode: key, text: text)
+        } else {
+            let sql = """
+            INSERT INTO user_freq (raw_code, selected_text, count, last_used_ts)
+            VALUES (?, ?, -1, ?)
+            ON CONFLICT(raw_code, selected_text)
+            DO UPDATE SET count = -1, last_used_ts = excluded.last_used_ts;
+            """
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(dbHandle, sql, -1, &stmt, nil) == SQLITE_OK {
+                defer { sqlite3_finalize(stmt) }
+                _ = key.withCString { sqlite3_bind_text(stmt, 1, $0, -1, Self.sqliteTransient) }
+                _ = text.withCString { sqlite3_bind_text(stmt, 2, $0, -1, Self.sqliteTransient) }
+                sqlite3_bind_int64(stmt, 3, nowTs)
+                sqlite3_step(stmt)
+            }
+        }
+    }
+
+    public struct UserFrequencySnapshotEntry: Sendable, Equatable {
+        public let rawCode: String
+        public let text: String
+        public let count: Int
+        public let lastUsedTs: Int64
+    }
+
+    /// Return all persisted/in-memory user frequency & demotion entries sorted by most recently used.
+    public func allUserFrequencyEntries() -> [UserFrequencySnapshotEntry] {
+        lock.lock()
+        var out: [UserFrequencySnapshotEntry] = []
+        for (code, map) in userFreqBoost {
+            for (text, rec) in map {
+                out.append(UserFrequencySnapshotEntry(rawCode: code, text: text, count: rec.count, lastUsedTs: rec.lastUsedTs))
+            }
+        }
+        lock.unlock()
+        out.sort {
+            if $0.lastUsedTs != $1.lastUsedTs { return $0.lastUsedTs > $1.lastUsedTs }
+            if $0.count != $1.count { return $0.count > $1.count }
+            return $0.rawCode < $1.rawCode
+        }
+        return out
+    }
+
+    /// Reload `user_freq` from SQLite into memory (e.g. after an external manager UI edits or clears records).
+    public func reloadUserFrequencyFromDB() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = db else { return }
+
+        var freshBoost: [String: [String: UserFreqRecord]] = [:]
+        var userStmt: OpaquePointer?
+        if sqlite3_prepare_v2(handle, "SELECT raw_code, selected_text, count, last_used_ts FROM user_freq", -1, &userStmt, nil) == SQLITE_OK {
+            defer { sqlite3_finalize(userStmt) }
+            while sqlite3_step(userStmt) == SQLITE_ROW {
+                guard let cCode = sqlite3_column_text(userStmt, 0),
+                      let cText = sqlite3_column_text(userStmt, 1) else { continue }
+                let rawCode = String(cString: cCode).lowercased()
+                let text = String(cString: cText)
+                let count = Int(sqlite3_column_int64(userStmt, 2))
+                let ts = sqlite3_column_int64(userStmt, 3)
+                freshBoost[rawCode, default: [:]][text] = UserFreqRecord(count: count, lastUsedTs: ts)
+            }
+        }
+
+        userFreqBoost = freshBoost
+        userPhraseMemory.removeAll()
+        for (rawCode, map) in freshBoost {
+            for (text, rec) in map where rec.count > 0 {
+                upsertUserPhraseInMemoryLocked(rawCode: rawCode, text: text, count: rec.count)
+            }
+        }
+    }
+
+    /// Clear all learned user frequencies, self-coined phrases, and demotion markers.
+    public func clearAllUserFrequency() {
+        lock.lock()
+        userFreqBoost.removeAll()
+        userPhraseMemory.removeAll()
+        let dbHandle = db
+        lock.unlock()
+
+        guard let dbHandle else { return }
+        sqlite3_exec(dbHandle, "DELETE FROM user_freq;", nil, nil, nil)
+    }
+
+    private func deleteUserFreqRow(dbHandle: OpaquePointer, rawCode: String, text: String) {
+        let sql = "DELETE FROM user_freq WHERE raw_code = ? AND selected_text = ?;"
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(dbHandle, sql, -1, &stmt, nil) == SQLITE_OK {
+            defer { sqlite3_finalize(stmt) }
+            _ = rawCode.withCString { sqlite3_bind_text(stmt, 1, $0, -1, Self.sqliteTransient) }
+            _ = text.withCString { sqlite3_bind_text(stmt, 2, $0, -1, Self.sqliteTransient) }
+            sqlite3_step(stmt)
+        }
+    }
+
+    private func removeUserPhraseInMemoryLocked(rawCode: String, text: String) {
+        guard var list = userPhraseMemory[rawCode] else { return }
+        list.removeAll { $0.text == text }
+        if list.isEmpty {
+            userPhraseMemory.removeValue(forKey: rawCode)
+        } else {
+            userPhraseMemory[rawCode] = list
         }
     }
 
@@ -623,6 +1113,17 @@ public final class LexiconStore: @unchecked Sendable {
             list.append(entry)
         }
         userPhraseMemory[rawCode] = list
+    }
+
+    private static func fourCharCodeIndex(_ code: String) -> Int? {
+        let utf8 = code.utf8
+        guard utf8.count == 4 else { return nil }
+        var idx = 0
+        for b in utf8 {
+            guard b >= 97 && b <= 122 else { return nil }
+            idx = idx * 26 + Int(b - 97)
+        }
+        return idx
     }
 
     private static func isLearnableChineseEntry(rawCode: String, text: String) -> Bool {
@@ -659,6 +1160,7 @@ public final class LexiconStore: @unchecked Sendable {
             let dedupKey = entry.isEnglish ? entry.text.lowercased() : entry.text
             let rec = userBoosts[entry.text]
             let boostedWeight: Double
+            let scoreOffset: Double
             if let rec, rec.count > 0 {
                 // Promote any explicitly user-selected word/character immediately above the top base candidate
                 // (e.g. correcting `l` from `来` 14.8M to `了` 3.48M takes effect on the very first correction),
@@ -670,14 +1172,21 @@ public final class LexiconStore: @unchecked Sendable {
                 let recencyFactor = 1.0 + 0.08 * recencyNorm
                 let targetWeight = maxBaseWeight * (1.35 + 0.55 * Double(min(rec.count, 15))) * recencyFactor
                 boostedWeight = min(max(entry.weight, targetWeight), 900_000_000.0)
+                scoreOffset = 0.0
+            } else if let rec, rec.count < 0 {
+                // Explicitly forgotten/demoted by the user (`Shift+Delete` / `Control+Delete`): sink to bottom.
+                boostedWeight = 1.0
+                scoreOffset = -18.0
             } else {
                 boostedWeight = entry.weight
+                scoreOffset = 0.0
             }
             let boosted = LexiconEntry(
                 text: entry.text,
                 weight: boostedWeight,
                 isEnglish: entry.isEnglish,
-                isProperNoun: entry.isProperNoun
+                isProperNoun: entry.isProperNoun,
+                scoreOffset: scoreOffset
             )
             let candidateTuple = (entry: boosted, userCount: rec?.count ?? 0, lastUsedTs: rec?.lastUsedTs ?? 0)
             if let existing = bestByKey[dedupKey] {
@@ -748,5 +1257,35 @@ public enum UserHotwordsLoader {
         }
         flush()
         return result
+    }
+
+    /// Serialize user hotwords back to clean YAML for `~/.config/mixed-input/hotwords.yaml`.
+    public static func serialize(hotwords: [UserHotword]) -> String {
+        var lines: [String] = [
+            "# MixedInput 用户自定义常用词（由图形界面自动维护，保存后立即生效）",
+            "hotwords:",
+        ]
+        for hw in hotwords {
+            let trimmedText = hw.canonical.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedText.isEmpty else { continue }
+            lines.append("  - text: \(yamlQuoted(trimmedText))")
+            let normalizedAliases = hw.aliases
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                .filter { !$0.isEmpty }
+            if !normalizedAliases.isEmpty {
+                let aliasList = normalizedAliases.map(yamlQuoted).joined(separator: ", ")
+                lines.append("    aliases: [\(aliasList)]")
+            }
+            lines.append("    weight: \(hw.weight)")
+        }
+        lines.append("")
+        return lines.joined(separator: "\n")
+    }
+
+    private static func yamlQuoted(_ value: String) -> String {
+        let escaped = value
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        return "\"\(escaped)\""
     }
 }

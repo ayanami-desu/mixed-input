@@ -12,6 +12,9 @@ public final class SettingsStore: @unchecked Sendable {
         static let enableSmartAutoSpace = "mixedinput.enableSmartAutoSpace"
         static let enableContextPunctuation = "mixedinput.enableContextPunctuation"
         static let enableShiftToggleEnglish = "mixedinput.enableShiftToggleEnglish"
+        static let enableFuzzyTyping = "mixedinput.enableFuzzyTyping"
+        static let enablePunctuationTapFlip = "mixedinput.enablePunctuationTapFlip"
+        static let enableFrictionLogging = "mixedinput.enableFrictionLogging"
     }
 
     public init(suiteName: String? = "io.mixedinput.preferences") {
@@ -21,6 +24,9 @@ public final class SettingsStore: @unchecked Sendable {
             Keys.enableSmartAutoSpace: true,
             Keys.enableContextPunctuation: true,
             Keys.enableShiftToggleEnglish: true,
+            Keys.enableFuzzyTyping: true,
+            Keys.enablePunctuationTapFlip: true,
+            Keys.enableFrictionLogging: false,
         ])
     }
 
@@ -42,6 +48,22 @@ public final class SettingsStore: @unchecked Sendable {
     public var enableShiftToggleEnglish: Bool {
         get { lock.withLock { defaults.bool(forKey: Keys.enableShiftToggleEnglish) } }
         set { lock.withLock { defaults.set(newValue, forKey: Keys.enableShiftToggleEnglish) } }
+    }
+
+    public var enableFuzzyTyping: Bool {
+        get { lock.withLock { defaults.bool(forKey: Keys.enableFuzzyTyping) } }
+        set { lock.withLock { defaults.set(newValue, forKey: Keys.enableFuzzyTyping) } }
+    }
+
+    public var enablePunctuationTapFlip: Bool {
+        get { lock.withLock { defaults.bool(forKey: Keys.enablePunctuationTapFlip) } }
+        set { lock.withLock { defaults.set(newValue, forKey: Keys.enablePunctuationTapFlip) } }
+    }
+
+    /// Opt-in local friction logging (default OFF) for collecting real disfluency/correction samples.
+    public var enableFrictionLogging: Bool {
+        get { lock.withLock { defaults.bool(forKey: Keys.enableFrictionLogging) } }
+        set { lock.withLock { defaults.set(newValue, forKey: Keys.enableFrictionLogging) } }
     }
 
     public var formattingSettings: FormattingSettings {
@@ -85,5 +107,10 @@ public final class SettingsStore: @unchecked Sendable {
     public static var workspaceSymbolsURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".config/mixed-input/workspace_symbols.txt")
+    }
+
+    public static var frictionLogURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".config/mixed-input/friction_log.jsonl")
     }
 }

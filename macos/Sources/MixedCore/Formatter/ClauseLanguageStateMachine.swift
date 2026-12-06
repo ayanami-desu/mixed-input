@@ -1,0 +1,271 @@
+import Foundation
+
+/// Alias matching the app language prior used in `ContextProvider`.
+public typealias AppPrior = AppLanguagePrior
+
+/// Explicit language state of the current clause at the cursor, used for context-aware
+/// punctuation, auto-spacing, and visual/UX hints without hidden mode switches.
+public enum ClauseLanguageState: String, Sendable, Equatable, CaseIterable, Codable {
+    case chinesePrimary
+    case englishPrimary
+    case codeOrURL
+}
+
+/// Pure, zero-allocation-friendly classifier that infers `ClauseLanguageState` from
+/// preceding text (since the last sentence breaker), active composition buffer, and app prior.
+public struct ClauseLanguageAnalyzer: Sendable {
+    private static let clauseBreakers: Set<Character> = ["。", "！", "？", "\n", "\r"]
+    private static let codeSyntaxChars: Set<Character> = [
+        ".", "/", "\\", ":", "_", "@", "=", "+", "*", "&", "|", "#", "$", "%", "~", "<", ">", "(", ")", "[", "]", "{", "}"
+    ]
+
+    public init() {}
+
+    /// Instance convenience wrapper delegating to `Self.inferState(...)`.
+    public func inferState(
+        precedingText: String,
+        activeRawCode: String = "",
+        appPrior: AppPrior = .balanced
+    ) -> ClauseLanguageState {
+        Self.inferState(precedingText: precedingText, activeRawCode: activeRawCode, appPrior: appPrior)
+    }
+
+    /// Classify the active clause into `.codeOrURL`, `.chinesePrimary`, or `.englishPrimary`.
+    public static func inferState(
+        precedingText: String,
+        activeRawCode: String = "",
+        appPrior: AppPrior = .balanced
+    ) -> ClauseLanguageState {
+        let trimmedRaw = activeRawCode.trimmingCharacters(in: .whitespaces)
+        if !trimmedRaw.isEmpty, isCodeOrURLToken(trimmedRaw, isActive: true) {
+            return .codeOrURL
+        }
+
+        let clause = extractCurrentClause(from: precedingText)
+        if hasActiveNumericOrCodeContinuation(in: clause) {
+            return .codeOrURL
+        }
+
+        // If the cursor sits immediately at the end of a code/URL token (e.g. `访问 github.com`, `调用 foo_bar`),
+        // classify as `.codeOrURL` even when earlier words in the clause are Chinese.
+        if let lastCh = clause.last,
+           !lastCh.isWhitespace,
+           let trailingToken = trailingNonWhitespaceToken(in: clause),
+           isCodeOrURLToken(trailingToken, isActive: false) {
+            return .codeOrURL
+        }
+
+        if clauseContainsCJK(clause) {
+            return .chinesePrimary
+        }
+
+        if let trailingToken = trailingNonWhitespaceToken(in: clause),
+           isCodeOrURLToken(trailingToken, isActive: false) {
+            return .codeOrURL
+        }
+
+        if clause.contains(where: { $0.isASCII && $0.isLetter })
+            || trimmedRaw.contains(where: { $0.isASCII && $0.isLetter }) {
+            return .englishPrimary
+        }
+
+        if appPrior == .englishHeavy {
+            // Preserve Chinese prose flow right after a CJK sentence ender (`你好。`) even in an IDE.
+            if precedingText.contains(where: MixedTextFormatter.isCJK) {
+                return .chinesePrimary
+            }
+            return .englishPrimary
+        }
+
+        return .chinesePrimary
+    }
+
+    /// Extract the current clause after the last sentence-ending punctuation (`。`, `！`, `？`, `\n`, `\r`).
+    public static func extractCurrentClause(from precedingText: String) -> String {
+        guard !precedingText.isEmpty else { return "" }
+        if let breakerIndex = precedingText.lastIndex(where: { clauseBreakers.contains($0) }) {
+            let start = precedingText.index(after: breakerIndex)
+            return String(precedingText[start...])
+        }
+        return precedingText
+    }
+
+    /// Recommend whether a punctuation key should emit half-width ASCII punctuation in the inferred state.
+    /// Numeric tails inside an otherwise Chinese clause keep `.` and `:` half-width (`3.14`, `12:30`),
+    /// while leaving non-numeric clause punctuation (e.g. `,` after `我今年 18`) full-width.
+    public static func shouldUseHalfWidthPunctuation(
+        for key: Character,
+        state: ClauseLanguageState,
+        precedingText: String = "",
+        activeRawCode: String = ""
+    ) -> Bool {
+        switch state {
+        case .englishPrimary:
+            return true
+        case .chinesePrimary:
+            return false
+        case .codeOrURL:
+            let trimmedRaw = activeRawCode.trimmingCharacters(in: .whitespaces)
+            if !trimmedRaw.isEmpty {
+                return true
+            }
+            let clause = extractCurrentClause(from: precedingText)
+            if clauseContainsCJK(clause),
+               let last = clause.last,
+               last.isASCII && last.isNumber {
+                return key == "." || key == ":"
+            }
+            return true
+        }
+    }
+
+    private static func clauseContainsCJK(_ clause: String) -> Bool {
+        clause.contains(where: MixedTextFormatter.isCJK)
+    }
+
+    private static func trailingNonWhitespaceToken(in text: String) -> String? {
+        guard let lastNonSpace = text.lastIndex(where: { !$0.isWhitespace }) else {
+            return nil
+        }
+        var start = lastNonSpace
+        while start > text.startIndex {
+            let prev = text.index(before: start)
+            let ch = text[prev]
+            if ch.isWhitespace || MixedTextFormatter.isCJK(ch) {
+                break
+            }
+            start = prev
+        }
+        let token = String(text[start...lastNonSpace])
+        return token.isEmpty ? nil : token
+    }
+
+    private static func hasActiveNumericOrCodeContinuation(in clause: String) -> Bool {
+        guard let last = clause.last else { return false }
+        // Numeric decimal/time prefix or continuation (`3`, `12`, `3.14`, `12:30`)
+        if last.isASCII && last.isNumber {
+            return true
+        }
+        // Immediate decimal/time separator after digit (`3.`, `12:`)
+        if (last == "." || last == ":"), clause.count >= 2 {
+            let prev = clause[clause.index(clause.endIndex, offsetBy: -2)]
+            if prev.isASCII && prev.isNumber {
+                return true
+            }
+        }
+        // Incomplete path/member/protocol tail (`github.com/`, `self.`, `foo_`, `http://`, `std::`, `a->`)
+        if last == "/" || last == "\\" || last == "_" {
+            return true
+        }
+        if clause.hasSuffix("://") || clause.hasSuffix("::") || clause.hasSuffix("->") {
+            return true
+        }
+        if last == ".", let token = trailingNonWhitespaceToken(in: clause), token.count >= 2 {
+            let stem = token.dropLast()
+            if stem.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func isCodeOrURLToken(_ token: String, isActive: Bool) -> Bool {
+        guard !token.isEmpty else { return false }
+        if token.contains(where: { $0.isASCII && $0.isNumber }) {
+            return true
+        }
+        if token.contains(where: { codeSyntaxChars.contains($0) }) {
+            // Avoid classifying a single trailing punctuation mark (e.g. `"("` or `"."`) as a code token.
+            if !isActive && token.count == 1 {
+                return false
+            }
+            return true
+        }
+        if token.contains("-") {
+            // Hyphenated identifier/flag (e.g. `--verbose`, `foo-bar`)
+            return token.hasPrefix("-") || token.contains(where: { $0.isASCII && ($0.isLetter || $0.isNumber) })
+        }
+        return false
+    }
+}
+
+/// Tracks the most recently committed punctuation key so tapping the same punctuation key
+/// immediately within `windowSeconds` flips half-width <-> full-width in-place without backspacing.
+///
+/// Toggle semantics: flips at most once per pair (`hasFlipped` guards against ping-ponging);
+/// a third tap resets the flip state and resumes normal punctuation insertion so `...` / `。。`
+/// typing is never stuck in an alternating loop.
+public struct PunctuationFlipState: Sendable, Equatable {
+    public static let flippablePairs: [Character: (half: String, full: String)] = [
+        ",": (",", "，"),
+        ".": (".", "。"),
+        "?": ("?", "？"),
+        "!": ("!", "！"),
+        ":": (":", "："),
+        ";": (";", "；"),
+    ]
+
+    public private(set) var key: Character?
+    public private(set) var emitted: String?
+    public private(set) var alternate: String?
+    public private(set) var timestamp: TimeInterval = 0
+    public private(set) var hasFlipped: Bool = false
+
+    public var isArmed: Bool {
+        key != nil && emitted != nil && alternate != nil && !hasFlipped
+    }
+
+    public init() {}
+
+    /// Look up the opposite-width counterpart for a flippable key + emitted string.
+    public static func alternatePunctuation(for key: Character, emitted: String) -> String? {
+        guard let pair = flippablePairs[key] else { return nil }
+        if emitted == pair.full { return pair.half }
+        if emitted == pair.half { return pair.full }
+        return nil
+    }
+
+    /// Record a freshly committed punctuation key so an immediate repeat tap can flip it.
+    public mutating func record(key: Character, emitted: String, timestamp: TimeInterval) {
+        guard let alt = Self.alternatePunctuation(for: key, emitted: emitted) else {
+            reset()
+            return
+        }
+        self.key = key
+        self.emitted = emitted
+        self.alternate = alt
+        self.timestamp = timestamp
+        self.hasFlipped = false
+    }
+
+    /// Attempt to flip the just-committed punctuation in-place if `key` matches within `windowSeconds`.
+    /// Returns `(deleteCount, replacement)` on the second tap, and `nil` (resetting state) on timeout,
+    /// mismatched key, or a third tap.
+    public mutating func tryFlip(
+        key: Character,
+        now: TimeInterval,
+        windowSeconds: TimeInterval = 1.5
+    ) -> (deleteCount: Int, replacement: String)? {
+        guard let armedKey = self.key,
+              let emitted = self.emitted,
+              let alternate = self.alternate,
+              !hasFlipped,
+              armedKey == key,
+              now >= timestamp,
+              (now - timestamp) <= windowSeconds else {
+            reset()
+            return nil
+        }
+
+        hasFlipped = true
+        return (deleteCount: emitted.utf16.count, replacement: alternate)
+    }
+
+    public mutating func reset() {
+        key = nil
+        emitted = nil
+        alternate = nil
+        timestamp = 0
+        hasFlipped = false
+    }
+}

@@ -9,7 +9,11 @@ public enum CompositionKeyAction: Equatable, Sendable {
     case selectCandidate(index: Int)
     case moveSelection(newSelectedIndex: Int)
     case setExpanded(expanded: Bool, newSelectedIndex: Int)
+    case deleteHighlightedCandidate
     case backspace
+    case forwardDelete
+    case moveCursorLeft
+    case moveCursorRight
     case clearComposition
     case commitSelected
     case commitRawBuffer
@@ -154,8 +158,16 @@ public enum CompositionKeyRouter {
         pageSize: Int = 5,
         inputMode: InputMode = .chineseMixed,
         isCapsLockOn: Bool = false,
-        isExpanded: Bool = false
+        isExpanded: Bool = false,
+        hasShift: Bool = false,
+        hasControl: Bool = false,
+        allowHyphenInToken: Bool = false,
+        allowDigitAppend: Bool = false
     ) -> CompositionKeyAction {
+        // Shift+Delete or Control+Delete while composing forgets/demotes the highlighted candidate.
+        if isComposing && candidateCount > 0 && keyCode == 51 && (hasShift || hasControl) && !hasCommandControlOption {
+            return .deleteHighlightedCandidate
+        }
         if hasCommandControlOption || inputMode == .english {
             return .passThrough
         }
@@ -167,6 +179,11 @@ public enum CompositionKeyRouter {
         // Backspace (51)
         if keyCode == 51 {
             return isComposing ? .backspace : .passThrough
+        }
+
+        // Forward Delete / Fn+Backspace (117)
+        if keyCode == 117 {
+            return isComposing ? .forwardDelete : .passThrough
         }
 
         // Escape (53)
@@ -193,14 +210,20 @@ public enum CompositionKeyRouter {
             let hasMultipleRows = candidateCount > safePageSize
 
             switch keyCode {
-            case 123: // Left arrow
-                let prev = max(0, clampedSelected - 1)
-                if isExpanded && clampedSelected >= safePageSize && prev < safePageSize {
-                    return .setExpanded(expanded: false, newSelectedIndex: prev)
+            case 123: // Left arrow: move preedit caret when collapsed (Apple Pinyin / Rime style), navigate grid when expanded
+                if isExpanded {
+                    let prev = max(0, clampedSelected - 1)
+                    if clampedSelected >= safePageSize && prev < safePageSize {
+                        return .setExpanded(expanded: false, newSelectedIndex: prev)
+                    }
+                    return .moveSelection(newSelectedIndex: prev)
                 }
-                return .moveSelection(newSelectedIndex: prev)
-            case 124: // Right arrow
-                return .moveSelection(newSelectedIndex: (clampedSelected + 1) % candidateCount)
+                return .moveCursorLeft
+            case 124: // Right arrow: move preedit caret when collapsed, navigate grid when expanded
+                if isExpanded {
+                    return .moveSelection(newSelectedIndex: (clampedSelected + 1) % candidateCount)
+                }
+                return .moveCursorRight
             case 126: // Up arrow
                 if isExpanded {
                     if clampedSelected < safePageSize {
@@ -249,7 +272,10 @@ public enum CompositionKeyRouter {
                 let nextPageStart = (currentPage + 1) * safePageSize
                 let target = nextPageStart < candidateCount ? nextPageStart : (currentPage * safePageSize)
                 return .paginate(newSelectedIndex: target)
-            case 27, 78: // '-' or numpad '-' -> previous page (always consumed while composing)
+            case 27, 78: // '-' or numpad '-' -> insert hyphen inside active English/tech tokens on Page 1, else previous page
+                if keyCode == 27 && allowHyphenInToken && currentPage == 0 && !isExpanded {
+                    return .appendRawChar("-")
+                }
                 let prevPageStart = max(0, (currentPage - 1) * safePageSize)
                 return .paginate(newSelectedIndex: prevPageStart)
             default:
@@ -263,12 +289,18 @@ public enum CompositionKeyRouter {
                 return .paginate(newSelectedIndex: target)
             }
             if characters == "-" {
+                if allowHyphenInToken && currentPage == 0 && !isExpanded {
+                    return .appendRawChar("-")
+                }
                 let prevPageStart = max(0, (currentPage - 1) * safePageSize)
                 return .paginate(newSelectedIndex: prevPageStart)
             }
 
-            // Number selection keys 1..pageSize on current page
-            if characters.count == 1, let digit = Int(characters), (1...safePageSize).contains(digit) {
+            // Number selection keys 1..pageSize on current page (unless active English/alnum token expects digit append)
+            if (!allowDigitAppend || isExpanded),
+               characters.count == 1,
+               let digit = Int(characters),
+               (1...safePageSize).contains(digit) {
                 let targetIdx = currentPage * safePageSize + (digit - 1)
                 if targetIdx < candidateCount {
                     return .selectCandidate(index: targetIdx)
@@ -278,8 +310,7 @@ public enum CompositionKeyRouter {
 
         // Printable ASCII characters
         if let ch = characters.first, ch.isASCII {
-            // Never append '-' into composition buffer while composing (reserved for pagination)
-            if ch.isLetter || (isComposing && (ch.isNumber || ch == "_")) {
+            if ch.isLetter || (isComposing && (ch.isNumber || ch == "_" || (ch == "-" && allowHyphenInToken))) {
                 return .appendRawChar(ch)
             }
             if MixedTextFormatter.handledPunctuationKeys.contains(ch) {

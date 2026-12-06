@@ -46,9 +46,28 @@ targets:
         buildPhase: resources
       - path: ../config/disambiguator_weights.json
         buildPhase: resources
+      - path: ../config/class_lm.json
+        buildPhase: resources
+      - path: ../config/reranker_weights.json
+        buildPhase: resources
+      - path: ../config/lattice_weights.json
+        buildPhase: resources
     dependencies:
       - target: MixedCore
         embed: false
+      - target: MixedInputManager
+        embed: false
+    postBuildScripts:
+      - name: Embed MixedInputManager Helper
+        basedOnDependencyAnalysis: false
+        script: |
+          HELPER_SRC="${BUILT_PRODUCTS_DIR}/MixedInputManager.app"
+          HELPER_DST="${BUILT_PRODUCTS_DIR}/${CONTENTS_FOLDER_PATH}/Helpers/MixedInputManager.app"
+          if [ -d "${HELPER_SRC}" ]; then
+            mkdir -p "${BUILT_PRODUCTS_DIR}/${CONTENTS_FOLDER_PATH}/Helpers"
+            rm -rf "${HELPER_DST}"
+            ditto "${HELPER_SRC}" "${HELPER_DST}"
+          fi
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.mixedinput.inputmethod.MixedInput
@@ -57,3 +76,21 @@ targets:
         INFOPLIST_FILE: Sources/MixedInputApp/Info.plist
         LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/../Frameworks"]
         OTHER_LDFLAGS: ["-framework", "InputMethodKit", "-framework", "ApplicationServices"]
+
+  MixedInputManager:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources/MixedInputManager
+        excludes:
+          - Info.plist
+    dependencies:
+      - target: MixedCore
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.mixedinput.inputmethod.MixedInputManager
+        SWIFT_VERSION: "5.10"
+        ARCHS: arm64
+        INFOPLIST_FILE: Sources/MixedInputManager/Info.plist
+        LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/../Frameworks"]

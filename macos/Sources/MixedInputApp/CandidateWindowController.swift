@@ -151,7 +151,9 @@ final class CandidateWindowController {
         let frame = Self.clampedFrame(size: targetSize, near: cursorRect)
         panel.setFrame(frame, display: true)
         effectView.layoutSubtreeIfNeeded()
-        panel.orderFront(nil)
+        if !panel.isVisible {
+            panel.orderFront(nil)
+        }
     }
 
     // MARK: - Expanded Uniform-Column Vertically Scrollable Grid

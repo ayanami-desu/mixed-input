@@ -136,8 +136,10 @@ public final class PostLatticeDisambiguator: Sendable {
         let w = weights.weights
 
         // Precompute preceding-context counts ONCE per rerank call (not once per candidate)
-        let prevWindow = String(context.precedingText.suffix(32))
+        let prevWindow = String(context.precedingText.suffix(36))
         let prevCounts = Self.countWindowMatches(in: prevWindow)
+        let prevEnTech = MixedLatticeDecoder.hasPrecedingTechEnglishToken(prevWindow) ? 1 : 0
+        let totalPrevTech = prevCounts.tech + prevEnTech
 
         var scored: [(candidate: Candidate, score: Double)] = []
         scored.reserveCapacity(candidates.count)
@@ -147,7 +149,7 @@ public final class PostLatticeDisambiguator: Sendable {
                 candidate: cand,
                 bestLatticeScore: bestLattice,
                 context: context,
-                precomputedPrevTech: prevCounts.tech,
+                precomputedPrevTech: totalPrevTech,
                 precomputedPrevProse: prevCounts.prose
             )
             var total = 0.0
@@ -159,7 +161,9 @@ public final class PostLatticeDisambiguator: Sendable {
                 rawCode: cand.rawCode,
                 score: total,
                 source: .disambiguator,
-                segments: cand.segments
+                segments: cand.segments,
+                consumedCodeLength: cand.consumedCodeLength,
+                fuzzyPenalty: cand.fuzzyPenalty
             )
             scored.append((updated, total))
         }
@@ -177,12 +181,14 @@ public final class PostLatticeDisambiguator: Sendable {
         bestLatticeScore: Double,
         context: TypingContext
     ) -> [Double] {
-        let prevCounts = Self.countWindowMatches(in: String(context.precedingText.suffix(32)))
+        let prevWindow = String(context.precedingText.suffix(36))
+        let prevCounts = Self.countWindowMatches(in: prevWindow)
+        let prevEnTech = MixedLatticeDecoder.hasPrecedingTechEnglishToken(prevWindow) ? 1 : 0
         return extractFeatures(
             candidate: candidate,
             bestLatticeScore: bestLatticeScore,
             context: context,
-            precomputedPrevTech: prevCounts.tech,
+            precomputedPrevTech: prevCounts.tech + prevEnTech,
             precomputedPrevProse: prevCounts.prose
         )
     }

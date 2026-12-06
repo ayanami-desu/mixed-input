@@ -31,15 +31,22 @@ final class SharedRuntime: @unchecked Sendable {
 
     let settings = SettingsStore.shared
     let contextProvider = ContextProvider(maxLength: 64)
+    let frictionLogger = FrictionLogger(logURL: SettingsStore.frictionLogURL)
 
     private(set) var lexicon: LexiconStore!
     private(set) var gramLM: RimeGramLM?
     private(set) var scheme: ShuangpinScheme!
     private(set) var workspaceService: WorkspaceHotwordService!
     private var hotwordsWatcher: HotwordsFileWatcher?
+    private var userMemoryObserver: NSObjectProtocol?
     private(set) var disambiguatorWeights: DisambiguatorWeights = .default
+    private(set) var latticeWeights: LogLinearLatticeWeights = .default
+    private(set) var classLM: CrossLingualClassLM = .default
+    private(set) var rerankerModel: RerankerModel = .default
+    private(set) var adaptiveMemory: AdaptiveUserMemory!
     private(set) var engine: (any InputEngine)!
     private let workspaceQueue = DispatchQueue(label: "io.mixedinput.workspace", qos: .utility)
+    private var lastObservedWorkspaceTokens: Set<String> = []
     private let modeLock = NSLock()
     private var _inputMode: InputMode = .chineseMixed
 
@@ -66,6 +73,7 @@ final class SharedRuntime: @unchecked Sendable {
 
         let dbURL = SettingsStore.lexiconDatabaseURL
         lexicon = LexiconStore(sqliteURL: FileManager.default.fileExists(atPath: dbURL.path) ? dbURL : nil)
+        adaptiveMemory = AdaptiveUserMemory(sqliteURL: dbURL)
         if let gramURL = SettingsStore.gramModelURL {
             gramLM = RimeGramLM(url: gramURL)
         }
@@ -73,13 +81,37 @@ final class SharedRuntime: @unchecked Sendable {
            let loadedWeights = try? DisambiguatorWeights.load(from: weightsURL) {
             disambiguatorWeights = loadedWeights
         }
+        if let latticeURL = Bundle.main.url(forResource: "lattice_weights", withExtension: "json"),
+           let loadedLattice = try? LogLinearLatticeWeights.load(from: latticeURL) {
+            latticeWeights = loadedLattice
+        }
+        if let classLMURL = Bundle.main.url(forResource: "class_lm", withExtension: "json"),
+           let loadedClassLM = try? CrossLingualClassLM.load(from: classLMURL) {
+            classLM = loadedClassLM
+        }
+        if let rerankerURL = Bundle.main.url(forResource: "reranker_weights", withExtension: "json"),
+           let loadedReranker = try? RerankerModel.load(from: rerankerURL) {
+            rerankerModel = loadedReranker
+        }
         workspaceService = WorkspaceHotwordService(scheme: scheme)
         reloadHotwords()
         hotwordsWatcher = HotwordsFileWatcher(url: SettingsStore.userHotwordsURL) { [weak self] in
             self?.reloadHotwords()
         }
+        userMemoryObserver = DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("io.mixedinput.userMemoryDidChange"),
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.reloadUserMemoryFromDisk()
+        }
         rebuildEngine()
         refreshWorkspaceAsync()
+    }
+
+    func reloadUserMemoryFromDisk() {
+        lexicon?.reloadUserFrequencyFromDB()
+        adaptiveMemory?.reloadFromDB()
     }
 
     func rebuildEngine() {
@@ -88,24 +120,37 @@ final class SharedRuntime: @unchecked Sendable {
             lexicon: lexicon,
             formatter: formatter,
             gramLM: gramLM,
-            disambiguatorWeights: disambiguatorWeights
+            disambiguatorWeights: disambiguatorWeights,
+            latticeWeights: latticeWeights,
+            classLM: classLM,
+            rerankerModel: rerankerModel,
+            adaptiveMemory: adaptiveMemory,
+            enableFuzzyTyping: settings.enableFuzzyTyping
         )
     }
 
     /// Passively refresh clipboard + optional focused window title off the main input thread.
     func refreshWorkspaceAsync() {
         guard let ws = workspaceService, let lex = lexicon else { return }
-        workspaceQueue.async {
+        workspaceQueue.async { [weak self] in
             let snap = ws.refreshFromEnvironment()
             lex.setWorkspaceTier1Overlay(snap.tier1Tokens)
+            guard let self else { return }
+            let currentTokens = Set(snap.tier1Tokens.values).union(snap.tier2Tokens)
+            let newTokens = currentTokens.subtracting(self.lastObservedWorkspaceTokens)
+            self.lastObservedWorkspaceTokens = currentTokens
+            if !newTokens.isEmpty {
+                self.engine?.observeTopicText(newTokens.joined(separator: " "))
+            }
         }
     }
 
     func recordCommittedWorkspaceText(_ text: String) {
         guard let ws = workspaceService, let lex = lexicon else { return }
-        workspaceQueue.async {
+        workspaceQueue.async { [weak self] in
             let snap = ws.ingestText(text)
             lex.setWorkspaceTier1Overlay(snap.tier1Tokens)
+            self?.engine?.observeTopicText(text)
         }
     }
 
@@ -127,15 +172,29 @@ final class SharedRuntime: @unchecked Sendable {
         }
     }
 
-    func ensureHotwordsFileAndOpen() {
-        let userURL = SettingsStore.userHotwordsURL
-        let parentDir = userURL.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
-        if !FileManager.default.fileExists(atPath: userURL.path),
-           let bundled = Bundle.main.url(forResource: "user_hotwords.example", withExtension: "yaml") {
-            try? FileManager.default.copyItem(at: bundled, to: userURL)
+    func openManagerApp(tab: String) {
+        let helperURL = Bundle.main.bundleURL
+            .appendingPathComponent("Contents/Helpers/MixedInputManager.app", isDirectory: true)
+        guard FileManager.default.fileExists(atPath: helperURL.path) else { return }
+
+        let helperBundleID = "io.mixedinput.inputmethod.MixedInputManager"
+        let alreadyRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: helperBundleID).isEmpty
+
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        config.arguments = ["--tab", tab]
+        config.environment = ["MIXEDINPUT_MANAGER_TAB": tab]
+
+        NSWorkspace.shared.openApplication(at: helperURL, configuration: config) { _, _ in
+            if alreadyRunning {
+                DistributedNotificationCenter.default().postNotificationName(
+                    Notification.Name("io.mixedinput.openManagerTab"),
+                    object: nil,
+                    userInfo: ["tab": tab],
+                    deliverImmediately: true
+                )
+            }
         }
-        NSWorkspace.shared.open(userURL)
     }
 
     func requestAccessibilityPermission() {

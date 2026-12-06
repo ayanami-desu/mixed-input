@@ -134,3 +134,122 @@ CD	5000
 QA	5000
 KV	5000
 VM	5000
+
+# --- 真实多社区语料挖掘补充（GitHub / V2EX / 知乎 / 豆瓣 / SegmentFault 训练集）---
+# AI / 大模型 / 硬件
+LLMs	4200
+NPU	4000
+TTS	4000
+ASR	3800
+DL	3600
+RL	3600
+Aider	3600
+v0	3600
+
+# 网络 / 代理 / 协议 / 安全 / 基础设施
+TUN	4200
+AList	4000
+S3	4200
+RPC	4200
+gRPC	4200
+DTO	4000
+JWT	4200
+OIDC	3800
+RBAC	3800
+CORS	4000
+CSRF	3800
+XSS	3800
+WebAuthn	3800
+Podman	3800
+Istio	3800
+ArgoCD	3800
+HomeLab	3800
+VictoriaLogs	3600
+ES	4000
+
+# 前端 / JS / TS / 移动端
+axios	4200
+useEffect	4200
+useState	4200
+useMemo	4000
+useRef	4000
+useCallback	4000
+vue-cli	4000
+Vuex	3800
+Pinia	4000
+Koa	3800
+Koa2	3600
+NextJS	4000
+NuxtJS	3800
+tRPC	3800
+Elysia	3600
+SSR	4000
+CSR	3800
+PWA	3800
+ES6	3800
+RN	3800
+v-if	3600
+v-for	3600
+v-model	3600
+nodejs	3800
+
+# Python / Rust / Java / 工具与通用开发词
+Pydantic	4200
+mypy	3800
+Tkinter	3800
+PyQt	3800
+Tokio	4000
+Axum	3800
+Actix	3800
+Netty	4000
+Zed	3800
+Folo	3800
+FSRS	3800
+PID	4000
+SKU	3800
+KYC	3800
+tmp	3600
+ref	3600
+concat	3600
+nio	3400
+
+# 存储 / 样式 / 时间 / 版本单位
+KB	4200
+MB	4200
+GB	4200
+TB	4200
+KiB	3800
+MiB	3800
+GiB	3800
+px	4200
+ms	4200
+v1	3600
+v2	3800
+v3	3800
+v4	3600
+
+# --- 专有名词规范大小写升级（略高于 rime-ice en.dict.yaml 默认权重 5000 / en_ext 12000）---
+Agent	6000
+Rust	6000
+Python	6000
+React	6000
+Cursor	6000
+Anthropic	6000
+Copilot	6000
+Gemini	6000
+Chrome	6000
+Apple	6000
+Clash	6000
+Mihomo	13000
+Obsidian	6000
+Markdown	6000
+Cookie	6000
+Pro	6000
+RAG	6000
+NaN	6000
+Svelte	6000
+Prisma	6000
+Drizzle	6000
+Gradle	6000
+Flask	6000
+Express	6000

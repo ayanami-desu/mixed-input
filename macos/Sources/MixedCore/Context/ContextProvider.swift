@@ -109,14 +109,16 @@ public final class ContextProvider: @unchecked Sendable {
     }
 
     public func captureContext(imkPrecedingReader: (() -> String?)? = nil) -> TypingContext {
-        if isSecureInputActive() {
+        #if canImport(Carbon)
+        if IsSecureEventInputEnabled() {
             return TypingContext(precedingText: "", frontmostBundleID: frontmostBundleIdentifier(), appPrior: .englishHeavy, isSecureField: true)
         }
+        #endif
 
         let bundleID = frontmostBundleIdentifier()
         let prior = Self.classifyAppPrior(bundleID: bundleID)
 
-        // Level 1: IMK attributedSubstring
+        // Level 1: IMK attributedSubstring (avoids cross-process Accessibility IPC when the host app cooperates).
         if let imkText = imkPrecedingReader?(), !imkText.isEmpty {
             return TypingContext(
                 precedingText: String(imkText.suffix(maxLength)),
@@ -126,8 +128,12 @@ public final class ContextProvider: @unchecked Sendable {
             )
         }
 
-        // Level 2: Accessibility API (requires user-granted Accessibility permission)
-        if let axText = readPrecedingTextViaAccessibility(), !axText.isEmpty {
+        // Level 2: Accessibility API — single focused-element IPC for both secure-field guard and bounded range read.
+        let axProbe = probeAccessibilityContext()
+        if axProbe.isSecureField {
+            return TypingContext(precedingText: "", frontmostBundleID: bundleID, appPrior: .englishHeavy, isSecureField: true)
+        }
+        if let axText = axProbe.precedingText, !axText.isEmpty {
             return TypingContext(
                 precedingText: String(axText.suffix(maxLength)),
                 frontmostBundleID: bundleID,
@@ -163,65 +169,74 @@ public final class ContextProvider: @unchecked Sendable {
         #endif
     }
 
-    private func isSecureInputActive() -> Bool {
-        #if canImport(Carbon)
-        if IsSecureEventInputEnabled() {
-            return true
-        }
-        #endif
+    private func probeAccessibilityContext() -> (isSecureField: Bool, precedingText: String?) {
         #if canImport(ApplicationServices)
-        guard AXIsProcessTrusted() else { return false }
+        guard AXIsProcessTrusted() else { return (false, nil) }
         let systemWide = AXUIElementCreateSystemWide()
         var focusedRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(systemWide, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
               let focused = focusedRef else {
-            return false
-        }
-        var roleRef: CFTypeRef?
-        let axElement = focused as! AXUIElement
-        if AXUIElementCopyAttributeValue(axElement, kAXRoleAttribute as CFString, &roleRef) == .success,
-           let role = roleRef as? String,
-           role == "AXSecureTextField" {
-            return true
-        }
-        #endif
-        return false
-    }
-
-    private func readPrecedingTextViaAccessibility() -> String? {
-        #if canImport(ApplicationServices)
-        guard AXIsProcessTrusted() else { return nil }
-        let systemWide = AXUIElementCreateSystemWide()
-        var focusedRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(systemWide, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
-              let focused = focusedRef else {
-            return nil
+            return (false, nil)
         }
         let element = focused as! AXUIElement
 
-        var valueRef: CFTypeRef?
+        var roleRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &roleRef) == .success,
+           let role = roleRef as? String,
+           role == "AXSecureTextField" {
+            return (true, nil)
+        }
+
         var rangeRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &valueRef) == .success,
-              let fullText = valueRef as? String,
-              AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeRef) == .success,
+        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeRef) == .success,
               let rangeVal = rangeRef else {
-            return nil
+            return (false, nil)
         }
 
         var cfRange = CFRange(location: 0, length: 0)
-        guard AXValueGetValue(rangeVal as! AXValue, .cfRange, &cfRange) else {
-            return nil
+        guard AXValueGetValue(rangeVal as! AXValue, .cfRange, &cfRange), cfRange.location > 0 else {
+            return (false, nil)
+        }
+
+        // Fast bounded read: request ONLY the trailing `maxLength` characters via parameterized AX range
+        // instead of copying an entire editor/browser document over Mach IPC via `kAXValueAttribute`.
+        let startLoc = max(0, cfRange.location - maxLength)
+        var sliceRange = CFRange(location: startLoc, length: cfRange.location - startLoc)
+        if let axRangeParam = AXValueCreate(.cfRange, &sliceRange) {
+            var sliceRef: CFTypeRef?
+            if AXUIElementCopyParameterizedAttributeValue(
+                element,
+                kAXStringForRangeParameterizedAttribute as CFString,
+                axRangeParam,
+                &sliceRef
+            ) == .success, let sliceStr = sliceRef as? String, !sliceStr.isEmpty {
+                return (false, sliceStr)
+            }
+        }
+
+        // Safe fallback: only read `kAXValueAttribute` for compact fields (<= 4096 chars) so huge docs never stall typing.
+        var numCharsRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(element, kAXNumberOfCharactersAttribute as CFString, &numCharsRef) == .success,
+           let numChars = numCharsRef as? Int,
+           numChars > 4096 {
+            return (false, nil)
+        }
+
+        var valueRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &valueRef) == .success,
+              let fullText = valueRef as? String else {
+            return (false, nil)
         }
         let utf16 = fullText.utf16
         let endOffset = min(max(0, cfRange.location), utf16.count)
         let startOffset = max(0, endOffset - maxLength)
         guard let startIdx = utf16.index(utf16.startIndex, offsetBy: startOffset, limitedBy: utf16.endIndex),
               let endIdx = utf16.index(utf16.startIndex, offsetBy: endOffset, limitedBy: utf16.endIndex) else {
-            return nil
+            return (false, nil)
         }
-        return String(utf16[startIdx..<endIdx])
+        return (false, String(utf16[startIdx..<endIdx]))
         #else
-        return nil
+        return (false, nil)
         #endif
     }
 }

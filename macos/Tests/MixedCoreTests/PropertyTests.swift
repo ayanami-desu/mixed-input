@@ -1299,6 +1299,332 @@ final class PropertyTests: XCTestCase {
         }
     }
 
+    // MARK: - Prop 16: Top-10 Chart Alignment & Proportional Scaling Invariants
+    // Guards against: Swift Charts categorical-Y BarMark shifting bars by one row relative to labels or collapsing bar thickness.
+
+    func testProp16_TopWordsBarChartAlignmentAndScalingInvariants() throws {
+        // 1. Empty & demoted-only records produce no Top-10 entries.
+        let emptyEntries = TopWordBarLayout.buildEntries(from: [], limit: 10)
+        XCTAssertTrue(emptyEntries.isEmpty)
+
+        let demotedOnly = [
+            UserWordRecord(rawCode: "aa", text: "啊", count: -1, lastUsedTs: 100),
+            UserWordRecord(rawCode: "bb", text: "吧", count: 0, lastUsedTs: 200),
+        ]
+        XCTAssertTrue(TopWordBarLayout.buildEntries(from: demotedOnly, limit: 10).isEmpty)
+
+        // 2. Randomized / tied / overflowing datasets: strict cap at 10, 1-to-1 label/bar pairing, monotonic ratios.
+        for countN in [1, 5, 10, 25] {
+            var records: [UserWordRecord] = []
+            for i in 0..<countN {
+                records.append(UserWordRecord(
+                    rawCode: "c\(i)",
+                    text: "词\(i)",
+                    count: (i % 7) + 1,
+                    lastUsedTs: Int64(1_700_000_000 + (i * 13) % 50)
+                ))
+            }
+            // Also inject demoted items that must never enter Top 10.
+            records.append(UserWordRecord(rawCode: "dem", text: "降权词", count: -1, lastUsedTs: 1_900_000_000))
+
+            let entries = TopWordBarLayout.buildEntries(from: records, limit: 10)
+            XCTAssertEqual(entries.count, min(10, countN))
+            XCTAssertEqual(Set(entries.map(\.id)).count, entries.count, "Every Top-10 bar row must have a unique ID")
+
+            let maxCount = entries.first?.count ?? 1
+            for (idx, entry) in entries.enumerated() {
+                XCTAssertEqual(entry.rank, idx + 1)
+                XCTAssertEqual(entry.displayLabel, "\(entry.text) (\(entry.rawCode))")
+                XCTAssertGreaterThan(entry.count, 0)
+                XCTAssertEqual(entry.ratio, Double(entry.count) / Double(maxCount), accuracy: 1e-9)
+                if idx == 0 {
+                    XCTAssertEqual(entry.ratio, 1.0, accuracy: 1e-9)
+                } else {
+                    XCTAssertGreaterThanOrEqual(entries[idx - 1].count, entry.count)
+                    XCTAssertGreaterThanOrEqual(entries[idx - 1].ratio, entry.ratio)
+                }
+
+                let trackWidth = 220.0
+                let w = TopWordBarLayout.barWidth(ratio: entry.ratio, availableTrackWidth: trackWidth, minBarWidth: 6)
+                XCTAssertGreaterThanOrEqual(w, 6.0)
+                XCTAssertLessThanOrEqual(w, trackWidth + 1e-9)
+                if idx > 0 {
+                    let prevW = TopWordBarLayout.barWidth(ratio: entries[idx - 1].ratio, availableTrackWidth: trackWidth, minBarWidth: 6)
+                    XCTAssertGreaterThanOrEqual(prevW, w)
+                }
+            }
+        }
+
+        // 3. Structural guard: ManagerRootView uses aligned TopWordsBarChartCard instead of categorical BarMark.
+        let managerViewURL = repoRootURL().appendingPathComponent("macos/Sources/MixedInputManager/ManagerRootView.swift")
+        let src = try String(contentsOf: managerViewURL, encoding: .utf8)
+        XCTAssertTrue(src.contains("TopWordsBarChartCard"), "ManagerRootView must render Top-10 using aligned TopWordsBarChartCard")
+        XCTAssertFalse(src.contains("BarMark("), "Misaligned Swift Charts BarMark must not be used for Top-10 rows")
+    }
+
+    // MARK: - Prop 17: SQLite & Hotwords Paginated Loading Invariants
+    // Guards against: loading/rendering all personal lexicon rows without pagination or dropping/duplicating rows across pages.
+
+    func testProp17_PersonalLexiconSQLiteAndHotwordPaginationInvariants() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("mixed_prop17_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let dbURL = tmpDir.appendingPathComponent("lexicon.sqlite")
+        var handle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(dbURL.path, &handle), SQLITE_OK)
+        guard let db = handle else {
+            return XCTFail("Failed to open temp sqlite db")
+        }
+        defer { sqlite3_close(db) }
+
+        let createSQL = """
+        CREATE TABLE user_freq (
+            raw_code TEXT NOT NULL,
+            selected_text TEXT NOT NULL,
+            count INTEGER NOT NULL,
+            last_used_ts INTEGER NOT NULL,
+            PRIMARY KEY (raw_code, selected_text)
+        );
+        CREATE TABLE user_context_margin (
+            raw_code TEXT NOT NULL,
+            text TEXT NOT NULL,
+            left_ctx TEXT NOT NULL,
+            right_ctx TEXT NOT NULL,
+            margin REAL NOT NULL,
+            updated_ts INTEGER NOT NULL
+        );
+        """
+        XCTAssertEqual(sqlite3_exec(db, createSQL, nil, nil, nil), SQLITE_OK)
+
+        // Populate 145 realistic records spanning all categories + demoted entries.
+        var allRecords: [UserWordRecord] = []
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        var insStmt: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(db, "INSERT INTO user_freq (raw_code, selected_text, count, last_used_ts) VALUES (?, ?, ?, ?);", -1, &insStmt, nil), SQLITE_OK)
+        for i in 0..<145 {
+            let mod = i % 5
+            let rawCode: String
+            let text: String
+            let count: Int
+            if mod == 0 {
+                rawCode = "zw\(i)"
+                text = "中文词\(i)"
+                count = (i % 19) + 1
+            } else if mod == 1 {
+                rawCode = "py\(i)"
+                text = "PyTorch\(i)"
+                count = (i % 17) + 1
+            } else if mod == 2 {
+                rawCode = "up\(i)"
+                text = "U盘\(i)"
+                count = (i % 13) + 1
+            } else if mod == 3 {
+                rawCode = "dm\(i)"
+                text = "降权\(i)"
+                count = -1
+            } else {
+                rawCode = "ts\(i)"
+                text = "测试\(i)"
+                count = (i % 23) + 1
+            }
+            let ts = Int64(1_700_000_000 + (i * 37) % 1000)
+            allRecords.append(UserWordRecord(rawCode: rawCode, text: text, count: count, lastUsedTs: ts))
+
+            sqlite3_reset(insStmt)
+            sqlite3_clear_bindings(insStmt)
+            _ = rawCode.withCString { sqlite3_bind_text(insStmt, 1, $0, -1, transient) }
+            _ = text.withCString { sqlite3_bind_text(insStmt, 2, $0, -1, transient) }
+            sqlite3_bind_int64(insStmt, 3, Int64(count))
+            sqlite3_bind_int64(insStmt, 4, ts)
+            XCTAssertEqual(sqlite3_step(insStmt), SQLITE_DONE)
+        }
+        sqlite3_finalize(insStmt)
+
+        for j in 0..<12 {
+            let sql = "INSERT INTO user_context_margin VALUES ('c\(j)', 't\(j)', 'l', 'r', 1.0, 100);"
+            XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
+        }
+
+        // 1. Summary KPIs match ground truth.
+        let summary = PersonalLexiconQueryEngine.fetchSummary(fromDatabaseAt: dbURL, topLimit: 10)
+        let activeTruth = allRecords.filter { !$0.isDemoted }
+        let demotedTruth = allRecords.filter { $0.isDemoted }
+        XCTAssertEqual(summary.totalWordCount, allRecords.count)
+        XCTAssertEqual(summary.activeWordCount, activeTruth.count)
+        XCTAssertEqual(summary.demotedWordCount, demotedTruth.count)
+        XCTAssertEqual(summary.totalSelections, activeTruth.reduce(0) { $0 + $1.count })
+        XCTAssertEqual(summary.contextMemoryCount, 12)
+        XCTAssertEqual(summary.topWords, TopWordBarLayout.buildEntries(from: activeTruth, limit: 10))
+
+        // 2. Exhaustive pagination invariants across filters, sorts, queries, and page sizes.
+        for scope in UserWordFilterScope.allCases {
+            for sort in UserWordSortMode.allCases {
+                for query in ["", "py", "U盘", "none_match"] {
+                    let qLower = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    let expected = allRecords.filter { item in
+                        switch scope {
+                        case .all: break
+                        case .chinese: if item.isDemoted || item.category != .chinese { return false }
+                        case .english: if item.isDemoted || item.category != .english { return false }
+                        case .mixed: if item.isDemoted || item.category != .mixed { return false }
+                        case .demoted: if !item.isDemoted { return false }
+                        }
+                        if !qLower.isEmpty {
+                            return item.text.lowercased().contains(qLower) || item.rawCode.contains(qLower)
+                        }
+                        return true
+                    }.sorted { lhs, rhs in
+                        switch sort {
+                        case .frequency:
+                            if lhs.count != rhs.count { return lhs.count > rhs.count }
+                            if lhs.lastUsedTs != rhs.lastUsedTs { return lhs.lastUsedTs > rhs.lastUsedTs }
+                            if lhs.text != rhs.text { return lhs.text < rhs.text }
+                            return lhs.rawCode < rhs.rawCode
+                        case .recent:
+                            if lhs.lastUsedTs != rhs.lastUsedTs { return lhs.lastUsedTs > rhs.lastUsedTs }
+                            if lhs.count != rhs.count { return lhs.count > rhs.count }
+                            if lhs.text != rhs.text { return lhs.text < rhs.text }
+                            return lhs.rawCode < rhs.rawCode
+                        case .code:
+                            if lhs.rawCode != rhs.rawCode { return lhs.rawCode < rhs.rawCode }
+                            if lhs.count != rhs.count { return lhs.count > rhs.count }
+                            return lhs.text < rhs.text
+                        }
+                    }
+
+                    for pageSize in [7, 30, 50] {
+                        let firstPage = PersonalLexiconQueryEngine.fetchPage(
+                            fromDatabaseAt: dbURL,
+                            query: query,
+                            filter: scope,
+                            sort: sort,
+                            pageIndex: 0,
+                            pageSize: pageSize
+                        )
+                        XCTAssertEqual(firstPage.totalItems, expected.count)
+                        let expectedTotalPages = max(1, (expected.count + pageSize - 1) / pageSize)
+                        XCTAssertEqual(firstPage.totalPages, expectedTotalPages)
+
+                        var collected: [UserWordRecord] = []
+                        var nextStart = 1
+                        for p in 0..<firstPage.totalPages {
+                            let page = PersonalLexiconQueryEngine.fetchPage(
+                                fromDatabaseAt: dbURL,
+                                query: query,
+                                filter: scope,
+                                sort: sort,
+                                pageIndex: p,
+                                pageSize: pageSize
+                            )
+                            XCTAssertEqual(page.pageIndex, p)
+                            XCTAssertLessThanOrEqual(page.items.count, pageSize)
+                            if expected.isEmpty {
+                                XCTAssertTrue(page.items.isEmpty)
+                                XCTAssertNil(page.displayRange)
+                            } else if let range = page.displayRange {
+                                XCTAssertEqual(range.lowerBound, nextStart)
+                                XCTAssertEqual(range.count, page.items.count)
+                                nextStart = range.upperBound + 1
+                            } else {
+                                XCTFail("Non-empty page must have displayRange")
+                            }
+                            collected.append(contentsOf: page.items)
+                        }
+                        XCTAssertEqual(collected, expected, "Concatenated pages must match full sorted/filtered set for scope=\(scope) sort=\(sort) query=\(query)")
+
+                        // Clamping out-of-range page index
+                        let overflowPage = PersonalLexiconQueryEngine.fetchPage(
+                            fromDatabaseAt: dbURL,
+                            query: query,
+                            filter: scope,
+                            sort: sort,
+                            pageIndex: 999,
+                            pageSize: pageSize
+                        )
+                        XCTAssertEqual(overflowPage.pageIndex, expectedTotalPages - 1)
+                    }
+                }
+            }
+        }
+
+        // 3. Hotword array slicing invariants.
+        for total in [0, 1, 27, 50, 103] {
+            let items = Array(0..<total)
+            for pageSize in [10, 20, 50] {
+                let first = Paginator.slice(items, pageIndex: -3, pageSize: pageSize)
+                XCTAssertEqual(first.pageIndex, 0)
+                let last = Paginator.slice(items, pageIndex: 999, pageSize: pageSize)
+                XCTAssertEqual(last.pageIndex, first.totalPages - 1)
+                var merged: [Int] = []
+                for p in 0..<first.totalPages {
+                    let page = Paginator.slice(items, pageIndex: p, pageSize: pageSize)
+                    XCTAssertLessThanOrEqual(page.items.count, pageSize)
+                    merged.append(contentsOf: page.items)
+                }
+                XCTAssertEqual(merged, items)
+            }
+        }
+    }
+
+    // MARK: - Prop 18: Custom Hotwords Scrollability & Nested-Scroll Isolation Invariants
+    // Guards against: nested horizontal ScrollViews inside vertical lists swallowing scroll-wheel events on macOS.
+
+    func testProp18_CustomHotwordsScrollabilityAndFlowLayoutInvariants() throws {
+        // 1. AliasFlowGeometry places all pills inside container width without overlaps or horizontal scroll need.
+        let sampleWidths: [[Double]] = [
+            [48],
+            [52, 64, 78, 92],
+            [120, 110, 95, 88, 140, 60, 75, 130],
+            [400], // Single pill wider than container clamps safely to maxWidth
+        ]
+        for widths in sampleWidths {
+            let sizes = widths.map { (width: $0, height: 20.0) }
+            for maxWidth in [120.0, 260.0, 420.0] {
+                let layout = AliasFlowGeometry.layout(
+                    itemSizes: sizes,
+                    maxWidth: maxWidth,
+                    horizontalSpacing: 6,
+                    verticalSpacing: 5
+                )
+                XCTAssertEqual(layout.placements.count, sizes.count)
+                for p in layout.placements {
+                    XCTAssertGreaterThanOrEqual(p.x, 0)
+                    XCTAssertGreaterThanOrEqual(p.y, 0)
+                    XCTAssertLessThanOrEqual(p.x + p.width, maxWidth + 0.001)
+                    XCTAssertLessThanOrEqual(p.y + p.height, layout.totalHeight + 0.001)
+                }
+                for i in 0..<layout.placements.count {
+                    for j in (i + 1)..<layout.placements.count {
+                        let a = layout.placements[i]
+                        let b = layout.placements[j]
+                        let overlapX = a.x < b.x + b.width - 0.001 && b.x < a.x + a.width - 0.001
+                        let overlapY = a.y < b.y + b.height - 0.001 && b.y < a.y + a.height - 0.001
+                        XCTAssertFalse(overlapX && overlapY, "Flow layout pills must never overlap")
+                    }
+                }
+            }
+        }
+
+        // 2. Structural guard: no nested ScrollView(.horizontal) inside vertical tables, and bounded window sizing.
+        let managerViewURL = repoRootURL().appendingPathComponent("macos/Sources/MixedInputManager/ManagerRootView.swift")
+        let managerViewSrc = try String(contentsOf: managerViewURL, encoding: .utf8)
+        XCTAssertFalse(
+            managerViewSrc.contains("ScrollView(.horizontal"),
+            "Rows inside vertical tables must not embed ScrollView(.horizontal), which swallows vertical scrollWheel events on macOS"
+        )
+        XCTAssertTrue(managerViewSrc.contains("ScrollView(.vertical"))
+        XCTAssertTrue(managerViewSrc.contains("AliasFlowLayout"))
+        XCTAssertTrue(managerViewSrc.contains("PaginationFooterBar"))
+
+        let managerAppURL = repoRootURL().appendingPathComponent("macos/Sources/MixedInputManager/ManagerApp.swift")
+        let managerAppSrc = try String(contentsOf: managerAppURL, encoding: .utf8)
+        XCTAssertTrue(
+            managerAppSrc.contains("sizingOptions = [.minSize]"),
+            "NSHostingController must bound window sizing so vertical ScrollView scrolls instead of expanding the window"
+        )
+    }
+
     // MARK: - Prop 15: Candidate Consumed-Length Strict Monotonicity Invariant
     // Guards against: full-length sentences reappearing on later pages (e.g. Page 5) after shorter prefixes
     // and single characters. Candidates with `includePrefixes: true` must always decrease monotonically in length.
@@ -1347,5 +1673,80 @@ final class PropertyTests: XCTestCase {
         }
         XCTAssertLessThan(idx4, idx2)
         XCTAssertLessThan(idx2, idx1)
+    }
+
+    // MARK: - Prop 19: Home-Row Quick-Select Removal & Punctuation Routing Invariant
+    // Guards against: `;` or `'` hijacking candidate selection instead of routing as normal punctuation while composing.
+
+    func testProp19_HomeRowQuickSelectRemovedAndPunctuationRoutingInvariant() throws {
+        for expanded in [false, true] {
+            for count in [1, 3, 7, 15] {
+                for selected in [0, min(1, count - 1), min(7, count - 1)] {
+                    for (keyCode, ch): (UInt16, Character) in [(41, ";"), (39, "'")] {
+                        let act = CompositionKeyRouter.route(
+                            keyCode: keyCode,
+                            characters: String(ch),
+                            hasCommandControlOption: false,
+                            isComposing: true,
+                            rawBufferLastChar: "a",
+                            candidateCount: count,
+                            selectedIndex: selected,
+                            pageSize: 7,
+                            inputMode: .chineseMixed,
+                            isExpanded: expanded
+                        )
+                        XCTAssertEqual(
+                            act,
+                            .handlePunctuation(ch),
+                            "Key '\(ch)' while composing must route as punctuation rather than quick-selecting a candidate"
+                        )
+                    }
+                }
+            }
+        }
+
+        let controllerURL = repoRootURL().appendingPathComponent("macos/Sources/MixedInputApp/MixedInputController.swift")
+        let controllerSrc = try String(contentsOf: controllerURL, encoding: .utf8)
+        XCTAssertFalse(controllerSrc.contains("主行快选"))
+        XCTAssertFalse(controllerSrc.contains("toggleHomeRowQuickSelect"))
+
+        let settingsURL = repoRootURL().appendingPathComponent("macos/Sources/MixedCore/Config/SettingsStore.swift")
+        let settingsSrc = try String(contentsOf: settingsURL, encoding: .utf8)
+        XCTAssertFalse(settingsSrc.contains("enableHomeRowQuickSelect"))
+    }
+
+    // MARK: - Prop 20: IMK Menu Titles Concise & No-Ellipsis Invariant
+    // Guards against: jargon, wordy permission/logging labels, or trailing ellipses returning to the IMK menu.
+
+    func testProp20_MenuLabelsConciseAndNoEllipsisInvariant() throws {
+        let controllerURL = repoRootURL().appendingPathComponent("macos/Sources/MixedInputApp/MixedInputController.swift")
+        let src = try String(contentsOf: controllerURL, encoding: .utf8)
+        guard let menuStart = src.range(of: "override func menu() -> NSMenu!"),
+              let menuEnd = src.range(of: "return menu", range: menuStart.upperBound..<src.endIndex) else {
+            return XCTFail("Could not locate menu() in MixedInputController.swift")
+        }
+        let menuBody = String(src[menuStart.lowerBound..<menuEnd.upperBound])
+
+        XCTAssertFalse(menuBody.contains("…"), "Menu items must not contain ellipsis '…'")
+        XCTAssertFalse(menuBody.contains("..."), "Menu items must not contain '...'")
+        for jargon in ["盘古之白", "语境自适应", "纠错样本", "深度上下文", "直接上屏"] {
+            XCTAssertFalse(menuBody.contains(jargon), "Menu items must avoid jargon '\(jargon)'")
+        }
+        for expected in [
+            "中英混输模式",
+            "纯英文模式（直接输入英文）",
+            "轻按 Shift 切换中/英文",
+            "中英文之间自动加空格",
+            "自动匹配中/英文标点",
+            "连按两次标点切换中/英样式",
+            "按键容错与拼写纠错",
+            "个人词库与统计",
+            "自定义常用词",
+            "记录本地纠错日志",
+            "辅助功能权限（已开启）",
+            "开启辅助功能权限",
+        ] {
+            XCTAssertTrue(menuBody.contains(expected), "Expected concise menu item '\(expected)'")
+        }
     }
 }

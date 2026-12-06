@@ -281,10 +281,36 @@ def compile_lexicon(
     rime_mixed_tables: Optional[List[Path]] = None,
     en_dicts: Optional[List[Path]] = None,
     hotwords_yaml: Optional[Path] = None,
+    preserve_user_data: bool = True,
 ) -> Dict[str, int]:
     """Build the SQLite lexicon database consumed by Swift MixedCore."""
     scheme = ShuangpinScheme.from_json(scheme_path)
     output_db.parent.mkdir(parents=True, exist_ok=True)
+
+    saved_user_freq: List[Tuple[str, str, int, int]] = []
+    saved_user_margin: List[Tuple[str, str, str, str, float, int, int]] = []
+    if preserve_user_data and output_db.exists():
+        try:
+            old_conn = sqlite3.connect(str(output_db))
+            tables = {
+                r[0]
+                for r in old_conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
+            if "user_freq" in tables:
+                saved_user_freq = old_conn.execute(
+                    "SELECT raw_code, selected_text, count, last_used_ts FROM user_freq"
+                ).fetchall()
+            if "user_context_margin" in tables:
+                saved_user_margin = old_conn.execute(
+                    "SELECT app_scope, prev_token, raw_code, text, margin, count, last_used_ts FROM user_context_margin"
+                ).fetchall()
+            old_conn.close()
+        except sqlite3.DatabaseError:
+            saved_user_freq = []
+            saved_user_margin = []
+
     for suffix in ("", "-wal", "-shm"):
         candidate = Path(str(output_db) + suffix)
         if candidate.exists():
@@ -384,9 +410,40 @@ def compile_lexicon(
         )
         en_count = len(en_rows)
 
+        if saved_user_freq:
+            conn.executemany(
+                "INSERT OR REPLACE INTO user_freq (raw_code, selected_text, count, last_used_ts) VALUES (?, ?, ?, ?)",
+                saved_user_freq,
+            )
+        if saved_user_margin:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS user_context_margin (
+                    app_scope TEXT NOT NULL,
+                    prev_token TEXT NOT NULL,
+                    raw_code TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    margin REAL NOT NULL,
+                    count INTEGER NOT NULL,
+                    last_used_ts INTEGER NOT NULL,
+                    PRIMARY KEY (app_scope, prev_token, raw_code, text)
+                )
+                """
+            )
+            conn.executemany(
+                "INSERT OR REPLACE INTO user_context_margin (app_scope, prev_token, raw_code, text, margin, count, last_used_ts) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                saved_user_margin,
+            )
+
     conn.execute("ANALYZE;")
     conn.close()
-    return {"cn_entries": cn_count, "cn_skipped": cn_skipped, "en_entries": en_count}
+    return {
+        "cn_entries": cn_count,
+        "cn_skipped": cn_skipped,
+        "en_entries": en_count,
+        "preserved_user_freq": len(saved_user_freq),
+        "preserved_user_margin": len(saved_user_margin),
+    }
 
 
 def main() -> None:
@@ -401,6 +458,11 @@ def main() -> None:
     parser.add_argument("--rime-mixed-table", type=Path, action="append", default=[])
     parser.add_argument("--en-dict", type=Path, action="append", default=[])
     parser.add_argument("--hotwords", type=Path, default=None)
+    parser.add_argument(
+        "--fresh",
+        action="store_true",
+        help="Do not preserve user_freq / user_context_margin from an existing DB",
+    )
     args = parser.parse_args()
 
     stats = compile_lexicon(
@@ -412,6 +474,7 @@ def main() -> None:
         rime_mixed_tables=args.rime_mixed_table,
         en_dicts=args.en_dict,
         hotwords_yaml=args.hotwords,
+        preserve_user_data=not args.fresh,
     )
     print(f"Compiled lexicon -> {args.output}: {stats}")
 
