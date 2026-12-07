@@ -303,4 +303,72 @@ final class FrictionUXImprovementsTests: XCTestCase {
         }
         XCTAssertEqual(ContextProvider.classifyAppPrior(bundleID: nil), .balanced)
     }
+
+    // MARK: - Printable ASCII Symbols During Composition (`/`, `@`, `#`, `~`, etc.)
+
+    func testSlashAndOtherPrintableASCIISymbolsCommitInsteadOfPassingThroughWhileComposing() {
+        let symbols: [(UInt16, Character)] = [
+            (44, "/"),
+            (19, "@"),
+            (20, "#"),
+            (23, "%"),
+            (26, "&"),
+            (28, "*"),
+            (50, "~"),
+            (50, "`"),
+            (33, "{"),
+            (30, "}"),
+            (42, "|"),
+        ]
+
+        for (keyCode, ch) in symbols {
+            for expanded in [false, true] {
+                for count in [0, 1, 5] {
+                    let act = CompositionKeyRouter.route(
+                        keyCode: keyCode,
+                        characters: String(ch),
+                        hasCommandControlOption: false,
+                        isComposing: true,
+                        rawBufferLastChar: "u",
+                        candidateCount: count,
+                        selectedIndex: 0,
+                        pageSize: 5,
+                        inputMode: .chineseMixed,
+                        isExpanded: expanded
+                    )
+                    XCTAssertEqual(
+                        act,
+                        .handlePunctuation(ch),
+                        "Printable symbol '\(ch)' while composing must commit via .handlePunctuation, never .passThrough"
+                    )
+                }
+            }
+
+            // When NOT composing, these ASCII symbols pass through untouched.
+            let idleAct = CompositionKeyRouter.route(
+                keyCode: keyCode,
+                characters: String(ch),
+                hasCommandControlOption: false,
+                isComposing: false,
+                rawBufferLastChar: nil,
+                candidateCount: 0,
+                selectedIndex: 0,
+                pageSize: 5,
+                inputMode: .chineseMixed,
+                isExpanded: false
+            )
+            XCTAssertEqual(
+                idleAct,
+                .passThrough,
+                "Symbol '\(ch)' when not composing must still pass through"
+            )
+        }
+
+        // Formatting `/` and other non-fullwidth symbols after Chinese prose preserves half-width ASCII.
+        let formatter = MixedTextFormatter()
+        XCTAssertEqual(formatter.formatPunctuation("/", precedingText: "比如"), "/")
+        XCTAssertEqual(formatter.formatPunctuation("@", precedingText: "比如"), "@")
+        XCTAssertEqual(formatter.formatPunctuation("#", precedingText: "比如"), "#")
+        XCTAssertEqual(formatter.formatPunctuation("~", precedingText: "比如"), "~")
+    }
 }

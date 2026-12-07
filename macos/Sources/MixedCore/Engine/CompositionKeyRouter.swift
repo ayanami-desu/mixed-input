@@ -322,6 +322,13 @@ public enum CompositionKeyRouter {
                 }
                 return .handlePunctuation(ch)
             }
+            // Any remaining printable ASCII symbol while composing (`/`, `@`, `#`, `%`, `&`, `*`,
+            // `~`, `` ` ``, `{`, `}`, `|`, or `-`/`=`/`+` when no candidates exist) must commit the
+            // active composition and emit the symbol instead of passing through raw to the host app,
+            // which otherwise wipes marked text while leaving `CompositionSession` & candidate UI orphaned.
+            if isComposing, let ascii = ch.asciiValue, ascii >= 0x21 && ascii <= 0x7E {
+                return .handlePunctuation(ch)
+            }
         }
 
         return .passThrough
