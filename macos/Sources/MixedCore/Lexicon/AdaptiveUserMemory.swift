@@ -114,6 +114,14 @@ public final class AdaptiveUserMemory: @unchecked Sendable {
         let key: String
     }
 
+    private static let maxSingleCharUnconditionedAppMargin = 1.0
+    private static let maxSingleCharUnconditionedGlobalMargin = 0.8
+    private static let maxSingleCharUnconditionedCombinedBonus = 1.2
+
+    private static func isSingleCharChineseCode(rawCode: String, text: String) -> Bool {
+        rawCode.count <= 2 && text.count == 1 && text.allSatisfy(MixedTextFormatter.isCJK)
+    }
+
     public static let globalScope = "global"
 
     public let config: Config
@@ -369,18 +377,28 @@ public final class AdaptiveUserMemory: @unchecked Sendable {
         }
 
         var keysToPersist: [(MarginKey, MarginRecord)] = []
+        let isSingleCharCn = Self.isSingleCharChineseCode(rawCode: key, text: chosen)
+        let shouldUpdateUnconditioned = !isSingleCharCn || !uniqueSkipped.isEmpty
 
         lock.lock()
-        // 1. Boost chosen text in appScope, optional bigram scope, and bounded global scope
-        let appKey = MarginKey(appScope: appScope, prevToken: "", rawCode: key, text: chosen)
-        let appRec = applyMarginDeltaLocked(
-            for: appKey,
-            delta: config.positiveStepEta,
-            countDelta: 1,
-            maxMargin: config.maxPositiveMargin,
-            nowTs: nowTs
-        )
-        keysToPersist.append((appKey, appRec))
+        // 1. Boost chosen text in appScope, optional bigram scope, and bounded global scope.
+        //    For single-character Chinese entries (rawCode <= 2), unconditioned updates are mistake-driven
+        //    (only when higher-ranked candidates were skipped) and tightly capped so routine commits
+        //    never overpower multi-char phrases or RimeGramLM collocations.
+        if shouldUpdateUnconditioned {
+            let appMax = isSingleCharCn
+                ? min(config.maxPositiveMargin, Self.maxSingleCharUnconditionedAppMargin)
+                : config.maxPositiveMargin
+            let appKey = MarginKey(appScope: appScope, prevToken: "", rawCode: key, text: chosen)
+            let appRec = applyMarginDeltaLocked(
+                for: appKey,
+                delta: config.positiveStepEta,
+                countDelta: 1,
+                maxMargin: appMax,
+                nowTs: nowTs
+            )
+            keysToPersist.append((appKey, appRec))
+        }
 
         if !prevToken.isEmpty {
             let bigramKey = MarginKey(appScope: appScope, prevToken: prevToken, rawCode: key, text: chosen)
@@ -398,13 +416,16 @@ public final class AdaptiveUserMemory: @unchecked Sendable {
             && PostLatticeDisambiguator.highConflictShortAcronyms.contains(key)
             && !chosen.contains(where: MixedTextFormatter.isCJK)
 
-        if !isAppScopedShortEnAcronym {
+        if !isAppScopedShortEnAcronym && shouldUpdateUnconditioned {
+            let globalMax = isSingleCharCn
+                ? min(config.maxGlobalPositiveMargin, Self.maxSingleCharUnconditionedGlobalMargin)
+                : config.maxGlobalPositiveMargin
             let globalKey = MarginKey(appScope: Self.globalScope, prevToken: "", rawCode: key, text: chosen)
             let globalRec = applyMarginDeltaLocked(
                 for: globalKey,
                 delta: config.positiveStepEta,
                 countDelta: 1,
-                maxMargin: config.maxGlobalPositiveMargin,
+                maxMargin: globalMax,
                 nowTs: nowTs
             )
             keysToPersist.append((globalKey, globalRec))
@@ -476,15 +497,19 @@ public final class AdaptiveUserMemory: @unchecked Sendable {
 
         var upserts: [(MarginKey, MarginRecord)] = []
         var deletes: [MarginKey] = []
+        let isSingleCharCn = Self.isSingleCharChineseCode(rawCode: key, text: chosen)
+        let shouldRevertUnconditioned = !isSingleCharCn || !uniqueSkipped.isEmpty
 
         lock.lock()
-        revertMarginLocked(
-            for: MarginKey(appScope: appScope, prevToken: "", rawCode: key, text: chosen),
-            delta: -config.positiveStepEta,
-            countDelta: -1,
-            upserts: &upserts,
-            deletes: &deletes
-        )
+        if shouldRevertUnconditioned {
+            revertMarginLocked(
+                for: MarginKey(appScope: appScope, prevToken: "", rawCode: key, text: chosen),
+                delta: -config.positiveStepEta,
+                countDelta: -1,
+                upserts: &upserts,
+                deletes: &deletes
+            )
+        }
         if !prevToken.isEmpty {
             revertMarginLocked(
                 for: MarginKey(appScope: appScope, prevToken: prevToken, rawCode: key, text: chosen),
@@ -494,13 +519,15 @@ public final class AdaptiveUserMemory: @unchecked Sendable {
                 deletes: &deletes
             )
         }
-        revertMarginLocked(
-            for: MarginKey(appScope: Self.globalScope, prevToken: "", rawCode: key, text: chosen),
-            delta: -config.positiveStepEta,
-            countDelta: -1,
-            upserts: &upserts,
-            deletes: &deletes
-        )
+        if shouldRevertUnconditioned {
+            revertMarginLocked(
+                for: MarginKey(appScope: Self.globalScope, prevToken: "", rawCode: key, text: chosen),
+                delta: -config.positiveStepEta,
+                countDelta: -1,
+                upserts: &upserts,
+                deletes: &deletes
+            )
+        }
 
         for skipped in uniqueSkipped {
             revertMarginLocked(
@@ -604,7 +631,8 @@ public final class AdaptiveUserMemory: @unchecked Sendable {
         text: String,
         precedingText: String = "",
         appPrior: AppLanguagePrior = .balanced,
-        now: Date? = nil
+        now: Date? = nil,
+        bigramOnly: Bool = false
     ) -> Double {
         let key = rawCode.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         let target = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -615,22 +643,31 @@ public final class AdaptiveUserMemory: @unchecked Sendable {
         let nowTs = (now ?? currentNow()).timeIntervalSince1970
 
         lock.lock()
-        let appRec = marginMemory[MarginKey(appScope: appScope, prevToken: "", rawCode: key, text: target)]
+        let appRec = bigramOnly
+            ? nil
+            : marginMemory[MarginKey(appScope: appScope, prevToken: "", rawCode: key, text: target)]
         let bigramRec = prevToken.isEmpty
             ? nil
             : marginMemory[MarginKey(appScope: appScope, prevToken: prevToken, rawCode: key, text: target)]
-        let globalRec = marginMemory[MarginKey(appScope: Self.globalScope, prevToken: "", rawCode: key, text: target)]
+        let globalRec = bigramOnly
+            ? nil
+            : marginMemory[MarginKey(appScope: Self.globalScope, prevToken: "", rawCode: key, text: target)]
         lock.unlock()
 
-        var bonus = 0.0
+        var unconditionedBonus = 0.0
         if let appRec {
-            bonus += config.appScopeWeight * appRec.margin * recencyDecay(lastUsedTs: appRec.lastUsedTs, nowTs: nowTs)
-        }
-        if let bigramRec {
-            bonus += config.bigramScopeWeight * bigramRec.margin * recencyDecay(lastUsedTs: bigramRec.lastUsedTs, nowTs: nowTs)
+            unconditionedBonus += config.appScopeWeight * appRec.margin * recencyDecay(lastUsedTs: appRec.lastUsedTs, nowTs: nowTs)
         }
         if let globalRec {
-            bonus += config.globalScopeWeight * globalRec.margin * recencyDecay(lastUsedTs: globalRec.lastUsedTs, nowTs: nowTs)
+            unconditionedBonus += config.globalScopeWeight * globalRec.margin * recencyDecay(lastUsedTs: globalRec.lastUsedTs, nowTs: nowTs)
+        }
+        if unconditionedBonus > 0.0 && Self.isSingleCharChineseCode(rawCode: key, text: target) {
+            unconditionedBonus = min(unconditionedBonus, Self.maxSingleCharUnconditionedCombinedBonus)
+        }
+
+        var bonus = unconditionedBonus
+        if let bigramRec {
+            bonus += config.bigramScopeWeight * bigramRec.margin * recencyDecay(lastUsedTs: bigramRec.lastUsedTs, nowTs: nowTs)
         }
         return bonus
     }
