@@ -76,7 +76,7 @@ public final class MixedLatticeDecoder: Sendable {
     private static let highFreqTechThreeLetterTokens: Set<String> = [
         "bug", "api", "git", "log", "tcp", "dns", "sql", "llm", "gpu", "cpu", "ssh",
         "key", "get", "set", "dev", "run", "map", "fix", "max", "min", "pip", "npm",
-        "hot", "bun", "wrk", "mlx", "ios", "ram", "rom", "ssd", "hdd", "css", "dom",
+        "hot", "wrk", "mlx", "ios", "ram", "rom", "ssd", "hdd", "css", "dom",
         "cli", "cmd", "esc", "sdk", "ide", "url", "uri", "app", "env", "var", "err",
         "req", "res", "ctx", "cfg", "arg", "int", "str", "obj", "val", "ptr", "ref",
         "len", "idx", "sum", "avg", "add", "del", "put", "pop", "new", "old", "out",
@@ -255,7 +255,22 @@ public final class MixedLatticeDecoder: Sendable {
                     let isRear = (i + len == n)
                     for entry in entries {
                         let seg = DecodedSegment(rawSlice: slice, text: entry.text, isEnglish: false)
-                        let edgeScore = entry.score + segmentBasePenalty + singleCharAdjustment
+                        let baClauseFinalDelta: Double
+                        if isRear && charCount == 1 && slice.lowercased() == "ba" {
+                            baClauseFinalDelta = Self.clauseFinalBaAdjustment(
+                                charText: entry.text,
+                                rawInputLength: n,
+                                precedingText: context.precedingText,
+                                precedingInComposition: i > 0 ? String(chars[0..<i]) : ""
+                            )
+                        } else if isRear && charCount >= 3 && entry.text.hasSuffix("把") {
+                            // Truncated 3+ char Tencent n-grams ending in prepositional `把` (e.g. `还是把`, `就是把`)
+                            // should yield at utterance end to compositional `还是 + 吧`.
+                            baClauseFinalDelta = -1.6
+                        } else {
+                            baClauseFinalDelta = 0.0
+                        }
+                        let edgeScore = entry.score + segmentBasePenalty + singleCharAdjustment + baClauseFinalDelta
                         let encodedWord = gramLM?.preencodeWord(entry.text)
                         extend(
                             from: dp[i],
@@ -333,7 +348,9 @@ public final class MixedLatticeDecoder: Sendable {
                                 exactCodeLength: remaining + 1,
                                 limit: 3
                             )
-                            let preferredUserCN = lexicon.preferredChineseUserSelection(for: tailSlice)
+                            let preferredUserCN = !hasPrevTechSignal
+                                ? lexicon.preferredChineseUserSelection(for: tailSlice)
+                                : nil
                             if let pref = preferredUserCN, !entries.contains(where: { $0.text == pref.text }) {
                                 entries.insert(
                                     LexiconEntry(
@@ -500,11 +517,35 @@ public final class MixedLatticeDecoder: Sendable {
                         isEnglish: true,
                         isProperNoun: entry.isProperNoun || hasUpper
                     )
+                    let isLowFreqTitleCaseFourLetterCollidingCN: Bool
+                    if sliceLen == 4 && !hasUpper && !hasTechChar
+                        && entry.isProperNoun
+                        && entry.weight <= 5_000.0
+                        && !context.workspaceTier2Tokens.contains(lowerSlice)
+                        && (i + 3 < n && validLowerPairAt[i] && validLowerPairAt[i + 2]) {
+                        let upperCount = entry.text.filter(\.isUppercase).count
+                        isLowFreqTitleCaseFourLetterCollidingCN = (upperCount == 1 && entry.text.first?.isUppercase == true)
+                    } else {
+                        isLowFreqTitleCaseFourLetterCollidingCN = false
+                    }
                     var adjust = 0.0
                     if hasUpper { adjust += latticeWeights.englishUppercaseBonus }
                     if hasTechChar { adjust += latticeWeights.englishTechCharBonus }
-                    if entry.isProperNoun && sliceLen >= 3 && (hasUpper || sliceLen >= 4 || isKnownTech3) {
+                    if entry.isProperNoun
+                        && sliceLen >= 3
+                        && (hasUpper || sliceLen >= 4 || isKnownTech3)
+                        && !(isLowFreqTitleCaseFourLetterCollidingCN && context.appPrior != .englishHeavy && !hasPrevTechSignal) {
                         adjust += latticeWeights.englishProperNounBonus
+                    }
+                    if isLowFreqTitleCaseFourLetterCollidingCN {
+                        switch context.appPrior {
+                        case .englishHeavy:
+                            break
+                        case .balanced:
+                            if !hasPrevTechSignal { adjust += -11.0 }
+                        case .chineseHeavy:
+                            adjust += hasPrevTechSignal ? -5.0 : -12.0
+                        }
                     }
                     if sliceLen == 2 && !hasUpper {
                         if Self.highConflictShortTokens.contains(lowerSlice) {
@@ -596,6 +637,11 @@ public final class MixedLatticeDecoder: Sendable {
                     let sliceLen = j - i
                     // Never fuzz a span that is just 1 char shorter than an exact English word at `i` (e.g. `githu` before `github`)
                     if sliceLen >= 4 && exactEnLens.contains(sliceLen + 1) {
+                        continue
+                    }
+                    // Never allow 1-edit English fuzzy matching to swallow across a clean CN|EN or EN|CN boundary
+                    // (e.g. `bagit` in `bagitchku` = `ba(把)` + `git`, must never be fuzzed into `bait`).
+                    if sliceLen >= 5 && canSplitIntoChineseAndExactEnglish(slice) {
                         continue
                     }
                     let lowerSlice = slice.lowercased()
@@ -1143,6 +1189,101 @@ public final class MixedLatticeDecoder: Sendable {
         return true
     }
 
+    /// Returns `true` if `slice` (length >= 5) can be cleanly partitioned into a valid Chinese Shuangpin
+    /// prefix + an exact English lexicon word (e.g. `ba` + `git` in `bagit`), or an exact English word +
+    /// valid Chinese Shuangpin suffix. Guards 1-edit English fuzzy matching from swallowing across CN/EN boundaries.
+    private func canSplitIntoChineseAndExactEnglish(_ slice: String) -> Bool {
+        let chars = Array(slice.lowercased())
+        let len = chars.count
+        guard len >= 5 else { return false }
+
+        // 1. Valid Chinese Shuangpin prefix (even length 2, 4, ...) + exact English suffix (length >= 2)
+        var cnLen = 2
+        while cnLen <= len - 2 {
+            let cnPrefix = String(chars[0..<cnLen])
+            let enSuffix = String(chars[cnLen..<len])
+            if isAllValidShuangpinPairs(cnPrefix),
+               !lexicon.lookupChinese(spCode: cnPrefix, limit: 1).isEmpty,
+               !lexicon.lookupEnglish(key: enSuffix, limit: 1).isEmpty {
+                return true
+            }
+            cnLen += 2
+        }
+
+        // 2. Exact English prefix (length >= 2) + valid Chinese Shuangpin suffix (even length 2, 4, ...)
+        var suffixCnLen = 2
+        while suffixCnLen <= len - 2 {
+            let enPrefix = String(chars[0..<(len - suffixCnLen)])
+            let cnSuffix = String(chars[(len - suffixCnLen)..<len])
+            if isAllValidShuangpinPairs(cnSuffix),
+               !lexicon.lookupChinese(spCode: cnSuffix, limit: 1).isEmpty,
+               !lexicon.lookupEnglish(key: enPrefix, limit: 1).isEmpty {
+                return true
+            }
+            suffixCnLen += 2
+        }
+
+        return false
+    }
+
+    /// Pre-verbal / modal / conjunction / subject / quantifier cues that naturally precede prepositional `把`
+    /// (e.g. `我决定` + `ba` -> `把`, `然后` + `ba` -> `把`, `一把`), so standalone `ba` after them should NOT
+    /// be biased toward clause-final modal particle `吧`.
+    private static let baPrepositionCueSuffixes: [String] = [
+        "决定", "打算", "准备", "想要", "希望", "建议", "同意", "试图", "尝试", "愿意",
+        "应该", "可以", "能够", "必须", "需要", "不要", "不能", "不用", "不会", "最好",
+        "干脆", "顺便", "顺手", "直接", "然后", "接着", "马上", "立刻", "能否", "怎么",
+        "为什么", "帮我", "替我", "给我", "让我", "叫我",
+    ]
+    private static let baPrepositionSingleCharCues: Set<Character> = [
+        "先", "再", "就", "要", "想", "请", "别", "帮", "给", "让", "去", "来",
+        "我", "你", "他", "她", "它", "们", "也", "都", "又", "还", "只", "才",
+        "一", "两", "三", "四", "五", "几", "这", "那", "每", "半", "大", "小",
+    ]
+    private static let baClauseBreakers: Set<Character> = [
+        "，", "。", "！", "？", "；", "：", "、", "（", "）", "“", "”", "‘", "’",
+        ",", ".", "!", "?", ";", ":", "(", ")", "[", "]", "{", "}", "\"", "'", "\n", "\r", "\t",
+    ]
+
+    /// In Chinese grammar, prepositional `把` almost never terminates a completed clause (`清理吧`, `收尾吧`,
+    /// `还是吧`, `那就这样吧`), whereas `吧` is a canonical sentence-final modal particle.
+    /// Applies a mild clause-final prior ONLY when isolated single-char `ba` is at the end (`isRear == true`)
+    /// after a completed predicate/NP, while preserving clause-initial `把`, mid-sentence `把这个`, and
+    /// `把`-introducing pre-verbal contexts (`我决定` + `ba` -> `把`).
+    private static func clauseFinalBaAdjustment(
+        charText: String,
+        rawInputLength: Int,
+        precedingText: String,
+        precedingInComposition: String
+    ) -> Double {
+        guard charText == "吧" || charText == "把" else { return 0.0 }
+
+        if rawInputLength >= 4 && !precedingInComposition.isEmpty {
+            // Multi-syllable utterance ending in isolated single-char `ba` (e.g. `hduiba` -> `还是吧`,
+            // `qkliba` -> `清理吧`, `veyhba` -> `这样吧`). Multi-char noun/quantifier words (`一把`, `火把`)
+            // are matched as 2-char lexicon entries and never hit this single-char path.
+            return (charText == "吧") ? 1.1 : -0.6
+        }
+
+        // Standalone 2-char `ba`: inspect immediate preceding text before cursor.
+        let trimmed = precedingText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let last = trimmed.last, !baClauseBreakers.contains(last) else {
+            // At clause start (`""` or right after `，`/`。`/`；`/etc.), a new clause starts with
+            // prepositional `把` rather than sentence-final modal particle `吧` (also prevents
+            // `trailingCJK` across a comma from pulling `备份 + 吧`).
+            return (charText == "把") ? 0.8 : -0.8
+        }
+        // If preceded by a pre-verbal/subject/modal/quantifier cue (`我决定`, `然后`, `先`, `不要`, `一`),
+        // let base lexicon + RimeGramLM decide naturally (`把` wins).
+        if baPrepositionSingleCharCues.contains(last) {
+            return 0.0
+        }
+        for cue in baPrepositionCueSuffixes where trimmed.hasSuffix(cue) {
+            return 0.0
+        }
+        return (charText == "吧") ? 0.9 : -0.4
+    }
+
     private func isCompactOOVTechToken(_ slice: String) -> Bool {
         guard let first = slice.first, first.isASCII else { return false }
         // Starts with uppercase letter (e.g. `CamelCase`, `ACRONYM`) or contains digit near start (e.g. `k8s`, `v2`)
@@ -1480,6 +1621,9 @@ public final class MixedLatticeDecoder: Sendable {
                 chars.append(ch)
                 if chars.count >= maxCount { break }
             } else if !chars.isEmpty {
+                break
+            } else if baClauseBreakers.contains(ch) {
+                // Do not bridge Chinese n-gram context across clause/sentence punctuation (`，`, `。`, `；`, etc.).
                 break
             } else if ch.isASCII && (ch.isLetter || ch.isNumber) {
                 // Preceding text ends in an English/numeric token, so Chinese n-gram context does not cross it.

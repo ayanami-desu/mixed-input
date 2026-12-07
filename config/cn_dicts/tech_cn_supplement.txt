@@ -22,9 +22,19 @@
 知乎	zhi hu	60000
 并发	bing fa	180000
 重载	chong zai	60000
+阈值	yu zhi	240000
+包络	bao luo	60000
+版本号	ban ben hao	360000
+不计费	bu ji fei	120000
+合理吗	he li ma	60000
+还是吧	hai shi ba	40000
+网卡	wang ka	180000
 
 # --- 适度提权（保留日常高频词出发/一处/演示/贷款基准，便于技术语境下消歧器翻转）---
 移除	yi chu	140000
 带宽	dai kuan	380000
 延时	yan shi	160000
 触发	chu fa	280000
+对齐	dui qi	180000
+超时	chao shi	260000
+示例	shi li	260000

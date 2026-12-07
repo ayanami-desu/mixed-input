@@ -117,9 +117,16 @@ public final class AdaptiveUserMemory: @unchecked Sendable {
     private static let maxSingleCharUnconditionedAppMargin = 1.0
     private static let maxSingleCharUnconditionedGlobalMargin = 0.8
     private static let maxSingleCharUnconditionedCombinedBonus = 1.2
+    private static let maxTwoCharSingleUnconditionedAppMargin = 0.30
+    private static let maxTwoCharSingleUnconditionedGlobalMargin = 0.20
+    private static let maxTwoCharSingleUnconditionedCombinedBonus = 0.35
 
     private static func isSingleCharChineseCode(rawCode: String, text: String) -> Bool {
         rawCode.count <= 2 && text.count == 1 && text.allSatisfy(MixedTextFormatter.isCJK)
+    }
+
+    private static func isTwoCharSingleChineseCode(rawCode: String, text: String) -> Bool {
+        rawCode.count == 2 && text.count == 1 && text.allSatisfy(MixedTextFormatter.isCJK)
     }
 
     public static let globalScope = "global"
@@ -378,21 +385,27 @@ public final class AdaptiveUserMemory: @unchecked Sendable {
 
         var keysToPersist: [(MarginKey, MarginRecord)] = []
         let isSingleCharCn = Self.isSingleCharChineseCode(rawCode: key, text: chosen)
+        let isTwoCharSingleCn = Self.isTwoCharSingleChineseCode(rawCode: key, text: chosen)
         let shouldUpdateUnconditioned = !isSingleCharCn || !uniqueSkipped.isEmpty
 
         lock.lock()
         // 1. Boost chosen text in appScope, optional bigram scope, and bounded global scope.
         //    For single-character Chinese entries (rawCode <= 2), unconditioned updates are mistake-driven
-        //    (only when higher-ranked candidates were skipped) and tightly capped so routine commits
-        //    never overpower multi-char phrases or RimeGramLM collocations.
+        //    (only when higher-ranked candidates were skipped) and tightly capped — especially for complete
+        //    2-char syllables (`ui`, `de`, `hv`, `ba`) where a 1-time rare pick must never poison defaults.
         if shouldUpdateUnconditioned {
-            let appMax = isSingleCharCn
-                ? min(config.maxPositiveMargin, Self.maxSingleCharUnconditionedAppMargin)
-                : config.maxPositiveMargin
+            let appMax: Double
+            if isTwoCharSingleCn {
+                appMax = min(config.maxPositiveMargin, Self.maxTwoCharSingleUnconditionedAppMargin)
+            } else if isSingleCharCn {
+                appMax = min(config.maxPositiveMargin, Self.maxSingleCharUnconditionedAppMargin)
+            } else {
+                appMax = config.maxPositiveMargin
+            }
             let appKey = MarginKey(appScope: appScope, prevToken: "", rawCode: key, text: chosen)
             let appRec = applyMarginDeltaLocked(
                 for: appKey,
-                delta: config.positiveStepEta,
+                delta: isTwoCharSingleCn ? min(config.positiveStepEta, 0.25) : config.positiveStepEta,
                 countDelta: 1,
                 maxMargin: appMax,
                 nowTs: nowTs
@@ -417,13 +430,18 @@ public final class AdaptiveUserMemory: @unchecked Sendable {
             && !chosen.contains(where: MixedTextFormatter.isCJK)
 
         if !isAppScopedShortEnAcronym && shouldUpdateUnconditioned {
-            let globalMax = isSingleCharCn
-                ? min(config.maxGlobalPositiveMargin, Self.maxSingleCharUnconditionedGlobalMargin)
-                : config.maxGlobalPositiveMargin
+            let globalMax: Double
+            if isTwoCharSingleCn {
+                globalMax = min(config.maxGlobalPositiveMargin, Self.maxTwoCharSingleUnconditionedGlobalMargin)
+            } else if isSingleCharCn {
+                globalMax = min(config.maxGlobalPositiveMargin, Self.maxSingleCharUnconditionedGlobalMargin)
+            } else {
+                globalMax = config.maxGlobalPositiveMargin
+            }
             let globalKey = MarginKey(appScope: Self.globalScope, prevToken: "", rawCode: key, text: chosen)
             let globalRec = applyMarginDeltaLocked(
                 for: globalKey,
-                delta: config.positiveStepEta,
+                delta: isTwoCharSingleCn ? min(config.positiveStepEta, 0.20) : config.positiveStepEta,
                 countDelta: 1,
                 maxMargin: globalMax,
                 nowTs: nowTs
@@ -431,17 +449,23 @@ public final class AdaptiveUserMemory: @unchecked Sendable {
             keysToPersist.append((globalKey, globalRec))
         }
 
-        // 2. Mildly demote skipped candidates ranked above chosenText (app-scoped only)
+        // 2. Mildly demote skipped candidates ranked above chosenText (app-scoped only).
+        //    For complete 2-char single-character Chinese (`ui`, `de`, `hv`), never demote defaults
+        //    unconditionally (`prevToken == ""`), so picking `式`/`得`/`灰` once never penalizes `是`/`的`/`会`
+        //    across unrelated sentences; keep bigram-scoped demotions when `prevToken` is present.
         for skipped in uniqueSkipped {
-            let skipAppKey = MarginKey(appScope: appScope, prevToken: "", rawCode: key, text: skipped)
-            let skipAppRec = applyMarginDeltaLocked(
-                for: skipAppKey,
-                delta: -config.negativeStepEta,
-                countDelta: 0,
-                maxMargin: config.maxPositiveMargin,
-                nowTs: nowTs
-            )
-            keysToPersist.append((skipAppKey, skipAppRec))
+            let skipIsTwoCharSingleCn = Self.isTwoCharSingleChineseCode(rawCode: key, text: skipped)
+            if !skipIsTwoCharSingleCn {
+                let skipAppKey = MarginKey(appScope: appScope, prevToken: "", rawCode: key, text: skipped)
+                let skipAppRec = applyMarginDeltaLocked(
+                    for: skipAppKey,
+                    delta: -config.negativeStepEta,
+                    countDelta: 0,
+                    maxMargin: config.maxPositiveMargin,
+                    nowTs: nowTs
+                )
+                keysToPersist.append((skipAppKey, skipAppRec))
+            }
 
             if !prevToken.isEmpty {
                 let skipBigramKey = MarginKey(appScope: appScope, prevToken: prevToken, rawCode: key, text: skipped)
@@ -661,7 +685,9 @@ public final class AdaptiveUserMemory: @unchecked Sendable {
         if let globalRec {
             unconditionedBonus += config.globalScopeWeight * globalRec.margin * recencyDecay(lastUsedTs: globalRec.lastUsedTs, nowTs: nowTs)
         }
-        if unconditionedBonus > 0.0 && Self.isSingleCharChineseCode(rawCode: key, text: target) {
+        if Self.isTwoCharSingleChineseCode(rawCode: key, text: target) {
+            unconditionedBonus = min(max(0.0, unconditionedBonus), Self.maxTwoCharSingleUnconditionedCombinedBonus)
+        } else if unconditionedBonus > 0.0 && Self.isSingleCharChineseCode(rawCode: key, text: target) {
             unconditionedBonus = min(unconditionedBonus, Self.maxSingleCharUnconditionedCombinedBonus)
         }
 
