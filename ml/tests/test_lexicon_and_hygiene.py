@@ -109,6 +109,9 @@ class TestLexiconCompilerAndHygiene(unittest.TestCase):
             db_path = Path(tmpdir) / "lexicon.sqlite"
             stats = compile_lexicon(output_db=db_path)
             self.assertEqual(stats["cn_entries"], len(entries))
+            # Atomic swap must leave no stray temp files or WAL/SHM sidecars.
+            leftovers = [p.name for p in Path(tmpdir).iterdir() if p.name != "lexicon.sqlite"]
+            self.assertEqual(leftovers, [])
             conn = sqlite3.connect(str(db_path))
             rows = dict(
                 conn.execute("SELECT text, sp_code FROM cn_entries").fetchall()
@@ -120,6 +123,16 @@ class TestLexiconCompilerAndHygiene(unittest.TestCase):
             self.assertEqual(rows["灰测"], "hvce")
             self.assertEqual(rows["隧道池"], "svdcii")
             self.assertEqual(rows["工作树"], "gszouu")
+
+            # Recompiling over an existing DB preserves user_freq cleanly via temp file + atomic replace.
+            conn2 = sqlite3.connect(str(db_path))
+            conn2.execute("INSERT INTO user_freq VALUES ('dujnjk', '独角鲸', 3, 1700000000)")
+            conn2.commit()
+            conn2.close()
+            stats2 = compile_lexicon(output_db=db_path, preserve_user_data=True)
+            self.assertEqual(stats2["preserved_user_freq"], 1)
+            leftovers2 = [p.name for p in Path(tmpdir).iterdir() if p.name != "lexicon.sqlite"]
+            self.assertEqual(leftovers2, [])
 
     def test_clean_adaptive_memory_is_safe_and_idempotent(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
