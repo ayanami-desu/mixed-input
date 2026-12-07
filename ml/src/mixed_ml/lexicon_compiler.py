@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sqlite3
 from pathlib import Path
@@ -324,7 +325,7 @@ def compile_lexicon(
     saved_user_margin: List[Tuple[str, str, str, str, float, int, int]] = []
     if preserve_user_data and output_db.exists():
         try:
-            old_conn = sqlite3.connect(str(output_db))
+            old_conn = sqlite3.connect(f"file:{output_db}?mode=ro", uri=True)
             tables = {
                 r[0]
                 for r in old_conn.execute(
@@ -344,150 +345,186 @@ def compile_lexicon(
             saved_user_freq = []
             saved_user_margin = []
 
-    for suffix in ("", "-wal", "-shm"):
-        candidate = Path(str(output_db) + suffix)
-        if candidate.exists():
-            candidate.unlink()
+    # Build into a sibling temp file first and atomically swap via os.replace so any
+    # running MixedInputApp never sees a missing or unlinked -wal/-shm during compilation.
+    tmp_db = output_db.with_name(f".{output_db.name}.tmp.{os.getpid()}")
 
-    conn = sqlite3.connect(str(output_db))
-    conn.executescript(SCHEMA_SQL)
+    def cleanup_sqlite_files(base: Path) -> None:
+        for suffix in ("", "-wal", "-shm"):
+            candidate = Path(str(base) + suffix)
+            if candidate.exists():
+                try:
+                    candidate.unlink()
+                except OSError:
+                    pass
 
+    cleanup_sqlite_files(tmp_db)
+    conn: Optional[sqlite3.Connection] = sqlite3.connect(str(tmp_db))
     cn_count = 0
     cn_skipped = 0
     en_count = 0
+    try:
+        conn.executescript(SCHEMA_SQL)
 
-    with conn:
-        conn.executemany(
-            "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
-            [
-                ("scheme_name", scheme.name),
-                ("scheme_display_name", scheme.display_name),
-                ("schema_version", "1"),
-            ],
-        )
-
-        # Deduplicate Chinese entries keeping max weight per (sp_code, text)
-        cn_best: Dict[Tuple[str, str], Tuple[str, int]] = {}
-        char_pinyins: Dict[str, List[Tuple[str, int]]] = {}
-        for dict_path in rime_dicts or []:
-            for text, syllables, weight in parse_rime_dict_yaml(dict_path):
-                if len(text) == 1 and len(syllables) == 1:
-                    char_pinyins.setdefault(text, []).append((syllables[0], weight))
-                sp_code = scheme.encode_syllables(syllables)
-                if sp_code is None:
-                    cn_skipped += 1
-                    continue
-                key = (sp_code, text)
-                prev = cn_best.get(key)
-                if prev is None or weight > prev[1]:
-                    cn_best[key] = (" ".join(syllables), weight)
-
-        for dict_path in rime_unannotated_dicts or []:
-            for text, syllables, weight in parse_rime_unannotated_dict_yaml(dict_path, char_pinyins):
-                sp_code = scheme.encode_syllables(syllables)
-                if sp_code is None:
-                    cn_skipped += 1
-                    continue
-                key = (sp_code, text)
-                prev = cn_best.get(key)
-                if prev is None or weight > prev[1]:
-                    cn_best[key] = (" ".join(syllables), weight)
-
-        for table_path in rime_mixed_tables or []:
-            for sp_code, pinyin, text, weight in parse_rime_mixed_table(table_path):
-                key = (sp_code, text)
-                prev = cn_best.get(key)
-                if prev is None or weight > prev[1]:
-                    cn_best[key] = (pinyin, weight)
-
-        resolved_cn_dicts = cn_dicts
-        if resolved_cn_dicts is None:
-            resolved_cn_dicts = (
-                [DEFAULT_CN_TECH_SUPPLEMENT_PATH]
-                if DEFAULT_CN_TECH_SUPPLEMENT_PATH.exists()
-                else []
-            )
-        for cn_path in resolved_cn_dicts:
-            for text, syllables, weight in parse_chinese_tsv(cn_path):
-                sp_code = scheme.encode_syllables(syllables)
-                if sp_code is None:
-                    cn_skipped += 1
-                    continue
-                key = (sp_code, text)
-                prev = cn_best.get(key)
-                if prev is None or weight > prev[1]:
-                    cn_best[key] = (" ".join(syllables), weight)
-
-        cn_rows = [
-            (sp_code, pinyin, text, weight)
-            for (sp_code, text), (pinyin, weight) in cn_best.items()
-        ]
-        conn.executemany(
-            "INSERT INTO cn_entries (sp_code, pinyin, text, weight) VALUES (?, ?, ?, ?)",
-            cn_rows,
-        )
-        cn_count = len(cn_rows)
-
-        # Deduplicate English entries keeping max weight per (lower_key, canonical)
-        en_best: Dict[Tuple[str, str], Tuple[int, int]] = {}
-
-        def add_en_row(lower_key: str, canonical: str, weight: int, is_proper: int) -> None:
-            key = (lower_key, canonical)
-            prev = en_best.get(key)
-            if prev is None or weight > prev[0]:
-                en_best[key] = (weight, max(is_proper, prev[1] if prev else 0))
-
-        for rime_en_path in rime_en_dicts or []:
-            default_w = 12000 if "ext" in rime_en_path.name else 5000
-            for lk, can, w, prop in parse_rime_en_dict_yaml(rime_en_path, default_weight=default_w):
-                add_en_row(lk, can, w, prop)
-
-        for en_path in en_dicts or []:
-            for lk, can, w, prop in parse_english_tsv(en_path):
-                add_en_row(lk, can, w, prop)
-
-        if hotwords_yaml and hotwords_yaml.exists():
-            for lk, can, w, prop in parse_simple_hotwords_yaml(hotwords_yaml):
-                # Boost explicit user hotwords above generic English dictionary weights
-                add_en_row(lk, can, max(w * 200, 30000), prop)
-
-        en_rows = [
-            (lk, can, w, prop)
-            for (lk, can), (w, prop) in en_best.items()
-        ]
-        conn.executemany(
-            "INSERT INTO en_entries (lower_key, canonical, weight, is_proper_noun) VALUES (?, ?, ?, ?)",
-            en_rows,
-        )
-        en_count = len(en_rows)
-
-        if saved_user_freq:
+        with conn:
             conn.executemany(
-                "INSERT OR REPLACE INTO user_freq (raw_code, selected_text, count, last_used_ts) VALUES (?, ?, ?, ?)",
-                saved_user_freq,
+                "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                [
+                    ("scheme_name", scheme.name),
+                    ("scheme_display_name", scheme.display_name),
+                    ("schema_version", "1"),
+                ],
             )
-        if saved_user_margin:
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS user_context_margin (
-                    app_scope TEXT NOT NULL,
-                    prev_token TEXT NOT NULL,
-                    raw_code TEXT NOT NULL,
-                    text TEXT NOT NULL,
-                    margin REAL NOT NULL,
-                    count INTEGER NOT NULL,
-                    last_used_ts INTEGER NOT NULL,
-                    PRIMARY KEY (app_scope, prev_token, raw_code, text)
+
+            # Deduplicate Chinese entries keeping max weight per (sp_code, text)
+            cn_best: Dict[Tuple[str, str], Tuple[str, int]] = {}
+            char_pinyins: Dict[str, List[Tuple[str, int]]] = {}
+            for dict_path in rime_dicts or []:
+                for text, syllables, weight in parse_rime_dict_yaml(dict_path):
+                    if len(text) == 1 and len(syllables) == 1:
+                        char_pinyins.setdefault(text, []).append((syllables[0], weight))
+                    sp_code = scheme.encode_syllables(syllables)
+                    if sp_code is None:
+                        cn_skipped += 1
+                        continue
+                    key = (sp_code, text)
+                    prev = cn_best.get(key)
+                    if prev is None or weight > prev[1]:
+                        cn_best[key] = (" ".join(syllables), weight)
+
+            for dict_path in rime_unannotated_dicts or []:
+                for text, syllables, weight in parse_rime_unannotated_dict_yaml(dict_path, char_pinyins):
+                    sp_code = scheme.encode_syllables(syllables)
+                    if sp_code is None:
+                        cn_skipped += 1
+                        continue
+                    key = (sp_code, text)
+                    prev = cn_best.get(key)
+                    if prev is None or weight > prev[1]:
+                        cn_best[key] = (" ".join(syllables), weight)
+
+            for table_path in rime_mixed_tables or []:
+                for sp_code, pinyin, text, weight in parse_rime_mixed_table(table_path):
+                    key = (sp_code, text)
+                    prev = cn_best.get(key)
+                    if prev is None or weight > prev[1]:
+                        cn_best[key] = (pinyin, weight)
+
+            resolved_cn_dicts = cn_dicts
+            if resolved_cn_dicts is None:
+                resolved_cn_dicts = (
+                    [DEFAULT_CN_TECH_SUPPLEMENT_PATH]
+                    if DEFAULT_CN_TECH_SUPPLEMENT_PATH.exists()
+                    else []
                 )
-                """
-            )
-            conn.executemany(
-                "INSERT OR REPLACE INTO user_context_margin (app_scope, prev_token, raw_code, text, margin, count, last_used_ts) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                saved_user_margin,
-            )
+            for cn_path in resolved_cn_dicts:
+                for text, syllables, weight in parse_chinese_tsv(cn_path):
+                    sp_code = scheme.encode_syllables(syllables)
+                    if sp_code is None:
+                        cn_skipped += 1
+                        continue
+                    key = (sp_code, text)
+                    prev = cn_best.get(key)
+                    if prev is None or weight > prev[1]:
+                        cn_best[key] = (" ".join(syllables), weight)
 
-    conn.execute("ANALYZE;")
-    conn.close()
+            cn_rows = [
+                (sp_code, pinyin, text, weight)
+                for (sp_code, text), (pinyin, weight) in cn_best.items()
+            ]
+            conn.executemany(
+                "INSERT INTO cn_entries (sp_code, pinyin, text, weight) VALUES (?, ?, ?, ?)",
+                cn_rows,
+            )
+            cn_count = len(cn_rows)
+
+            # Deduplicate English entries keeping max weight per (lower_key, canonical)
+            en_best: Dict[Tuple[str, str], Tuple[int, int]] = {}
+
+            def add_en_row(lower_key: str, canonical: str, weight: int, is_proper: int) -> None:
+                key = (lower_key, canonical)
+                prev = en_best.get(key)
+                if prev is None or weight > prev[0]:
+                    en_best[key] = (weight, max(is_proper, prev[1] if prev else 0))
+
+            for rime_en_path in rime_en_dicts or []:
+                default_w = 12000 if "ext" in rime_en_path.name else 5000
+                for lk, can, w, prop in parse_rime_en_dict_yaml(rime_en_path, default_weight=default_w):
+                    add_en_row(lk, can, w, prop)
+
+            for en_path in en_dicts or []:
+                for lk, can, w, prop in parse_english_tsv(en_path):
+                    add_en_row(lk, can, w, prop)
+
+            if hotwords_yaml and hotwords_yaml.exists():
+                for lk, can, w, prop in parse_simple_hotwords_yaml(hotwords_yaml):
+                    # Boost explicit user hotwords above generic English dictionary weights
+                    add_en_row(lk, can, max(w * 200, 30000), prop)
+
+            en_rows = [
+                (lk, can, w, prop)
+                for (lk, can), (w, prop) in en_best.items()
+            ]
+            conn.executemany(
+                "INSERT INTO en_entries (lower_key, canonical, weight, is_proper_noun) VALUES (?, ?, ?, ?)",
+                en_rows,
+            )
+            en_count = len(en_rows)
+
+            if saved_user_freq:
+                conn.executemany(
+                    "INSERT OR REPLACE INTO user_freq (raw_code, selected_text, count, last_used_ts) VALUES (?, ?, ?, ?)",
+                    saved_user_freq,
+                )
+            if saved_user_margin:
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS user_context_margin (
+                        app_scope TEXT NOT NULL,
+                        prev_token TEXT NOT NULL,
+                        raw_code TEXT NOT NULL,
+                        text TEXT NOT NULL,
+                        margin REAL NOT NULL,
+                        count INTEGER NOT NULL,
+                        last_used_ts INTEGER NOT NULL,
+                        PRIMARY KEY (app_scope, prev_token, raw_code, text)
+                    )
+                    """
+                )
+                conn.executemany(
+                    "INSERT OR REPLACE INTO user_context_margin (app_scope, prev_token, raw_code, text, margin, count, last_used_ts) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    saved_user_margin,
+                )
+
+        conn.execute("ANALYZE;")
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+        conn.execute("PRAGMA journal_mode = DELETE;")
+        conn.close()
+        conn = None
+
+        for suffix in ("-wal", "-shm"):
+            tmp_sidecar = Path(str(tmp_db) + suffix)
+            if tmp_sidecar.exists():
+                tmp_sidecar.unlink()
+
+        os.replace(tmp_db, output_db)
+        # Clear any stale WAL/SHM sidecars left from the previous DB inode after atomic swap.
+        for suffix in ("-wal", "-shm"):
+            old_sidecar = Path(str(output_db) + suffix)
+            if old_sidecar.exists():
+                try:
+                    old_sidecar.unlink()
+                except OSError:
+                    pass
+    except BaseException:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        cleanup_sqlite_files(tmp_db)
+        raise
+
     return {
         "cn_entries": cn_count,
         "cn_skipped": cn_skipped,
