@@ -1,21 +1,124 @@
 import AppKit
 import MixedCore
 
-/// Flipped NSView so NSScrollView document coordinates start cleanly at the top-left (y = 0).
+/// Flipped NSView so NSScrollView document & top-bar coordinates start cleanly at the top-left (y = 0).
 private final class FlippedDocumentView: NSView {
     override var isFlipped: Bool { true }
 }
 
-/// Native macOS-style expandable floating HUD candidate window:
-/// - Collapsed state: compact single horizontal row (5 candidates + `⌄` expand button)
-/// - Expanded state: top numbered bar (Row 0) + subtle separator + vertically scrollable uniform-column grid
-///   (`NSScrollView` supporting trackpad/mouse-wheel scrolling & keyboard auto-scroll), where every row has
-///   identical width, strictly aligned equal-width columns, and thin horizontal row hairlines.
+/// Candidate item pill with a fixed-width leading number slot and crisp high-contrast labels.
+/// Using dedicated `NSTextField` labels with `NSColor.labelColor.withAlphaComponent(...)` avoids
+/// the AppKit VibrantLight trap where `NSColor.secondaryLabelColor` resolves to opaque mid-gray
+/// `(0.5, 0.5, 0.5, 1.0)` inside non-vibrant layer-backed `NSButton.attributedTitle` views and
+/// disappears against dark-tinted translucent backdrops.
+private final class CandidateCellView: NSView {
+    private let isSelected: Bool
+
+    override var allowsVibrancy: Bool { !isSelected }
+
+    init(
+        text: String,
+        number: Int?,
+        globalIndex: Int,
+        isSelected: Bool,
+        isFixedWidth: Bool,
+        horizontalInset: CGFloat,
+        numberSlotWidth: CGFloat,
+        numberTextGap: CGFloat,
+        pillHeight: CGFloat,
+        accentCGColor: CGColor,
+        target: AnyObject?,
+        action: Selector
+    ) {
+        self.isSelected = isSelected
+        super.init(frame: .zero)
+
+        if isSelected {
+            wantsLayer = true
+            layer?.cornerRadius = pillHeight / 2
+            layer?.backgroundColor = accentCGColor
+        }
+
+        let numberLabel = NSTextField(labelWithString: number.map(String.init) ?? "")
+        numberLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        numberLabel.alignment = .right
+        numberLabel.textColor = isSelected
+            ? NSColor.white.withAlphaComponent(0.88)
+            : CandidateWindowController.secondaryTextColor
+        numberLabel.lineBreakMode = .byClipping
+        numberLabel.maximumNumberOfLines = 1
+        numberLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let textLabel = NSTextField(labelWithString: text)
+        textLabel.font = NSFont.systemFont(ofSize: 15, weight: isSelected ? .medium : .regular)
+        textLabel.alignment = .left
+        textLabel.textColor = isSelected ? NSColor.white : NSColor.labelColor
+        textLabel.lineBreakMode = .byTruncatingTail
+        textLabel.maximumNumberOfLines = 1
+        textLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        if isFixedWidth {
+            textLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            textLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        } else {
+            textLabel.setContentHuggingPriority(.required, for: .horizontal)
+            textLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
+
+        let clickButton = NSButton(title: "", target: target, action: action)
+        clickButton.tag = globalIndex
+        clickButton.isBordered = false
+        (clickButton.cell as? NSButtonCell)?.highlightsBy = []
+        clickButton.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(numberLabel)
+        addSubview(textLabel)
+        addSubview(clickButton)
+
+        var constraints: [NSLayoutConstraint] = [
+            numberLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: horizontalInset),
+            numberLabel.widthAnchor.constraint(equalToConstant: numberSlotWidth),
+            numberLabel.firstBaselineAnchor.constraint(equalTo: textLabel.firstBaselineAnchor),
+
+            textLabel.leadingAnchor.constraint(equalTo: numberLabel.trailingAnchor, constant: numberTextGap),
+            textLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -horizontalInset),
+            textLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+
+            clickButton.leadingAnchor.constraint(equalTo: leadingAnchor),
+            clickButton.trailingAnchor.constraint(equalTo: trailingAnchor),
+            clickButton.topAnchor.constraint(equalTo: topAnchor),
+            clickButton.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ]
+        if !isFixedWidth {
+            constraints.append(heightAnchor.constraint(equalToConstant: pillHeight))
+        }
+        NSLayoutConstraint.activate(constraints)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+}
+
+/// Native macOS-style expandable floating popover candidate window:
+/// - Collapsed state: compact single horizontal row (7 candidates + page indicator + `⌄` expand button)
+/// - Expanded state: Row 0 + subtle separator + vertically scrollable uniform-column grid
+///   (`NSScrollView` supporting trackpad/mouse-wheel scrolling & keyboard auto-scroll), where Row 0
+///   and Rows 1..N share identical column coordinates, every cell reserves a fixed leading number slot
+///   so switching rows never shifts text horizontally, and right-side controls sit in a dedicated gutter.
 @MainActor
 final class CandidateWindowController {
     static let shared = CandidateWindowController()
     static let pageSize = 7
     static let maxVisibleGridRows = 4
+
+    /// Dynamic secondary text color that always stays true semi-transparent black in Light/VibrantLight
+    /// and semi-transparent white in Dark/VibrantDark (unlike `NSColor.secondaryLabelColor`, which turns
+    /// into opaque 50% gray inside `NSVisualEffectView` and loses contrast over dark windows).
+    static var secondaryTextColor: NSColor {
+        NSColor.labelColor.withAlphaComponent(0.58)
+    }
 
     private let panel: NSPanel
     private let effectView: NSVisualEffectView
@@ -25,6 +128,13 @@ final class CandidateWindowController {
     private static let horizontalPadding: CGFloat = 10
     private static let topRowHeight: CGFloat = 36
     private static let gridRowHeight: CGFloat = 32
+    private static let cellPillHeight: CGFloat = 26
+    private static let cellHorizontalInset: CGFloat = 8
+    private static let numberSlotWidth: CGFloat = 10
+    private static let numberTextGap: CGFloat = 4
+    private static let interColumnGap: CGFloat = 4
+    private static let minExpandedColumnWidth: CGFloat = 64
+    private static let maxExpandedColumnWidth: CGFloat = 148
 
     private init() {
         panel = NSPanel(
@@ -41,7 +151,8 @@ final class CandidateWindowController {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 
         effectView = NSVisualEffectView()
-        effectView.material = .hudWindow
+        effectView.material = .popover
+        effectView.blendingMode = .behindWindow
         effectView.state = .active
         effectView.wantsLayer = true
         effectView.layer?.cornerRadius = 10
@@ -74,6 +185,7 @@ final class CandidateWindowController {
         let effectiveExpanded = isExpanded && totalRows > 1
 
         effectView.subviews.forEach { $0.removeFromSuperview() }
+        effectView.layer?.borderColor = resolvedCGColor(NSColor.separatorColor.withAlphaComponent(0.35))
 
         if !effectiveExpanded {
             renderCollapsedBar(
@@ -98,6 +210,14 @@ final class CandidateWindowController {
         panel.orderOut(nil)
     }
 
+    private func resolvedCGColor(_ color: NSColor) -> CGColor {
+        var result = color.cgColor
+        effectView.effectiveAppearance.performAsCurrentDrawingAppearance {
+            result = color.cgColor
+        }
+        return result
+    }
+
     // MARK: - Collapsed Single-Row Bar
 
     private func renderCollapsedBar(
@@ -110,6 +230,7 @@ final class CandidateWindowController {
         let currentPage = selectedIndex / cols
         let pageStart = currentPage * cols
         let pageEnd = min(pageStart + cols, candidates.count)
+        let accentCGColor = resolvedCGColor(.controlAccentColor)
 
         let rowStack = NSStackView()
         rowStack.orientation = .horizontal
@@ -120,11 +241,12 @@ final class CandidateWindowController {
 
         for globalIdx in pageStart..<pageEnd {
             let localNumber = (globalIdx - pageStart) + 1
-            let item = makeTopBarCandidateItem(
+            let item = makeCollapsedCandidateItem(
                 text: candidates[globalIdx].text,
                 number: localNumber,
                 globalIndex: globalIdx,
-                isSelected: globalIdx == selectedIndex
+                isSelected: globalIdx == selectedIndex,
+                accentCGColor: accentCGColor
             )
             rowStack.addArrangedSubview(item)
         }
@@ -166,77 +288,94 @@ final class CandidateWindowController {
     ) {
         let cols = Self.pageSize
         let topCount = min(cols, candidates.count)
-
         let currentRow = selectedIndex / cols
+        let accentCGColor = resolvedCGColor(.controlAccentColor)
+        let hairlineCGColor = resolvedCGColor(NSColor.separatorColor.withAlphaComponent(0.35))
+        let topDividerCGColor = resolvedCGColor(NSColor.separatorColor.withAlphaComponent(0.45))
 
-        // 1. Build top bar (Row 0: candidates 0..<7 + row indicator + collapse chevron).
-        //    Measure natural width WITH numbers + generous button padding so row indicator & `⌃` chevron are ALWAYS visible
-        //    and panel width stays rock-solid whether Row 0 is active or not.
-        let topBar = NSStackView()
-        topBar.orientation = .horizontal
-        topBar.alignment = .centerY
-        topBar.spacing = 6
-        topBar.edgeInsets = NSEdgeInsets(top: 5, left: Self.horizontalPadding, bottom: 5, right: Self.horizontalPadding)
-        topBar.translatesAutoresizingMaskIntoConstraints = false
+        // 1. Reserve a dedicated right-side accessory gutter for `currentRow/totalRows` + collapse chevron
+        //    so Row 0's 7 columns line up pixel-for-pixel with Rows 1..N below.
+        let indicatorFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        let maxIndicatorWidth = ("\(totalRows)/\(totalRows)" as NSString)
+            .size(withAttributes: [.font: indicatorFont]).width
+        let rightAccessoryWidth = Double(max(ceil(maxIndicatorWidth) + 32, 56))
 
-        var topNaturalWidthWithNumbers: CGFloat = Self.horizontalPadding * 2 + 72 // row indicator + chevron + right buffer
-        let topFont = NSFont.systemFont(ofSize: 15, weight: .medium)
-        let topAttrs: [NSAttributedString.Key: Any] = [.font: topFont]
-        for idx in 0..<topCount {
-            let num = CandidateGridMetrics.displayNumber(
-                forCandidateIndex: idx,
-                selectedIndex: selectedIndex,
-                pageSize: cols
-            )
-            let item = makeTopBarCandidateItem(
-                text: candidates[idx].text,
-                number: num,
-                globalIndex: idx,
-                isSelected: idx == selectedIndex
-            )
-            topBar.addArrangedSubview(item)
-            let w = ("\(idx + 1) \(candidates[idx].text)" as NSString).size(withAttributes: topAttrs).width + 26
-            topNaturalWidthWithNumbers += ceil(w) + 6
-        }
-
-        let topSpacer = NSView()
-        topSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        topSpacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        topBar.addArrangedSubview(topSpacer)
-        topBar.addArrangedSubview(makePageIndicatorLabel(currentRow: currentRow, totalRows: totalRows))
-        topBar.addArrangedSubview(makeExpandToggleButton(isExpanded: true))
-
-        topBar.layoutSubtreeIfNeeded()
-        let topNaturalWidth = Double(max(ceil(topBar.fittingSize.width) + 12, ceil(topNaturalWidthWithNumbers)))
-
-        // 2. Measure widest candidate in the scrollable grid WITH room for `"7 "` prefix so EVERY column
-        //    shares one uniform width and never shifts or truncates as `1..7` scrolls down the rows.
-        let gridFont = NSFont.systemFont(ofSize: 15, weight: .regular)
-        let gridAttrs: [NSAttributedString.Key: Any] = [.font: gridFont]
-        var maxGridCellNaturalWidth: Double = 0
-        for idx in topCount..<candidates.count {
-            let textW = ("7 \(candidates[idx].text)" as NSString).size(withAttributes: gridAttrs).width
-            maxGridCellNaturalWidth = max(maxGridCellNaturalWidth, Double(ceil(textW)) + 22.0)
+        // 2. Measure widest candidate across ALL rows (Row 0 AND Rows 1..N) with the reserved number slot
+        //    so every column shares one uniform width and text never shifts horizontally when moving rows.
+        let measureFont = NSFont.systemFont(ofSize: 15, weight: .medium)
+        let measureAttrs: [NSAttributedString.Key: Any] = [.font: measureFont]
+        let cellChromeWidth = Self.cellHorizontalInset * 2
+            + Self.numberSlotWidth
+            + Self.numberTextGap
+            + Self.interColumnGap
+            + 2 // rounding buffer
+        var maxCellNaturalWidth: Double = 0
+        for candidate in candidates {
+            let textW = (candidate.text as NSString).size(withAttributes: measureAttrs).width
+            let desired = min(ceil(textW) + cellChromeWidth, Self.maxExpandedColumnWidth)
+            maxCellNaturalWidth = max(maxCellNaturalWidth, Double(desired))
         }
 
         let metrics = CandidateGridMetrics.compute(
             totalCandidates: candidates.count,
             columns: cols,
-            topRowNaturalWidth: topNaturalWidth,
-            maxGridCellNaturalWidth: maxGridCellNaturalWidth,
+            topRowNaturalWidth: 0,
+            maxGridCellNaturalWidth: maxCellNaturalWidth,
             horizontalPadding: Double(Self.horizontalPadding),
-            minColumnWidth: 56,
+            rightAccessoryWidth: rightAccessoryWidth,
+            minColumnWidth: Double(Self.minExpandedColumnWidth),
             rowHeight: Double(Self.gridRowHeight),
-            maxVisibleGridRows: Self.maxVisibleGridRows
+            maxVisibleGridRows: Self.maxVisibleGridRows,
+            cellHorizontalInset: Double(Self.cellHorizontalInset),
+            numberSlotWidth: Double(Self.numberSlotWidth),
+            numberTextGap: Double(Self.numberTextGap)
         )
 
         let panelWidth = CGFloat(metrics.panelWidth)
-        let colWidth = CGFloat(metrics.columnWidth)
+        let cellWidth = CGFloat(metrics.cellWidth(interColumnGap: Double(Self.interColumnGap)))
         let rowHeight = CGFloat(metrics.rowHeight)
         let viewportHeight = CGFloat(metrics.viewportHeight)
         let documentHeight = CGFloat(metrics.documentHeight)
 
-        // 3. Build vertically scrollable uniform grid document view (candidates 5..<count)
+        // 3. Build Row 0 (top bar) using the EXACT SAME uniform column coordinates as Rows 1..N.
+        let topBar = FlippedDocumentView()
+        topBar.translatesAutoresizingMaskIntoConstraints = false
+        let topCellY = floor((Self.topRowHeight - Self.cellPillHeight) / 2)
+
+        for col in 0..<topCount {
+            let cellX = CGFloat(metrics.columnX(forColumn: col))
+            let cellFrame = NSRect(x: cellX, y: topCellY, width: cellWidth, height: Self.cellPillHeight)
+            let cellNumber = CandidateGridMetrics.displayNumber(
+                forCandidateIndex: col,
+                selectedIndex: selectedIndex,
+                pageSize: cols
+            )
+            let cellView = makeUniformGridCell(
+                text: candidates[col].text,
+                number: cellNumber,
+                globalIndex: col,
+                frame: cellFrame,
+                isSelected: col == selectedIndex,
+                accentCGColor: accentCGColor
+            )
+            topBar.addSubview(cellView)
+        }
+
+        let accessoryStack = NSStackView()
+        accessoryStack.orientation = .horizontal
+        accessoryStack.alignment = .centerY
+        accessoryStack.spacing = 4
+        accessoryStack.translatesAutoresizingMaskIntoConstraints = false
+        accessoryStack.addArrangedSubview(makePageIndicatorLabel(currentRow: currentRow, totalRows: totalRows))
+        accessoryStack.addArrangedSubview(makeExpandToggleButton(isExpanded: true))
+        topBar.addSubview(accessoryStack)
+
+        NSLayoutConstraint.activate([
+            accessoryStack.trailingAnchor.constraint(equalTo: topBar.trailingAnchor, constant: -Self.horizontalPadding),
+            accessoryStack.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+        ])
+
+        // 4. Build vertically scrollable uniform grid document view (candidates 7..<count)
         let scrollView = NSScrollView()
         scrollView.hasVerticalScroller = metrics.gridRowCount > metrics.visibleGridRows
         scrollView.hasHorizontalScroller = false
@@ -247,6 +386,7 @@ final class CandidateWindowController {
         scrollView.translatesAutoresizingMaskIntoConstraints = false
 
         let docView = FlippedDocumentView(frame: NSRect(x: 0, y: 0, width: panelWidth, height: documentHeight))
+        let gridCellYOffset = floor((rowHeight - Self.cellPillHeight) / 2)
         var selectedRowRect: NSRect?
 
         for gridRow in 0..<metrics.gridRowCount {
@@ -257,7 +397,7 @@ final class CandidateWindowController {
             if gridRow > 0 {
                 let hairline = NSView(frame: NSRect(x: Self.horizontalPadding, y: rowY, width: panelWidth - Self.horizontalPadding * 2, height: 0.5))
                 hairline.wantsLayer = true
-                hairline.layer?.backgroundColor = NSColor.separatorColor.withAlphaComponent(0.35).cgColor
+                hairline.layer?.backgroundColor = hairlineCGColor
                 docView.addSubview(hairline)
             }
 
@@ -268,8 +408,8 @@ final class CandidateWindowController {
                 if isSelected {
                     selectedRowRect = rowFrame
                 }
-                let cellX = Self.horizontalPadding + CGFloat(col) * colWidth
-                let cellFrame = NSRect(x: cellX, y: rowY + 3, width: colWidth - 4, height: rowHeight - 6)
+                let cellX = CGFloat(metrics.columnX(forColumn: col))
+                let cellFrame = NSRect(x: cellX, y: rowY + gridCellYOffset, width: cellWidth, height: Self.cellPillHeight)
                 let cellNumber = CandidateGridMetrics.displayNumber(
                     forCandidateIndex: globalIdx,
                     selectedIndex: selectedIndex,
@@ -280,7 +420,8 @@ final class CandidateWindowController {
                     number: cellNumber,
                     globalIndex: globalIdx,
                     frame: cellFrame,
-                    isSelected: isSelected
+                    isSelected: isSelected,
+                    accentCGColor: accentCGColor
                 )
                 docView.addSubview(cellView)
             }
@@ -288,10 +429,10 @@ final class CandidateWindowController {
 
         scrollView.documentView = docView
 
-        // 4. Divider between top bar (Row 0) and scrollable grid
+        // 5. Divider between Row 0 and scrollable grid
         let topDivider = NSView()
         topDivider.wantsLayer = true
-        topDivider.layer?.backgroundColor = NSColor.separatorColor.withAlphaComponent(0.45).cgColor
+        topDivider.layer?.backgroundColor = topDividerCGColor
         topDivider.translatesAutoresizingMaskIntoConstraints = false
 
         effectView.addSubview(topBar)
@@ -333,58 +474,29 @@ final class CandidateWindowController {
 
     // MARK: - Item Views
 
-    private func makeTopBarCandidateItem(
+    private func makeCollapsedCandidateItem(
         text: String,
         number: Int?,
         globalIndex: Int,
-        isSelected: Bool
+        isSelected: Bool,
+        accentCGColor: CGColor
     ) -> NSView {
-        let button = NSButton(title: "", target: self, action: #selector(handleCandidateButton(_:)))
-        button.tag = globalIndex
-        button.isBordered = false
-
-        let attr = NSMutableAttributedString()
-        if let number {
-            let numColor: NSColor = isSelected ? NSColor.white.withAlphaComponent(0.85) : .secondaryLabelColor
-            attr.append(
-                NSAttributedString(
-                    string: "\(number) ",
-                    attributes: [
-                        .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular),
-                        .foregroundColor: numColor,
-                    ]
-                )
-            )
-        }
-        attr.append(
-            NSAttributedString(
-                string: text,
-                attributes: [
-                    .font: NSFont.systemFont(ofSize: 15, weight: isSelected ? .medium : .regular),
-                    .foregroundColor: isSelected ? NSColor.white : NSColor.labelColor,
-                ]
-            )
+        let cell = CandidateCellView(
+            text: text,
+            number: number,
+            globalIndex: globalIndex,
+            isSelected: isSelected,
+            isFixedWidth: false,
+            horizontalInset: Self.cellHorizontalInset,
+            numberSlotWidth: Self.numberSlotWidth,
+            numberTextGap: Self.numberTextGap,
+            pillHeight: Self.cellPillHeight,
+            accentCGColor: accentCGColor,
+            target: self,
+            action: #selector(handleCandidateButton(_:))
         )
-        button.attributedTitle = attr
-        button.setContentHuggingPriority(.required, for: .horizontal)
-        button.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        let pill = NSView()
-        pill.wantsLayer = true
-        pill.layer?.cornerRadius = 12
-        pill.layer?.backgroundColor = isSelected
-            ? NSColor.controlAccentColor.cgColor
-            : NSColor.clear.cgColor
-        pill.translatesAutoresizingMaskIntoConstraints = false
-        button.translatesAutoresizingMaskIntoConstraints = false
-        pill.addSubview(button)
-        NSLayoutConstraint.activate([
-            button.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 8),
-            button.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -8),
-            button.topAnchor.constraint(equalTo: pill.topAnchor, constant: 2),
-            button.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -2),
-        ])
-        return pill
+        cell.translatesAutoresizingMaskIntoConstraints = false
+        return cell
     }
 
     private func makeUniformGridCell(
@@ -392,54 +504,32 @@ final class CandidateWindowController {
         number: Int?,
         globalIndex: Int,
         frame: NSRect,
-        isSelected: Bool
+        isSelected: Bool,
+        accentCGColor: CGColor
     ) -> NSView {
-        let cell = NSView(frame: frame)
-        cell.wantsLayer = true
-        cell.layer?.cornerRadius = 12
-        cell.layer?.backgroundColor = isSelected
-            ? NSColor.controlAccentColor.cgColor
-            : NSColor.clear.cgColor
-
-        let button = NSButton(frame: cell.bounds.insetBy(dx: 6, dy: 0))
-        button.tag = globalIndex
-        button.target = self
-        button.action = #selector(handleCandidateButton(_:))
-        button.isBordered = false
-        button.alignment = .left
-        button.lineBreakMode = .byTruncatingTail
-
-        let attr = NSMutableAttributedString()
-        if let number {
-            let numColor: NSColor = isSelected ? NSColor.white.withAlphaComponent(0.85) : .secondaryLabelColor
-            attr.append(
-                NSAttributedString(
-                    string: "\(number) ",
-                    attributes: [
-                        .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular),
-                        .foregroundColor: numColor,
-                    ]
-                )
-            )
-        }
-        attr.append(
-            NSAttributedString(
-                string: text,
-                attributes: [
-                    .font: NSFont.systemFont(ofSize: 15, weight: isSelected ? .medium : .regular),
-                    .foregroundColor: isSelected ? NSColor.white : NSColor.labelColor,
-                ]
-            )
+        let cell = CandidateCellView(
+            text: text,
+            number: number,
+            globalIndex: globalIndex,
+            isSelected: isSelected,
+            isFixedWidth: true,
+            horizontalInset: Self.cellHorizontalInset,
+            numberSlotWidth: Self.numberSlotWidth,
+            numberTextGap: Self.numberTextGap,
+            pillHeight: Self.cellPillHeight,
+            accentCGColor: accentCGColor,
+            target: self,
+            action: #selector(handleCandidateButton(_:))
         )
-        button.attributedTitle = attr
-        cell.addSubview(button)
+        cell.translatesAutoresizingMaskIntoConstraints = true
+        cell.frame = frame
         return cell
     }
 
     private func makePageIndicatorLabel(currentRow: Int, totalRows: Int) -> NSTextField {
         let label = NSTextField(labelWithString: "\(currentRow + 1)/\(totalRows)")
         label.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-        label.textColor = .secondaryLabelColor
+        label.textColor = Self.secondaryTextColor
         label.setContentHuggingPriority(.required, for: .horizontal)
         label.setContentCompressionResistancePriority(.required, for: .horizontal)
         label.sizeToFit()
@@ -454,7 +544,7 @@ final class CandidateWindowController {
         if let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: button.toolTip) {
             let cfg = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
             button.image = img.withSymbolConfiguration(cfg)
-            button.contentTintColor = .secondaryLabelColor
+            button.contentTintColor = Self.secondaryTextColor
         } else {
             button.title = isExpanded ? "⌃" : "⌄"
         }

@@ -87,7 +87,9 @@ public struct CandidateGridLayout: Sendable, Equatable {
 }
 
 /// Pure uniform-column geometry calculator for the vertically scrollable expanded candidate grid.
-/// Guarantees every row has identical width and every column aligns strictly vertically.
+/// Guarantees every row (including Row 0 and Rows 1..N) shares identical column origins and widths,
+/// reserves a dedicated right accessory gutter for the page indicator & collapse toggle, and reserves
+/// a fixed leading number slot so candidate text never shifts horizontally when changing rows.
 public struct CandidateGridMetrics: Sendable, Equatable {
     public let columns: Int
     public let gridRowCount: Int
@@ -97,6 +99,32 @@ public struct CandidateGridMetrics: Sendable, Equatable {
     public let rowHeight: Double
     public let viewportHeight: Double
     public let documentHeight: Double
+    public let horizontalPadding: Double
+    public let rightAccessoryWidth: Double
+    public let cellHorizontalInset: Double
+    public let numberSlotWidth: Double
+    public let numberTextGap: Double
+
+    /// X origin of column `col` (identical for Row 0 and all scrollable grid rows).
+    public func columnX(forColumn col: Int) -> Double {
+        horizontalPadding + Double(col) * columnWidth
+    }
+
+    /// Pill width for every cell in the uniform grid (identical for Row 0 and all scrollable grid rows).
+    public func cellWidth(interColumnGap: Double = 4) -> Double {
+        max(1, columnWidth - interColumnGap)
+    }
+
+    /// X origin of the candidate text inside column `col`. Independent of whether `displayNumber` is shown
+    /// or `nil`, guaranteeing zero horizontal shift when moving between rows.
+    public func candidateTextOriginX(forColumn col: Int) -> Double {
+        columnX(forColumn: col) + cellHorizontalInset + numberSlotWidth + numberTextGap
+    }
+
+    /// X origin of the top-right accessory strip (page indicator + expand/collapse chevron).
+    public func rightAccessoryOriginX() -> Double {
+        horizontalPadding + Double(columns) * columnWidth
+    }
 
     /// Returns the 1-based quick-select number (`1...pageSize`) iff `candidateIndex` lies on the
     /// currently focused row (`selectedIndex / pageSize`), so numbers travel with the active row
@@ -118,16 +146,23 @@ public struct CandidateGridMetrics: Sendable, Equatable {
         topRowNaturalWidth: Double,
         maxGridCellNaturalWidth: Double,
         horizontalPadding: Double = 10,
+        rightAccessoryWidth: Double = 0,
         minColumnWidth: Double = 60,
         rowHeight: Double = 32,
-        maxVisibleGridRows: Int = 4
+        maxVisibleGridRows: Int = 4,
+        cellHorizontalInset: Double = 8,
+        numberSlotWidth: Double = 10,
+        numberTextGap: Double = 4
     ) -> CandidateGridMetrics {
         let safeCols = max(1, columns)
         let gridItemCount = max(0, totalCandidates - safeCols)
         let gridRows = (gridItemCount + safeCols - 1) / safeCols
-        let minGridWidth = Double(safeCols) * max(minColumnWidth, ceil(maxGridCellNaturalWidth)) + horizontalPadding * 2
+        let safeAccessory = max(0, ceil(rightAccessoryWidth))
+        let minGridWidth = Double(safeCols) * max(minColumnWidth, ceil(maxGridCellNaturalWidth))
+            + horizontalPadding * 2
+            + safeAccessory
         let panelWidth = max(ceil(topRowNaturalWidth), minGridWidth)
-        let colWidth = (panelWidth - horizontalPadding * 2) / Double(safeCols)
+        let colWidth = (panelWidth - horizontalPadding * 2 - safeAccessory) / Double(safeCols)
         let visibleRows = min(gridRows, max(1, maxVisibleGridRows))
         let docHeight = Double(gridRows) * rowHeight
         let vpHeight = Double(visibleRows) * rowHeight
@@ -140,7 +175,12 @@ public struct CandidateGridMetrics: Sendable, Equatable {
             columnWidth: colWidth,
             rowHeight: rowHeight,
             viewportHeight: vpHeight,
-            documentHeight: docHeight
+            documentHeight: docHeight,
+            horizontalPadding: horizontalPadding,
+            rightAccessoryWidth: safeAccessory,
+            cellHorizontalInset: cellHorizontalInset,
+            numberSlotWidth: numberSlotWidth,
+            numberTextGap: numberTextGap
         )
     }
 }
