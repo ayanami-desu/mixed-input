@@ -890,7 +890,7 @@ final class PropertyTests: XCTestCase {
     }
 
     // MARK: - Prop 12: Persistent User Frequency (熟词记忆) & Custom Phrase (用户自造词) Invariants
-    // Guards against: `l` -> `来` (14.8M) refusing to yield to user's `了` (3.48M) correction,
+    // Guards against: `l` failing to default to `了` or refusing user's correction (`来` <-> `了`),
     // `user_freq` not being preloaded from SQLite across restarts, and user-coined phrases being ignored.
 
     func testProp12_UserFrequencyPersistenceAndImmediateCorrectionInvariants() throws {
@@ -924,15 +924,20 @@ final class PropertyTests: XCTestCase {
         XCTAssertEqual(sqlite3_exec(db, schemaSQL, nil, nil, nil), SQLITE_OK)
         sqlite3_close(db)
 
-        // Session 1: verify baseline (`来` beats `了` on `l`), then apply user corrections & custom phrase.
+        // Session 1: verify baseline (`了` beats `来` on `l`), then apply user corrections & custom phrase.
         do {
             let lexicon = LexiconStore(sqliteURL: dbURL)
             let engine = MixedEngine(scheme: scheme, lexicon: lexicon)
 
-            XCTAssertEqual(engine.decode(rawCode: "l", context: TypingContext(), limit: 5).first?.text, "来")
+            XCTAssertEqual(engine.decode(rawCode: "l", context: TypingContext(), limit: 5).first?.text, "了")
 
-            // Even after accidentally committing `来` once earlier (ts=100), correcting to `了` (ts=200) must take effect IMMEDIATELY.
+            // Correcting to `来` (ts=100) then back to `了` (ts=200) must take effect IMMEDIATELY.
             lexicon.recordSelection(rawCode: "l", selectedText: "来", timestamp: 100)
+            XCTAssertEqual(
+                engine.decode(rawCode: "l", context: TypingContext(), limit: 5).first?.text,
+                "来",
+                "Correcting `l` to `来` must immediately promote `来` to Top-1"
+            )
             lexicon.recordSelection(rawCode: "l", selectedText: "了", timestamp: 200)
             XCTAssertEqual(
                 engine.decode(rawCode: "l", context: TypingContext(), limit: 5).first?.text,

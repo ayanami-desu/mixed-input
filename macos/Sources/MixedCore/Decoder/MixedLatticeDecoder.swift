@@ -73,6 +73,36 @@ public final class MixedLatticeDecoder: Sendable {
         "db", "ml", "pm", "ux", "ci", "cd", "qa",
         "kv", "vm", "io", "ip", "id",
     ]
+    private static let highFreqTechThreeLetterTokens: Set<String> = [
+        "bug", "api", "git", "log", "tcp", "dns", "sql", "llm", "gpu", "cpu", "ssh",
+        "key", "get", "set", "dev", "run", "map", "fix", "max", "min", "pip", "npm",
+        "hot", "bun", "wrk", "mlx", "ios", "ram", "rom", "ssd", "hdd", "css", "dom",
+        "cli", "cmd", "esc", "sdk", "ide", "url", "uri", "app", "env", "var", "err",
+        "req", "res", "ctx", "cfg", "arg", "int", "str", "obj", "val", "ptr", "ref",
+        "len", "idx", "sum", "avg", "add", "del", "put", "pop", "new", "old", "out",
+        "top", "end", "tab", "tag", "nav", "btn", "img", "txt", "msg", "src", "bin",
+        "lib", "tmp", "doc", "pkg", "usr", "foo", "bar", "baz", "tls", "ssl", "cdn",
+        "vpn", "nat", "ack", "syn", "fin", "rpc", "ipc", "jwt", "dto", "pid", "uid",
+        "tid", "tty", "pty", "eof", "nan", "inf", "ops", "sre", "rag", "ocr", "nlp",
+        "vlm", "moe", "npu", "tts", "asr", "ssr", "csr", "pwa", "koa", "zed", "sku",
+        "kyc", "amd", "arm", "x86", "mac", "vim", "zsh", "awk", "sed", "lua", "php",
+        "gcc", "gdb", "asm", "elf", "pdf", "csv", "xml", "svg", "png", "jpg", "gif",
+        "zip", "tar", "iso", "md5", "sha", "utf", "rfc", "gui", "usb", "nfc", "gps",
+        "led", "lcd", "fps", "hdr", "rgb", "hex", "gpt", "bot", "aws", "gcp", "waf",
+        "slb", "qps", "tps", "sla", "slo", "mvc", "orm", "svn", "pod", "jar", "war",
+        "apk", "dmg", "exe", "bat", "yml", "jsx", "tsx", "vue", "mcp", "tun", "sso",
+        "rss", "aur", "gpg", "wal", "oom", "udp", "lru", "pro", "web", "gib", "kib",
+        "mib", "nas", "gpl", "mit", "zig", "nio", "pin", "row", "for", "cut", "dna",
+        "rna", "com", "org", "net",
+    ]
+    /// 3-letter words that are common in tech AND everyday English/Chinese-chat overlap:
+    /// keep them Top-1 in `balanced`/`englishHeavy` (and tech contexts), but yield to high-freq
+    /// 4-code Chinese prefixes in `chineseHeavy` prose contexts when no tech signal is present.
+    private static let ambiguousTechThreeLetterWordsInChineseHeavy: Set<String> = [
+        "key", "run", "map", "get", "set", "hot", "max", "min",
+        "add", "put", "pop", "new", "old", "out", "top", "end",
+        "cut", "pin", "row", "for",
+    ]
     private static let knownTLDs: Set<String> = [
         "com", "org", "io", "dev", "net", "cn", "ai", "co",
         "md", "py", "js", "ts", "json", "yaml", "yml", "swift", "cpp", "sqlite", "txt",
@@ -238,7 +268,8 @@ public final class MixedLatticeDecoder: Sendable {
                             encodedWord: encodedWord,
                             effectiveGramWeight: effectiveGramWeight,
                             hasPrecedingClass: hasPrecedingClass,
-                            activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal
+                            activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
+                            isMultiSyllableInput: n > 2
                         )
                         addedOutgoing = true
                     }
@@ -289,7 +320,8 @@ public final class MixedLatticeDecoder: Sendable {
                                 encodedWord: encodedWord,
                                 effectiveGramWeight: effectiveGramWeight,
                                 hasPrecedingClass: hasPrecedingClass,
-                                activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal
+                                activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
+                                isMultiSyllableInput: n > 2
                             )
                             addedOutgoing = true
                         }
@@ -339,7 +371,8 @@ public final class MixedLatticeDecoder: Sendable {
                                     encodedWord: encodedWord,
                                     effectiveGramWeight: effectiveGramWeight,
                                     hasPrecedingClass: hasPrecedingClass,
-                                    activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal
+                                    activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
+                                    isMultiSyllableInput: n > 2
                                 )
                                 addedOutgoing = true
                             }
@@ -455,6 +488,12 @@ public final class MixedLatticeDecoder: Sendable {
                     exactEnLens.insert(sliceLen)
                 }
                 for entry in enEntries {
+                    let lowerSlice = slice.lowercased()
+                    let isKnownTech3 = (sliceLen == 3) && (
+                        Self.highFreqTechThreeLetterTokens.contains(lowerSlice)
+                            || context.workspaceTier2Tokens.contains(lowerSlice)
+                            || entry.weight >= 30_000.0
+                    )
                     let seg = DecodedSegment(
                         rawSlice: slice,
                         text: hasUpper ? slice : entry.text,
@@ -464,9 +503,10 @@ public final class MixedLatticeDecoder: Sendable {
                     var adjust = 0.0
                     if hasUpper { adjust += latticeWeights.englishUppercaseBonus }
                     if hasTechChar { adjust += latticeWeights.englishTechCharBonus }
-                    if entry.isProperNoun && sliceLen >= 3 { adjust += latticeWeights.englishProperNounBonus }
+                    if entry.isProperNoun && sliceLen >= 3 && (hasUpper || sliceLen >= 4 || isKnownTech3) {
+                        adjust += latticeWeights.englishProperNounBonus
+                    }
                     if sliceLen == 2 && !hasUpper {
-                        let lowerSlice = slice.lowercased()
                         if Self.highConflictShortTokens.contains(lowerSlice) {
                             adjust += latticeWeights.shortEnContextDelta
                                 * shortTokenContextBias(context: context, isKnownTechAcronym: true, tokenLower: lowerSlice)
@@ -476,6 +516,23 @@ public final class MixedLatticeDecoder: Sendable {
                             adjust += latticeWeights.shortEnContextDelta
                                 * shortTokenContextBias(context: context, isKnownTechAcronym: false, tokenLower: lowerSlice)
                         }
+                    } else if sliceLen == 3 && !hasUpper && !hasTechChar && !isKnownTech3 {
+                        // Low-frequency / non-tech lowercase 3-letter English tokens (`soy`, `ann`, `tcl`, `nil`)
+                        // must yield to high-frequency 4-code Chinese incomplete prefixes (`所有`, `按钮`, `讨论`, `你来`)
+                        // in balanced/chineseHeavy modes while still working in englishHeavy or uppercase.
+                        switch context.appPrior {
+                        case .englishHeavy:
+                            break
+                        case .balanced:
+                            adjust += hasPrevTechSignal ? -2.5 : -7.5
+                        case .chineseHeavy:
+                            adjust += hasPrevTechSignal ? -4.0 : -8.5
+                        }
+                    } else if sliceLen == 3 && !hasUpper && !hasTechChar
+                                && context.appPrior == .chineseHeavy
+                                && !hasPrevTechSignal
+                                && Self.ambiguousTechThreeLetterWordsInChineseHeavy.contains(lowerSlice) {
+                        adjust += -4.0
                     }
                     let edgeScore = entry.score + segmentBasePenalty + adjust
                     extend(
@@ -622,7 +679,8 @@ public final class MixedLatticeDecoder: Sendable {
                                         effectiveGramWeight: effectiveGramWeight,
                                         hasPrecedingClass: hasPrecedingClass,
                                         activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
-                                        edgeFuzzyPenalty: fuzzyMag
+                                        edgeFuzzyPenalty: fuzzyMag,
+                                        isMultiSyllableInput: n > 2
                                     )
                                     addedOutgoing = true
                                 }
@@ -674,7 +732,8 @@ public final class MixedLatticeDecoder: Sendable {
                                     effectiveGramWeight: effectiveGramWeight,
                                     hasPrecedingClass: hasPrecedingClass,
                                     activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
-                                    edgeFuzzyPenalty: fuzzyMag
+                                    edgeFuzzyPenalty: fuzzyMag,
+                                    isMultiSyllableInput: n > 2
                                 )
                                 addedOutgoing = true
                             }
@@ -712,7 +771,8 @@ public final class MixedLatticeDecoder: Sendable {
                                         effectiveGramWeight: effectiveGramWeight,
                                         hasPrecedingClass: hasPrecedingClass,
                                         activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
-                                        edgeFuzzyPenalty: fuzzyMag
+                                        edgeFuzzyPenalty: fuzzyMag,
+                                        isMultiSyllableInput: n > 2
                                     )
                                     addedOutgoing = true
                                 }
@@ -746,7 +806,8 @@ public final class MixedLatticeDecoder: Sendable {
                                     effectiveGramWeight: effectiveGramWeight,
                                     hasPrecedingClass: hasPrecedingClass,
                                     activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
-                                    edgeFuzzyPenalty: fuzzyMag
+                                    edgeFuzzyPenalty: fuzzyMag,
+                                    isMultiSyllableInput: n > 2
                                 )
                                 addedOutgoing = true
                             }
@@ -1280,7 +1341,8 @@ public final class MixedLatticeDecoder: Sendable {
         hasPrecedingClass: Bool = false,
         activeMarginCodes: Set<String> = [],
         hasPrevTechSignal: Bool = false,
-        edgeFuzzyPenalty: Double = 0.0
+        edgeFuzzyPenalty: Double = 0.0,
+        isMultiSyllableInput: Bool = false
     ) {
         let switchPenalty: Double = (context.appPrior == .englishHeavy)
             ? latticeWeights.crossLangSwitchEnHeavyPenalty
@@ -1374,11 +1436,15 @@ public final class MixedLatticeDecoder: Sendable {
                 let segPrevText = prev.segments.isEmpty
                     ? context.precedingText
                     : (context.precedingText + joinSegments(prev.segments))
+                let requireBigramOnly = isMultiSyllableInput
+                    && !segment.isEnglish
+                    && segment.rawSlice.count <= 2
                 let margin = adaptiveMemory.contextMarginBonus(
                     rawCode: segment.rawSlice,
                     text: segment.text,
                     precedingText: segPrevText,
-                    appPrior: context.appPrior
+                    appPrior: context.appPrior,
+                    bigramOnly: requireBigramOnly
                 )
                 transition += margin * latticeWeights.userMarginWeight
             }

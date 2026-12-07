@@ -161,7 +161,13 @@ public final class LexiconStore: @unchecked Sendable {
         }
         for (initCh, charWeights) in initialBestByChar {
             cnInitialTopChars[initCh] = charWeights
-                .map { LexiconEntry(text: $0.key, weight: $0.value, isEnglish: false) }
+                .map {
+                    LexiconEntry(
+                        text: $0.key,
+                        weight: Self.calibratedInitialWeight(initial: initCh, text: $0.key, weight: $0.value),
+                        isEnglish: false
+                    )
+                }
                 .sorted {
                     if $0.score != $1.score { return $0.score > $1.score }
                     return $0.text < $1.text
@@ -270,7 +276,12 @@ public final class LexiconStore: @unchecked Sendable {
         if text.count == 1 && code.count == 2, let ch = text.first, let initCh = code.first {
             hanziToCodes[ch, default: []].insert(code)
             var list = cnInitialTopChars[initCh] ?? []
-            list.append(entry)
+            let initialEntry = LexiconEntry(
+                text: text,
+                weight: Self.calibratedInitialWeight(initial: initCh, text: text, weight: entry.weight),
+                isEnglish: false
+            )
+            list.append(initialEntry)
             cnInitialTopChars[initCh] = rankAndDeduplicate(list, userBoosts: [:], limit: 20)
         }
     }
@@ -1141,10 +1152,19 @@ public final class LexiconStore: @unchecked Sendable {
         return isLearnableChineseEntry(rawCode: rawCode, text: text)
     }
 
+    private static func calibratedInitialWeight(initial: Character, text: String, weight: Double) -> Double {
+        // Rime-ice `8105` assigns `ld->来` (14.8M) >4x higher weight than high-frequency particle `le->了` (3.48M),
+        // causing `l` and trailing-`l` odd-codes (`dvl->对来`) to misfire. Prioritize `了` for initial `l`.
+        if initial == "l" && text == "了" {
+            return max(weight, 16_000_000.0)
+        }
+        return weight
+    }
+
     private static func calibratedUserPhraseWeight(count: Int, charCount: Int) -> Double {
+        guard charCount >= 2 else { return 50_000.0 }
         let clampedCount = Double(max(1, min(count, 20)))
-        let base: Double = (charCount >= 2) ? 450_000.0 : 50_000.0
-        return min(base * (1.0 + 0.5 * (clampedCount - 1.0)), 80_000_000.0)
+        return min(450_000.0 * (1.0 + 0.5 * (clampedCount - 1.0)), 80_000_000.0)
     }
 
     private func rankAndDeduplicate(_ entries: [LexiconEntry], userBoosts: [String: UserFreqRecord], limit: Int) -> [LexiconEntry] {
@@ -1162,16 +1182,27 @@ public final class LexiconStore: @unchecked Sendable {
             let boostedWeight: Double
             let scoreOffset: Double
             if let rec, rec.count > 0 {
-                // Promote any explicitly user-selected word/character immediately above the top base candidate
-                // (e.g. correcting `l` from `来` 14.8M to `了` 3.48M takes effect on the very first correction),
-                // and fold a monotonic recency factor (1.0...1.08) directly into `entry.score` so downstream
-                // lattice DP sorting preserves recency even when counts tie.
                 let recencyNorm = (maxTs > minTs && rec.lastUsedTs >= minTs)
                     ? Double(rec.lastUsedTs - minTs) / tsSpan
                     : 0.0
-                let recencyFactor = 1.0 + 0.08 * recencyNorm
-                let targetWeight = maxBaseWeight * (1.35 + 0.55 * Double(min(rec.count, 15))) * recencyFactor
-                boostedWeight = min(max(entry.weight, targetWeight), 900_000_000.0)
+                let isSingleCharChinese = !entry.isEnglish
+                    && entry.text.count == 1
+                    && entry.text.allSatisfy(MixedTextFormatter.isCJK)
+                if isSingleCharChinese {
+                    // For single-character Chinese entries, keep the boost tightly bounded (<= 1.322x maxBaseWeight,
+                    // <= +0.28 log-prob) so homophone reordering (`l->了` over `来`) takes effect immediately without
+                    // inflating absolute single-char scores enough to shatter 2-char phrases (`uixm` -> `实现`).
+                    let countBoost = 0.015 * Double(min(rec.count, 8))
+                    let recencyFactor = 1.0 + 0.12 * recencyNorm
+                    let targetWeight = maxBaseWeight * (1.06 + countBoost) * recencyFactor
+                    boostedWeight = min(max(entry.weight, targetWeight), 900_000_000.0)
+                } else {
+                    // Promote multi-character words/phrases and English entries above competing defaults
+                    // and fold recency into `entry.score` for deterministic downstream DP tie-breaking.
+                    let recencyFactor = 1.0 + 0.08 * recencyNorm
+                    let targetWeight = maxBaseWeight * (1.35 + 0.55 * Double(min(rec.count, 15))) * recencyFactor
+                    boostedWeight = min(max(entry.weight, targetWeight), 900_000_000.0)
+                }
                 scoreOffset = 0.0
             } else if let rec, rec.count < 0 {
                 // Explicitly forgotten/demoted by the user (`Shift+Delete` / `Control+Delete`): sink to bottom.

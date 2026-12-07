@@ -283,12 +283,15 @@ public final class MixedEngine: InputEngine, @unchecked Sendable {
         }
         var segMargin = 0.0
         var prefix = context.precedingText
+        let isMultiSyllable = rawCode.count > 2
         for seg in candidate.segments {
+            let requireBigramOnly = isMultiSyllable && !seg.isEnglish && seg.rawSlice.count <= 2
             segMargin += adaptiveMemory.contextMarginBonus(
                 rawCode: seg.rawSlice,
                 text: seg.text,
                 precedingText: prefix,
-                appPrior: context.appPrior
+                appPrior: context.appPrior,
+                bigramOnly: requireBigramOnly
             )
             prefix = String((prefix + seg.text).suffix(64))
         }
