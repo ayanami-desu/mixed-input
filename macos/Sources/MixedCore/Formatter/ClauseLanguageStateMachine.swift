@@ -18,6 +18,7 @@ public struct ClauseLanguageAnalyzer: Sendable {
     private static let codeSyntaxChars: Set<Character> = [
         ".", "/", "\\", ":", "_", "@", "=", "+", "*", "&", "|", "#", "$", "%", "~", "<", ">", "(", ")", "[", "]", "{", "}"
     ]
+    private static let clauseLevelPunctuation: Set<Character> = [",", "?", "!", ";"]
 
     public init() {}
 
@@ -91,8 +92,9 @@ public struct ClauseLanguageAnalyzer: Sendable {
     }
 
     /// Recommend whether a punctuation key should emit half-width ASCII punctuation in the inferred state.
-    /// Numeric tails inside an otherwise Chinese clause keep `.` and `:` half-width (`3.14`, `12:30`),
-    /// while leaving non-numeric clause punctuation (e.g. `,` after `我今年 18`) full-width.
+    /// Inside a Chinese clause (`clauseContainsCJK(clause)`) with empty `activeRawCode`, clause-level punctuation
+    /// (`,`, `?`, `!`, `;`) after a path, domain, number, or alphanumeric token stays full-width (`，`, `？`, `！`, `；`),
+    /// while continuation/syntax punctuation (`.`, `:`, `/`, `\`, etc.) stays half-width.
     public static func shouldUseHalfWidthPunctuation(
         for key: Character,
         state: ClauseLanguageState,
@@ -110,10 +112,8 @@ public struct ClauseLanguageAnalyzer: Sendable {
                 return true
             }
             let clause = extractCurrentClause(from: precedingText)
-            if clauseContainsCJK(clause),
-               let last = clause.last,
-               last.isASCII && last.isNumber {
-                return key == "." || key == ":"
+            if clauseContainsCJK(clause) {
+                return !clauseLevelPunctuation.contains(key)
             }
             return true
         }

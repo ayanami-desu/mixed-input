@@ -29,11 +29,18 @@ public struct CompositionCommitResult: Sendable, Equatable {
     public let text: String
     public let fullRawCode: String
     public let learnedSelections: [LearnedSelection]
+    public let wasIncremental: Bool
 
-    public init(text: String, fullRawCode: String, learnedSelections: [LearnedSelection]) {
+    public init(
+        text: String,
+        fullRawCode: String,
+        learnedSelections: [LearnedSelection],
+        wasIncremental: Bool = false
+    ) {
         self.text = text
         self.fullRawCode = fullRawCode
         self.learnedSelections = learnedSelections
+        self.wasIncremental = wasIncremental
     }
 }
 
@@ -247,7 +254,8 @@ public struct CompositionSession: Sendable, Equatable {
         return CompositionCommitResult(
             text: combinedText,
             fullRawCode: combinedCode,
-            learnedSelections: learned
+            learnedSelections: learned,
+            wasIncremental: wasIncremental
         )
     }
 
