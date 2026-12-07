@@ -575,7 +575,7 @@ public final class LexiconStore: @unchecked Sendable {
         }
         lock.unlock()
         if results.isEmpty { return [] }
-        return rankAndDeduplicate(results, userBoosts: boosts, limit: limit)
+        return rankAndDeduplicate(results, userBoosts: boosts, limit: limit, isSingleInitialKey: true)
     }
 
     /// Lookup multi-character Chinese candidates whose Shuangpin code starts with `spPrefix` and has length `exactCodeLength`
@@ -1167,7 +1167,12 @@ public final class LexiconStore: @unchecked Sendable {
         return min(450_000.0 * (1.0 + 0.5 * (clampedCount - 1.0)), 80_000_000.0)
     }
 
-    private func rankAndDeduplicate(_ entries: [LexiconEntry], userBoosts: [String: UserFreqRecord], limit: Int) -> [LexiconEntry] {
+    private func rankAndDeduplicate(
+        _ entries: [LexiconEntry],
+        userBoosts: [String: UserFreqRecord],
+        limit: Int,
+        isSingleInitialKey: Bool = false
+    ) -> [LexiconEntry] {
         let maxBaseWeight = entries.map(\.weight).max() ?? 1.0
         let boostedTimestamps = entries.compactMap { userBoosts[$0.text]?.lastUsedTs }.filter { $0 > 0 }
         let minTs = boostedTimestamps.min() ?? 0
@@ -1175,27 +1180,38 @@ public final class LexiconStore: @unchecked Sendable {
         let tsSpan = Double(max(maxTs - minTs, 1))
 
         // Deduplicate case-insensitively for English so canonical hotword casing (e.g. `FastAPI`) wins over `fastAPI`
-        var bestByKey: [String: (entry: LexiconEntry, userCount: Int, lastUsedTs: Int64)] = [:]
+        var bestByKey: [String: (entry: LexiconEntry, baseWeight: Double, isSingleCharCN: Bool, userCount: Int, lastUsedTs: Int64)] = [:]
         for entry in entries {
             let dedupKey = entry.isEnglish ? entry.text.lowercased() : entry.text
             let rec = userBoosts[entry.text]
+            let isSingleCharChinese = !entry.isEnglish
+                && entry.text.count == 1
+                && entry.text.allSatisfy(MixedTextFormatter.isCJK)
             let boostedWeight: Double
             let scoreOffset: Double
             if let rec, rec.count > 0 {
                 let recencyNorm = (maxTs > minTs && rec.lastUsedTs >= minTs)
                     ? Double(rec.lastUsedTs - minTs) / tsSpan
                     : 0.0
-                let isSingleCharChinese = !entry.isEnglish
-                    && entry.text.count == 1
-                    && entry.text.allSatisfy(MixedTextFormatter.isCJK)
-                if isSingleCharChinese {
-                    // For single-character Chinese entries, keep the boost tightly bounded (<= 1.322x maxBaseWeight,
-                    // <= +0.28 log-prob) so homophone reordering (`l->了` over `来`) takes effect immediately without
-                    // inflating absolute single-char scores enough to shatter 2-char phrases (`uixm` -> `实现`).
+                if isSingleCharChinese && isSingleInitialKey {
+                    // Single-initial 1-key shortcuts (e.g. `l` -> `了`/`来`): honor user corrections immediately
+                    // while staying tightly bounded (<= 1.322x maxBaseWeight).
                     let countBoost = 0.015 * Double(min(rec.count, 8))
                     let recencyFactor = 1.0 + 0.12 * recencyNorm
                     let targetWeight = maxBaseWeight * (1.06 + countBoost) * recencyFactor
                     boostedWeight = min(max(entry.weight, targetWeight), 900_000_000.0)
+                } else if isSingleCharChinese {
+                    // Complete 2-key single-syllable Chinese (`ui`, `de`, `hv`, `ba`, `jq`, `vi`):
+                    // boost proportionally to `entry.weight` (never anchoring to `maxBaseWeight`) with a
+                    // count-differentiated ceiling <= 1.32x maxBaseWeight so:
+                    // - rare homophones (`式`, `灰`, `得`, `旧`) rise toward #2/#3 without hijacking 10x+ defaults,
+                    // - two boosted entries with different counts (`把` 23x vs `吧` 9x) never collapse onto the same cap.
+                    let logCount = log(1.0 + Double(min(rec.count, 32)))
+                    let countScale = 1.0 + 0.28 * logCount
+                    let recencyFactor = 1.0 + 0.06 * recencyNorm
+                    let targetWeight = entry.weight * countScale * recencyFactor
+                    let dynamicCap = maxBaseWeight * (1.04 + 0.012 * Double(min(rec.count, 20))) * (1.0 + 0.03 * recencyNorm)
+                    boostedWeight = min(max(entry.weight, targetWeight), min(dynamicCap, 900_000_000.0))
                 } else {
                     // Promote multi-character words/phrases and English entries above competing defaults
                     // and fold recency into `entry.score` for deterministic downstream DP tie-breaking.
@@ -1219,7 +1235,13 @@ public final class LexiconStore: @unchecked Sendable {
                 isProperNoun: entry.isProperNoun,
                 scoreOffset: scoreOffset
             )
-            let candidateTuple = (entry: boosted, userCount: rec?.count ?? 0, lastUsedTs: rec?.lastUsedTs ?? 0)
+            let candidateTuple = (
+                entry: boosted,
+                baseWeight: entry.weight,
+                isSingleCharCN: isSingleCharChinese,
+                userCount: rec?.count ?? 0,
+                lastUsedTs: rec?.lastUsedTs ?? 0
+            )
             if let existing = bestByKey[dedupKey] {
                 if existing.entry.score > candidateTuple.entry.score { continue }
                 if existing.entry.score == candidateTuple.entry.score && existing.lastUsedTs >= candidateTuple.lastUsedTs { continue }
@@ -1229,9 +1251,20 @@ public final class LexiconStore: @unchecked Sendable {
         return bestByKey.values
             .sorted { lhs, rhs in
                 // When both candidates have equal explicit user counts (> 0), prefer the most recent user correction
-                // so correcting a frequently mis-typed default (e.g. `来` -> `了`) sticks immediately.
+                // for single-initial keys, multi-char phrases, or comparable-frequency homophones — never letting a
+                // 1-time rare 2-char homophone (`灰`) jump ahead of a 10x+ base-weight default (`会`).
                 if lhs.userCount > 0 && lhs.userCount == rhs.userCount && lhs.lastUsedTs != rhs.lastUsedTs {
-                    return lhs.lastUsedTs > rhs.lastUsedTs
+                    let allowEqualCountRecency: Bool
+                    if isSingleInitialKey || !(lhs.isSingleCharCN && rhs.isSingleCharCN) {
+                        allowEqualCountRecency = true
+                    } else {
+                        let hi = max(lhs.baseWeight, rhs.baseWeight)
+                        let lo = max(min(lhs.baseWeight, rhs.baseWeight), 1.0)
+                        allowEqualCountRecency = (hi / lo) <= 2.5
+                    }
+                    if allowEqualCountRecency {
+                        return lhs.lastUsedTs > rhs.lastUsedTs
+                    }
                 }
                 // Ties must not fall back to Dictionary iteration order: Swift seeds its
                 // hashing per process, so equal scores would make the top candidate change
