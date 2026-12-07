@@ -41,6 +41,7 @@ PYTHONPATH="${REPO_ROOT}/ml/src" python3 -m mixed_ml.lexicon_compiler \
   --rime-unannotated-dict "${RIME_ICE_DIR}/cn_dicts/tencent.dict.yaml" \
   --rime-en-dict "${RIME_ICE_DIR}/en_dicts/en.dict.yaml" \
   --rime-en-dict "${RIME_ICE_DIR}/en_dicts/en_ext.dict.yaml" \
+  --cn-dict "${REPO_ROOT}/config/cn_dicts/tech_cn_supplement.txt" \
   --en-dict "${REPO_ROOT}/config/en_dicts/tech_supplement.txt" \
   --rime-mixed-table "${RIME_ICE_DIR}/en_dicts/cn_en_flypy.txt" \
   --hotwords "${HOTWORDS_DST}"
