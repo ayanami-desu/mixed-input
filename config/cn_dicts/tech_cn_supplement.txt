@@ -1,0 +1,30 @@
+# 中文工程与网络技术补充词表：rime-ice 缺失或权重偏低的高频开发/运维术语
+# 格式：text<TAB>pinyin<TAB>weight（空格分隔完整拼音，与 rime-ice dict.yaml 一致）
+# 编译：由 mixed_ml.lexicon_compiler 默认自动加载（也可通过 --cn-dict 显式指定）
+
+# --- rime-ice 缺失（DB 原权重 0）---
+对端	dui duan	120000
+流控	liu kong	80000
+子代理	zi dai li	120000
+灰测	hui ce	60000
+隧道池	sui dao chi	80000
+工作树	gong zuo shu	80000
+
+# --- 权重偏低且同音词为生僻/误切词（提升至同音词之上）---
+合入	he ru	60000
+运维	yun wei	120000
+入站	ru zhan	45000
+出站	chu zhan	45000
+私钥	si yao	60000
+重试	chong shi	240000
+选字	xuan zi	60000
+词频	ci pin	40000
+知乎	zhi hu	60000
+并发	bing fa	180000
+重载	chong zai	60000
+
+# --- 适度提权（保留日常高频词出发/一处/演示/贷款基准，便于技术语境下消歧器翻转）---
+移除	yi chu	140000
+带宽	dai kuan	380000
+延时	yan shi	160000
+触发	chu fa	280000

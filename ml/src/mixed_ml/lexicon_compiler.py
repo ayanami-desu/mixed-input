@@ -10,6 +10,10 @@ from typing import Dict, Iterable, List, Optional, Tuple
 
 from mixed_ml.shuangpin import DEFAULT_XIAOHE_PATH, ShuangpinScheme
 
+DEFAULT_CN_TECH_SUPPLEMENT_PATH = (
+    Path(__file__).resolve().parents[3] / "config" / "cn_dicts" / "tech_cn_supplement.txt"
+)
+
 
 SCHEMA_SQL = """
 PRAGMA journal_mode = WAL;
@@ -176,11 +180,39 @@ def parse_rime_en_dict_yaml(
                 except ValueError:
                     weight = default_weight
             is_proper = 1 if any(c.isupper() or c.isdigit() or c in "-." for c in canonical) else 0
-            # Demote verbose abbreviation expansions (e.g. `YAML Ain't Markup Language` for `yaml`,
-            # `Node Package Manager` for `npm`, `Counter-Strike` for `cs`) below direct spellings.
-            if canonical.lower() != code.lower() and len(canonical) > len(code) + 2:
+            lower_key = code.lower()
+            # Drop verbose multi-word dictionary/acronym expansions on short keys (e.g.
+            # `ip -> internet protocol`, `dns -> Domain Name System`, `hk -> Hong Kong`)
+            # while keeping compact branded 2-token names such as `osx -> OS X`.
+            if len(lower_key) <= 4 and " " in canonical and len(canonical) > len(lower_key) + 3:
+                continue
+            # Demote remaining verbose abbreviation expansions (e.g. `cs -> Counter-Strike`,
+            # `yaml -> YAML Ain't Markup Language`) below direct spellings.
+            if canonical.lower() != lower_key and len(canonical) > len(code) + 2:
                 weight = min(weight, 500)
-            yield code.lower(), canonical, weight, is_proper
+            yield lower_key, canonical, weight, is_proper
+
+
+def parse_chinese_tsv(path: Path, default_weight: int = 10000) -> Iterable[Tuple[str, List[str], int]]:
+    """Parse Chinese supplement TSV: `text<TAB>pinyin_syllables<TAB>[weight]`."""
+    with path.open("r", encoding="utf-8") as fh:
+        for raw_line in fh:
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split("\t")
+            if len(parts) < 2:
+                continue
+            text = parts[0].strip()
+            syllables = [s for s in parts[1].strip().split() if s]
+            weight = default_weight
+            if len(parts) >= 3:
+                try:
+                    weight = int(parts[2].strip())
+                except ValueError:
+                    weight = default_weight
+            if text and syllables:
+                yield text, syllables, weight
 
 
 def parse_rime_mixed_table(
@@ -279,6 +311,7 @@ def compile_lexicon(
     rime_unannotated_dicts: Optional[List[Path]] = None,
     rime_en_dicts: Optional[List[Path]] = None,
     rime_mixed_tables: Optional[List[Path]] = None,
+    cn_dicts: Optional[List[Path]] = None,
     en_dicts: Optional[List[Path]] = None,
     hotwords_yaml: Optional[Path] = None,
     preserve_user_data: bool = True,
@@ -366,6 +399,24 @@ def compile_lexicon(
                 prev = cn_best.get(key)
                 if prev is None or weight > prev[1]:
                     cn_best[key] = (pinyin, weight)
+
+        resolved_cn_dicts = cn_dicts
+        if resolved_cn_dicts is None:
+            resolved_cn_dicts = (
+                [DEFAULT_CN_TECH_SUPPLEMENT_PATH]
+                if DEFAULT_CN_TECH_SUPPLEMENT_PATH.exists()
+                else []
+            )
+        for cn_path in resolved_cn_dicts:
+            for text, syllables, weight in parse_chinese_tsv(cn_path):
+                sp_code = scheme.encode_syllables(syllables)
+                if sp_code is None:
+                    cn_skipped += 1
+                    continue
+                key = (sp_code, text)
+                prev = cn_best.get(key)
+                if prev is None or weight > prev[1]:
+                    cn_best[key] = (" ".join(syllables), weight)
 
         cn_rows = [
             (sp_code, pinyin, text, weight)
@@ -456,6 +507,13 @@ def main() -> None:
     parser.add_argument("--rime-unannotated-dict", type=Path, action="append", default=[])
     parser.add_argument("--rime-en-dict", type=Path, action="append", default=[])
     parser.add_argument("--rime-mixed-table", type=Path, action="append", default=[])
+    parser.add_argument(
+        "--cn-dict",
+        type=Path,
+        action="append",
+        default=None,
+        help="Additional Chinese TSV lexicon (text<TAB>pinyin<TAB>weight). Defaults to config/cn_dicts/tech_cn_supplement.txt if present.",
+    )
     parser.add_argument("--en-dict", type=Path, action="append", default=[])
     parser.add_argument("--hotwords", type=Path, default=None)
     parser.add_argument(
@@ -472,6 +530,7 @@ def main() -> None:
         rime_unannotated_dicts=args.rime_unannotated_dict,
         rime_en_dicts=args.rime_en_dict,
         rime_mixed_tables=args.rime_mixed_table,
+        cn_dicts=args.cn_dict,
         en_dicts=args.en_dict,
         hotwords_yaml=args.hotwords,
         preserve_user_data=not args.fresh,
