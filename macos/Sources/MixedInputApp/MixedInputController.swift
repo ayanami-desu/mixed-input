@@ -653,7 +653,7 @@ final class MixedInputController: IMKInputController {
             return
         }
         let chosen = candidates[index]
-        let skippedTopTexts = index > 0 ? Array(candidates.prefix(index).prefix(2).map(\.text)) : []
+        let skippedTopTexts = skippedSameSpanTexts(before: index, consumedCodeLength: chosen.consumedCodeLength)
         let consumedLen = max(1, min(chosen.consumedCodeLength, session.remainingRawCode.count))
         let stepRawCode = String(session.remainingRawCode.prefix(consumedLen)).lowercased()
         lastCommitTop5 = Array(candidates.prefix(5).map(\.text))
@@ -682,7 +682,7 @@ final class MixedInputController: IMKInputController {
         let fullSpanFallback = candidates.first(where: { !$0.isPartial })
         let usedHighlighted = highlighted != nil && !(highlighted?.isPartial ?? true)
         let skippedTopTexts = (usedHighlighted && selectedIndex > 0)
-            ? Array(candidates.prefix(selectedIndex).prefix(2).map(\.text))
+            ? highlighted.map { skippedSameSpanTexts(before: selectedIndex, consumedCodeLength: $0.consumedCodeLength) } ?? []
             : []
         let stepRawCode = session.remainingRawCode.lowercased()
         let stepText = usedHighlighted ? (highlighted?.text ?? "") : (fullSpanFallback?.text ?? "")
@@ -728,9 +728,11 @@ final class MixedInputController: IMKInputController {
             for (idx, learned) in result.learnedSelections.enumerated() {
                 let key = feedbackKey(rawCode: learned.rawCode, text: learned.text)
                 var skipped = pendingPartialSkippedFeedback[key] ?? []
+                let canApplyFinalStepSkipped = (!result.wasIncremental && idx == 0)
+                    || (learned.rawCode == finalStepRawCode && learned.text == finalStepText)
                 if skipped.isEmpty,
                    !finalStepSkipped.isEmpty,
-                   (idx == 0 || (learned.rawCode == finalStepRawCode && learned.text == finalStepText)) {
+                   canApplyFinalStepSkipped {
                     skipped = finalStepSkipped
                 }
                 SharedRuntime.shared.engine.recordSelectionWithFeedback(
@@ -769,7 +771,7 @@ final class MixedInputController: IMKInputController {
                         wrongText: undone.text
                     )
                     recentUndoneCommit = nil
-                } else if result.learnedSelections.count > 1 {
+                } else if result.wasIncremental {
                     SharedRuntime.shared.frictionLogger.log(
                         type: .multiStepCompose,
                         context: ctx,
@@ -1088,6 +1090,16 @@ final class MixedInputController: IMKInputController {
                 self.updateRevisionMarkedText(client: client)
                 self.renderRevisionCandidateWindow(for: client)
             }
+        )
+    }
+
+    private func skippedSameSpanTexts(before index: Int, consumedCodeLength: Int) -> [String] {
+        guard index > 0 else { return [] }
+        return Array(
+            candidates.prefix(index)
+                .filter { $0.consumedCodeLength == consumedCodeLength }
+                .prefix(2)
+                .map(\.text)
         )
     }
 

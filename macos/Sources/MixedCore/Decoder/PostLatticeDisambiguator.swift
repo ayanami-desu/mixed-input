@@ -82,6 +82,9 @@ public final class PostLatticeDisambiguator: Sendable {
         "规则", "抽象", "文档", "更新", "响应", "召回", "集群", "容器",
         "镜像", "堆栈", "超时", "路由", "表结构", "变更", "定时任务",
         "依赖", "安装", "配置", "接入", "复用", "低延迟", "传输",
+        "移除", "入站", "出站", "对端", "流控", "运维", "延时", "重试",
+        "私钥", "合入", "带宽", "触发", "重载", "子代理", "灰测", "隧道池",
+        "选字",
     ]
 
     /// Everyday conversational / non-tech terms (2–3 chars) that suppress short-code English readings.
@@ -101,6 +104,9 @@ public final class PostLatticeDisambiguator: Sendable {
         "协程", "冗余", "语料", "语法", "组件", "索引", "推理", "限流",
         "召回", "迁到", "堆栈", "排期", "微调", "灰度", "放量", "压测",
         "微服务", "授予", "视觉稿", "耗时", "路由", "表结构", "持久化",
+        "移除", "入站", "出站", "对端", "流控", "运维", "延时", "重试",
+        "私钥", "合入", "带宽", "并发", "触发", "重载", "子代理", "灰测",
+        "隧道池", "选字",
     ]
 
     public static let featureNames: [String] = [

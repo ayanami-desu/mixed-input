@@ -75,11 +75,23 @@ public final class ContextProvider: @unchecked Sendable {
         "com.googlecode.iterm2",
         "com.mitchellh.ghostty",
         "dev.warp.Warp-Stable",
+        "dev.zed.Zed",
+        "org.alacritty",
+        "io.alacritty",
+        "net.kovidgoyal.kitty",
+        "com.github.wez.wezterm",
         "com.microsoft.VSCode",
         "com.todesktop.230313mzl4w4u92", // Cursor
+        "com.exafunction.windsurf",
+        "com.sublimetext.4",
+        "com.neovide.neovide",
         "com.apple.dt.Xcode",
         "com.jetbrains.intellij",
         "com.jetbrains.pycharm",
+        "com.jetbrains.goland",
+        "com.jetbrains.WebStorm",
+        "com.jetbrains.CLion",
+        "com.jetbrains.rider",
     ]
 
     private static let chineseHeavyBundles: Set<String> = [
