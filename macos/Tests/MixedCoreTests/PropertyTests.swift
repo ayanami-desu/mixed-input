@@ -1297,10 +1297,53 @@ final class PropertyTests: XCTestCase {
         XCTAssertEqual(CandidateGridMetrics.displayNumber(forCandidateIndex: 13, selectedIndex: 8, pageSize: sevenPage), 7)
         XCTAssertNil(CandidateGridMetrics.displayNumber(forCandidateIndex: 0, selectedIndex: 8, pageSize: sevenPage))
 
+        // 9. Strict Row 0 == Rows 1..N column alignment, dedicated right accessory gutter,
+        //    reserved number slot width (zero horizontal shift on row change), and vibrant-safe secondary text contrast.
+        let alignedMetrics = CandidateGridMetrics.compute(
+            totalCandidates: 49,
+            columns: sevenPage,
+            topRowNaturalWidth: 0,
+            maxGridCellNaturalWidth: 66,
+            horizontalPadding: 10,
+            rightAccessoryWidth: 56,
+            minColumnWidth: 64,
+            rowHeight: 32,
+            maxVisibleGridRows: 4,
+            cellHorizontalInset: 8,
+            numberSlotWidth: 10,
+            numberTextGap: 4
+        )
+        XCTAssertEqual(
+            alignedMetrics.panelWidth,
+            alignedMetrics.columnWidth * Double(sevenPage) + 20 + 56,
+            accuracy: 0.001
+        )
+        for col in 0..<sevenPage {
+            let colX = alignedMetrics.columnX(forColumn: col)
+            XCTAssertEqual(colX, 10 + Double(col) * alignedMetrics.columnWidth, accuracy: 0.001)
+            XCTAssertEqual(
+                alignedMetrics.candidateTextOriginX(forColumn: col),
+                colX + 8 + 10 + 4,
+                accuracy: 0.001,
+                "Candidate text X origin must reserve leading number slot width identically on active and inactive rows"
+            )
+            XCTAssertLessThanOrEqual(
+                colX + alignedMetrics.cellWidth(),
+                alignedMetrics.rightAccessoryOriginX(),
+                "Grid columns must never overlap the top-right page indicator/toggle gutter"
+            )
+        }
+
         let candCtrlURL = repoRootURL().appendingPathComponent("macos/Sources/MixedInputApp/CandidateWindowController.swift")
         if let src = try? String(contentsOf: candCtrlURL, encoding: .utf8) {
             XCTAssertTrue(src.contains("static let pageSize = 7"), "CandidateWindowController must show 7 candidates per row")
             XCTAssertTrue(src.contains("makePageIndicatorLabel"), "CandidateWindowController must display row/page indicator")
+            XCTAssertTrue(src.contains("effectView.material = .popover"), "CandidateWindowController must use .popover material for crisp contrast over dark windows")
+            let codeLines = src.split(separator: "\n", omittingEmptySubsequences: false)
+                .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
+                .joined(separator: "\n")
+            XCTAssertFalse(codeLines.contains("secondaryLabelColor"), "CandidateWindowController must avoid VibrantLight opaque-gray secondaryLabelColor in UI code")
+            XCTAssertTrue(src.contains("metrics.columnX(forColumn:"), "Row 0 and grid rows must share identical CandidateGridMetrics column X origins")
         }
     }
 
