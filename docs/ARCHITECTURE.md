@@ -27,11 +27,11 @@ MixedInput 是一款面向 macOS（Apple Silicon）的**纯 Swift、零第三方
   │  在解码入口抓取一次只读 UserMemorySnapshot（整个 decode/rerank 零锁），按 ASCII [UInt8]
   │  在扁平 LatticeNode / LatticeEdge Arena 上增量扩展 DAG（IncrementalLatticeCache 复用 dp[0..<k]）：
   │   ├─ ShuangpinScheme：88B validPairBitmap + 26-bit validInitialMask，O(1) 合法双拼字节判断
-  │   ├─ MmapLexicon (lexicon.bin, Spec A)：零拷贝 mmap 只读词库（~502k 清洗后中文 + ~24k 英文/混排），
+  │   ├─ MmapLexicon (lexicon.bin, Spec A)：零拷贝 mmap 只读词库（1,402,604 清洗后中文 + 24,045 英文/混排），
   │   │   使用预校准 scoreQ / EntryFlags、CnInitialTopTable、CnOddPrefixTopTable、
-  │   │   O(L) stepEnglishTrie 剪枝步进与序列化 SymSpellDelete1Table
-  │   ├─ RimeGramLM (bgw / bgc)：零拷贝 mmap Octagram 双数组 Trie，UInt64 EncodedContext + 24B EncodedWord，
-  │   │   via forEachMatch / firstMatchValue 零 [Match] 堆分配查表
+  │   │   O(L) stepEnglishTrie 剪枝步进与序列化 SymSpellDelete1Table，配合无锁 EnglishOverlaySnapshot 热词叠加
+  │   ├─ RimeGramLM (bgw / bgc)：零拷贝 mmap（固定 NSData 指针）Octagram 双数组 Trie，UInt64 EncodedContext + 24B EncodedWord，
+  │   │   via forEachMatch / firstMatchValue 零 [Match] 堆分配查表与 4 槽寄存器上下文缓存
   │   ├─ Bridged-EN + CrossLingualClassLM：跨英文段保留衰减中文上下文（bridgedCnCtx）并与英文 classID 联合转移
   │   ├─ UserMemory (UserMemorySnapshot)：统一 user_freq / user_context_margin / user_forgotten / 话题缓存
   │   └─ 惰性 Fuzzy 与无递归前缀交错：强精确路径跳过无效 1-edit 扩展，interleavePrefixCandidates 直读 dp[len]
@@ -62,13 +62,13 @@ MixedInput 是一款面向 macOS（Apple Silicon）的**纯 Swift、零第三方
 ### 1. 离线词库清洗与 Spec A `lexicon.bin`（`ml/` + `MmapLexicon`）
 
 - **规则 + `.gram` 驱动的离线清洗管线**（[lexicon_compiler.py](../ml/src/mixed_ml/lexicon_compiler.py)）：
-  - 丢弃 `len(sp_code) > 16` 的不可达长串、非 BMP 罕见生僻字及长度不匹配噪声；
-  - 保留 `8105` 单字与干净 2 字词，利用规则与 `bgw` `.gram` 统计支撑过滤 `base` 低频百科/游戏/医药噪声以及 `ext` / `tencent` 悬空截断词；
-  - 实测将 `rime-ice` 原始 `1,885,115` 条中文词条收敛至 `501,946` 条（`-73.4%`），5 个评测集 CJK 片段覆盖率保持 `100.00%`，并 100% 保留 `tech_cn_supplement.txt`、`en_dicts` 与用户热词。
+  - 丢弃 `len(sp_code) > 16` 的不可达长串、非 BMP 罕见生僻字、纯数字中文串及结构悬空截断词；
+  - 保留 `8105` 单字与干净 2 字词，利用分源阈值与 `bgw` `.gram` 统计支撑过滤 `base` 低频百科/游戏/医药噪声，保留人工维护的 `ext` 现代 3–6 字词及干净的 `tencent` 4 字现代复合词（权重校准为 80，8 码碰撞率极低），按 `.gram` 门控 `tencent` 3 字及 5–8 字长尾词；
+  - 实测从 `rime-ice` 原始 `1,885,124` 条中文词条中清洗掉 `482,520` 条噪声词条（`-25.6%`），收敛至 `1,402,604` 条高净值中文词条 + `24,045` 条英文/混排词条，在 5 个独立评测集上相对干净 SQLite 几乎零精度回退（`benchmark_all` `212/296` vs `213/296`，`benchmark_heldout` CN-Hijack FPR `0.0%`），并 100% 保留 `tech_cn_supplement.txt`、`en_dicts` 与用户热词。
 - **Spec A 只读二进制格式**（[lexicon_binary.py](../ml/src/mixed_ml/lexicon_binary.py) & [MmapLexicon.swift](../macos/Sources/MixedCore/Lexicon/MmapLexicon.swift)）：
-  - 8 字节对齐 Little-Endian（Magic `MXLEX01\0`，带 CRC32 校验，~23.5 MB）：`Header (64B)` + `ShuangpinBitmap (88B)` + `CnDAT` + 降序预排 `CnEntryPool` + `CnInitialTopTable`（26 声母 × Top-20）+ `CnOddPrefixTopTable`（3/5/7 码 Top-3）+ `EnDAT` + `EnEntryPool`（含混排词）+ `SymSpellDelete1Table` + 去重 `Utf8StringBlob`。
+  - 8 字节对齐 Little-Endian（Magic `MXLEX01\0`，带 CRC32 校验，实测 `69.67 MB`）：`Header (64B)` + `ShuangpinBitmap (88B)` + 全局唯一 `base` 防碰撞 `CnDAT` + 降序预排 `CnEntryPool` + `CnInitialTopTable`（26 声母 × Top-20）+ `CnOddPrefixTopTable`（927,767 条 3/5/7 码 Top-3）+ `EnDAT` + `EnEntryPool`（含混排词）+ `SymSpellDelete1Table` + 去重 `Utf8StringBlob`。
   - 每条 `12B` `PackedEntry` 内联 `scoreQ: Int16`（Q10 定点对数分）与 `EntryFlags: UInt16`（`isProper` / `isTech` / `isHighConflict2` / `isAmbiguousTech3` / `isParticle` / `isMixedCnEn` / `isLowFreqTitleCase4` / `isKnownTech3` / `isFuzzyEligible` / `isEnglish` / 4-bit `classID`），把运行期症状补丁前移至离线编译期。
-  - `MmapLexicon.swift`（349 行）通过 `Data(contentsOf:options:.mappedIfSafe)` 零拷贝加载，Release 冷加载 `~0.17–0.24 ms`，零分配中文查词 `~22 ns`。
+  - `MmapLexicon.swift`（444 行）通过 `NSData(contentsOf:options:.mappedIfSafe)` 零拷贝固定基址加载，实测 Release 冷加载 `~0.41–0.58 ms`，零分配中文查词 `~0.87 μs`（Debug 单测均值；含 140 万词条完整 DAT）。
 
 ### 2. Swift 运行时与客户端（`macos/`）
 
@@ -112,7 +112,7 @@ MixedInput 是一款面向 macOS（Apple Silicon）的**纯 Swift、零第三方
 
 | 本机路径 | 典型体积 | 说明 |
 |---|---:|---|
-| `~/Library/Application Support/MixedInput/lexicon.bin` | ~23.5 MB | Spec A 零拷贝只读二进制词库（主词库） |
+| `~/Library/Application Support/MixedInput/lexicon.bin` | ~69.7 MB | Spec A 零拷贝只读二进制词库（主词库，含 140 万清洗后中文词条 + 2.4 万英文/混排词条） |
 | `~/Library/Application Support/MixedInput/user.sqlite` | ~1 MB | 统一动态个人记忆库（`user_freq` 含 `category` 列、`user_context_margin`、`user_forgotten`），WAL + 后台批量写盘 |
 | `~/Library/Application Support/MixedInput/lexicon.sqlite` | ~144 MB | 旧版 SQLite 词库（升级安装时保留，供 `UserMemory.migrateFromLegacySQLite` 首次启动迁移或 `--db-only` 回退） |
 | `~/Library/Application Support/MixedInput/zh-hans-t-essay-bgw-compact.gram` | ~39 MB | 词级 Octagram 语言模型（主统计 LM） |

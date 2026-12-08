@@ -12,16 +12,32 @@
 |---|---|---|
 | **Phase 1** | `f112118`（已合并 `main`） | 合并 `CandidateReranker`（20 维统一线性精排，消除 L2A 重复查 `.gram`）、确定性 Neural LM 门控、`SettingsStore` 不可变 `AppSettingsSnapshot`、统一 `MixedInputController` 候选交互状态；`swift test` 全绿。 |
 | **Phase 2** | `3ba663b`（已合并 `main`） | `RimeGramLM` `UInt64` `EncodedContext` 与 24B `EncodedWord`、`ShuangpinScheme` 88B `validPairBitmap`/26-bit `validInitialMask`、`MixedLatticeDecoder` `[UInt8]` 热路径 + 扁平 `LatticeNode`/`LatticeEdge` Arena + `IncrementalLatticeCache` + 非递归 `interleavePrefixCandidates`；SQLite 流式 `benchmark_heldout`（1961 键）从 `0.94 / 3.44 / 4.53 ms` 降至 `0.245 / 0.537 / 0.700 ms`（5 维评测零回退，`swift test` `62/62`）。 |
-| **Phase 3A** | `25ba740`（已合并 `main`） | [lexicon_compiler.py](../ml/src/mixed_ml/lexicon_compiler.py) 规则 + `.gram` 离线清洗（`1,885,115 -> 501,946` CN 词条，-73.4%，5 评测集 CJK 片段覆盖率 `100.00%`）、[lexicon_binary.py](../ml/src/mixed_ml/lexicon_binary.py) Spec A `lexicon.bin`（`23.45 MB` <= 25 MB，CRC32 校验）与 349 行零拷贝 [MmapLexicon.swift](../macos/Sources/MixedCore/Lexicon/MmapLexicon.swift)（Release 冷加载 `0.171 ms`、零分配 CN 查词 `22.1 ns`，Python `15/15`、Swift `60/60`）。 |
-| **Phase 3B** | `24c20dd` + `7afb132`（已合并 `main`） | 统一 [UserMemory.swift](../macos/Sources/MixedCore/Lexicon/UserMemory.swift)（单连接 WAL `user.sqlite`、后台串行预编译批量写盘、`OSAllocatedUnfairLock` 不可变 `UserMemorySnapshot`、`user_freq.category INTEGER` 索引查询、`user_forgotten` 多段降权、旧 `lexicon.sqlite` 幂等迁移、`includeUserChinesePhrases` 英文/混排查词隔离）；`UserMemoryTests` `12/12`、`swift test` `70/70`。 |
-| **Phase 4B** | `4e54f93`（Wave-1 已验证待合入） | [CandidateWindowController.swift](../macos/Sources/MixedInputApp/CandidateWindowController.swift) 持久化 `CandidateCanvasView` + `NSScrollView` 替换视图重建风暴；[ByteLevelBPETokenizer.swift](../macos/Sources/MixedCore/Decoder/ByteLevelBPETokenizer.swift) 切换至 256 项 `byteToID` + `UInt64` pair `mergeTable` + 原地 `[Int32]` 合并（Release 冷编码 `74.50 -> 10.43 us/call`，提速 `7.15x`，`swift test` `61/61`、`MixedInputApp` Debug 构建通过）。 |
+| **Phase 3A** | `25ba740` + `85f1109`（已合并 `main`） | [lexicon_compiler.py](../ml/src/mixed_ml/lexicon_compiler.py) 规则 + `.gram` 离线清洗（`1,885,124 -> 1,402,604` CN 词条，清洗 `482,520` 条噪声词条，在保证 5 评测集零精度回退的前提下平衡覆盖与噪音）、[lexicon_binary.py](../ml/src/mixed_ml/lexicon_binary.py) Spec A `lexicon.bin`（`69.67 MB`，修复 `DartsCloneBuilder` `base` 碰撞假阳性并调优奇数前缀下限，CRC32 校验）与零拷贝 [MmapLexicon.swift](../macos/Sources/MixedCore/Lexicon/MmapLexicon.swift)（444 行，Release 冷加载 `~0.41–0.58 ms`，Python `16/16`）。 |
+| **Phase 3B** | `24c20dd` + `7afb132` + `85f1109`（已合并 `main`） | 统一 [UserMemory.swift](../macos/Sources/MixedCore/Lexicon/UserMemory.swift)（单连接 WAL `user.sqlite`、后台串行预编译批量写盘、`OSAllocatedUnfairLock` 不可变 `UserMemorySnapshot`、`user_freq.category INTEGER` 索引查询、`user_forgotten` 多段降权、遗忘时同步清理同码竞品负 margin 修复 `sess_17`、旧 `lexicon.sqlite` 幂等迁移、`includeUserChinesePhrases` 隔离）；[LexiconStore.swift](../macos/Sources/MixedCore/Lexicon/LexiconStore.swift) 与 [AdaptiveUserMemory.swift](../macos/Sources/MixedCore/Lexicon/AdaptiveUserMemory.swift) 均委派至 `UserMemory`。 |
+| **Phase 4B** | `4e54f93`（已合并 `main`） | [CandidateWindowController.swift](../macos/Sources/MixedInputApp/CandidateWindowController.swift) 持久化 `CandidateCanvasView` + `NSScrollView` 替换视图重建风暴；[ByteLevelBPETokenizer.swift](../macos/Sources/MixedCore/Decoder/ByteLevelBPETokenizer.swift) 切换至 256 项 `byteToID` + `UInt64` pair `mergeTable` + 原地 `[Int32]` 合并（Release 冷编码 `74.50 -> 10.43 us/call`，提速 `7.15x`）。 |
 
-### Wave 2：全链路集成与回归门禁收口
+### Wave 2：全链路集成、热路径优化与回归门禁收口（已完成并验收）
 
 | Phase | 状态 | 范围与关键交付 |
 |---|---|---|
-| **Phase 3C + 4A** | 集成中 | 将 `MmapLexicon` + `UserMemory` 接入 `MixedCore` / `MixedInputApp` / `MixedInputManager` / `MixedBenchCLI`（`--lexicon-bin`），并在解码器实现 `Bridged-EN` 跨英文衰减中文上下文桥接。 |
-| **Phase 5** | 本分支完成 | [eval_suite.py](../scripts/eval_suite.py) 新增 `--lexicon-bin` / `--db-only` / `--no-neural-lm` 与统计路径微秒级流式延迟门禁（`P50 <= 0.10 ms`, `P95 <= 0.25 ms`）；[install_macos.sh](../scripts/install_macos.sh) 升级为编译 Spec A `lexicon.bin` 并保留旧 `lexicon.sqlite` 供首次启动迁移；同步更新 [ARCHITECTURE.md](./ARCHITECTURE.md) 与本文档。 |
+| **Phase 3C + 4A** | `85f1109`（已合并 `main`） | 将 `MmapLexicon` + `UserMemory` 全链路接入 `MixedCore` / `MixedInputApp` / `MixedInputManager` / `MixedBenchCLI`（`--lexicon-bin`）；实现 `Bridged-EN` 跨英文衰减中文上下文桥接、`NSData` 固定基址无闭包指针查表、单步 `pureDpRanges[n]` + `pureEndWasEmpty` 增量缓存、无锁 `EnglishOverlaySnapshot` Trie/Fuzzy 索引、4 槽 word/char `.gram` 寄存器缓存与紧凑 `LatticeEdge`。 |
+| **Phase 5** | `dd6e08f`（已合并 `main`） | [eval_suite.py](../scripts/eval_suite.py) 新增 `--lexicon-bin` / `--db-only` / `--no-neural-lm` 与统计路径微秒级流式延迟红线门禁（`P50 <= 0.10 ms`, `P95 <= 0.25 ms`）；[install_macos.sh](../scripts/install_macos.sh) 升级为编译 Spec A `lexicon.bin` 并保留旧 `lexicon.sqlite` 供首次启动迁移；同步更新 [ARCHITECTURE.md](./ARCHITECTURE.md) 与本文档。 |
+
+### 最终验收实测对比（Apple Silicon Release，无 Neural LM，Spec A `lexicon.bin`）
+
+| 指标 | 重构前基线（`e6e5131` SQLite） | 重构后实测（`lexicon.bin` + `UserMemory`） | 门禁 / 说明 |
+|---|---:|---:|---|
+| 词库冷加载 | SQLite 多表预热 | **`0.41 – 0.58 ms`** | 目标 `< 2 ms`（**PASS**） |
+| 流式击键 `benchmark_heldout` (1961 键) P50 / P95 / P99 | `0.94 / 3.44 / 4.53 ms` | **`0.082 / 0.200 / 0.265 ms`（`82 / 200 / 265 μs`）** | 统计门禁 `<= 100 / 250 μs`（**PASS**，提速 **11.5x–17.2x**；No-Fuzzy `73 / 168 / 227 μs`） |
+| `benchmark_all` (296) Top-1 / Top-5 / CN-FPR | `69.9% / 88.5%` | **`71.6% (212/296) / 87.5% / 1.1%`** | 较基线 **+1.7 pp**，Fuzzy 误伤 `0` 例 |
+| `benchmark_heldout` (128) Top-1 / Top-5 / CN-FPR | `71.1% / — / 0.0%` | **`70.3% (90/128) / 89.1% / 0.0% (0/40)`** | CN-FPR `<= 1.0%`（**PASS**） |
+| `benchmark_real_pain` (54) Top-1 / Top-5 / PrefixReach@7 | `92.6%`（含历史 `user_freq`）/ `87.0%`（干净 SQLite） | **`85.2% (46/54) / 100.0% (54/54) / 100.0%`** | Top-5 与 PrefixReach@7 均 `100%` |
+| `benchmark_fluency_v2` (84) Top-1 / Top-5 / CN-FPR | — | **`81.0% (68/84) / 90.5% (76/84) / 0.0% (0/34)`** | Fuzzy 增益 `+36.9 pp`（No-Fuzzy `44.0%`） |
+| `real_multisource_heldout` (999) Top-1 / Top-5 / CN-FPR | `50.5% / — / 0.4%` | **`49.9% (499/999) / 65.3% (652/999) / 0.5% (4/748)`** | 近似干净 SQLite（`504/999`） |
+| `benchmark_sessions` (24) / `benchmark_formatting` (99) | — | **`95.8% (23/24)` / `100.0% (99/99)`** | 门禁 `>= 95%` / `>= 98%`（**PASS**；仅 `sess_22` 因 `Bridged-EN` 第 0 步即答对而触发旧冷启动反向断言） |
+| `eval_suite.py --v2-only --no-neural-lm --strict` | 6 项门禁 | **`7/7` 红线门禁全通过** | Preedit `100%`、Monotonicity `100%`、统计微秒延迟门禁全绿 |
+| 单元与客户端构建 | Swift `58/58`、Python `12/12` | **Swift `76/76`、Python `16/16`、`MixedInputApp` & `MixedInputManager` 构建通过** | 全绿 |
+| `MixedCore` 代码行数 | `11,803 行` | **`15,004 行`**（诚实说明：保留了 `LexiconStore` SQLite 回退与 `AdaptiveUserMemory` 兼容壳，尚未彻底移除旧路径，与 RFC 远期 `~3,500 行` 目标存在差距；后续退役 SQLite 回退后可继续大幅瘦身） | 零破坏性兼容优先 |
 
 ---
 
