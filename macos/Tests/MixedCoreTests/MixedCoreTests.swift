@@ -544,4 +544,126 @@ final class MixedCoreTests: XCTestCase {
         lexicon.recordSelection(rawCode: "keiy", selectedText: "可以")
         XCTAssertFalse(lexicon.lookupChinese(spCode: "keiy", limit: 3).contains(where: { $0.text == "可以" }))
     }
+
+    func testCandidateRerankerLatticeStatsParityAndSettingsSnapshot() throws {
+        let scheme = try loadXiaoheScheme()
+        let lexicon = LexiconStore()
+        lexicon.addChineseEntry(spCode: "wo", text: "我", weight: 100_000)
+        lexicon.addChineseEntry(spCode: "ys", text: "用", weight: 90_000)
+        lexicon.addChineseEntry(spCode: "xp", text: "写", weight: 80_000)
+        lexicon.addChineseEntry(spCode: "ddma", text: "代码", weight: 95_000)
+        lexicon.loadHotwords([
+            UserHotword(canonical: "AI", aliases: ["ai"], weight: 150),
+            UserHotword(canonical: "Rust", aliases: ["rust"], weight: 200),
+        ])
+
+        let fixedNow = Date(timeIntervalSince1970: 1_700_000_000)
+        let memory = AdaptiveUserMemory(nowProvider: { fixedNow })
+        memory.observeTopicText("Rust AI compiler")
+        memory.recordSelectionWithFeedback(
+            rawCode: "ai",
+            chosenText: "AI",
+            skippedTopTexts: ["爱"],
+            precedingText: "Rust",
+            appPrior: .englishHeavy
+        )
+
+        let gramLM = SettingsStore.gramModelURL.flatMap { RimeGramLM(url: $0) }
+        let weights = LogLinearLatticeWeights.default
+        let decoder = MixedLatticeDecoder(
+            scheme: scheme,
+            lexicon: lexicon,
+            gramLM: gramLM,
+            latticeWeights: weights,
+            classLM: .default,
+            adaptiveMemory: memory,
+            enableFuzzyTyping: true
+        )
+
+        let context = TypingContext(precedingText: "Rust ", appPrior: .englishHeavy)
+        let decoded = decoder.decode(rawCode: "woysai", context: context, topK: 8)
+        XCTAssertFalse(decoded.isEmpty)
+
+        let reranker = CandidateReranker(model: .default, gramLM: gramLM, classLM: .default)
+        let ctxCache = reranker.makeContextCache(for: context)
+        let bestScore = decoded[0].score
+
+        for cand in decoded where cand.latticeStats != nil {
+            let featsFromStats = reranker.extractFeatures(
+                candidate: cand,
+                bestLatticeScore: bestScore,
+                context: context,
+                contextCache: ctxCache
+            )
+            let stripped = Candidate(
+                text: cand.text,
+                rawCode: cand.rawCode,
+                score: cand.score,
+                source: cand.source,
+                segments: cand.segments,
+                consumedCodeLength: cand.consumedCodeLength,
+                fuzzyPenalty: cand.fuzzyPenalty,
+                latticeStats: nil
+            )
+            let fallbackCache = memory.cacheBonus(forCandidateText: stripped.text, segments: stripped.segments)
+            let fallbackMargin: Double = {
+                let full = memory.contextMarginBonus(
+                    rawCode: stripped.rawCode,
+                    text: stripped.text,
+                    precedingText: context.precedingText,
+                    appPrior: context.appPrior
+                )
+                if full != 0.0 || stripped.segments.count <= 1 { return full }
+                var sum = 0.0
+                var prefix = context.precedingText
+                for seg in stripped.segments {
+                    let bigramOnly = !seg.isEnglish && seg.rawSlice.count <= 2
+                    sum += memory.contextMarginBonus(
+                        rawCode: seg.rawSlice,
+                        text: seg.text,
+                        precedingText: prefix,
+                        appPrior: context.appPrior,
+                        bigramOnly: bigramOnly
+                    )
+                    prefix = String((prefix + seg.text).suffix(64))
+                }
+                return sum
+            }()
+            let featsFallback = reranker.extractFeatures(
+                candidate: stripped,
+                bestLatticeScore: bestScore,
+                context: context,
+                signals: RerankerSignals(cacheLMScore: fallbackCache, userContextMargin: fallbackMargin),
+                contextCache: ctxCache
+            )
+            XCTAssertEqual(featsFromStats.count, RerankerModel.featureCount)
+            for idx in 0..<featsFromStats.count {
+                XCTAssertEqual(
+                    featsFromStats[idx],
+                    featsFallback[idx],
+                    accuracy: 1e-9,
+                    "Feature[\(idx)] mismatch for \(cand.text)"
+                )
+            }
+        }
+
+        // Verify SettingsStore.snapshot stays atomic and consistent with property mutations
+        let suiteName = "io.mixedinput.tests.\(UUID().uuidString)"
+        let settings = SettingsStore(suiteName: suiteName)
+        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+
+        let initialSnap = settings.snapshot
+        XCTAssertEqual(initialSnap.enablePanguSpacing, settings.enablePanguSpacing)
+        XCTAssertEqual(initialSnap.enableGhostPreview, settings.enableGhostPreview)
+
+        settings.enablePanguSpacing = false
+        settings.enableFuzzyTyping = false
+        settings.enableGhostPreview = false
+        let updatedSnap = settings.snapshot
+        XCTAssertFalse(updatedSnap.enablePanguSpacing)
+        XCTAssertFalse(updatedSnap.enableFuzzyTyping)
+        XCTAssertFalse(updatedSnap.enableGhostPreview)
+        XCTAssertEqual(updatedSnap.formattingSettings.enablePanguSpacing, false)
+        XCTAssertEqual(updatedSnap.enableSmartAutoSpace, settings.enableSmartAutoSpace)
+    }
 }

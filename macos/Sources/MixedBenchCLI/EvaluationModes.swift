@@ -514,9 +514,9 @@ func runStaticMode(opts: BenchCLIOptions, dbPath: String, schemePath: String) th
     let engine = config.makeEngine(lexicon: lexicon, adaptiveMemory: adaptiveMemory)
 
     let featureExtractor = PostLatticeDisambiguator(weights: config.disambiguatorWeights ?? .default, gramLM: config.gramLM)
-    let v2Reranker = NeuralPairwiseReranker(
+    let v2Reranker = CandidateReranker(
         model: config.rerankerModel ?? .default,
-        baseDisambiguator: featureExtractor,
+        gramLM: config.gramLM,
         classLM: config.classLM
     )
     var featureRows: [String] = []

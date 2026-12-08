@@ -19,6 +19,37 @@ public enum CandidateSource: String, Sendable, Equatable, Codable {
     case disambiguator
 }
 
+/// Pre-accumulated L1 lattice diagnostics carried onto `Candidate` so `CandidateReranker`
+/// consumes intra-sentence `.gram`, `ClassLM`, `CacheLM`, and `AdaptiveUserMemory` signals
+/// directly without repeating any trie or dictionary lookups.
+public struct CandidateLatticeStats: Sendable {
+    public let hasGramStats: Bool
+    public let cnTransitions: Int
+    public let cnUnmatched: Int
+    public let cnBonusSum: Double
+    public let classBonus: Double?
+    public let cacheBonus: Double?
+    public let userContextMargin: Double?
+
+    public init(
+        hasGramStats: Bool,
+        cnTransitions: Int,
+        cnUnmatched: Int,
+        cnBonusSum: Double,
+        classBonus: Double? = nil,
+        cacheBonus: Double? = nil,
+        userContextMargin: Double? = nil
+    ) {
+        self.hasGramStats = hasGramStats
+        self.cnTransitions = cnTransitions
+        self.cnUnmatched = cnUnmatched
+        self.cnBonusSum = cnBonusSum
+        self.classBonus = classBonus
+        self.cacheBonus = cacheBonus
+        self.userContextMargin = userContextMargin
+    }
+}
+
 public struct Candidate: Sendable, Equatable, Codable {
     public let text: String
     public let rawCode: String
@@ -30,9 +61,15 @@ public struct Candidate: Sendable, Equatable, Codable {
     public let consumedCodeLength: Int
     /// Non-negative spatial/edit fuzzy penalty magnitude (`0.0` for exact matches).
     public let fuzzyPenalty: Double
+    /// Optional L1-computed diagnostics forwarded to `CandidateReranker` (omitted from Codable/Equatable).
+    public let latticeStats: CandidateLatticeStats?
 
     public var isPartial: Bool {
         consumedCodeLength < rawCode.count
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case text, rawCode, score, source, segments, consumedCodeLength, fuzzyPenalty
     }
 
     public init(
@@ -42,7 +79,8 @@ public struct Candidate: Sendable, Equatable, Codable {
         source: CandidateSource,
         segments: [DecodedSegment] = [],
         consumedCodeLength: Int? = nil,
-        fuzzyPenalty: Double = 0.0
+        fuzzyPenalty: Double = 0.0,
+        latticeStats: CandidateLatticeStats? = nil
     ) {
         self.text = text
         self.rawCode = rawCode
@@ -51,6 +89,29 @@ public struct Candidate: Sendable, Equatable, Codable {
         self.segments = segments
         self.consumedCodeLength = consumedCodeLength ?? rawCode.count
         self.fuzzyPenalty = fuzzyPenalty
+        self.latticeStats = latticeStats
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.text = try container.decode(String.self, forKey: .text)
+        self.rawCode = try container.decode(String.self, forKey: .rawCode)
+        self.score = try container.decode(Double.self, forKey: .score)
+        self.source = try container.decode(CandidateSource.self, forKey: .source)
+        self.segments = try container.decode([DecodedSegment].self, forKey: .segments)
+        self.consumedCodeLength = try container.decode(Int.self, forKey: .consumedCodeLength)
+        self.fuzzyPenalty = try container.decode(Double.self, forKey: .fuzzyPenalty)
+        self.latticeStats = nil
+    }
+
+    public static func == (lhs: Candidate, rhs: Candidate) -> Bool {
+        lhs.text == rhs.text
+            && lhs.rawCode == rhs.rawCode
+            && lhs.score == rhs.score
+            && lhs.source == rhs.source
+            && lhs.segments == rhs.segments
+            && lhs.consumedCodeLength == rhs.consumedCodeLength
+            && lhs.fuzzyPenalty == rhs.fuzzyPenalty
     }
 }
 
@@ -209,6 +270,12 @@ public final class MixedLatticeDecoder: Sendable {
                 classBonus: 0.0,
                 hasEnglishSegment: false,
                 lastSegmentWasFuzzy: false,
+                gramTransitions: 0,
+                gramUnmatched: 0,
+                gramBonusSum: 0.0,
+                segmentUserMargin: 0.0,
+                cacheBonus: 0.0,
+                fullUserMargin: 0.0,
                 features: trackFeatures ? LatticeFeatureVector(segmentPenalty: 0.0) : nil,
                 fixedOffset: 0.0
             )
@@ -224,12 +291,14 @@ public final class MixedLatticeDecoder: Sendable {
             ? latticeWeights.singleCharCnPenalty
             : (latticeWeights.singleCharCnPenalty == -3.0 ? -4.5 : latticeWeights.singleCharCnPenalty)
         let singleCharFallbackDelta = singleCharPenalty - latticeWeights.singleCharCnPenalty
-        let hasPrecedingClass = !(classLM?.precedingClasses(in: context.precedingText).isEmpty ?? true)
+        let precedingClassSummary = classLM?.summarizePrecedingContext(context.precedingText)
+        let hasPrecedingClass = precedingClassSummary?.hasClasses ?? false
         let hasActiveTopicCache = (adaptiveMemory?.topicTokenCount() ?? 0) > 0
         let activeMarginCodes: Set<String> = (latticeWeights.userMarginWeight != 0.0)
             ? (adaptiveMemory?.marginRawCodesSnapshot() ?? [])
             : []
         let hasActiveUserMargins = !activeMarginCodes.isEmpty
+        let rawCodeLower = rawCode.lowercased()
         let prevWindowForBonus = String(context.precedingText.suffix(36))
         let hasPrevTechSignal = !prevWindowForBonus.isEmpty && (
             Self.hasPrecedingTechEnglishToken(prevWindowForBonus)
@@ -355,7 +424,7 @@ public final class MixedLatticeDecoder: Sendable {
                             encodedWord: encodedWord,
                             encodedCharWord: encodedCharWord,
                             effectiveGramWeight: effectiveGramWeight,
-                            hasPrecedingClass: hasPrecedingClass,
+                            precedingClassSummary: precedingClassSummary,
                             activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
                             isMultiSyllableInput: n > 2,
                             edgeFeatures: edgeFeat,
@@ -418,7 +487,7 @@ public final class MixedLatticeDecoder: Sendable {
                                 isRear: true,
                                 encodedWord: encodedWord,
                                 effectiveGramWeight: effectiveGramWeight,
-                                hasPrecedingClass: hasPrecedingClass,
+                                precedingClassSummary: precedingClassSummary,
                                 activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
                                 isMultiSyllableInput: n > 2,
                                 edgeFeatures: edgeFeat,
@@ -482,7 +551,7 @@ public final class MixedLatticeDecoder: Sendable {
                                     isRear: true,
                                     encodedWord: encodedWord,
                                     effectiveGramWeight: effectiveGramWeight,
-                                    hasPrecedingClass: hasPrecedingClass,
+                                    precedingClassSummary: precedingClassSummary,
                                     activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
                                     isMultiSyllableInput: n > 2,
                                     edgeFeatures: edgeFeat,
@@ -525,7 +594,7 @@ public final class MixedLatticeDecoder: Sendable {
                         isRear: (j == n),
                         encodedWord: encodedWord,
                         effectiveGramWeight: effectiveGramWeight,
-                        hasPrecedingClass: hasPrecedingClass,
+                        precedingClassSummary: precedingClassSummary,
                         activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
                         edgeFeatures: edgeFeat
                     )
@@ -557,7 +626,7 @@ public final class MixedLatticeDecoder: Sendable {
                         context: context,
                         beamWidth: beamWidth,
                         effectiveGramWeight: effectiveGramWeight,
-                        hasPrecedingClass: hasPrecedingClass,
+                        precedingClassSummary: precedingClassSummary,
                         activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
                         edgeFeatures: trackFeatures ? LatticeFeatureVector(segmentPenalty: 1.0) : nil,
                         edgeFixedOffset: -8.5
@@ -581,7 +650,7 @@ public final class MixedLatticeDecoder: Sendable {
                         context: context,
                         beamWidth: beamWidth,
                         effectiveGramWeight: effectiveGramWeight,
-                        hasPrecedingClass: hasPrecedingClass,
+                        precedingClassSummary: precedingClassSummary,
                         activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
                         edgeFeatures: trackFeatures ? LatticeFeatureVector(segmentPenalty: 1.0) : nil,
                         edgeFixedOffset: atomicScore
@@ -604,7 +673,7 @@ public final class MixedLatticeDecoder: Sendable {
                         context: context,
                         beamWidth: beamWidth,
                         effectiveGramWeight: effectiveGramWeight,
-                        hasPrecedingClass: hasPrecedingClass,
+                        precedingClassSummary: precedingClassSummary,
                         activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
                         edgeFeatures: trackFeatures ? LatticeFeatureVector(segmentPenalty: 1.0) : nil,
                         edgeFixedOffset: -8.2
@@ -718,7 +787,7 @@ public final class MixedLatticeDecoder: Sendable {
                         context: context,
                         beamWidth: beamWidth,
                         effectiveGramWeight: effectiveGramWeight,
-                        hasPrecedingClass: hasPrecedingClass,
+                        precedingClassSummary: precedingClassSummary,
                         activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
                         edgeFeatures: edgeFeat,
                         edgeFixedOffset: fixedAdjust
@@ -756,7 +825,7 @@ public final class MixedLatticeDecoder: Sendable {
                         context: context,
                         beamWidth: beamWidth,
                         effectiveGramWeight: effectiveGramWeight,
-                        hasPrecedingClass: hasPrecedingClass,
+                        precedingClassSummary: precedingClassSummary,
                         activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
                         edgeFeatures: trackFeatures ? LatticeFeatureVector(segmentPenalty: 1.0) : nil,
                         edgeFixedOffset: alnum.score
@@ -781,7 +850,7 @@ public final class MixedLatticeDecoder: Sendable {
                         context: context,
                         beamWidth: beamWidth,
                         effectiveGramWeight: effectiveGramWeight,
-                        hasPrecedingClass: hasPrecedingClass,
+                        precedingClassSummary: precedingClassSummary,
                         activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
                         edgeFeatures: trackFeatures ? LatticeFeatureVector(segmentPenalty: isUpperAlnumCode ? 1.0 : 0.0) : nil,
                         edgeFixedOffset: isUpperAlnumCode ? -8.2 : (-11.0 - Double(sliceLen) * 2.2)
@@ -859,7 +928,7 @@ public final class MixedLatticeDecoder: Sendable {
                             context: context,
                             beamWidth: beamWidth,
                             effectiveGramWeight: effectiveGramWeight,
-                            hasPrecedingClass: hasPrecedingClass,
+                            precedingClassSummary: precedingClassSummary,
                             activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
                             edgeFuzzyPenalty: fuzzyMag,
                             edgeFeatures: edgeFeat,
@@ -916,7 +985,7 @@ public final class MixedLatticeDecoder: Sendable {
                                         isRear: (i + 4 == n),
                                         encodedWord: encodedWord,
                                         effectiveGramWeight: effectiveGramWeight,
-                                        hasPrecedingClass: hasPrecedingClass,
+                                        precedingClassSummary: precedingClassSummary,
                                         activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
                                         edgeFuzzyPenalty: fuzzyMag,
                                         isMultiSyllableInput: n > 2,
@@ -980,7 +1049,7 @@ public final class MixedLatticeDecoder: Sendable {
                                     isRear: (i + 4 == n),
                                     encodedWord: encodedWord,
                                     effectiveGramWeight: effectiveGramWeight,
-                                    hasPrecedingClass: hasPrecedingClass,
+                                    precedingClassSummary: precedingClassSummary,
                                     activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
                                     edgeFuzzyPenalty: fuzzyMag,
                                     isMultiSyllableInput: n > 2,
@@ -1028,7 +1097,7 @@ public final class MixedLatticeDecoder: Sendable {
                                         isRear: (i + 2 == n),
                                         encodedWord: encodedWord,
                                         effectiveGramWeight: effectiveGramWeight,
-                                        hasPrecedingClass: hasPrecedingClass,
+                                        precedingClassSummary: precedingClassSummary,
                                         activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
                                         edgeFuzzyPenalty: fuzzyMag,
                                         isMultiSyllableInput: n > 2,
@@ -1074,7 +1143,7 @@ public final class MixedLatticeDecoder: Sendable {
                                     isRear: (i + 2 == n),
                                     encodedWord: encodedWord,
                                     effectiveGramWeight: effectiveGramWeight,
-                                    hasPrecedingClass: hasPrecedingClass,
+                                    precedingClassSummary: precedingClassSummary,
                                     activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
                                     edgeFuzzyPenalty: fuzzyMag,
                                     isMultiSyllableInput: n > 2,
@@ -1100,7 +1169,7 @@ public final class MixedLatticeDecoder: Sendable {
                     context: context,
                     beamWidth: beamWidth,
                     effectiveGramWeight: effectiveGramWeight,
-                    hasPrecedingClass: hasPrecedingClass,
+                    precedingClassSummary: precedingClassSummary,
                     activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
                     edgeFeatures: trackFeatures ? LatticeFeatureVector(segmentPenalty: 0.0) : nil,
                     edgeFixedOffset: -24.0
@@ -1109,18 +1178,23 @@ public final class MixedLatticeDecoder: Sendable {
         }
 
         // Apply final path-level ClassLM, topic CacheLM & multi-segment phrase user-margin bonuses before ranking dp[n].
+        let hasGramStats = (gramLM == nil || effectiveGramWeight > 0)
         let needsClassFinish = (classLM != nil && latticeWeights.classLMWeight != 0.0)
-        let needsMemoryFinish = (adaptiveMemory != nil && (hasActiveTopicCache || (hasActiveUserMargins && latticeWeights.userMarginWeight != 0.0)))
+        let hasFullRawMarginCode = hasActiveUserMargins && activeMarginCodes.contains(rawCodeLower)
+        let needsMemoryFinish = (adaptiveMemory != nil && (hasActiveTopicCache || (hasFullRawMarginCode && latticeWeights.userMarginWeight != 0.0)))
         let finalStates: [PathState]
         if needsClassFinish || needsMemoryFinish {
             finalStates = dp[n].map { path in
                 var delta = 0.0
                 var updatedClassBonus = path.classBonus
+                var updatedCacheBonus = path.cacheBonus
+                var updatedFullUserMargin = path.fullUserMargin
                 var updatedFeatures = path.features
-                if let classLM, latticeWeights.classLMWeight != 0.0,
+                if let classLM, let summary = precedingClassSummary,
+                   latticeWeights.classLMWeight != 0.0,
                    (hasPrecedingClass || path.hasEnglishSegment) {
                     let fullClassBonus = classLM.crossBoundaryBonus(
-                        precedingText: context.precedingText,
+                        precedingSummary: summary,
                         segments: path.segments
                     )
                     let classDelta = fullClassBonus - path.classBonus
@@ -1132,28 +1206,37 @@ public final class MixedLatticeDecoder: Sendable {
                 }
                 if let adaptiveMemory {
                     if hasActiveTopicCache && latticeWeights.cacheLMWeight != 0.0 {
-                        let joined = joinSegments(path.segments)
-                        let cacheRaw = adaptiveMemory.cacheBonus(forCandidateText: joined, segments: path.segments)
+                        let cacheRaw = adaptiveMemory.cacheBonus(forCandidateText: path.surfaceText, segments: path.segments)
+                        updatedCacheBonus = cacheRaw
                         delta += cacheRaw * latticeWeights.cacheLMWeight
                         if updatedFeatures != nil {
                             updatedFeatures!.cacheLMDelta += cacheRaw
                         }
                     }
-                    if hasActiveUserMargins && path.segments.count > 1 && latticeWeights.userMarginWeight != 0.0 {
-                        let joined = joinSegments(path.segments)
-                        let marginRaw = adaptiveMemory.contextMarginBonus(
+                    if hasFullRawMarginCode && path.segments.count > 1 && latticeWeights.userMarginWeight != 0.0 {
+                        let formattedText = formatter.applyPanguSpacing(path.surfaceText)
+                        var marginRaw = adaptiveMemory.contextMarginBonus(
                             rawCode: rawCode,
-                            text: joined,
+                            text: formattedText,
                             precedingText: context.precedingText,
                             appPrior: context.appPrior
                         )
+                        if marginRaw == 0.0 && formattedText != path.surfaceText {
+                            marginRaw = adaptiveMemory.contextMarginBonus(
+                                rawCode: rawCode,
+                                text: path.surfaceText,
+                                precedingText: context.precedingText,
+                                appPrior: context.appPrior
+                            )
+                        }
+                        updatedFullUserMargin = marginRaw
                         delta += marginRaw * latticeWeights.userMarginWeight
                         if updatedFeatures != nil {
                             updatedFeatures!.userMarginDelta += marginRaw
                         }
                     }
                 }
-                if delta == 0.0 {
+                if delta == 0.0 && updatedClassBonus == path.classBonus && updatedCacheBonus == path.cacheBonus && updatedFullUserMargin == path.fullUserMargin {
                     return path
                 }
                 return PathState(
@@ -1165,6 +1248,12 @@ public final class MixedLatticeDecoder: Sendable {
                     classBonus: updatedClassBonus,
                     hasEnglishSegment: path.hasEnglishSegment,
                     lastSegmentWasFuzzy: path.lastSegmentWasFuzzy,
+                    gramTransitions: path.gramTransitions,
+                    gramUnmatched: path.gramUnmatched,
+                    gramBonusSum: path.gramBonusSum,
+                    segmentUserMargin: path.segmentUserMargin,
+                    cacheBonus: updatedCacheBonus,
+                    fullUserMargin: updatedFullUserMargin,
                     features: updatedFeatures,
                     fixedOffset: path.fixedOffset
                 )
@@ -1179,19 +1268,40 @@ public final class MixedLatticeDecoder: Sendable {
         var candidates: [DecodedCandidateWithFeatures] = []
         let ranked = finalStates.sorted {
             if $0.score != $1.score { return $0.score > $1.score }
-            return joinSegments($0.segments) < joinSegments($1.segments)
+            return $0.surfaceText < $1.surfaceText
         }
+        let hasExactCacheStats = (adaptiveMemory == nil || !hasActiveTopicCache || latticeWeights.cacheLMWeight != 0.0)
+        let hasExactMarginStats = (adaptiveMemory == nil || !hasActiveUserMargins || latticeWeights.userMarginWeight != 0.0)
         for path in ranked {
-            let joined = joinSegments(path.segments)
-            let formatted = formatter.applyPanguSpacing(joined)
+            let formatted = formatter.applyPanguSpacing(path.surfaceText)
             if seen.insert(formatted).inserted {
+                let resolvedUserMargin: Double?
+                if !hasExactMarginStats {
+                    resolvedUserMargin = nil
+                } else if !hasActiveUserMargins {
+                    resolvedUserMargin = 0.0
+                } else if path.segments.count <= 1 {
+                    resolvedUserMargin = path.segmentUserMargin
+                } else {
+                    resolvedUserMargin = (path.fullUserMargin != 0.0) ? path.fullUserMargin : path.segmentUserMargin
+                }
+                let stats = CandidateLatticeStats(
+                    hasGramStats: hasGramStats,
+                    cnTransitions: path.gramTransitions,
+                    cnUnmatched: path.gramUnmatched,
+                    cnBonusSum: path.gramBonusSum,
+                    classBonus: needsClassFinish ? path.classBonus : nil,
+                    cacheBonus: hasExactCacheStats ? (hasActiveTopicCache ? path.cacheBonus : 0.0) : nil,
+                    userContextMargin: resolvedUserMargin
+                )
                 let cand = Candidate(
                     text: formatted,
                     rawCode: rawCode,
                     score: path.score,
                     source: .l1Lexicon,
                     segments: path.segments,
-                    fuzzyPenalty: path.fuzzyPenalty
+                    fuzzyPenalty: path.fuzzyPenalty,
+                    latticeStats: stats
                 )
                 candidates.append(
                     DecodedCandidateWithFeatures(
@@ -1815,7 +1925,7 @@ public final class MixedLatticeDecoder: Sendable {
         encodedWord: RimeGramLM.EncodedWord? = nil,
         encodedCharWord: RimeGramLM.EncodedWord? = nil,
         effectiveGramWeight: Double = 0.8,
-        hasPrecedingClass: Bool = false,
+        precedingClassSummary: CrossLingualClassLM.PrecedingContextSummary? = nil,
         activeMarginCodes: Set<String> = [],
         hasPrevTechSignal: Bool = false,
         edgeFuzzyPenalty: Double = 0.0,
@@ -1940,6 +2050,9 @@ public final class MixedLatticeDecoder: Sendable {
             }
 
             var nextTrailingCN: RimeGramLM.EncodedContext = .empty
+            var nextGramTransitions = prev.gramTransitions
+            var nextGramUnmatched = prev.gramUnmatched
+            var nextGramBonusSum = prev.gramBonusSum
             if !segment.isEnglish {
                 if let gramLM, let encodedWord, effectiveGramWeight > 0 {
                     if prev.trailingChinese.scalarCount > 0 {
@@ -1958,6 +2071,14 @@ public final class MixedLatticeDecoder: Sendable {
                             word: encodedWord,
                             isRear: allowRear
                         )
+                        if !prev.segments.isEmpty {
+                            nextGramTransitions += 1
+                            if rawBonus <= 0.0 {
+                                nextGramUnmatched += 1
+                            } else {
+                                nextGramBonusSum += rawBonus
+                            }
+                        }
                         let lmDelta: Double
                         if rawBonus > 0 {
                             lmDelta = max(lmMinPenalty, min(lmMaxBonus, rawBonus - lmCenter))
@@ -2015,9 +2136,9 @@ public final class MixedLatticeDecoder: Sendable {
             let nextSegments = prev.segments + [segment]
             let nextHasEnglish = prev.hasEnglishSegment || segment.isEnglish
             var nextClassBonus = prev.classBonus
-            if let classLM, latticeWeights.classLMWeight != 0.0, isShortTechEnSeg {
+            if let classLM, let summary = precedingClassSummary, latticeWeights.classLMWeight != 0.0, isShortTechEnSeg {
                 nextClassBonus = classLM.crossBoundaryBonus(
-                    precedingText: context.precedingText,
+                    precedingSummary: summary,
                     segments: nextSegments
                 )
                 let classStepDelta = nextClassBonus - prev.classBonus
@@ -2027,10 +2148,11 @@ public final class MixedLatticeDecoder: Sendable {
                 }
             }
 
+            var nextSegmentUserMargin = prev.segmentUserMargin
             if checkUserMargin, let adaptiveMemory {
                 let segPrevText = prev.segments.isEmpty
                     ? context.precedingText
-                    : (context.precedingText + joinSegments(prev.segments))
+                    : (context.precedingText + prev.surfaceText)
                 let requireBigramOnly = isMultiSyllableInput
                     && !segment.isEnglish
                     && segment.rawSlice.count <= 2
@@ -2041,6 +2163,7 @@ public final class MixedLatticeDecoder: Sendable {
                     appPrior: context.appPrior,
                     bigramOnly: requireBigramOnly
                 )
+                nextSegmentUserMargin += margin
                 transition += margin * latticeWeights.userMarginWeight
                 if nextFeatures != nil {
                     nextFeatures!.userMarginDelta += margin
@@ -2068,6 +2191,12 @@ public final class MixedLatticeDecoder: Sendable {
                     classBonus: nextClassBonus,
                     hasEnglishSegment: nextHasEnglish,
                     lastSegmentWasFuzzy: (edgeFuzzyPenalty > 0.0),
+                    gramTransitions: nextGramTransitions,
+                    gramUnmatched: nextGramUnmatched,
+                    gramBonusSum: nextGramBonusSum,
+                    segmentUserMargin: nextSegmentUserMargin,
+                    cacheBonus: prev.cacheBonus,
+                    fullUserMargin: prev.fullUserMargin,
                     features: nextFeatures,
                     fixedOffset: nextFixedOffset
                 )
@@ -2131,6 +2260,12 @@ private struct PathState {
     let classBonus: Double
     let hasEnglishSegment: Bool
     let lastSegmentWasFuzzy: Bool
+    let gramTransitions: Int
+    let gramUnmatched: Int
+    let gramBonusSum: Double
+    let segmentUserMargin: Double
+    let cacheBonus: Double
+    let fullUserMargin: Double
     let features: LatticeFeatureVector?
     let fixedOffset: Double
 }

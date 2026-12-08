@@ -426,7 +426,7 @@ public final class AdaptiveUserMemory: @unchecked Sendable {
         }
 
         let isAppScopedShortEnAcronym = appPrior != .balanced
-            && PostLatticeDisambiguator.highConflictShortAcronyms.contains(key)
+            && CandidateReranker.highConflictShortAcronyms.contains(key)
             && !chosen.contains(where: MixedTextFormatter.isCJK)
 
         if !isAppScopedShortEnAcronym && shouldUpdateUnconditioned {
