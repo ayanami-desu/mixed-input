@@ -11,7 +11,6 @@ public struct AppSettingsSnapshot: Sendable, Equatable {
     public var enableShiftToggleEnglish: Bool
     public var enableFuzzyTyping: Bool
     public var enablePunctuationTapFlip: Bool
-    public var enableGhostPreview: Bool
     public var enableFrictionLogging: Bool
 
     public init(
@@ -21,7 +20,6 @@ public struct AppSettingsSnapshot: Sendable, Equatable {
         enableShiftToggleEnglish: Bool = true,
         enableFuzzyTyping: Bool = true,
         enablePunctuationTapFlip: Bool = true,
-        enableGhostPreview: Bool = true,
         enableFrictionLogging: Bool = false
     ) {
         self.enablePanguSpacing = enablePanguSpacing
@@ -30,7 +28,6 @@ public struct AppSettingsSnapshot: Sendable, Equatable {
         self.enableShiftToggleEnglish = enableShiftToggleEnglish
         self.enableFuzzyTyping = enableFuzzyTyping
         self.enablePunctuationTapFlip = enablePunctuationTapFlip
-        self.enableGhostPreview = enableGhostPreview
         self.enableFrictionLogging = enableFrictionLogging
     }
 
@@ -62,7 +59,6 @@ public final class SettingsStore: @unchecked Sendable {
         static let enableShiftToggleEnglish = "mixedinput.enableShiftToggleEnglish"
         static let enableFuzzyTyping = "mixedinput.enableFuzzyTyping"
         static let enablePunctuationTapFlip = "mixedinput.enablePunctuationTapFlip"
-        static let enableGhostPreview = "mixedinput.enableGhostPreview"
         static let enableFrictionLogging = "mixedinput.enableFrictionLogging"
     }
 
@@ -75,7 +71,6 @@ public final class SettingsStore: @unchecked Sendable {
             Keys.enableShiftToggleEnglish: true,
             Keys.enableFuzzyTyping: true,
             Keys.enablePunctuationTapFlip: true,
-            Keys.enableGhostPreview: true,
             Keys.enableFrictionLogging: false,
         ])
         self.defaults = resolvedDefaults
@@ -86,7 +81,6 @@ public final class SettingsStore: @unchecked Sendable {
             enableShiftToggleEnglish: resolvedDefaults.bool(forKey: Keys.enableShiftToggleEnglish),
             enableFuzzyTyping: resolvedDefaults.bool(forKey: Keys.enableFuzzyTyping),
             enablePunctuationTapFlip: resolvedDefaults.bool(forKey: Keys.enablePunctuationTapFlip),
-            enableGhostPreview: resolvedDefaults.bool(forKey: Keys.enableGhostPreview),
             enableFrictionLogging: resolvedDefaults.bool(forKey: Keys.enableFrictionLogging)
         )
         #if canImport(os)
@@ -142,12 +136,6 @@ public final class SettingsStore: @unchecked Sendable {
     public var enablePunctuationTapFlip: Bool {
         get { snapshot.enablePunctuationTapFlip }
         set { update(Keys.enablePunctuationTapFlip, value: newValue) { $0.enablePunctuationTapFlip = newValue } }
-    }
-
-    /// Subtle inline ghost preview appended to preedit for English prefixes, fuzzy typos, and short completions.
-    public var enableGhostPreview: Bool {
-        get { snapshot.enableGhostPreview }
-        set { update(Keys.enableGhostPreview, value: newValue) { $0.enableGhostPreview = newValue } }
     }
 
     /// Opt-in local friction logging (default OFF) for collecting real disfluency/correction samples.

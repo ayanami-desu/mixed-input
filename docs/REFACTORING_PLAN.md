@@ -49,7 +49,7 @@
 在进入大重构前，已对全仓 6 个死/半成品算法完成实证审计并落地第一波止血：
 
 - **25 维 `LatticeFeatureVector` 端到端闭环**：[MixedLatticeDecoder.swift](../macos/Sources/MixedCore/Decoder/MixedLatticeDecoder.swift) 新增零热路径开销的 `decodeWithFeatures`；[EvaluationModes.swift](../macos/Sources/MixedBenchCLI/EvaluationModes.swift) 新增 `--dump-lattice-features`；[train_lattice_weights.py](../ml/src/mixed_ml/train_lattice_weights.py) 修复 `fixed_offset` 并加入验证集早停；已基于训练集校准 [lattice_weights.json](../config/lattice_weights.json)（5 个独立评测集 Top-1/Top-5 全面上涨）。
-- **行内鬼影预览接入**：修正 [InlineRevisionSession.swift](../macos/Sources/MixedCore/Engine/InlineRevisionSession.swift) 的 `GhostPreviewGenerator`（增加 `displaySuffix` 与短词上限），新增 `SettingsStore.enableGhostPreview` 并接入 [MixedInputController.swift](../macos/Sources/MixedInputApp/MixedInputController.swift)。
+- **行内鬼影预览（已移除）**：早期曾试验性接入 `GhostPreviewGenerator`，但因 Chromium/Electron 等宿主忽略 IMK 预编辑文字颜色且双拼奇偶键反复闪烁，已在最终清理阶段彻底移除。
 - **用户自造词防污染守卫**：将 [LexiconStore.swift](../macos/Sources/MixedCore/Lexicon/LexiconStore.swift) 的 `verifyPhoneticMatch` 接入自造中文短语入库路径，防止错码模糊提交污染 `userPhraseMemory`。
 - **清理负收益/零价值死代码**：移除实证掉点的 16×20 零 MLP 矩阵（[reranker_weights.json](../config/reranker_weights.json) 与原 `NeuralPairwiseReranker.swift` 默认 `hiddenDim = 0`，现已并入 [CandidateReranker.swift](../macos/Sources/MixedCore/Decoder/CandidateReranker.swift)）、删除 `LatticeEdgeKind`、`WorkspaceIdentifierClassifier.isFullValidShuangpin`、`KeyboardGeometry` 中 141 行未使用的 2-edit/暴力扫描代码。
 - **`.gram` 查表零 `[Match]` 堆分配**：[RimeGramLM.swift](../macos/Sources/MixedCore/Lexicon/RimeGramLM.swift) 改为内联回调 `forEachMatch` / `firstMatchValue`。

@@ -483,11 +483,6 @@ final class MixedInputController: IMKInputController {
         fuzzyItem.target = self
         menu.addItem(fuzzyItem)
 
-        let ghostItem = NSMenuItem(title: "行内补全预览", action: #selector(toggleGhostPreview(_:)), keyEquivalent: "")
-        ghostItem.state = settings.enableGhostPreview ? .on : .off
-        ghostItem.target = self
-        menu.addItem(ghostItem)
-
         menu.addItem(.separator())
 
         let viewStatsItem = NSMenuItem(title: "个人词库与统计", action: #selector(openUserStats(_:)), keyEquivalent: "")
@@ -546,10 +541,6 @@ final class MixedInputController: IMKInputController {
     @objc private func toggleFuzzyTyping(_ sender: Any?) {
         SharedRuntime.shared.settings.enableFuzzyTyping.toggle()
         SharedRuntime.shared.rebuildEngine()
-    }
-
-    @objc private func toggleGhostPreview(_ sender: Any?) {
-        SharedRuntime.shared.settings.enableGhostPreview.toggle()
     }
 
     @objc private func openUserStats(_ sender: Any?) {
@@ -674,21 +665,6 @@ final class MixedInputController: IMKInputController {
                 ],
                 range: NSRange(location: 0, length: totalLen)
             )
-            if SharedRuntime.shared.settings.enableGhostPreview,
-               let ghost = GhostPreviewGenerator.generate(
-                   remainingRawCode: session.remainingRawCode,
-                   topCandidate: activeCandidate
-               ) {
-                attr.append(
-                    NSAttributedString(
-                        string: ghost.displaySuffix,
-                        attributes: [
-                            .foregroundColor: NSColor.tertiaryLabelColor,
-                            .markedClauseSegment: 2,
-                        ]
-                    )
-                )
-            }
         }
 
         client.setMarkedText(
