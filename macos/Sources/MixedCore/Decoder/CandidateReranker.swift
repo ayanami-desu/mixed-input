@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(os)
+import os
+#endif
 
 /// 14-dimensional v1 linear disambiguator weights (retained for config/test compatibility;
 /// folded directly into `CandidateReranker` as a 20-dimensional model with zeroed v2 tail).
@@ -460,6 +463,13 @@ public final class CandidateReranker: Sendable {
     private let gramLM: RimeGramLM?
     public let classLM: CrossLingualClassLM
 
+    #if canImport(os)
+    private let contextCacheLock = OSAllocatedUnfairLock<(precedingText: String, cache: ContextCache)?>(initialState: nil)
+    #else
+    private let contextCacheLock = NSLock()
+    private var _lastContextCache: (precedingText: String, cache: ContextCache)?
+    #endif
+
     public static let highConflictShortAcronyms: Set<String> = [
         "ui", "ts", "go", "ai", "js", "os", "pr",
         "db", "ml", "pm", "ux", "ci", "cd", "qa",
@@ -572,6 +582,19 @@ public final class CandidateReranker: Sendable {
                 hasPrevClasses: false
             )
         }
+        #if canImport(os)
+        if let cached = contextCacheLock.withLock({ $0 }), cached.precedingText == context.precedingText {
+            return cached.cache
+        }
+        #else
+        contextCacheLock.lock()
+        let cached = _lastContextCache
+        contextCacheLock.unlock()
+        if let cached, cached.precedingText == context.precedingText {
+            return cached.cache
+        }
+        #endif
+
         let prevWindow = context.precedingText.count <= 36
             ? context.precedingText
             : String(context.precedingText.suffix(36))
@@ -579,13 +602,21 @@ public final class CandidateReranker: Sendable {
         let prevEnTech = MixedLatticeDecoder.hasPrecedingTechEnglishToken(prevWindow)
         let prevClassSummary = classLM.summarizePrecedingContext(context.precedingText)
         let hasPrevClasses = prevClassSummary.hasClasses
-        return ContextCache(
+        let built = ContextCache(
             prevTech: prevCounts.tech + (prevEnTech ? 1 : 0),
             prevProse: prevCounts.prose,
             hasPrevEnglishProperNoun: hasPrevClasses || prevEnTech,
             prevClassSummary: prevClassSummary,
             hasPrevClasses: hasPrevClasses
         )
+        #if canImport(os)
+        contextCacheLock.withLock { $0 = (context.precedingText, built) }
+        #else
+        contextCacheLock.lock()
+        _lastContextCache = (context.precedingText, built)
+        contextCacheLock.unlock()
+        #endif
+        return built
     }
 
     /// Rerank candidates in a single zero-redundant-lookup pass (never alters candidate text).

@@ -666,4 +666,109 @@ final class MixedCoreTests: XCTestCase {
         XCTAssertEqual(updatedSnap.formattingSettings.enablePanguSpacing, false)
         XCTAssertEqual(updatedSnap.enableSmartAutoSpace, settings.enableSmartAutoSpace)
     }
+
+    func testShuangpinSchemeBitmapAndInitialMaskParity() throws {
+        let scheme = try loadXiaoheScheme()
+        XCTAssertEqual(MemoryLayout.size(ofValue: scheme.validPairBitmap), 88)
+        let lowers: [UInt8] = Array("abcdefghijklmnopqrstuvwxyz".utf8)
+        for a in lowers {
+            let expectedInitial = scheme.decodeCode(String(decoding: [a], as: UTF8.self)) != nil
+                || lowers.contains(where: { b in scheme.decodeCode(String(decoding: [a, b], as: UTF8.self)) != nil })
+            if expectedInitial {
+                XCTAssertTrue(scheme.isValidInitialByte(a), "Expected initial mask bit for \(UnicodeScalar(a))")
+            }
+            for b in lowers {
+                let code = String(decoding: [a, b], as: UTF8.self)
+                let expected = scheme.decodeCode(code) != nil
+                XCTAssertEqual(
+                    scheme.isValidExactLowerPair(a, b),
+                    expected,
+                    "Mismatch for lowercase pair \(code)"
+                )
+                XCTAssertEqual(
+                    scheme.isValidPairASCII(a, b),
+                    expected,
+                    "Mismatch for ASCII lower pair \(code)"
+                )
+                let upperA = a - 32
+                XCTAssertEqual(
+                    scheme.isValidPairASCII(upperA, b),
+                    expected,
+                    "Mismatch for uppercase ASCII pair"
+                )
+                XCTAssertFalse(scheme.isValidExactLowerPair(upperA, b))
+            }
+        }
+        XCTAssertFalse(scheme.isValidInitialByte(UInt8(ascii: "0")))
+        XCTAssertFalse(scheme.isValidPairASCII(UInt8(ascii: "a"), UInt8(ascii: "0")))
+    }
+
+    func testRimeGramEncodedContextUInt64Packing() throws {
+        XCTAssertEqual(MemoryLayout<RimeGramLM.EncodedContext>.size, 8)
+        XCTAssertEqual(MemoryLayout<RimeGramLM.EncodedContext>.stride, 8)
+
+        let c1 = RimeGramLM.EncodedContext(text: "测试", maxScalars: 4)
+        XCTAssertFalse(c1.isEmpty)
+        let c2 = c1.appending("环境部署", maxScalars: 4)
+        let expected = RimeGramLM.EncodedContext(text: "环境部署", maxScalars: 4)
+        XCTAssertEqual(c2.packed, expected.packed)
+
+        let c3 = RimeGramLM.EncodedContext(text: "我", maxScalars: 4).appending("用", maxScalars: 4)
+        let expected3 = RimeGramLM.EncodedContext(text: "我用", maxScalars: 4)
+        XCTAssertEqual(c3.packed, expected3.packed)
+
+        // Ensure rare >2B encoded scalars gracefully drop oldest scalars instead of crashing
+        let rare = RimeGramLM.EncodedContext(text: "😀😁😂😃", maxScalars: 4)
+        XCTAssertFalse(rare.isEmpty)
+    }
+
+    func testIncrementalLatticeCacheAppendBackspaceMiddleEditParity() throws {
+        let store = LexiconStore()
+        store.addChineseEntry(spCode: "ce", text: "测", weight: 5_000)
+        store.addChineseEntry(spCode: "ui", text: "试", weight: 5_000)
+        store.addChineseEntry(spCode: "ceui", text: "测试", weight: 80_000)
+        store.addChineseEntry(spCode: "uh", text: "设", weight: 5_000)
+        store.addChineseEntry(spCode: "vi", text: "置", weight: 5_000)
+        store.addChineseEntry(spCode: "uhvi", text: "设置", weight: 75_000)
+        store.addEnglishEntry(key: "redis", canonical: "Redis", weight: 120_000, isProperNoun: true)
+        store.addEnglishEntry(key: "red", canonical: "red", weight: 40_000, isProperNoun: false)
+
+        let scheme = try loadXiaoheScheme()
+        let cachedDecoder = MixedLatticeDecoder(scheme: scheme, lexicon: store)
+        let coldDecoder = MixedLatticeDecoder(scheme: scheme, lexicon: store)
+        let ctx1 = TypingContext(precedingText: "用 ", appPrior: .englishHeavy)
+        let ctx2 = TypingContext(precedingText: "打开 ", appPrior: .balanced)
+
+        let seq = ["r", "re", "red", "redi", "redis", "redisc", "redisce", "redisceu", "redisceui", "redisce", "redisuhvi"]
+        for code in seq {
+            let incBase = cachedDecoder.decode(rawCode: code, context: ctx1, topK: 5)
+            let coldBase = coldDecoder.decode(rawCode: code, context: ctx1, topK: 5)
+            XCTAssertEqual(incBase.map { $0.text }, coldBase.map { $0.text }, "Incremental vs cold mismatch for \(code)")
+            for (a, b) in zip(incBase, coldBase) {
+                XCTAssertEqual(a.score, b.score, accuracy: 1e-9, "Score mismatch for \(code) \(a.text)")
+            }
+
+            let incPref = cachedDecoder.interleavePrefixCandidates(
+                rawCode: code,
+                context: ctx1,
+                fullSpanCandidates: incBase,
+                limit: 8
+            )
+            let coldPref = coldDecoder.interleavePrefixCandidates(
+                rawCode: code,
+                context: ctx1,
+                fullSpanCandidates: coldBase,
+                limit: 8
+            )
+            XCTAssertEqual(incPref.map { $0.text }, coldPref.map { $0.text }, "Prefix interleave mismatch for \(code)")
+        }
+
+        // Context change must invalidate/recompute cleanly and match cold decode
+        let incCtx2 = cachedDecoder.decode(rawCode: "redisuhvi", context: ctx2, topK: 5)
+        let coldCtx2 = coldDecoder.decode(rawCode: "redisuhvi", context: ctx2, topK: 5)
+        XCTAssertEqual(incCtx2.map { $0.text }, coldCtx2.map { $0.text })
+        for (a, b) in zip(incCtx2, coldCtx2) {
+            XCTAssertEqual(a.score, b.score, accuracy: 1e-9)
+        }
+    }
 }
