@@ -701,4 +701,129 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
         let slackScores = try XCTUnwrap(neuralLM.scoreCandidates(context: "", candidates: ["把告警推到 Slack 频道", "把告警推倒 Slack 频道"]))
         XCTAssertGreaterThan(slackScores[0], slackScores[1], "Neural LM should prefer 推到 over 推倒")
     }
+
+    func testOptionDigitRoutingAndDecoderGluing() throws {
+        let scheme = try loadXiaoheScheme()
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("mixed-alnum-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let dbURL = tempDir.appendingPathComponent("lexicon.sqlite")
+        let (lexicon, _) = try makeRealisticLexiconAndMemory(dbURL: dbURL)
+
+        lexicon.addChineseEntry(spCode: "woys", text: "我用", weight: 400_000)
+        lexicon.addChineseEntry(spCode: "xmzo", text: "先做", weight: 200_000)
+        lexicon.addChineseEntry(spCode: "nm", text: "年", weight: 1_200_000)
+        lexicon.addChineseEntry(spCode: "yt", text: "月", weight: 1_200_000)
+        lexicon.addChineseEntry(spCode: "cuda", text: "粗大", weight: 5_000)
+        lexicon.addEnglishEntry(key: "python", canonical: "Python", weight: 42_000, isProperNoun: true)
+        lexicon.addEnglishEntry(key: "qwen", canonical: "Qwen3", weight: 44_000, isProperNoun: true)
+        lexicon.addEnglishEntry(key: "qwen", canonical: "Qwen", weight: 13_000, isProperNoun: true)
+        lexicon.addEnglishEntry(key: "qwen3", canonical: "Qwen3", weight: 44_000, isProperNoun: true)
+        lexicon.addEnglishEntry(key: "cuda", canonical: "CUDA", weight: 20_000, isProperNoun: true)
+        lexicon.addEnglishEntry(key: "gpt", canonical: "GPT", weight: 40_000, isProperNoun: true)
+        lexicon.addEnglishEntry(key: "ipv", canonical: "IPv", weight: 15_000, isProperNoun: true)
+        lexicon.addEnglishEntry(key: "sha", canonical: "SHA", weight: 15_000, isProperNoun: true)
+        lexicon.addEnglishEntry(key: "vue", canonical: "Vue", weight: 25_000, isProperNoun: true)
+        lexicon.addEnglishEntry(key: "utf", canonical: "UTF", weight: 15_000, isProperNoun: true)
+
+        let engine = MixedEngine(scheme: scheme, lexicon: lexicon)
+
+        // 1. Unmodified digits 1..7 ALWAYS select candidates regardless of English/Chinese tail
+        //    (e.g. `pro` + `1` selects candidate #1; `make` + `2` selects candidate #2).
+        for (digit, expectedIdx) in [("1", 0), ("2", 1), ("7", 6)] {
+            let action = CompositionKeyRouter.route(
+                keyCode: 18,
+                characters: digit,
+                hasCommandControlOption: false,
+                isComposing: true,
+                rawBufferLastChar: "o",
+                candidateCount: 10,
+                selectedIndex: 0,
+                pageSize: 7
+            )
+            XCTAssertEqual(action, .selectCandidate(index: expectedIdx))
+        }
+
+        // 2. Option + 0..9 while composing ALWAYS appends the literal ASCII digit even when macOS
+        //    translates `NSEvent.characters` into Option-symbols (`¡™£¢∞§¶•ªº`), via either
+        //    `charactersIgnoringModifiers` or hardware keyCode (main row and numpad).
+        let optionSamples: [(UInt16, String, String, Character)] = [
+            (18, "¡", "1", "1"),
+            (19, "™", "2", "2"),
+            (20, "£", "3", "3"),
+            (21, "¢", "4", "4"),
+            (23, "∞", "", "5"),   // keyCode fallback when charactersIgnoringModifiers is empty
+            (22, "§", "6", "6"),
+            (26, "¶", "7", "7"),
+            (28, "•", "8", "8"),
+            (25, "ª", "9", "9"),
+            (29, "º", "0", "0"),
+            (85, "3", "", "3"),   // Numpad 3
+        ]
+        for (keyCode, optChar, unmod, expectedDigit) in optionSamples {
+            let action = CompositionKeyRouter.route(
+                keyCode: keyCode,
+                characters: optChar,
+                hasCommandControlOption: false,
+                isComposing: true,
+                rawBufferLastChar: "n",
+                candidateCount: 10,
+                selectedIndex: 0,
+                pageSize: 7,
+                hasOption: true,
+                charactersIgnoringModifiers: unmod
+            )
+            XCTAssertEqual(action, .appendRawChar(expectedDigit), "Option+\(expectedDigit) must append literal digit")
+        }
+
+        // 3. Option + digit outside composition or combined with Command/Control/Shift passes through.
+        XCTAssertEqual(
+            CompositionKeyRouter.route(
+                keyCode: 20,
+                characters: "£",
+                hasCommandControlOption: true,
+                isComposing: false,
+                rawBufferLastChar: nil,
+                candidateCount: 0,
+                selectedIndex: 0,
+                pageSize: 7,
+                hasOption: true,
+                charactersIgnoringModifiers: "3"
+            ),
+            .passThrough
+        )
+        XCTAssertEqual(
+            CompositionKeyRouter.route(
+                keyCode: 20,
+                characters: "£",
+                hasCommandControlOption: false,
+                isComposing: true,
+                rawBufferLastChar: "n",
+                candidateCount: 10,
+                selectedIndex: 0,
+                pageSize: 7,
+                hasShift: true,
+                hasOption: true,
+                charactersIgnoringModifiers: "3"
+            ),
+            .passThrough
+        )
+
+        // 4. Decoder glues English word + digit/version tightly without unwanted spaces,
+        //    while preserving Chinese + number runs (`nm10yt` -> `年 10 月`).
+        XCTAssertEqual(engine.decode(rawCode: "python3", context: TypingContext(), limit: 5).first?.text, "Python3")
+        XCTAssertEqual(engine.decode(rawCode: "woyspython3", context: TypingContext(), limit: 5).first?.text, "我用 Python3")
+        XCTAssertEqual(engine.decode(rawCode: "qwen2", context: TypingContext(), limit: 5).first?.text, "Qwen2")
+        XCTAssertEqual(engine.decode(rawCode: "qwen2.5", context: TypingContext(), limit: 5).first?.text, "Qwen2.5")
+        XCTAssertEqual(engine.decode(rawCode: "qwen3", context: TypingContext(), limit: 5).first?.text, "Qwen3")
+        XCTAssertEqual(engine.decode(rawCode: "cuda12", context: TypingContext(), limit: 5).first?.text, "CUDA12")
+        XCTAssertEqual(engine.decode(rawCode: "gpt-4", context: TypingContext(), limit: 5).first?.text, "GPT-4")
+        XCTAssertEqual(engine.decode(rawCode: "ipv6", context: TypingContext(), limit: 5).first?.text, "IPv6")
+        XCTAssertEqual(engine.decode(rawCode: "sha256", context: TypingContext(), limit: 5).first?.text, "SHA256")
+        XCTAssertEqual(engine.decode(rawCode: "vue3", context: TypingContext(), limit: 5).first?.text, "Vue3")
+        XCTAssertEqual(engine.decode(rawCode: "utf8", context: TypingContext(), limit: 5).first?.text, "UTF8")
+        XCTAssertEqual(engine.decode(rawCode: "xmzoP1", context: TypingContext(), limit: 5).first?.text, "先做 P1")
+        XCTAssertEqual(engine.decode(rawCode: "nm10yt", context: TypingContext(), limit: 5).first?.text, "年 10 月")
+    }
 }

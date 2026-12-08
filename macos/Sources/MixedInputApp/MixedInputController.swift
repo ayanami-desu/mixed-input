@@ -120,23 +120,28 @@ final class MixedInputController: IMKInputController {
             }
         }
 
-        let allowControlDelete = session.isComposing && event.keyCode == 51 && hasControl && !hasCommandOrOption
-        let hasBlockedMods = hasCommandOrOption || (hasControl && !allowControlDelete)
         let chars = event.characters ?? ""
+        let charsIgnoringMods = event.charactersIgnoringModifiers ?? ""
+        let allowControlDelete = session.isComposing && event.keyCode == 51 && hasControl && !hasCommandOrOption
+        let allowOptionDigit = session.isComposing
+            && hasOption
+            && !hasCommand
+            && !hasControl
+            && !hasShift
+            && CompositionKeyRouter.literalDigit(
+                keyCode: event.keyCode,
+                charactersIgnoringModifiers: charsIgnoringMods
+            ) != nil
+        let hasBlockedMods = hasCommand
+            || (hasOption && !allowOptionDigit)
+            || (hasControl && !allowControlDelete)
         let pageSize = CandidateWindowController.pageSize
 
-        let visiblePageEnd = min(candidates.count, pageSize)
         let topCandidateIsEnglish = candidates.first.map {
             !$0.text.contains(where: MixedTextFormatter.isCJK)
         } ?? false
-        let hasChineseCandidate = candidates.prefix(visiblePageEnd).contains {
-            $0.text.contains(where: MixedTextFormatter.isCJK)
-        }
         let tailSegment = candidates.first?.segments.last
         let tailSegmentIsEnglish = tailSegment?.isEnglish ?? false
-        let tailSegmentHasTechOrDigit = tailSegment?.rawSlice.contains {
-            $0.isNumber || $0 == "-" || $0 == "." || $0 == "_" || $0 == ":"
-        } ?? false
         let charBeforeCursor = session.charBeforeCursor
         let tailCharIsTechOrDigit = charBeforeCursor.map {
             $0.isNumber || $0 == "-" || $0 == "." || $0 == "_" || $0 == ":"
@@ -151,10 +156,6 @@ final class MixedInputController: IMKInputController {
             && charBeforeCursor != nil
             && charBeforeCursor != "-"
             && (topCandidateIsEnglish || tailSegmentIsEnglish || tailCharIsTechOrDigit || hasEnglishTailInTop3)
-        let allowDigitAppend = session.isComposing
-            && !isCandidatePanelExpanded
-            && (tailCharIsTechOrDigit
-                || (tailSegmentIsEnglish && (!hasChineseCandidate || tailSegmentHasTechOrDigit)))
 
         let action = CompositionKeyRouter.route(
             keyCode: event.keyCode,
@@ -170,8 +171,9 @@ final class MixedInputController: IMKInputController {
             isExpanded: isCandidatePanelExpanded,
             hasShift: hasShift,
             hasControl: hasControl,
-            allowHyphenInToken: allowHyphenInToken,
-            allowDigitAppend: allowDigitAppend
+            hasOption: hasOption,
+            charactersIgnoringModifiers: charsIgnoringMods,
+            allowHyphenInToken: allowHyphenInToken
         )
 
         switch action {

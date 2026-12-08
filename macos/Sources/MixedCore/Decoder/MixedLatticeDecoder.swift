@@ -628,11 +628,36 @@ public final class MixedLatticeDecoder: Sendable {
                     fuzzyCandidates.append((end: j, slice: slice))
                 }
 
+                // Known English word + attached digit/version suffix (`python3` -> `Python3`, `qwen2.5` -> `Qwen2.5`,
+                // `claude4` -> `Claude4`, `sqlite3` -> `SQLite3`, `http2` -> `HTTP2`, `gpt-4` -> `GPT-4`).
+                // Emitted as one tight English token so `joinSegments` does not insert an unwanted space before the digit.
+                if enEntries.isEmpty,
+                   hasTechChar,
+                   let alnum = attachedEnglishNumericCandidate(slice) {
+                    let seg = DecodedSegment(rawSlice: slice, text: alnum.text, isEnglish: true, isProperNoun: alnum.isProperNoun)
+                    extend(
+                        from: dp[i],
+                        into: &dp[j],
+                        segment: seg,
+                        edgeScore: alnum.score + segmentBasePenalty,
+                        context: context,
+                        beamWidth: beamWidth,
+                        effectiveGramWeight: effectiveGramWeight,
+                        hasPrecedingClass: hasPrecedingClass,
+                        activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal
+                    )
+                    addedOutgoing = true
+                    continue
+                }
+
                 // Fallback raw English token ONLY for compact OOV uppercase/digit tech tokens
                 // (length-penalized so it can never swallow surrounding Chinese Shuangpin!)
                 if enEntries.isEmpty && sliceLen >= 2 && sliceLen <= 12 && isCompactOOVTechToken(slice) {
                     let seg = DecodedSegment(rawSlice: slice, text: slice, isEnglish: true, isProperNoun: hasUpper)
-                    let edgeScore = -11.0 - Double(sliceLen) * 2.2
+                    let isUpperAlnumCode = (slice.first?.isUppercase == true) && slice.contains(where: \.isNumber)
+                    let edgeScore = isUpperAlnumCode
+                        ? (-8.2 + segmentBasePenalty)
+                        : (-11.0 - Double(sliceLen) * 2.2)
                     extend(
                         from: dp[i],
                         into: &dp[j],
@@ -1323,6 +1348,81 @@ public final class MixedLatticeDecoder: Sendable {
             return 0.0
         }
         return (charText == "吧") ? 0.9 : -0.4
+    }
+
+    /// Match `<known English word><numeric/version suffix>` such as `python3`, `claude4`, `sqlite3`,
+    /// `qwen2.5`, `react19`, `http2`, `gpt-4`, preserving canonical casing from the English lexicon
+    /// without swallowing lowercase Xiaohe Shuangpin prefixes adjacent to numbers (`nm10`, `zd50`, `le3`).
+    private func attachedEnglishNumericCandidate(_ slice: String) -> (text: String, score: Double, isProperNoun: Bool)? {
+        guard slice.count >= 3, slice.count <= 20,
+              let first = slice.first, first.isASCII && first.isLetter else {
+            return nil
+        }
+        var splitIdx = slice.startIndex
+        while splitIdx < slice.endIndex && slice[splitIdx].isASCII && slice[splitIdx].isLetter {
+            splitIdx = slice.index(after: splitIdx)
+        }
+        guard splitIdx > slice.startIndex && splitIdx < slice.endIndex else { return nil }
+
+        let alphaPrefix = String(slice[..<splitIdx])
+        let suffix = String(slice[splitIdx...])
+        guard alphaPrefix.count >= 2 else { return nil }
+
+        // Suffix must be digits (`3`, `19`, `256`), dotted version (`2.5`, `3.12`), or hyphen+digits (`-4`, `-3.5`).
+        let suffixBody = suffix.hasPrefix("-") ? String(suffix.dropFirst()) : suffix
+        guard !suffixBody.isEmpty else { return nil }
+        let verParts = suffixBody.split(separator: ".", omittingEmptySubsequences: false)
+        guard (1...3).contains(verParts.count),
+              verParts.allSatisfy({ !$0.isEmpty && $0.allSatisfy({ $0.isASCII && $0.isNumber }) }) else {
+            return nil
+        }
+
+        let entries = lexicon.lookupEnglish(key: alphaPrefix, limit: 6)
+        guard let topEntry = entries.first else {
+            return nil
+        }
+
+        let alphaLower = alphaPrefix.lowercased()
+        // Prefer an exact spelling match (`qwen` -> `Qwen` rather than alias `qwen` -> `Qwen3`),
+        // and never append a digit suffix onto an alias whose canonical text already contains digits
+        // (which would otherwise produce `Qwen32` for `qwen2`).
+        let entry: LexiconEntry
+        let baseCanonical: String
+        if let exact = entries.first(where: { $0.text.lowercased() == alphaLower }) {
+            entry = exact
+            baseCanonical = exact.text
+        } else if let cleanAlias = entries.first(where: { !$0.text.contains(where: \.isNumber) && !$0.text.contains(" ") }) {
+            entry = cleanAlias
+            baseCanonical = cleanAlias.text
+        } else if let numberedAlias = entries.first(where: { $0.text.lowercased().hasPrefix(alphaLower) }) {
+            entry = numberedAlias
+            baseCanonical = String(numberedAlias.text.prefix(alphaPrefix.count))
+        } else {
+            return nil
+        }
+
+        let prefixHasUpper = alphaPrefix.contains(where: \.isUppercase)
+        // Guard lowercase pure-Shuangpin syllables (`nm10` -> `年 10`, `zd50` -> `在 50`, `le3` -> `了 3`,
+        // `mdge2` -> `买个 2`) while allowing 4+ char proper-noun tech brands (`cuda12`, `vite6`, `deno2`)
+        // and dotted versions (`go1.22`).
+        if !prefixHasUpper && alphaPrefix.count % 2 == 0 && isAllValidShuangpinPairs(alphaPrefix) {
+            let isClearTechBrandOrVersion = entry.isProperNoun && (alphaPrefix.count >= 4 || verParts.count >= 2)
+            if !isClearTechBrandOrVersion {
+                return nil
+            }
+        }
+
+        let formattedPrefix: String
+        if alphaPrefix.allSatisfy(\.isUppercase) && alphaPrefix.count >= 2 {
+            formattedPrefix = alphaPrefix
+        } else if prefixHasUpper {
+            formattedPrefix = alphaPrefix
+        } else {
+            formattedPrefix = baseCanonical
+        }
+        // Score slightly above a 2-segment split (`alphaPrefix` + `suffix`) so the tight glued form wins.
+        let baseScore = max(entry.score, topEntry.score)
+        return (formattedPrefix + suffix, baseScore - 0.35, entry.isProperNoun || prefixHasUpper)
     }
 
     private func isCompactOOVTechToken(_ slice: String) -> Bool {
