@@ -196,28 +196,29 @@ final class SharedRuntime: @unchecked Sendable {
     }
 
     func openManagerApp(tab: String) {
+        let helperBundleID = "io.mixedinput.inputmethod.MixedInputManager"
+        if let running = NSRunningApplication.runningApplications(withBundleIdentifier: helperBundleID)
+            .first(where: { !$0.isTerminated }) {
+            running.activate(options: [.activateAllWindows])
+            DistributedNotificationCenter.default().postNotificationName(
+                Notification.Name("io.mixedinput.openManagerTab"),
+                object: nil,
+                userInfo: ["tab": tab],
+                deliverImmediately: true
+            )
+            return
+        }
+
         let helperURL = Bundle.main.bundleURL
             .appendingPathComponent("Contents/Helpers/MixedInputManager.app", isDirectory: true)
         guard FileManager.default.fileExists(atPath: helperURL.path) else { return }
-
-        let helperBundleID = "io.mixedinput.inputmethod.MixedInputManager"
-        let alreadyRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: helperBundleID).isEmpty
 
         let config = NSWorkspace.OpenConfiguration()
         config.activates = true
         config.arguments = ["--tab", tab]
         config.environment = ["MIXEDINPUT_MANAGER_TAB": tab]
 
-        NSWorkspace.shared.openApplication(at: helperURL, configuration: config) { _, _ in
-            if alreadyRunning {
-                DistributedNotificationCenter.default().postNotificationName(
-                    Notification.Name("io.mixedinput.openManagerTab"),
-                    object: nil,
-                    userInfo: ["tab": tab],
-                    deliverImmediately: true
-                )
-            }
-        }
+        NSWorkspace.shared.openApplication(at: helperURL, configuration: config) { _, _ in }
     }
 
     func requestAccessibilityPermission() {

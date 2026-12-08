@@ -1,4 +1,3 @@
-import Charts
 import MixedCore
 import SwiftUI
 
@@ -37,6 +36,9 @@ struct ManagerRootView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: store.statusBanner)
+        .onChange(of: store.selectedTab) { _, newTab in
+            store.ensureTabLoaded(newTab)
+        }
         .frame(minWidth: 780, idealWidth: 860, minHeight: 580, idealHeight: 660)
     }
 
@@ -172,27 +174,18 @@ private struct PersonalFrequencyDashboardView: View {
                     .font(.subheadline.weight(.semibold))
 
                 HStack(spacing: 12) {
-                    Chart(store.languageDistribution) { slice in
-                        SectorMark(
-                            angle: .value("数量", slice.count),
-                            innerRadius: .ratio(0.58),
-                            angularInset: 1.5
-                        )
-                        .cornerRadius(4)
-                        .foregroundStyle(slice.category.badgeColor.gradient)
-                    }
-                    .chartLegend(.hidden)
-                    .overlay {
-                        VStack(spacing: 1) {
-                            Text("\(store.summary.activeWordCount)")
-                                .font(.system(size: 16, weight: .semibold, design: .rounded))
-                                .monospacedDigit()
-                            Text("词条")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+                    LanguageDonutChart(slices: store.languageDistribution)
+                        .overlay {
+                            VStack(spacing: 1) {
+                                Text("\(store.summary.activeWordCount)")
+                                    .font(.system(size: 16, weight: .semibold, design: .rounded))
+                                    .monospacedDigit()
+                                Text("词条")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
-                    }
-                    .frame(width: 120, height: 140)
+                        .frame(width: 120, height: 140)
 
                     VStack(alignment: .leading, spacing: 10) {
                         let total = max(store.summary.activeWordCount, 1)
@@ -320,6 +313,8 @@ private struct PersonalFrequencyDashboardView: View {
                                     WordTableRow(
                                         item: item,
                                         maxCount: store.summary.maxWordCount,
+                                        todayStartTs: store.todayStartTs,
+                                        yesterdayStartTs: store.yesterdayStartTs,
                                         onDeleteOrRestore: { store.deleteWord(item) }
                                     )
                                     .padding(.horizontal, 12)
@@ -362,6 +357,49 @@ private struct PersonalFrequencyDashboardView: View {
     }
 }
 
+private struct LanguageDonutChart: View {
+    let slices: [LanguageShareItem]
+
+    var body: some View {
+        Canvas { context, size in
+            let total = slices.reduce(0) { $0 + $1.count }
+            guard total > 0 else { return }
+
+            let diameter = min(size.width, size.height) - 4
+            guard diameter > 8 else { return }
+            let center = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
+            let outerR = diameter * 0.5
+            let innerR = outerR * 0.58
+            let midR = (outerR + innerR) * 0.5
+            let thickness = outerR - innerR
+            let gapRadians: Double = slices.count > 1 ? 0.035 : 0.0
+
+            var startAngle = -Double.pi * 0.5
+            for slice in slices where slice.count > 0 {
+                let sweep = Double(slice.count) / Double(total) * (2.0 * Double.pi)
+                let segStart = startAngle + gapRadians * 0.5
+                let segEnd = startAngle + sweep - gapRadians * 0.5
+                startAngle += sweep
+                guard segEnd > segStart else { continue }
+
+                var arc = Path()
+                arc.addArc(
+                    center: center,
+                    radius: midR,
+                    startAngle: .radians(segStart),
+                    endAngle: .radians(segEnd),
+                    clockwise: false
+                )
+                context.stroke(
+                    arc,
+                    with: .color(slice.category.badgeColor.opacity(0.9)),
+                    style: StrokeStyle(lineWidth: thickness, lineCap: .butt)
+                )
+            }
+        }
+    }
+}
+
 private struct TopWordsBarChartCard: View {
     let entries: [TopWordBarEntry]
 
@@ -376,23 +414,23 @@ private struct TopWordsBarChartCard: View {
                     .foregroundStyle(.secondary)
             }
 
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(entries) { entry in
-                    HStack(spacing: 8) {
-                        Text(entry.displayLabel)
-                            .font(.caption)
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .frame(width: 118, alignment: .leading)
+            GeometryReader { geo in
+                let trackWidth = max(0, Double(geo.size.width) - 118 - 8 - 36)
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(entries) { entry in
+                        let barWidth = TopWordBarLayout.barWidth(
+                            ratio: entry.ratio,
+                            availableTrackWidth: trackWidth,
+                            minBarWidth: 6
+                        )
+                        HStack(spacing: 8) {
+                            Text(entry.displayLabel)
+                                .font(.caption)
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .frame(width: 118, alignment: .leading)
 
-                        GeometryReader { geo in
-                            let trackWidth = max(0, Double(geo.size.width) - 36)
-                            let barWidth = TopWordBarLayout.barWidth(
-                                ratio: entry.ratio,
-                                availableTrackWidth: trackWidth,
-                                minBarWidth: 6
-                            )
                             HStack(spacing: 6) {
                                 RoundedRectangle(cornerRadius: 4, style: .continuous)
                                     .fill(
@@ -412,12 +450,12 @@ private struct TopWordsBarChartCard: View {
 
                                 Spacer(minLength: 0)
                             }
-                            .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .frame(height: 15)
                     }
-                    .frame(height: 15)
                 }
+                .frame(width: geo.size.width, alignment: .topLeading)
             }
             .frame(height: 186, alignment: .top)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -557,6 +595,8 @@ private struct StatCard: View {
 private struct WordTableRow: View {
     let item: UserWordRecord
     let maxCount: Int
+    let todayStartTs: Int64
+    let yesterdayStartTs: Int64
     let onDeleteOrRestore: () -> Void
 
     private static let sameDayFormatter: DateFormatter = {
@@ -654,10 +694,9 @@ private struct WordTableRow: View {
     private func formattedTimestamp(_ ts: Int64) -> String {
         guard ts > 0 else { return "—" }
         let date = Date(timeIntervalSince1970: TimeInterval(ts))
-        let cal = Calendar.current
-        if cal.isDateInToday(date) {
+        if ts >= todayStartTs && ts < todayStartTs + 86_400 {
             return "今天 " + Self.sameDayFormatter.string(from: date)
-        } else if cal.isDateInYesterday(date) {
+        } else if ts >= yesterdayStartTs && ts < todayStartTs {
             return "昨天 " + Self.sameDayFormatter.string(from: date)
         } else {
             return Self.dateFormatter.string(from: date)

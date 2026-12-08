@@ -82,6 +82,11 @@ final class PersonalLexiconStore: ObservableObject {
 
     @Published var statusBanner: String?
 
+    private(set) var todayStartTs: Int64 = 0
+    private(set) var yesterdayStartTs: Int64 = 0
+    private var hasLoadedStats = false
+    private var hasLoadedHotwords = false
+
     private var activeUserDatabaseURL: URL {
         SettingsStore.userDatabaseURL
     }
@@ -106,9 +111,24 @@ final class PersonalLexiconStore: ObservableObject {
         Paginator.slice(filteredHotwords, pageIndex: hotwordPageIndex, pageSize: hotwordPageSize)
     }
 
+    func ensureTabLoaded(_ tab: ManagerTab) {
+        switch tab {
+        case .stats:
+            if !hasLoadedStats { loadSQLiteStats() }
+        case .hotwords:
+            if !hasLoadedHotwords { loadHotwords() }
+        }
+    }
+
     func reloadAll() {
-        loadSQLiteStats()
-        loadHotwords()
+        switch selectedTab {
+        case .stats:
+            loadSQLiteStats()
+            hasLoadedHotwords = false
+        case .hotwords:
+            loadHotwords()
+            hasLoadedStats = false
+        }
     }
 
     // MARK: - Word Query & Pagination
@@ -149,8 +169,33 @@ final class PersonalLexiconStore: ObservableObject {
     }
 
     func loadSQLiteStats() {
-        summary = PersonalLexiconQuery.fetchSummary(fromDatabaseAt: activeUserDatabaseURL, topLimit: 10)
-        loadWordPage()
+        refreshDayBoundaries()
+        let dashboard = PersonalLexiconQuery.fetchDashboard(
+            fromDatabaseAt: activeUserDatabaseURL,
+            query: wordSearchText,
+            filter: wordFilterScope,
+            sort: wordSortMode,
+            pageIndex: wordPageIndex,
+            pageSize: wordPageSize,
+            topLimit: 10
+        )
+        summary = dashboard.summary
+        wordPage = dashboard.page
+        if wordPageIndex != dashboard.page.pageIndex {
+            wordPageIndex = dashboard.page.pageIndex
+        }
+        hasLoadedStats = true
+    }
+
+    private func refreshDayBoundaries() {
+        let cal = Calendar.current
+        let todayStart = cal.startOfDay(for: Date())
+        todayStartTs = Int64(todayStart.timeIntervalSince1970)
+        if let yesterdayStart = cal.date(byAdding: .day, value: -1, to: todayStart) {
+            yesterdayStartTs = Int64(yesterdayStart.timeIntervalSince1970)
+        } else {
+            yesterdayStartTs = todayStartTs - 86_400
+        }
     }
 
     func loadWordPage() {
@@ -234,12 +279,14 @@ final class PersonalLexiconStore: ObservableObject {
         guard let sourceURL, let loaded = try? UserHotwordsLoader.load(from: sourceURL) else {
             hotwords = []
             hotwordPageIndex = 0
+            hasLoadedHotwords = true
             return
         }
         hotwords = loaded.map { hw in
             HotwordItem(text: hw.canonical, aliases: hw.aliases, weight: hw.weight)
         }
         clampHotwordPageIndex()
+        hasLoadedHotwords = true
     }
 
     @discardableResult

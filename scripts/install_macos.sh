@@ -92,10 +92,20 @@ rm -rf "${IME_INSTALL_DIR}/MixedInput.app/Contents/_CodeSignature" \
        "${IME_INSTALL_DIR}/MixedInput.app/Contents/Resources"
 ditto "${BUILT_APP}" "${IME_INSTALL_DIR}/MixedInput.app"
 LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+INSTALLED_HELPER="${IME_INSTALL_DIR}/MixedInput.app/Contents/Helpers/MixedInputManager.app"
 if [ -x "${LSREGISTER}" ]; then
   "${LSREGISTER}" -u "${BUILT_APP}" >/dev/null 2>&1 || true
+  if [ -d "${BUILT_APP}/Contents/Helpers/MixedInputManager.app" ]; then
+    "${LSREGISTER}" -u "${BUILT_APP}/Contents/Helpers/MixedInputManager.app" >/dev/null 2>&1 || true
+  fi
   rm -rf "${DERIVED_DATA}"
   "${LSREGISTER}" -f -R -trusted "${IME_INSTALL_DIR}/MixedInput.app" >/dev/null 2>&1 || true
+  if [ -d "${INSTALLED_HELPER}" ]; then
+    "${LSREGISTER}" -f -R -trusted "${INSTALLED_HELPER}" >/dev/null 2>&1 || true
+  fi
+fi
+if [ -d "${INSTALLED_HELPER}" ]; then
+  open -g -j -W -a "${INSTALLED_HELPER}" --args --prewarm >/dev/null 2>&1 || true
 fi
 pkill -x MixedInputApp >/dev/null 2>&1 || true
 

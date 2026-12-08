@@ -74,6 +74,13 @@ targets:
         INFOPLIST_FILE: Sources/MixedInputApp/Info.plist
         LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/../Frameworks"]
         OTHER_LDFLAGS: ["-framework", "InputMethodKit", "-framework", "ApplicationServices"]
+      configs:
+        Release:
+          DEAD_CODE_STRIPPING: YES
+          DEPLOYMENT_POSTPROCESSING: YES
+          STRIP_INSTALLED_PRODUCT: YES
+          STRIP_STYLE: non-global
+          COPY_PHASE_STRIP: YES
 
   MixedInputManager:
     type: application
@@ -92,3 +99,10 @@ targets:
         ARCHS: arm64
         INFOPLIST_FILE: Sources/MixedInputManager/Info.plist
         LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/../Frameworks"]
+      configs:
+        Release:
+          DEAD_CODE_STRIPPING: YES
+          DEPLOYMENT_POSTPROCESSING: YES
+          STRIP_INSTALLED_PRODUCT: YES
+          STRIP_STYLE: non-global
+          COPY_PHASE_STRIP: YES
