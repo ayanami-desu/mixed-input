@@ -1661,7 +1661,7 @@ final class PropertyTests: XCTestCase {
         let managerAppURL = repoRootURL().appendingPathComponent("macos/Sources/MixedInputManager/ManagerApp.swift")
         let managerAppSrc = try String(contentsOf: managerAppURL, encoding: .utf8)
         XCTAssertTrue(
-            managerAppSrc.contains("sizingOptions = [.minSize]"),
+            managerAppSrc.contains("sizingOptions = []") || managerAppSrc.contains("sizingOptions = [.minSize]"),
             "NSHostingController must bound window sizing so vertical ScrollView scrolls instead of expanding the window"
         )
     }

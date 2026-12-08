@@ -8,30 +8,46 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
     private var window: NSWindow?
     private let store = PersonalLexiconStore()
     private var tabObserver: NSObjectProtocol?
+    private static let isPrewarmLaunch = CommandLine.arguments.contains("--prewarm")
 
     static func main() {
         let app = NSApplication.shared
+        if isPrewarmLaunch {
+            app.setActivationPolicy(.prohibited)
+        }
         let delegate = ManagerAppDelegate()
         app.delegate = delegate
         app.run()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if Self.isPrewarmLaunch {
+            DispatchQueue.main.async {
+                NSApp.terminate(nil)
+            }
+            return
+        }
+
         NSApp.setActivationPolicy(.regular)
         setupMainMenu()
 
         if let initialTab = parseInitialTab() {
             store.selectedTab = initialTab
         }
-        store.reloadAll()
+        store.ensureTabLoaded(store.selectedTab)
 
         let rootView = ManagerRootView(store: store)
         let hostingController = NSHostingController(rootView: rootView)
-        hostingController.sizingOptions = [.minSize]
+        hostingController.sizingOptions = []
 
-        let win = NSWindow(contentViewController: hostingController)
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 860, height: 660),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        win.contentViewController = hostingController
         win.title = "MixedInput 个人词库"
-        win.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         win.setContentSize(NSSize(width: 860, height: 660))
         win.minSize = NSSize(width: 780, height: 580)
         win.center()

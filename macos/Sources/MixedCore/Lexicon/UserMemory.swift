@@ -1717,6 +1717,36 @@ public enum PersonalLexiconQuery {
         withReadOnlyDB(at: dbURL) { fetchSummary(handle: $0, topLimit: topLimit) } ?? .empty
     }
 
+    public static func fetchDashboard(
+        fromDatabaseAt dbURL: URL,
+        query: String = "",
+        filter: UserWordFilterScope = .all,
+        sort: UserWordSortMode = .frequency,
+        pageIndex: Int = 0,
+        pageSize: Int = 50,
+        topLimit: Int = 10
+    ) -> (summary: UserLexiconSummary, page: PageResult<UserWordRecord>) {
+        let emptyPage = PageResult<UserWordRecord>(
+            items: [],
+            pageIndex: 0,
+            pageSize: max(1, pageSize),
+            totalItems: 0,
+            totalPages: 1
+        )
+        return withReadOnlyDB(at: dbURL) { handle in
+            let summary = fetchSummary(handle: handle, topLimit: topLimit)
+            let page = fetchPage(
+                handle: handle,
+                query: query,
+                filter: filter,
+                sort: sort,
+                pageIndex: pageIndex,
+                pageSize: pageSize
+            )
+            return (summary, page)
+        } ?? (.empty, emptyPage)
+    }
+
     public static func fetchSummary(handle: OpaquePointer, topLimit: Int = 10) -> UserLexiconSummary {
         var total = 0, active = 0, demoted = 0, selections = 0, maxCount = 1
         var languageCounts: [UserWordLanguageCategory: Int] = [:]

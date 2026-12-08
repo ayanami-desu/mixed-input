@@ -47,8 +47,18 @@ if [ -x "${LSREGISTER}" ]; then
   fi
 fi
 rm -rf "${DERIVED_DATA}"
+INSTALLED_HELPER="${INSTALLED_APP}/Contents/Helpers/MixedInputManager.app"
 if [ -x "${LSREGISTER}" ]; then
   "${LSREGISTER}" -f -R -trusted "${INSTALLED_APP}" >/dev/null 2>&1 || true
+  if [ -d "${INSTALLED_HELPER}" ]; then
+    "${LSREGISTER}" -f -R -trusted "${INSTALLED_HELPER}" >/dev/null 2>&1 || true
+  fi
+fi
+
+# Silently prewarm MixedInputManager through LaunchServices so macOS finishes cold
+# code-signature/LaunchServices evaluation during deploy instead of on the user's first click.
+if [ -d "${INSTALLED_HELPER}" ]; then
+  open -g -j -W -a "${INSTALLED_HELPER}" --args --prewarm >/dev/null 2>&1 || true
 fi
 
 echo "=== [5/5] 强制重启 IMK 与系统输入法服务并重连 ==="
