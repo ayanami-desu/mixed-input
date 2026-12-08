@@ -230,6 +230,109 @@ class TestLexiconCompilerAndHygiene(unittest.TestCase):
             for banned in ("ipv4", "ipv6", "v1", "v2"):
                 self.assertNotIn(banned, combined)
 
+    def test_rime_gram_calibration_and_explicit_weight_protection(self) -> None:
+        from mixed_ml.rime_gram import RimeGramReader, rime_encode
+
+        # Compact encoding sanity check for ASCII and CJK scalars.
+        self.assertEqual(rime_encode("a$"), b"a$")
+        self.assertEqual(len(rime_encode("独角鲸")), 6)
+
+        live_gram = Path.home() / "Library" / "Application Support" / "MixedInput" / "zh-hans-t-essay-bgw-compact.gram"
+        if not live_gram.exists():
+            return
+
+        reader = RimeGramReader(live_gram)
+        # Curated ext word present in .gram (`设计稿`) must be boosted far above zero-evidence tencent junk (`缩阴药`).
+        w_design = reader.calibrate_flat_weight("设计稿", is_unannotated=False)
+        w_narwhal = reader.calibrate_flat_weight("独角鲸", is_unannotated=False)
+        w_junk = reader.calibrate_flat_weight("缩阴药", is_unannotated=True)
+        self.assertGreater(w_design, 1000)
+        self.assertGreater(w_narwhal, 150)
+        self.assertEqual(w_junk, 10)
+
+        # Compiler must calibrate flat-weight dicts and never let unannotated flat entries overwrite explicit base weights.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            char_dict = tmp / "8105.dict.yaml"
+            char_dict.write_text(
+                "---\nname: 8105\n...\n"
+                "缩\tsuo\t10000\n阴\tyin\t10000\n药\tyao\t10000\n"
+                "设\tshe\t10000\n计\tji\t10000\n稿\tgao\t10000\n"
+                "稀\txi\t10000\n有\tyou\t10000\n词\tci\t10000\n",
+                encoding="utf-8",
+            )
+            base_dict = tmp / "base.dict.yaml"
+            base_dict.write_text(
+                "---\nname: base\n...\n"
+                "稀有词\txi you ci\t15\n",
+                encoding="utf-8",
+            )
+            unannotated = tmp / "tencent.dict.yaml"
+            unannotated.write_text(
+                "---\nname: tencent\n...\n"
+                "缩阴药\t100\n"
+                "稀有词\t100\n"
+                "设计稿\t100\n",
+                encoding="utf-8",
+            )
+            db_path = tmp / "lexicon.sqlite"
+            stats = compile_lexicon(
+                output_db=db_path,
+                rime_dicts=[char_dict, base_dict],
+                rime_unannotated_dicts=[unannotated],
+                cn_dicts=[],
+                gram_path=live_gram,
+            )
+            self.assertGreaterEqual(stats["cn_calibrated_unannotated"], 2)
+            conn = sqlite3.connect(str(db_path))
+            weights = dict(conn.execute("SELECT text, weight FROM cn_entries").fetchall())
+            conn.close()
+            self.assertEqual(weights["稀有词"], 15, "Explicit base weight must not be overwritten by flat tencent entry")
+            self.assertEqual(weights["缩阴药"], 10, "Zero-evidence tencent entry must be demoted to 10")
+            self.assertGreater(weights["设计稿"], 100, "Gram-backed entry should be calibrated above default 100")
+
+    def test_export_local_replay_cleaning_dedupe_and_cold_start(self) -> None:
+        import importlib.util
+
+        script_path = ROOT.parent / "scripts" / "export_local_replay.py"
+        spec = importlib.util.spec_from_file_location("export_local_replay", script_path)
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        events = [
+            {"timestamp": 100.0, "type": "punctuation_flip", "raw_code": ",", "chosen_text": "，"},
+            {"timestamp": 101.0, "type": "non_top1_select", "raw_code": "dvl", "chosen_text": "对了", "preceding_tail": "嗯", "app_prior": "balanced"},
+            {"timestamp": 102.0, "type": "non_top1_select", "raw_code": "dvl", "chosen_text": "对了", "preceding_tail": "嗯", "app_prior": "balanced"},
+            {"timestamp": 103.0, "type": "multi_step_compose", "raw_code": "v1bjbf", "chosen_text": "V1 版本", "preceding_tail": "", "app_prior": "englishHeavy"},
+            {"timestamp": 104.0, "type": "backspace_retype", "raw_code": "jijm", "chosen_text": "界面", "preceding_tail": "编辑", "app_prior": "balanced"},
+        ]
+        rows, stats = mod.build_replay_cases(events, dedupe=True)
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(stats["deduped"], 1)
+        self.assertEqual([r["category"] for r in rows], ["partial_initial", "mixed_cn_en", "backspace_retype"])
+        self.assertEqual(rows[0]["occurrences"], 2)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            src_db = tmp / "live.sqlite"
+            conn = sqlite3.connect(str(src_db))
+            conn.execute("CREATE TABLE cn_entries (text TEXT, weight INT)")
+            conn.execute("CREATE TABLE user_freq (text TEXT, count INT)")
+            conn.execute("CREATE TABLE user_context_margin (k TEXT, v REAL)")
+            conn.execute("INSERT INTO cn_entries VALUES ('界面', 5000)")
+            conn.execute("INSERT INTO user_freq VALUES ('界面', 99)")
+            conn.execute("INSERT INTO user_context_margin VALUES ('k', 1.5)")
+            conn.commit()
+            conn.close()
+
+            cold_db = mod.make_cold_start_db(src_db, tmp / "cold.sqlite")
+            conn = sqlite3.connect(str(cold_db))
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM cn_entries").fetchone()[0], 1)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM user_freq").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM user_context_margin").fetchone()[0], 0)
+            conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()
