@@ -54,10 +54,16 @@ DEFAULT_STATIC_DATASETS: List[Tuple[str, Path]] = [
     ("benchmark_heldout", V2_ROOT / "ml" / "data" / "benchmark_heldout.jsonl"),
     ("benchmark_real_pain", V2_ROOT / "ml" / "data" / "benchmark_real_pain.jsonl"),
 ]
+DEFAULT_WILD_DATASET = V2_ROOT / "ml" / "data" / "benchmark_wild_blind.jsonl"
+DEFAULT_MULTISOURCE_DATASET = V2_ROOT / "ml" / "data" / "real_multisource_heldout.jsonl"
+if DEFAULT_WILD_DATASET.exists():
+    DEFAULT_STATIC_DATASETS.append(("benchmark_wild_blind", DEFAULT_WILD_DATASET))
+
 DEFAULT_FLUENCY_DATASET = V2_ROOT / "ml" / "data" / "benchmark_fluency_v2.jsonl"
 DEFAULT_STREAMING_DATASET = V2_ROOT / "ml" / "data" / "benchmark_heldout.jsonl"
 DEFAULT_SESSIONS_DATASET = V2_ROOT / "ml" / "data" / "benchmark_sessions.jsonl"
 DEFAULT_FORMATTING_DATASET = V2_ROOT / "ml" / "data" / "benchmark_formatting.jsonl"
+DEFAULT_STREAMING_WILD_LIMIT = 500
 
 
 @dataclass(frozen=True)
@@ -74,7 +80,7 @@ class StaticSystemMetrics:
     kspc: Optional[float] = None
     prefix_reach_hits: Optional[int] = None
     prefix_reach_total: Optional[int] = None
-    by_category: Dict[str, Dict[str, int]] = field(default_factory=dict)
+    by_category: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     predictions: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     skipped_reason: Optional[str] = None
 
@@ -159,7 +165,7 @@ def compute_static_from_predictions(
     cn_target_total = 0
     cn_hijack_fp = 0
     latencies: List[float] = []
-    by_cat: Dict[str, Dict[str, int]] = {}
+    by_cat: Dict[str, Dict[str, Any]] = {}
 
     for case in cases:
         cid = str(case["id"])
@@ -214,6 +220,16 @@ def compute_static_from_predictions(
             p50 = float(summary_json["p50_ms"])
         if "p95_ms" in summary_json:
             p95 = float(summary_json["p95_ms"])
+
+    summary_cats = (summary_json.get("categories") or {}) if summary_json else {}
+    for cat, stats in by_cat.items():
+        cs = summary_cats.get(cat)
+        if isinstance(cs, dict):
+            if "kspc" in cs:
+                stats["kspc"] = float(cs["kspc"])
+            if "prefix_reach_hits" in cs and "prefix_reach_total" in cs:
+                stats["prefix_reach_hits"] = int(cs["prefix_reach_hits"])
+                stats["prefix_reach_total"] = int(cs["prefix_reach_total"])
 
     return StaticSystemMetrics(
         system=system,
@@ -351,6 +367,7 @@ def try_run_rime_static(
         )
     rime_user.mkdir(parents=True, exist_ok=True)
 
+    safe_ds = re.sub(r"[^a-zA-Z0-9_.-]+", "_", dataset_name)
     target_dataset = dataset_path
     mode_arg = "single"
     if sequential:
@@ -367,7 +384,7 @@ def try_run_rime_static(
                 p95_ms=0.0,
                 skipped_reason=f"missing oracle script ({oracle_script})",
             )
-        oracle_ds = work_dir / f"oracle_{dataset_name}.jsonl"
+        oracle_ds = work_dir / f"oracle_{safe_ds}.jsonl"
         oproc = subprocess.run(
             [
                 sys.executable,
@@ -402,8 +419,8 @@ def try_run_rime_static(
         target_dataset = oracle_ds
         mode_arg = "sequential"
 
-    out_jsonl = work_dir / f"rime_{mode_arg}_{dataset_name}.jsonl"
-    sum_json_p = work_dir / f"rime_{mode_arg}_{dataset_name}_summary.json"
+    out_jsonl = work_dir / f"rime_{mode_arg}_{safe_ds}.jsonl"
+    sum_json_p = work_dir / f"rime_{mode_arg}_{safe_ds}_summary.json"
     cmd = [
         str(rime_bin),
         "--shared",
@@ -445,12 +462,13 @@ def try_run_rime_streaming(
     rime_user: Path,
     dataset_path: Path,
     work_dir: Path,
+    tag: str = "streaming",
 ) -> Optional[Dict[str, Any]]:
     if not rime_bin.exists() or not rime_shared.exists():
         return None
     rime_user.mkdir(parents=True, exist_ok=True)
-    out_jsonl = work_dir / "rime_streaming.jsonl"
-    sum_json_p = work_dir / "rime_streaming_summary.json"
+    out_jsonl = work_dir / f"rime_{tag}.jsonl"
+    sum_json_p = work_dir / f"rime_{tag}_summary.json"
     cmd = [
         str(rime_bin),
         "--shared",
@@ -470,6 +488,116 @@ def try_run_rime_streaming(
     if proc.returncode != 0 or not sum_json_p.exists():
         return None
     return json.loads(sum_json_p.read_text(encoding="utf-8"))
+
+
+def select_wild_streaming_cases(
+    cases: Sequence[Dict[str, Any]],
+    limit: int,
+) -> List[Dict[str, Any]]:
+    """Deterministically pick up to `limit` stratified, longest-clause cases."""
+    if limit <= 0 or not cases:
+        return []
+    if len(cases) <= limit:
+        return list(cases)
+
+    by_cat: Dict[str, List[Dict[str, Any]]] = {}
+    for case in cases:
+        cat = str(case.get("category") or "uncategorized")
+        by_cat.setdefault(cat, []).append(case)
+
+    cats = sorted(by_cat.keys())
+    for cat in cats:
+        by_cat[cat].sort(
+            key=lambda c: (-len(str(c.get("raw_code", ""))), str(c.get("id", "")))
+        )
+
+    total = len(cases)
+    exact_shares = {c: limit * len(by_cat[c]) / total for c in cats}
+    quotas = {c: int(exact_shares[c]) for c in cats}
+
+    if limit >= len(cats):
+        for c in cats:
+            if quotas[c] == 0 and by_cat[c]:
+                quotas[c] = 1
+        while sum(quotas.values()) > limit:
+            reducible = [c for c in cats if quotas[c] > 1]
+            if not reducible:
+                break
+            victim = max(reducible, key=lambda c: (quotas[c] - exact_shares[c], c))
+            quotas[victim] -= 1
+
+    rem = limit - sum(quotas.values())
+    if rem > 0:
+        order = sorted(
+            cats,
+            key=lambda c: (-(exact_shares[c] - quotas[c]), c),
+        )
+        for c in order:
+            if rem <= 0:
+                break
+            if quotas[c] < len(by_cat[c]):
+                quotas[c] += 1
+                rem -= 1
+
+    selected: List[Dict[str, Any]] = []
+    for c in cats:
+        selected.extend(by_cat[c][: quotas[c]])
+    return selected
+
+
+def _count_mixed_and_cn(cases: Sequence[Dict[str, Any]], kind: str) -> Tuple[int, int]:
+    mixed = 0
+    for case in cases:
+        if kind == "session":
+            has_ascii = any(
+                contains_ascii_letter(
+                    str(st.get("expect_top1") or st.get("expect_in_top5") or st.get("chosen") or "")
+                )
+                for st in (case.get("steps") or [])
+            )
+        elif kind == "formatting":
+            sample = (
+                str(case.get("preceding") or "")
+                + str(case.get("text") or "")
+                + str(case.get("candidate") or "")
+                + str(case.get("expected") or "")
+                + str(case.get("expected_final") or "")
+            )
+            has_ascii = contains_ascii_letter(sample)
+        else:
+            has_ascii = contains_ascii_letter(str(case.get("expected", "")))
+        if has_ascii:
+            mixed += 1
+    return mixed, len(cases) - mixed
+
+
+def build_coverage_entry(
+    dataset: str,
+    dimension: str,
+    cases: Sequence[Dict[str, Any]],
+    kind: str = "decoding",
+    volume_override: Optional[str] = None,
+) -> Dict[str, Any]:
+    mixed, pure_cn = _count_mixed_and_cn(cases, kind=kind)
+    if volume_override is not None:
+        volume = volume_override
+    elif kind == "session":
+        total_steps = sum(len(c.get("steps") or []) for c in cases)
+        volume = f"{total_steps:,} steps"
+    elif kind == "formatting":
+        total_events = sum(len(c.get("keys") or []) or 1 for c in cases)
+        volume = f"{total_events:,} input events"
+    else:
+        total_ks = sum(len(str(c.get("raw_code", ""))) for c in cases)
+        volume = f"{total_ks:,} keystrokes"
+    return {
+        "dataset": dataset,
+        "dimension": dimension,
+        "cases": len(cases),
+        "volume": volume,
+        "mixed_count": mixed,
+        "pure_cn_count": pure_cn,
+    }
 
 
 def _streaming_latency_ms(summary: Dict[str, Any]) -> Tuple[float, float, float]:
@@ -606,6 +734,133 @@ def evaluate_gates(
     return gates
 
 
+def _build_static_category_breakdown_lines(
+    ds_name: str,
+    ds_results: Dict[str, StaticSystemMetrics],
+) -> List[str]:
+    v2_full = ds_results.get("MixedInput V2 (Full)")
+    v2_nf = ds_results.get("MixedInput V2 (No-Fuzzy)")
+    if not v2_full or v2_full.skipped_reason or not v2_full.by_category:
+        return []
+
+    rime_single = ds_results.get("Rime Single-Shot")
+    if rime_single and rime_single.skipped_reason:
+        rime_single = None
+    rime_oracle = ds_results.get("Rime Oracle-Seg")
+    if rime_oracle and rime_oracle.skipped_reason:
+        rime_oracle = None
+    has_rime = (rime_single is not None) or (rime_oracle is not None)
+
+    lines: List[str] = [f"#### Per-Category Accuracy Breakdown (`{ds_name}`)", ""]
+    if has_rime:
+        lines.extend([
+            "| Category | N | Rime Single Top-1 | Rime Oracle Top-1 | V2 (No-Fuzzy) Top-1 | V2 (Full) Top-1 | V2 (Full) Top-5 | KSPC | PrefixReach@7 | CN-FP |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        ])
+    else:
+        lines.extend([
+            "| Category | N | V2 (No-Fuzzy) Top-1 | V2 (Full) Top-1 | V2 (Full) Top-5 | KSPC | PrefixReach@7 | CN-FP |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|",
+        ])
+
+    for cat in sorted(v2_full.by_category.keys()):
+        c_full = v2_full.by_category[cat]
+        c_nf = v2_nf.by_category.get(cat, {}) if (v2_nf and not v2_nf.skipped_reason) else {}
+        n = int(c_full.get("total", 0))
+        nf_str = pct_str(int(c_nf.get("top1", 0)), int(c_nf.get("total", 0))) if c_nf else "N/A"
+        full_t1 = pct_str(int(c_full.get("top1", 0)), n)
+        full_t5 = pct_str(int(c_full.get("top5", 0)), n)
+        kspc_val = c_full.get("kspc")
+        kspc_str = f"{float(kspc_val):.3f}" if kspc_val is not None else "N/A"
+        pr_hits = c_full.get("prefix_reach_hits")
+        pr_tot = c_full.get("prefix_reach_total")
+        pr_str = pct_str(int(pr_hits), int(pr_tot)) if pr_hits is not None and pr_tot else "N/A"
+        cn_tot = int(c_full.get("cn_total", 0))
+        cn_fp = int(c_full.get("cn_fp", 0))
+        fp_str = pct_str(cn_fp, cn_tot) if cn_tot else "-"
+
+        if has_rime:
+            rs_cat = rime_single.by_category.get(cat, {}) if rime_single else {}
+            ro_cat = rime_oracle.by_category.get(cat, {}) if rime_oracle else {}
+            rs_str = pct_str(int(rs_cat.get("top1", 0)), int(rs_cat.get("total", 0))) if rs_cat else "N/A"
+            ro_str = pct_str(int(ro_cat.get("top1", 0)), int(ro_cat.get("total", 0))) if ro_cat else "N/A"
+            lines.append(
+                f"| `{cat}` | {n} | {rs_str} | {ro_str} | {nf_str} | {full_t1} | {full_t5} "
+                f"| {kspc_str} | {pr_str} | {fp_str} |"
+            )
+        else:
+            lines.append(
+                f"| `{cat}` | {n} | {nf_str} | {full_t1} | {full_t5} | {kspc_str} | {pr_str} | {fp_str} |"
+            )
+    lines.append("")
+    return lines
+
+
+def _build_false_correction_audit_lines(
+    label: str,
+    cases: Sequence[Dict[str, Any]],
+    no_fuzzy: StaticSystemMetrics,
+    full: StaticSystemMetrics,
+    category_filter: Optional[str] = None,
+) -> List[str]:
+    filtered = (
+        [c for c in cases if str(c.get("category") or "") == category_filter]
+        if category_filter is not None
+        else list(cases)
+    )
+    if not filtered:
+        return []
+
+    false_corrs: List[Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]] = []
+    gains: List[Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]] = []
+    cn_total = 0
+    cn_fp = 0
+    for case in filtered:
+        cid = str(case["id"])
+        p0 = no_fuzzy.predictions.get(cid)
+        p1 = full.predictions.get(cid)
+        if not p0 or not p1:
+            continue
+        is_pure_cn = not contains_ascii_letter(str(case.get("expected", "")))
+        if is_pure_cn:
+            cn_total += 1
+            if contains_ascii_letter(str(p1.get("predicted", ""))):
+                cn_fp += 1
+        ex0 = bool(p0.get("exact", False))
+        ex1 = bool(p1.get("exact", False))
+        if ex0 and not ex1:
+            false_corrs.append((case, p0, p1))
+        elif not ex0 and ex1:
+            gains.append((case, p0, p1))
+
+    if category_filter is not None:
+        fp_note = f", Full CN-Hijack FP: **{cn_fp}/{cn_total}**" if cn_total else ""
+        summary_line = (
+            f"- `{label}` False-Correction Audit (`exact -> wrong`): "
+            f"**{len(false_corrs)}/{len(filtered)}** cases "
+            f"(improvements `wrong -> exact`: **{len(gains)}** cases{fp_note})"
+        )
+    else:
+        summary_line = (
+            f"- `{label}` False-Correction Delta (`exact -> wrong`): **{len(false_corrs)}** cases "
+            f"(improvements `wrong -> exact`: **{len(gains)}** cases)"
+        )
+
+    lines: List[str] = ["", summary_line]
+    if false_corrs:
+        lines.extend([
+            "",
+            "| ID | Raw Code | Expected | No-Fuzzy | Full (False Correction) |",
+            "|---|---|---|---|---|",
+        ])
+        for case, p0, p1 in false_corrs[:10]:
+            lines.append(
+                f"| `{case['id']}` | `{esc_md(str(case['raw_code']))}` | {esc_md(str(case['expected']))} "
+                f"| {esc_md(str(p0.get('predicted', '')))} | {esc_md(str(p1.get('predicted', '')))} |"
+            )
+    return lines
+
+
 def build_scorecard_markdown(
     gates: Sequence[GateResult],
     system_order: Sequence[str],
@@ -622,6 +877,13 @@ def build_scorecard_markdown(
     noise_mode: str,
     lexicon_source: str = "SQLite",
     neural_lm_enabled: bool = False,
+    dataset_coverage: Optional[Sequence[Dict[str, Any]]] = None,
+    wild_dataset_name: Optional[str] = None,
+    multisource_dataset_name: Optional[str] = None,
+    wild_streaming_results: Optional[Dict[str, Dict[str, Any]]] = None,
+    wild_streaming_limit: Optional[int] = None,
+    fluency_cases: Optional[Sequence[Dict[str, Any]]] = None,
+    streaming_dataset_name: str = "benchmark_heldout",
 ) -> str:
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     passed_count = sum(1 for g in gates if g.passed)
@@ -643,6 +905,24 @@ def build_scorecard_markdown(
         lines.append("")
         for sys_name, reason in skipped_baselines.items():
             lines.append(f"- `{sys_name}`: *(skipped — {reason})*")
+        lines.append("")
+
+    # Dataset Scale & Coverage Summary
+    if dataset_coverage:
+        lines.extend([
+            "## Dataset Scale & Coverage Summary",
+            "",
+            "| Dataset | Dimension | Cases | Volume | Mixed / EN Share | Pure-CN Share |",
+            "|---|---|---:|---:|---:|---:|",
+        ])
+        for row in dataset_coverage:
+            n_cases = int(row["cases"])
+            mixed = int(row["mixed_count"])
+            pure_cn = int(row["pure_cn_count"])
+            lines.append(
+                f"| `{row['dataset']}` | {row['dimension']} | {n_cases:,} | {row['volume']} "
+                f"| {pct_str(mixed, n_cases)} | {pct_str(pure_cn, n_cases)} |"
+            )
         lines.append("")
 
     # Gate Table
@@ -684,11 +964,15 @@ def build_scorecard_markdown(
                 f"| {kspc_s} | {pr_s} | {fpr_s} | {m.p50_ms:.3f} / {m.p95_ms:.3f} ms |"
             )
         lines.append("")
+        if ds_name in {wild_dataset_name, multisource_dataset_name, "benchmark_wild_blind"}:
+            lines.extend(_build_static_category_breakdown_lines(ds_name, ds_results))
 
     # Dimension 2
     lines.extend(["## Dimension 2 — Streaming Keystroke Replay", ""])
     if streaming_results:
         lines.extend([
+            f"### Heldout Streaming (`{streaming_dataset_name}`)",
+            "",
             "| System | Cases | Keystrokes | Preedit Fidelity | Prefix Stability | Even→Odd Stability | Monotonicity | KS P50 / P95 / P99 |",
             "|---|---:|---:|---:|---:|---:|---:|---:|",
         ])
@@ -720,6 +1004,44 @@ def build_scorecard_markdown(
     else:
         lines.append("*(No streaming results available)*")
     lines.append("")
+
+    if wild_streaming_results and wild_dataset_name:
+        limit_note = f", limit {wild_streaming_limit} stratified/longest clauses" if wild_streaming_limit else ""
+        lines.extend([
+            f"### Large-Scale Wild Streaming (`{wild_dataset_name}`{limit_note})",
+            "",
+            "| System | Cases | Keystrokes | Preedit Fidelity | Prefix Stability | Even→Odd Stability | Monotonicity | KSPC | KS P50 / P95 / P99 |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+        ])
+        for sys_name in system_order:
+            s = wild_streaming_results.get(sys_name)
+            if not s:
+                continue
+            p50, p95, p99 = _streaming_latency_ms(s)
+            kspc_val = s.get("kspc")
+            kspc_s = f"{float(kspc_val):.3f}" if kspc_val is not None else "N/A"
+            lines.append(
+                f"| `{sys_name}` | {s.get('total_cases', 0)} | {s.get('total_keystrokes', 0)} "
+                f"| {pct_val(s.get('preedit_fidelity'))} "
+                f"| {pct_val(s.get('prefix_stability'))} "
+                f"| {pct_val(s.get('even_to_odd_stability'))} "
+                f"| {pct_val(s.get('candidate_monotonicity'))} "
+                f"| {kspc_s} "
+                f"| {p50:.3f} / {p95:.3f} / {p99:.3f} ms ({p50 * 1000.0:.0f} / {p95 * 1000.0:.0f} / {p99 * 1000.0:.0f} us) |"
+            )
+        wild_full_stream = wild_streaming_results.get("MixedInput V2 (Full)")
+        if wild_full_stream and wild_full_stream.get("worst_flickers"):
+            lines.extend(["", "#### Worst Wild Streaming Flickers (`MixedInput V2 (Full)`)", ""])
+            lines.extend([
+                "| ID | Category | k | Prefix | Prev Top-1 | Curr Top-1 | Flickers |",
+                "|---|---|---:|---|---|---|---:|",
+            ])
+            for ev in wild_full_stream["worst_flickers"][:8]:
+                lines.append(
+                    f"| `{ev['id']}` | `{ev.get('category', '')}` | {ev['k']} | `{esc_md(ev['prefix'])}` "
+                    f"| {esc_md(ev['prev_top1'])} | {esc_md(ev['curr_top1'])} | {ev['case_flickers']}/{ev['case_transitions']} |"
+                )
+        lines.append("")
 
     # Dimension 3
     lines.extend(["## Dimension 3 — Error Tolerance vs False Correction (`No-Fuzzy` vs `Full`)", ""])
@@ -763,34 +1085,29 @@ def build_scorecard_markdown(
                 f"| {p1 - p0:+.1f} pp | {fp_s} |"
             )
 
+        # False-correction audit on clean_cn_fuzzy_guard (if present in benchmark_fluency_v2)
+        if fluency_cases:
+            lines.extend(
+                _build_false_correction_audit_lines(
+                    label="clean_cn_fuzzy_guard",
+                    cases=fluency_cases,
+                    no_fuzzy=fluency_no_fuzzy,
+                    full=fluency_full,
+                    category_filter="clean_cn_fuzzy_guard",
+                )
+            )
+
         # False-correction audit on benchmark_all
         if all_no_fuzzy and all_full:
-            false_corrs = []
-            gains = []
-            for case in all_cases:
-                cid = str(case["id"])
-                p0 = all_no_fuzzy.predictions.get(cid)
-                p1 = all_full.predictions.get(cid)
-                if not p0 or not p1:
-                    continue
-                ex0 = bool(p0.get("exact", False))
-                ex1 = bool(p1.get("exact", False))
-                if ex0 and not ex1:
-                    false_corrs.append((case, p0, p1))
-                elif not ex0 and ex1:
-                    gains.append((case, p0, p1))
-            lines.extend([
-                "",
-                f"- `benchmark_all` False-Correction Delta (`exact -> wrong`): **{len(false_corrs)}** cases "
-                f"(improvements `wrong -> exact`: **{len(gains)}** cases)",
-            ])
-            if false_corrs:
-                lines.extend(["", "| ID | Raw Code | Expected | No-Fuzzy | Full (False Correction) |", "|---|---|---|---|---|"])
-                for case, p0, p1 in false_corrs[:10]:
-                    lines.append(
-                        f"| `{case['id']}` | `{esc_md(str(case['raw_code']))}` | {esc_md(str(case['expected']))} "
-                        f"| {esc_md(str(p0.get('predicted', '')))} | {esc_md(str(p1.get('predicted', '')))} |"
-                    )
+            lines.extend(
+                _build_false_correction_audit_lines(
+                    label="benchmark_all",
+                    cases=all_cases,
+                    no_fuzzy=all_no_fuzzy,
+                    full=all_full,
+                    category_filter=None,
+                )
+            )
     else:
         lines.append("*(No fluency comparison results available)*")
     lines.append("")
@@ -872,6 +1189,28 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--workspace-noise", type=Path, default=DEFAULT_NOISE, help="Path to workspace_noise_500.txt")
     parser.add_argument("--noise-mode", choices=["tiered", "naive"], default="tiered")
     parser.add_argument("--streaming-dataset", type=Path, default=DEFAULT_STREAMING_DATASET)
+    parser.add_argument(
+        "--wild-dataset",
+        type=Path,
+        default=None,
+        help="Path to wild blind dataset (auto-includes ml/data/benchmark_wild_blind.jsonl when present)",
+    )
+    parser.add_argument(
+        "--skip-wild",
+        action="store_true",
+        help="Skip wild blind static and large-scale wild streaming evaluation",
+    )
+    parser.add_argument(
+        "--include-multisource",
+        action="store_true",
+        help="Also evaluate ml/data/real_multisource_heldout.jsonl in Dimension 1",
+    )
+    parser.add_argument(
+        "--streaming-wild-limit",
+        type=int,
+        default=DEFAULT_STREAMING_WILD_LIMIT,
+        help=f"Max stratified/longest wild clauses for Dimension 2 Wild Streaming (default: {DEFAULT_STREAMING_WILD_LIMIT}; 0 disables)",
+    )
     parser.add_argument("--fluency-dataset", type=Path, default=DEFAULT_FLUENCY_DATASET)
     parser.add_argument("--sessions-dataset", type=Path, default=DEFAULT_SESSIONS_DATASET)
     parser.add_argument("--formatting-dataset", type=Path, default=DEFAULT_FORMATTING_DATASET)
@@ -937,23 +1276,65 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     with tempfile.TemporaryDirectory(prefix="mixed_eval_suite_") as tmp_str:
         work_dir = Path(tmp_str)
 
-        # Dimension 1: Static Decoding across benchmark_all, benchmark_heldout, benchmark_real_pain (+ optional local_replay)
+        # Dimension 1: Static Decoding across benchmark_all, benchmark_heldout, benchmark_real_pain
+        # (+ benchmark_wild_blind when present, optional real_multisource_heldout, optional local_replay)
         static_results: Dict[str, Dict[str, StaticSystemMetrics]] = {}
         all_cases_cache: List[Dict[str, Any]] = []
+        dataset_coverage: List[Dict[str, Any]] = []
 
-        static_datasets: List[Tuple[str, Path]] = list(DEFAULT_STATIC_DATASETS)
+        static_datasets: List[Tuple[str, Path]] = [
+            item for item in DEFAULT_STATIC_DATASETS if item[0] != "benchmark_wild_blind"
+        ]
+
+        wild_dataset_name: Optional[str] = None
+        wild_dataset_path: Optional[Path] = None
+        if not args.skip_wild:
+            if args.wild_dataset is not None:
+                if not args.wild_dataset.exists():
+                    print(f"Error: --wild-dataset not found at {args.wild_dataset}", file=sys.stderr)
+                    return 2
+                wild_dataset_path = args.wild_dataset
+                wild_dataset_name = (
+                    "benchmark_wild_blind"
+                    if args.wild_dataset.resolve() == DEFAULT_WILD_DATASET.resolve()
+                    else args.wild_dataset.stem
+                )
+            elif DEFAULT_WILD_DATASET.exists():
+                wild_dataset_path = DEFAULT_WILD_DATASET
+                wild_dataset_name = "benchmark_wild_blind"
+
+        if wild_dataset_path is not None and wild_dataset_name is not None:
+            static_datasets.append((wild_dataset_name, wild_dataset_path))
+
+        multisource_dataset_name: Optional[str] = None
+        if args.include_multisource:
+            if not DEFAULT_MULTISOURCE_DATASET.exists():
+                print(
+                    f"Error: --include-multisource dataset not found at {DEFAULT_MULTISOURCE_DATASET}",
+                    file=sys.stderr,
+                )
+                return 2
+            if wild_dataset_path is None or wild_dataset_path.resolve() != DEFAULT_MULTISOURCE_DATASET.resolve():
+                multisource_dataset_name = "real_multisource_heldout"
+                static_datasets.append((multisource_dataset_name, DEFAULT_MULTISOURCE_DATASET))
+
         if args.local_replay is not None:
             if not args.local_replay.exists():
                 print(f"Error: --local-replay dataset not found at {args.local_replay}", file=sys.stderr)
                 return 2
             static_datasets.append(("local_personal_replay (cold-start)", args.local_replay))
 
+        wild_cases_cache: List[Dict[str, Any]] = []
+
         for ds_name, ds_path in static_datasets:
             if not ds_path.exists():
                 continue
             cases = load_jsonl(ds_path)
+            dataset_coverage.append(build_coverage_entry(ds_name, "Dim 1 (Static)", cases, kind="decoding"))
             if ds_name == "benchmark_all":
                 all_cases_cache = cases
+            if wild_dataset_name and ds_name == wild_dataset_name:
+                wild_cases_cache = cases
             ds_map: Dict[str, StaticSystemMetrics] = {}
 
             if rime_single_ok:
@@ -1015,7 +1396,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
         # Dimension 2: Streaming Keystroke Replay
         streaming_results: Dict[str, Dict[str, Any]] = {}
+        streaming_dataset_name = args.streaming_dataset.stem
         if args.streaming_dataset.exists():
+            stream_cases = load_jsonl(args.streaming_dataset)
+            dataset_coverage.append(
+                build_coverage_entry(streaming_dataset_name, "Dim 2 (Streaming)", stream_cases, kind="decoding")
+            )
             if rime_single_ok:
                 rime_stream = try_run_rime_streaming(
                     args.rime_bin,
@@ -1023,6 +1409,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     args.rime_user,
                     args.streaming_dataset,
                     work_dir,
+                    tag="streaming_heldout",
                 )
                 if rime_stream:
                     streaming_results["Rime Single-Shot"] = rime_stream
@@ -1051,11 +1438,100 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 if sum_json:
                     streaming_results[sys_label] = sum_json
 
+        # Dimension 2b: Large-Scale Wild Streaming (stratified/longest clauses)
+        wild_streaming_results: Dict[str, Dict[str, Any]] = {}
+        if wild_cases_cache and args.streaming_wild_limit > 0 and wild_dataset_name and wild_dataset_path:
+            wild_stream_cases = select_wild_streaming_cases(wild_cases_cache, args.streaming_wild_limit)
+            is_full_wild = len(wild_stream_cases) == len(wild_cases_cache)
+            if is_full_wild:
+                wild_stream_path = wild_dataset_path
+                wild_cov_name = wild_dataset_name
+            else:
+                wild_stream_path = work_dir / "wild_streaming_subset.jsonl"
+                with wild_stream_path.open("w", encoding="utf-8") as fh:
+                    for row in wild_stream_cases:
+                        fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+                wild_cov_name = f"{wild_dataset_name} (stratified subset)"
+
+            dataset_coverage.append(
+                build_coverage_entry(wild_cov_name, "Dim 2 (Wild Streaming)", wild_stream_cases, kind="decoding")
+            )
+
+            if rime_single_ok:
+                rime_wild_stream = try_run_rime_streaming(
+                    args.rime_bin,
+                    args.rime_shared,
+                    args.rime_user,
+                    wild_stream_path,
+                    work_dir,
+                    tag="streaming_wild",
+                )
+                if rime_wild_stream:
+                    wild_streaming_results["Rime Single-Shot"] = rime_wild_stream
+
+            for sys_label, extra in [
+                ("MixedInput V2 (No-Fuzzy)", ["--no-fuzzy"]),
+                ("MixedInput V2 (Full)", []),
+            ]:
+                tag = "nofuzzy" if extra else "full"
+                sum_p = work_dir / f"v2_{tag}_wild_streaming_summary.json"
+                _, sum_json = run_mixed_bench(
+                    args.v2_bin,
+                    v2_flags,
+                    "streaming",
+                    wild_stream_path,
+                    lexicon_bin_path,
+                    args.scheme,
+                    hotwords_path,
+                    gram_path,
+                    noise_path,
+                    args.noise_mode,
+                    extra,
+                    None,
+                    sum_p,
+                    use_neural_lm=use_neural_lm,
+                )
+                if sum_json:
+                    if is_full_wild:
+                        static_metric = static_results.get(wild_dataset_name, {}).get(sys_label)
+                        if static_metric and static_metric.kspc is not None:
+                            sum_json["kspc"] = static_metric.kspc
+                    else:
+                        kspc_sum_p = work_dir / f"v2_{tag}_wild_streaming_static_kspc.json"
+                        _, kspc_sum = run_mixed_bench(
+                            args.v2_bin,
+                            v2_flags,
+                            "static",
+                            wild_stream_path,
+                            lexicon_bin_path,
+                            args.scheme,
+                            hotwords_path,
+                            gram_path,
+                            noise_path,
+                            args.noise_mode,
+                            extra,
+                            None,
+                            kspc_sum_p,
+                            use_neural_lm=use_neural_lm,
+                        )
+                        if kspc_sum and "kspc" in kspc_sum:
+                            sum_json["kspc"] = float(kspc_sum["kspc"])
+                    wild_streaming_results[sys_label] = sum_json
+
         # Dimension 3: Error Tolerance vs False Correction (benchmark_fluency_v2 vs benchmark_all)
         fluency_no_fuzzy: Optional[StaticSystemMetrics] = None
         fluency_full: Optional[StaticSystemMetrics] = None
+        fl_cases: List[Dict[str, Any]] = []
         if args.fluency_dataset.exists():
             fl_cases = load_jsonl(args.fluency_dataset)
+            dataset_coverage.append(
+                build_coverage_entry(
+                    args.fluency_dataset.stem,
+                    "Dim 3 (Error Tolerance)",
+                    fl_cases,
+                    kind="decoding",
+                )
+            )
             for sys_label, extra in [
                 ("MixedInput V2 (No-Fuzzy)", ["--no-fuzzy"]),
                 ("MixedInput V2 (Full)", []),
@@ -1089,6 +1565,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         # Dimension 4: Stateful Multi-Turn Sessions
         session_summary: Optional[Dict[str, Any]] = None
         if args.sessions_dataset.exists():
+            sess_cases = load_jsonl(args.sessions_dataset)
             sum_p = work_dir / "v2_session_summary.json"
             _, session_summary = run_mixed_bench(
                 args.v2_bin,
@@ -1106,10 +1583,34 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 sum_p,
                 use_neural_lm=use_neural_lm,
             )
+            sess_steps = sum(len(c.get("steps") or []) for c in sess_cases)
+            sess_vol = (
+                f"{sess_steps:,} steps ({session_summary.get('assertions_total', 0)} assertions)"
+                if session_summary and "assertions_total" in session_summary
+                else f"{sess_steps:,} steps"
+            )
+            dataset_coverage.append(
+                build_coverage_entry(
+                    args.sessions_dataset.stem,
+                    "Dim 4 (Sessions)",
+                    sess_cases,
+                    kind="session",
+                    volume_override=sess_vol,
+                )
+            )
 
         # Dimension 5: Deterministic Formatting/Punctuation
         formatting_summary: Optional[Dict[str, Any]] = None
         if args.formatting_dataset.exists():
+            fmt_cases = load_jsonl(args.formatting_dataset)
+            dataset_coverage.append(
+                build_coverage_entry(
+                    args.formatting_dataset.stem,
+                    "Dim 5 (Formatting)",
+                    fmt_cases,
+                    kind="formatting",
+                )
+            )
             sum_p = work_dir / "v2_formatting_summary.json"
             _, formatting_summary = run_mixed_bench(
                 args.v2_bin,
@@ -1157,6 +1658,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         noise_mode=args.noise_mode,
         lexicon_source=lexicon_source_label,
         neural_lm_enabled=neural_lm_active,
+        dataset_coverage=dataset_coverage,
+        wild_dataset_name=wild_dataset_name,
+        multisource_dataset_name=multisource_dataset_name,
+        wild_streaming_results=wild_streaming_results,
+        wild_streaming_limit=args.streaming_wild_limit,
+        fluency_cases=fl_cases,
+        streaming_dataset_name=streaming_dataset_name,
     )
 
     if args.output:
@@ -1167,14 +1675,37 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(report_md)
 
     if args.json_output:
+        static_json: Dict[str, Dict[str, Any]] = {}
+        for ds_name, ds_map in static_results.items():
+            static_json[ds_name] = {
+                sys_name: {
+                    "total": m.total,
+                    "top1": m.top1,
+                    "top5": m.top5,
+                    "cn_target_total": m.cn_target_total,
+                    "cn_hijack_fp": m.cn_hijack_fp,
+                    "p50_ms": m.p50_ms,
+                    "p95_ms": m.p95_ms,
+                    "kspc": m.kspc,
+                    "prefix_reach_hits": m.prefix_reach_hits,
+                    "prefix_reach_total": m.prefix_reach_total,
+                    "by_category": m.by_category,
+                    "skipped_reason": m.skipped_reason,
+                }
+                for sys_name, m in ds_map.items()
+            }
         payload = {
             "lexicon_bin": str(lexicon_bin_path),
             "neural_lm_enabled": neural_lm_active,
+            "wild_dataset": wild_dataset_name,
+            "dataset_coverage": dataset_coverage,
             "gates": [
                 {"name": g.name, "rule": g.rule, "actual": g.actual, "passed": g.passed}
                 for g in gates
             ],
+            "static": static_json,
             "streaming": streaming_results,
+            "streaming_wild": wild_streaming_results,
             "session": session_summary,
             "formatting": formatting_summary,
         }
