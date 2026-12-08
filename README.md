@@ -1,6 +1,6 @@
 # MixedInput
 
-面向 macOS（Apple Silicon）的纯 Swift 单进程无切换中英混输输入法，默认内置**小鹤双拼**，基于 **Joint Lattice 联合词图 + Rime `.gram` 语言模型 + 碰撞安全工作区热词 + 轻量候选消歧** 架构。
+面向 macOS（Apple Silicon）的纯 Swift 单进程无切换中英混输输入法，默认内置**小鹤双拼**，基于 **Joint Lattice 联合词图 + Rime `.gram` 语言模型 + 碰撞安全工作区热词 + 20 维线性精排** 架构。
 
 ## 核心特性
 
@@ -21,7 +21,7 @@
 - [config/](config/)：小鹤双拼键位表（`shuangpin/xiaohe.json`）、补充技术词表（`en_dicts/tech_supplement.txt`、`cn_dicts/tech_cn_supplement.txt`）、晶格与精排权重（`lattice_weights.json`、`reranker_weights.json`、`class_lm.json`）及用户热词示例（`user_hotwords.example.yaml`）。
 - [macos/](macos/)：macOS 原生纯 Swift 工程，包含 `MixedCore` 核心库、`MixedBenchCLI`（`mixed-bench`）离线评测 CLI、`MixedInputApp` IMK 输入法、`MixedInputManager` 个人词库管理端与单元测试/属性测试（`MixedCoreTests`）。
 - [ml/](ml/)：Python 离线管线，包含词典清洗与二进制编译（`lexicon_compiler.py`、`lexicon_binary.py`）、小鹤双拼编解码（`shuangpin.py`）、晶格/精排权重训练（`train_lattice_weights.py`、`train_reranker.py`）与评测数据集（`data/benchmark_all.jsonl`、`data/workspace_noise_500.txt`）。
-- [scripts/](scripts/)：一键编译安装脚本（`install_macos.sh`）与输入源注册/去重脚本（`register_input_method.swift`）。
+- [scripts/](scripts/)：一键编译安装脚本（`install_macos.sh`）、热部署脚本（`deploy_app.sh`）、5 维评测套件（`eval_suite.py`）与输入源注册/去重脚本（`register_input_method.swift`）。
 
 ## 快速开始
 
