@@ -8,6 +8,7 @@ enum BenchMode: String {
     case streaming
     case session
     case formatting
+    case paragraph
 }
 
 struct BenchPriorSelection: Codable {
@@ -35,13 +36,18 @@ struct BenchPredictionOutput: Codable {
     let top_candidates: [String]
     let latency_ms: Double
     let exact: Bool
+    let case_insensitive_exact: Bool
+    let cer_edits: Int
     let cn_hijack_fp: Bool
 }
 
 struct CategoryStats {
     var total = 0
     var top1 = 0
+    var caseInsensitiveTop1 = 0
     var top5 = 0
+    var cerEdits = 0
+    var cerRefChars = 0
     var cnTargetTotal = 0
     var cnHijackFP = 0
     var totalKeystrokes = 0
@@ -104,8 +110,36 @@ struct BenchCLIOptions {
     let dumpV2FeaturesPath: String?
     let dumpLatticeFeaturesPath: String?
     let verboseFP: Bool
+    let sealed: Bool
     let outputPath: String?
     let summaryJSONPath: String?
+}
+
+func characterEditDistance(_ a: String, _ b: String) -> Int {
+    if a == b { return 0 }
+    let lhs = Array(a)
+    let rhs = Array(b)
+    if lhs.isEmpty { return rhs.count }
+    if rhs.isEmpty { return lhs.count }
+
+    let (short, long) = lhs.count <= rhs.count ? (lhs, rhs) : (rhs, lhs)
+    let m = short.count
+    var prev = Array(0...m)
+    var curr = Array(repeating: 0, count: m + 1)
+
+    for i in 1...long.count {
+        let longChar = long[i - 1]
+        curr[0] = i
+        for j in 1...m {
+            let cost = (longChar == short[j - 1]) ? 0 : 1
+            let del = prev[j] + 1
+            let ins = curr[j - 1] + 1
+            let sub = prev[j - 1] + cost
+            curr[j] = min(del, min(ins, sub))
+        }
+        swap(&prev, &curr)
+    }
+    return prev[m]
 }
 
 func containsASCIILetter(_ text: String) -> Bool {
@@ -388,7 +422,11 @@ private func applyCaseMemorySetup(
 private struct StaticCategorySummary: Codable {
     let total: Int
     let top1: Int
+    let case_insensitive_top1: Int
     let top5: Int
+    let cer_edits: Int
+    let cer_ref_chars: Int
+    let cer: Double
     let cn_target_total: Int
     let cn_hijack_fp: Int
     let kspc: Double
@@ -400,7 +438,11 @@ private struct StaticModeSummary: Codable {
     let mode: String
     let total: Int
     let top1: Int
+    let case_insensitive_top1: Int
     let top5: Int
+    let cer: Double
+    let cer_edits: Int
+    let cer_ref_chars: Int
     let cn_target_total: Int
     let cn_hijack_fp: Int
     let p50_ms: Double
@@ -534,7 +576,10 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
     var dpUsSamples: [Double] = []
     var rerankUsSamples: [Double] = []
     var exactHits = 0
+    var caseInsensitiveHits = 0
     var top5Hits = 0
+    var totalCEREdits = 0
+    var totalCERRefChars = 0
     var total = 0
     var cnTargetTotal = 0
     var cnHijackFP = 0
@@ -569,7 +614,7 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
             workspaceTier2Tokens: config.workspaceTier2Tokens
         )
 
-        if opts.dumpLatticeFeaturesPath != nil {
+        if !opts.sealed && opts.dumpLatticeFeaturesPath != nil {
             let decodedWithFeats = engine.decoder.decodeWithFeatures(rawCode: testCase.raw_code, context: ctx, topK: 12)
             let isPureCN = !containsASCIILetter(testCase.expected)
             let latCands = decodedWithFeats.map { item in
@@ -594,7 +639,7 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
             }
         }
 
-        if opts.dumpV2FeaturesPath != nil {
+        if !opts.sealed && opts.dumpV2FeaturesPath != nil {
             let rawLattice = engine.decoder.decode(rawCode: testCase.raw_code, context: ctx, topK: 12)
             let bestLattice = rawLattice.first?.score ?? 0.0
             let isPureCN = !containsASCIILetter(testCase.expected)
@@ -646,7 +691,10 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
         let topText = cands.first?.text ?? ""
         let topTexts = cands.map(\.text)
         let isExact = (topText == testCase.expected)
+        let isCaseInsensitiveExact = (topText.lowercased() == testCase.expected.lowercased())
         let inTop5 = topTexts.prefix(5).contains(testCase.expected)
+        let editDist = characterEditDistance(topText, testCase.expected)
+        let refChars = testCase.expected.count
 
         let isPureChineseTarget = !containsASCIILetter(testCase.expected)
         let isHijackFP = isPureChineseTarget && containsASCIILetter(topText)
@@ -661,12 +709,17 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
 
         total += 1
         if isExact { exactHits += 1 }
+        if isCaseInsensitiveExact { caseInsensitiveHits += 1 }
         if inTop5 { top5Hits += 1 }
+        totalCEREdits += editDist
+        totalCERRefChars += refChars
         if isPureChineseTarget {
             cnTargetTotal += 1
             if isHijackFP {
                 cnHijackFP += 1
-                fpSamples.append((testCase.id, testCase.expected, topText))
+                if !opts.sealed {
+                    fpSamples.append((testCase.id, testCase.expected, topText))
+                }
             }
         }
         totalKeystrokes += caseKeys
@@ -679,7 +732,10 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
         var cat = byCategory[category, default: CategoryStats()]
         cat.total += 1
         if isExact { cat.top1 += 1 }
+        if isCaseInsensitiveExact { cat.caseInsensitiveTop1 += 1 }
         if inTop5 { cat.top5 += 1 }
+        cat.cerEdits += editDist
+        cat.cerRefChars += refChars
         if isPureChineseTarget {
             cat.cnTargetTotal += 1
             if isHijackFP { cat.cnHijackFP += 1 }
@@ -692,32 +748,38 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
         }
         byCategory[category] = cat
 
-        let record = BenchPredictionOutput(
-            id: testCase.id,
-            category: category,
-            predicted: topText,
-            top_candidates: topTexts,
-            latency_ms: roundTo(elapsedMs, decimals: 2),
-            exact: isExact,
-            cn_hijack_fp: isHijackFP
-        )
-        let encoded = try jsonEncoder.encode(record)
-        if let jsonLine = String(data: encoded, encoding: .utf8) {
-            outputs.append(jsonLine)
+        if !opts.sealed {
+            let record = BenchPredictionOutput(
+                id: testCase.id,
+                category: category,
+                predicted: topText,
+                top_candidates: topTexts,
+                latency_ms: roundTo(elapsedMs, decimals: 2),
+                exact: isExact,
+                case_insensitive_exact: isCaseInsensitiveExact,
+                cer_edits: editDist,
+                cn_hijack_fp: isHijackFP
+            )
+            let encoded = try jsonEncoder.encode(record)
+            if let jsonLine = String(data: encoded, encoding: .utf8) {
+                outputs.append(jsonLine)
+            }
         }
     }
 
-    if let dumpV2FeaturesPath = opts.dumpV2FeaturesPath {
+    if !opts.sealed, let dumpV2FeaturesPath = opts.dumpV2FeaturesPath {
         try (v2FeatureRows.joined(separator: "\n") + "\n").write(toFile: dumpV2FeaturesPath, atomically: true, encoding: .utf8)
     }
-    if let dumpLatticeFeaturesPath = opts.dumpLatticeFeaturesPath {
+    if !opts.sealed, let dumpLatticeFeaturesPath = opts.dumpLatticeFeaturesPath {
         try (latticeFeatureRows.joined(separator: "\n") + "\n").write(toFile: dumpLatticeFeaturesPath, atomically: true, encoding: .utf8)
     }
 
-    if let outPath = opts.outputPath {
-        try (outputs.joined(separator: "\n") + "\n").write(toFile: outPath, atomically: true, encoding: .utf8)
-    } else if !opts.verboseFP {
-        print(outputs.joined(separator: "\n"))
+    if !opts.sealed {
+        if let outPath = opts.outputPath {
+            try (outputs.joined(separator: "\n") + "\n").write(toFile: outPath, atomically: true, encoding: .utf8)
+        } else if !opts.verboseFP {
+            print(outputs.joined(separator: "\n"))
+        }
     }
 
     let sortedLat = latencies.sorted()
@@ -730,16 +792,21 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
     let dpP50Us = percentile(dpUsSamples.sorted(), 0.50)
     let rerankP50Us = percentile(rerankUsSamples.sorted(), 0.50)
     let top1Pct = total > 0 ? (Double(exactHits) * 100.0 / Double(total)) : 0.0
+    let ciTop1Pct = total > 0 ? (Double(caseInsensitiveHits) * 100.0 / Double(total)) : 0.0
     let top5Pct = total > 0 ? (Double(top5Hits) * 100.0 / Double(total)) : 0.0
+    let cer = totalCERRefChars > 0 ? (Double(totalCEREdits) / Double(totalCERRefChars)) : 0.0
+    let cerPct = cer * 100.0
     let fpPct = cnTargetTotal > 0 ? (Double(cnHijackFP) * 100.0 / Double(cnTargetTotal)) : 0.0
     let kspc = totalExpectedChars > 0 ? (Double(totalKeystrokes) / Double(totalExpectedChars)) : 0.0
     let reachPct = prefixReachTotal > 0 ? (Double(prefixReachHits) * 100.0 / Double(prefixReachTotal)) : 0.0
 
     fputs(
         String(
-            format: "[MixedBenchCLI] Top1: %d/%d (%.1f%%) | Top5: %d/%d (%.1f%%) | CN-Hijack FPR: %d/%d (%.1f%%) | P50: %.3f ms (%.1f us) | P95: %.3f ms (%.1f us) | P99: %.3f ms (%.1f us) | Stages P50: dp=%.1f us, rerank=%.1f us\n",
+            format: "[MixedBenchCLI] Top1: %d/%d (%.1f%%) | CI-Top1: %d/%d (%.1f%%) | Top5: %d/%d (%.1f%%) | CER: %.2f%% (%d/%d) | CN-Hijack FPR: %d/%d (%.1f%%) | P50: %.3f ms (%.1f us) | P95: %.3f ms (%.1f us) | P99: %.3f ms (%.1f us) | Stages P50: dp=%.1f us, rerank=%.1f us\n",
             exactHits, total, top1Pct,
+            caseInsensitiveHits, total, ciTop1Pct,
             top5Hits, total, top5Pct,
+            cerPct, totalCEREdits, totalCERRefChars,
             cnHijackFP, cnTargetTotal, fpPct,
             p50, p50Us, p95, p95Us, p99, p99Us, dpP50Us, rerankP50Us
         ),
@@ -758,11 +825,12 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
 
     for key in byCategory.keys.sorted() {
         let s = byCategory[key]!
+        let catCERPct = s.cerRefChars > 0 ? (Double(s.cerEdits) * 100.0 / Double(s.cerRefChars)) : 0.0
         let fpNote = s.cnTargetTotal > 0 ? " | CN-FP: \(s.cnHijackFP)/\(s.cnTargetTotal)" : ""
-        fputs("  - \(key): top1 \(s.top1)/\(s.total), top5 \(s.top5)/\(s.total)\(fpNote)\n", stderr)
+        fputs("  - \(key): top1 \(s.top1)/\(s.total), ci_top1 \(s.caseInsensitiveTop1)/\(s.total), top5 \(s.top5)/\(s.total), cer \(String(format: "%.2f", catCERPct))%\(fpNote)\n", stderr)
     }
 
-    if opts.verboseFP && !fpSamples.isEmpty {
+    if !opts.sealed && opts.verboseFP && !fpSamples.isEmpty {
         fputs("[MixedBenchCLI] CN-Hijack FP samples (\(fpSamples.count)):\n", stderr)
         for item in fpSamples.prefix(15) {
             fputs("  * \(item.id): expected=\(item.expected) got=\(item.predicted)\n", stderr)
@@ -771,10 +839,15 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
 
     if let summaryPath = opts.summaryJSONPath {
         let catSummary = byCategory.mapValues { s in
-            StaticCategorySummary(
+            let catCER = s.cerRefChars > 0 ? Double(s.cerEdits) / Double(s.cerRefChars) : 0.0
+            return StaticCategorySummary(
                 total: s.total,
                 top1: s.top1,
+                case_insensitive_top1: s.caseInsensitiveTop1,
                 top5: s.top5,
+                cer_edits: s.cerEdits,
+                cer_ref_chars: s.cerRefChars,
+                cer: roundTo(catCER, decimals: 6),
                 cn_target_total: s.cnTargetTotal,
                 cn_hijack_fp: s.cnHijackFP,
                 kspc: roundTo(s.totalExpectedChars > 0 ? Double(s.totalKeystrokes) / Double(s.totalExpectedChars) : 0.0, decimals: 4),
@@ -786,7 +859,11 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
             mode: "static",
             total: total,
             top1: exactHits,
+            case_insensitive_top1: caseInsensitiveHits,
             top5: top5Hits,
+            cer: roundTo(cer, decimals: 6),
+            cer_edits: totalCEREdits,
+            cer_ref_chars: totalCERRefChars,
             cn_target_total: cnTargetTotal,
             cn_hijack_fp: cnHijackFP,
             p50_ms: roundTo(p50, decimals: 4),
@@ -1028,7 +1105,7 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
             caseFlickers.append((caseFlickerCount, caseStabTotal, finalEv))
         }
 
-        if opts.outputPath != nil {
+        if !opts.sealed && opts.outputPath != nil {
             let row = StreamingCaseOutput(
                 id: testCase.id,
                 category: category,
@@ -1049,7 +1126,7 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
         }
     }
 
-    if let outPath = opts.outputPath {
+    if !opts.sealed, let outPath = opts.outputPath {
         let content = caseOutputs.isEmpty ? "" : (caseOutputs.joined(separator: "\n") + "\n")
         try content.write(toFile: outPath, atomically: true, encoding: .utf8)
     }
@@ -1091,7 +1168,7 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
         stderr
     )
 
-    if !worst8.isEmpty {
+    if !opts.sealed && !worst8.isEmpty {
         fputs("[MixedBenchCLI] Worst flickering examples (top \(worst8.count)):\n", stderr)
         for ev in worst8 {
             fputs(
@@ -1126,7 +1203,7 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
             stage_dp_p50_us: roundTo(dpP50Us, decimals: 2),
             stage_rerank_p50_us: roundTo(rerankP50Us, decimals: 2),
             stage_prefix_p50_us: roundTo(prefixP50Us, decimals: 2),
-            worst_flickers: Array(worst8)
+            worst_flickers: opts.sealed ? [] : Array(worst8)
         )
         try writeJSONSummary(summary, to: summaryPath)
     }
@@ -1376,7 +1453,7 @@ func runSessionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: S
         }
         byCategory[category] = catStat
 
-        if opts.outputPath != nil {
+        if !opts.sealed && opts.outputPath != nil {
             let row: [String: String] = [
                 "id": scenario.id,
                 "category": category,
@@ -1389,7 +1466,7 @@ func runSessionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: S
         }
     }
 
-    if let outPath = opts.outputPath {
+    if !opts.sealed, let outPath = opts.outputPath {
         let content = outputRows.isEmpty ? "" : (outputRows.joined(separator: "\n") + "\n")
         try content.write(toFile: outPath, atomically: true, encoding: .utf8)
     }
@@ -1408,7 +1485,7 @@ func runSessionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: S
         let pct = s.total > 0 ? Double(s.passed) * 100.0 / Double(s.total) : 100.0
         fputs("  - \(key): \(s.passed)/\(s.total) (\(String(format: "%.1f", pct))%)\n", stderr)
     }
-    if !failures.isEmpty {
+    if !opts.sealed && !failures.isEmpty {
         fputs("[MixedBenchCLI] Session failures (\(failures.count)):\n", stderr)
         for f in failures.prefix(15) {
             fputs("  * \(f.id) [\(f.category)] step=\(f.step_index): \(f.detail)\n", stderr)
@@ -1431,7 +1508,7 @@ func runSessionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: S
             assertions_total: assertionsTotal,
             assertions_passed: assertionsPassed,
             categories: catSummaries,
-            failures: failures
+            failures: opts.sealed ? [] : failures
         )
         try writeJSONSummary(summary, to: summaryPath)
     }
@@ -1595,7 +1672,7 @@ func runFormattingMode(opts: BenchCLIOptions) throws {
         }
         byCategory[category] = catStat
 
-        if opts.outputPath != nil {
+        if !opts.sealed && opts.outputPath != nil {
             let row: [String: String] = [
                 "id": item.id,
                 "category": category,
@@ -1610,7 +1687,7 @@ func runFormattingMode(opts: BenchCLIOptions) throws {
         }
     }
 
-    if let outPath = opts.outputPath {
+    if !opts.sealed, let outPath = opts.outputPath {
         let content = outputRows.isEmpty ? "" : (outputRows.joined(separator: "\n") + "\n")
         try content.write(toFile: outPath, atomically: true, encoding: .utf8)
     }
@@ -1625,7 +1702,7 @@ func runFormattingMode(opts: BenchCLIOptions) throws {
         let pct = s.total > 0 ? Double(s.passed) * 100.0 / Double(s.total) : 100.0
         fputs("  - \(key): \(s.passed)/\(s.total) (\(String(format: "%.1f", pct))%)\n", stderr)
     }
-    if !failures.isEmpty {
+    if !opts.sealed && !failures.isEmpty {
         fputs("[MixedBenchCLI] Formatting failures (\(failures.count)):\n", stderr)
         for f in failures.prefix(20) {
             fputs("  * \(f.id) [\(f.category)/\(f.kind)]: expected=\(f.expected.debugDescription) got=\(f.actual.debugDescription)\n", stderr)
@@ -1646,7 +1723,342 @@ func runFormattingMode(opts: BenchCLIOptions) throws {
             passed: passed,
             pass_rate: roundTo(passRate, decimals: 6),
             categories: catSummaries,
-            failures: failures
+            failures: opts.sealed ? [] : failures
+        )
+        try writeJSONSummary(summary, to: summaryPath)
+    }
+}
+
+// MARK: - Mode 5: Paragraph (Multi-Turn Sequential Context)
+
+private struct ParagraphSentenceInput: Codable {
+    let raw_code: String
+    let expected: String
+}
+
+private struct ParagraphInputCase: Codable {
+    let id: String
+    let source: String?
+    let domain: String?
+    let app_prior: String?
+    let sentences: [ParagraphSentenceInput]
+}
+
+private struct ParagraphSentenceOutput: Codable {
+    let paragraph_id: String
+    let sentence_index: Int
+    let domain: String
+    let expected: String
+    let real_predicted: String
+    let oracle_predicted: String
+    let real_exact: Bool
+    let real_ci_exact: Bool
+    let oracle_exact: Bool
+    let oracle_ci_exact: Bool
+    let real_cer_edits: Int
+    let oracle_cer_edits: Int
+    let latency_ms: Double
+}
+
+private struct ParagraphDomainStats {
+    var paragraphs = 0
+    var sentences = 0
+    var realTop1 = 0
+    var realCITop1 = 0
+    var realCEREdits = 0
+    var oracleTop1 = 0
+    var oracleCEREdits = 0
+    var cerRefChars = 0
+}
+
+private struct ParagraphDomainSummary: Codable {
+    let paragraphs: Int
+    let sentences: Int
+    let real_top1: Int
+    let real_ci_top1: Int
+    let real_cer: Double
+    let oracle_top1: Int
+    let oracle_cer: Double
+}
+
+private struct ParagraphModeSummary: Codable {
+    let mode: String
+    let total_paragraphs: Int
+    let total_sentences: Int
+    let real_top1: Int
+    let real_ci_top1: Int
+    let real_top5: Int
+    let real_cer_edits: Int
+    let real_cer_ref_chars: Int
+    let real_cer: Double
+    let oracle_top1: Int
+    let oracle_ci_top1: Int
+    let oracle_top5: Int
+    let oracle_cer_edits: Int
+    let oracle_cer_ref_chars: Int
+    let oracle_cer: Double
+    let first_sentence_total: Int
+    let first_sentence_real_top1: Int
+    let followup_sentence_total: Int
+    let followup_sentence_real_top1: Int
+    let followup_sentence_oracle_top1: Int
+    let p50_ms: Double
+    let p95_ms: Double
+    let p99_ms: Double
+    let by_domain: [String: ParagraphDomainSummary]
+}
+
+func runParagraphMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: String) throws {
+    let config = try BenchEngineConfig.load(from: opts, schemePath: schemePath)
+    let mmapLexicon = config.loadMmapLexicon(from: lexiconBinPath)
+    let lexicon = config.makeLexicon(logNoiseStats: true)
+    let sharedPhoneticMap = mmapLexicon.buildSingleCharPhoneticMap()
+
+    let rawText = try String(contentsOfFile: opts.datasetPath, encoding: .utf8)
+    let jsonDecoder = JSONDecoder()
+    let jsonEncoder = JSONEncoder()
+
+    var totalParagraphs = 0
+    var totalSentences = 0
+    var realTop1 = 0
+    var realCITop1 = 0
+    var realTop5 = 0
+    var realCEREdits = 0
+    var realCERRefChars = 0
+    var oracleTop1 = 0
+    var oracleCITop1 = 0
+    var oracleTop5 = 0
+    var oracleCEREdits = 0
+    var oracleCERRefChars = 0
+    var firstSentenceTotal = 0
+    var firstSentenceRealTop1 = 0
+    var followupSentenceTotal = 0
+    var followupSentenceRealTop1 = 0
+    var followupSentenceOracleTop1 = 0
+    var realLatencies: [Double] = []
+    var byDomain: [String: ParagraphDomainStats] = [:]
+    var outputRows: [String] = []
+
+    let decodeLimit = max(5, opts.topK)
+
+    for line in rawText.components(separatedBy: .newlines) {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8) else { continue }
+        let paragraph = try jsonDecoder.decode(ParagraphInputCase.self, from: data)
+        guard !paragraph.sentences.isEmpty else { continue }
+
+        let domain = paragraph.domain ?? "general"
+        let appPrior = parseAppPrior(paragraph.app_prior)
+        totalParagraphs += 1
+
+        var domainStats = byDomain[domain, default: ParagraphDomainStats()]
+        domainStats.paragraphs += 1
+
+        // Two fully isolated chains per paragraph (fresh in-memory UserMemory + invalidated decoder cache).
+        let realMemory = UserMemory(sqliteURL: nil, hanziToCodes: sharedPhoneticMap)
+        let realEngine = config.makeEngine(lexicon: lexicon, mmapLexicon: mmapLexicon, userMemory: realMemory)
+        realEngine.decoder.invalidateCache()
+
+        let oracleMemory = UserMemory(sqliteURL: nil, hanziToCodes: sharedPhoneticMap)
+        let oracleEngine = config.makeEngine(lexicon: lexicon, mmapLexicon: mmapLexicon, userMemory: oracleMemory)
+        oracleEngine.decoder.invalidateCache()
+
+        var realPreceding = ""
+        var oraclePreceding = ""
+
+        for (sentIdx, sent) in paragraph.sentences.enumerated() {
+            let realCtx = TypingContext(
+                precedingText: realPreceding,
+                appPrior: appPrior,
+                workspaceTier2Tokens: config.workspaceTier2Tokens
+            )
+            let t0 = DispatchTime.now().uptimeNanoseconds
+            let realCands = realEngine.decode(rawCode: sent.raw_code, context: realCtx, limit: decodeLimit)
+            let t1 = DispatchTime.now().uptimeNanoseconds
+            let elapsedMs = Double(t1 &- t0) / 1_000_000.0
+            realLatencies.append(elapsedMs)
+
+            let realPredicted = realCands.first?.text ?? ""
+            let realTopTexts = realCands.map(\.text)
+            let isRealExact = (realPredicted == sent.expected)
+            let isRealCIExact = (realPredicted.lowercased() == sent.expected.lowercased())
+            let isRealInTop5 = realTopTexts.prefix(5).contains(sent.expected)
+            let realEdits = characterEditDistance(realPredicted, sent.expected)
+
+            let oracleCtx = TypingContext(
+                precedingText: oraclePreceding,
+                appPrior: appPrior,
+                workspaceTier2Tokens: config.workspaceTier2Tokens
+            )
+            let oracleCands = oracleEngine.decode(rawCode: sent.raw_code, context: oracleCtx, limit: decodeLimit)
+            let oraclePredicted = oracleCands.first?.text ?? ""
+            let oracleTopTexts = oracleCands.map(\.text)
+            let isOracleExact = (oraclePredicted == sent.expected)
+            let isOracleCIExact = (oraclePredicted.lowercased() == sent.expected.lowercased())
+            let isOracleInTop5 = oracleTopTexts.prefix(5).contains(sent.expected)
+            let oracleEdits = characterEditDistance(oraclePredicted, sent.expected)
+
+            let refChars = sent.expected.count
+
+            totalSentences += 1
+            if isRealExact { realTop1 += 1 }
+            if isRealCIExact { realCITop1 += 1 }
+            if isRealInTop5 { realTop5 += 1 }
+            realCEREdits += realEdits
+            realCERRefChars += refChars
+
+            if isOracleExact { oracleTop1 += 1 }
+            if isOracleCIExact { oracleCITop1 += 1 }
+            if isOracleInTop5 { oracleTop5 += 1 }
+            oracleCEREdits += oracleEdits
+            oracleCERRefChars += refChars
+
+            if sentIdx == 0 {
+                firstSentenceTotal += 1
+                if isRealExact { firstSentenceRealTop1 += 1 }
+            } else {
+                followupSentenceTotal += 1
+                if isRealExact { followupSentenceRealTop1 += 1 }
+                if isOracleExact { followupSentenceOracleTop1 += 1 }
+            }
+
+            domainStats.sentences += 1
+            if isRealExact { domainStats.realTop1 += 1 }
+            if isRealCIExact { domainStats.realCITop1 += 1 }
+            domainStats.realCEREdits += realEdits
+            if isOracleExact { domainStats.oracleTop1 += 1 }
+            domainStats.oracleCEREdits += oracleEdits
+            domainStats.cerRefChars += refChars
+
+            if !opts.sealed && opts.outputPath != nil {
+                let row = ParagraphSentenceOutput(
+                    paragraph_id: paragraph.id,
+                    sentence_index: sentIdx,
+                    domain: domain,
+                    expected: sent.expected,
+                    real_predicted: realPredicted,
+                    oracle_predicted: oraclePredicted,
+                    real_exact: isRealExact,
+                    real_ci_exact: isRealCIExact,
+                    oracle_exact: isOracleExact,
+                    oracle_ci_exact: isOracleCIExact,
+                    real_cer_edits: realEdits,
+                    oracle_cer_edits: oracleEdits,
+                    latency_ms: roundTo(elapsedMs, decimals: 2)
+                )
+                if let encoded = try? jsonEncoder.encode(row), let str = String(data: encoded, encoding: .utf8) {
+                    outputRows.append(str)
+                }
+            }
+
+            // Advance rolling context (trailing 64 chars) & TopicCache for each chain.
+            realPreceding = String((realPreceding + realPredicted).suffix(64))
+            realEngine.observeTopicText(realPredicted)
+
+            oraclePreceding = String((oraclePreceding + sent.expected).suffix(64))
+            oracleEngine.observeTopicText(sent.expected)
+        }
+
+        byDomain[domain] = domainStats
+    }
+
+    if !opts.sealed, let outPath = opts.outputPath {
+        let content = outputRows.isEmpty ? "" : (outputRows.joined(separator: "\n") + "\n")
+        try content.write(toFile: outPath, atomically: true, encoding: .utf8)
+    }
+
+    let sortedLat = realLatencies.sorted()
+    let p50 = percentile(sortedLat, 0.50)
+    let p95 = percentile(sortedLat, 0.95)
+    let p99 = percentile(sortedLat, 0.99)
+
+    let realCER = realCERRefChars > 0 ? Double(realCEREdits) / Double(realCERRefChars) : 0.0
+    let oracleCER = oracleCERRefChars > 0 ? Double(oracleCEREdits) / Double(oracleCERRefChars) : 0.0
+    let realTop1Pct = totalSentences > 0 ? Double(realTop1) * 100.0 / Double(totalSentences) : 0.0
+    let realCIPct = totalSentences > 0 ? Double(realCITop1) * 100.0 / Double(totalSentences) : 0.0
+    let realTop5Pct = totalSentences > 0 ? Double(realTop5) * 100.0 / Double(totalSentences) : 0.0
+    let oracleTop1Pct = totalSentences > 0 ? Double(oracleTop1) * 100.0 / Double(totalSentences) : 0.0
+    let oracleCIPct = totalSentences > 0 ? Double(oracleCITop1) * 100.0 / Double(totalSentences) : 0.0
+    let oracleTop5Pct = totalSentences > 0 ? Double(oracleTop5) * 100.0 / Double(totalSentences) : 0.0
+    let firstPct = firstSentenceTotal > 0 ? Double(firstSentenceRealTop1) * 100.0 / Double(firstSentenceTotal) : 0.0
+    let followRealPct = followupSentenceTotal > 0 ? Double(followupSentenceRealTop1) * 100.0 / Double(followupSentenceTotal) : 0.0
+    let followOraclePct = followupSentenceTotal > 0 ? Double(followupSentenceOracleTop1) * 100.0 / Double(followupSentenceTotal) : 0.0
+
+    fputs(
+        String(
+            format: "[MixedBenchCLI] Paragraph (%d paras, %d sents) | Real Top1: %d/%d (%.1f%%) CI-Top1: %d/%d (%.1f%%) Top5: %d/%d (%.1f%%) CER: %.2f%% | Oracle Top1: %d/%d (%.1f%%) CI-Top1: %d/%d (%.1f%%) Top5: %d/%d (%.1f%%) CER: %.2f%% | P50: %.3f ms P95: %.3f ms P99: %.3f ms\n",
+            totalParagraphs, totalSentences,
+            realTop1, totalSentences, realTop1Pct,
+            realCITop1, totalSentences, realCIPct,
+            realTop5, totalSentences, realTop5Pct,
+            realCER * 100.0,
+            oracleTop1, totalSentences, oracleTop1Pct,
+            oracleCITop1, totalSentences, oracleCIPct,
+            oracleTop5, totalSentences, oracleTop5Pct,
+            oracleCER * 100.0,
+            p50, p95, p99
+        ),
+        stderr
+    )
+    fputs(
+        String(
+            format: "[MixedBenchCLI] Paragraph Context: First-Sent Real Top1: %d/%d (%.1f%%) | Follow-Up Real Top1: %d/%d (%.1f%%) | Follow-Up Oracle Top1: %d/%d (%.1f%%)\n",
+            firstSentenceRealTop1, firstSentenceTotal, firstPct,
+            followupSentenceRealTop1, followupSentenceTotal, followRealPct,
+            followupSentenceOracleTop1, followupSentenceTotal, followOraclePct
+        ),
+        stderr
+    )
+
+    for key in byDomain.keys.sorted() {
+        let s = byDomain[key]!
+        let dRealCER = s.cerRefChars > 0 ? Double(s.realCEREdits) * 100.0 / Double(s.cerRefChars) : 0.0
+        let dOracleCER = s.cerRefChars > 0 ? Double(s.oracleCEREdits) * 100.0 / Double(s.cerRefChars) : 0.0
+        fputs(
+            "  - \(key): \(s.paragraphs) paras, \(s.sentences) sents | real_top1 \(s.realTop1)/\(s.sentences), real_ci \(s.realCITop1)/\(s.sentences), real_cer \(String(format: "%.2f", dRealCER))% | oracle_top1 \(s.oracleTop1)/\(s.sentences), oracle_cer \(String(format: "%.2f", dOracleCER))%\n",
+            stderr
+        )
+    }
+
+    if let summaryPath = opts.summaryJSONPath {
+        let domainSummaries = byDomain.mapValues { s in
+            let dRealCER = s.cerRefChars > 0 ? Double(s.realCEREdits) / Double(s.cerRefChars) : 0.0
+            let dOracleCER = s.cerRefChars > 0 ? Double(s.oracleCEREdits) / Double(s.cerRefChars) : 0.0
+            return ParagraphDomainSummary(
+                paragraphs: s.paragraphs,
+                sentences: s.sentences,
+                real_top1: s.realTop1,
+                real_ci_top1: s.realCITop1,
+                real_cer: roundTo(dRealCER, decimals: 6),
+                oracle_top1: s.oracleTop1,
+                oracle_cer: roundTo(dOracleCER, decimals: 6)
+            )
+        }
+        let summary = ParagraphModeSummary(
+            mode: "paragraph",
+            total_paragraphs: totalParagraphs,
+            total_sentences: totalSentences,
+            real_top1: realTop1,
+            real_ci_top1: realCITop1,
+            real_top5: realTop5,
+            real_cer_edits: realCEREdits,
+            real_cer_ref_chars: realCERRefChars,
+            real_cer: roundTo(realCER, decimals: 6),
+            oracle_top1: oracleTop1,
+            oracle_ci_top1: oracleCITop1,
+            oracle_top5: oracleTop5,
+            oracle_cer_edits: oracleCEREdits,
+            oracle_cer_ref_chars: oracleCERRefChars,
+            oracle_cer: roundTo(oracleCER, decimals: 6),
+            first_sentence_total: firstSentenceTotal,
+            first_sentence_real_top1: firstSentenceRealTop1,
+            followup_sentence_total: followupSentenceTotal,
+            followup_sentence_real_top1: followupSentenceRealTop1,
+            followup_sentence_oracle_top1: followupSentenceOracleTop1,
+            p50_ms: roundTo(p50, decimals: 4),
+            p95_ms: roundTo(p95, decimals: 4),
+            p99_ms: roundTo(p99, decimals: 4),
+            by_domain: domainSummaries
         )
         try writeJSONSummary(summary, to: summaryPath)
     }

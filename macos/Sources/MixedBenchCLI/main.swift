@@ -3,14 +3,14 @@ import MixedCore
 
 private func printUsage() {
     fputs(
-        "Usage: mixed-bench [--mode <static|streaming|session|formatting>] --lexicon-bin <lexicon.bin> --scheme <xiaohe.json> --dataset <benchmark.jsonl> "
+        "Usage: mixed-bench [--mode <static|streaming|session|formatting|paragraph>] --lexicon-bin <lexicon.bin> --scheme <xiaohe.json> --dataset <benchmark.jsonl> "
             + "[--gram <model.gram>] [--gram-weight <double>] "
             + "[--neural-lm <neural_lm.mlmodelc>] [--neural-lm-tokenizer <tokenizer.json>] [--neural-lm-weight <double>] "
             + "[--beam-width <int>] [--no-beam-dedup] [--top-k <int>] [--no-disambiguator] "
             + "[--class-lm <class_lm.json>] [--reranker <reranker_weights.json>] [--lattice-weights <lattice_weights.json>] "
             + "[--no-fuzzy] [--hotwords <hotwords.yaml>] [--workspace-noise <identifiers.txt>] "
             + "[--noise-mode <tiered|naive>] [--dump-v2-features <features.jsonl>] [--dump-lattice-features <features.jsonl>] "
-            + "[--verbose-fp] [--output <predictions.jsonl>] [--summary-json <summary.json>]\n",
+            + "[--verbose-fp] [--sealed] [--output <predictions.jsonl>] [--summary-json <summary.json>]\n",
         stderr
     )
 }
@@ -29,7 +29,7 @@ func run() throws {
 
     let modeStr = (argValue("--mode") ?? "static").lowercased()
     guard let mode = BenchMode(rawValue: modeStr) else {
-        fputs("Error: --mode must be one of 'static', 'streaming', 'session', 'formatting'\n", stderr)
+        fputs("Error: --mode must be one of 'static', 'streaming', 'session', 'formatting', 'paragraph'\n", stderr)
         exit(2)
     }
 
@@ -69,6 +69,7 @@ func run() throws {
         dumpV2FeaturesPath: argValue("--dump-v2-features"),
         dumpLatticeFeaturesPath: argValue("--dump-lattice-features"),
         verboseFP: args.contains("--verbose-fp"),
+        sealed: args.contains("--sealed"),
         outputPath: argValue("--output"),
         summaryJSONPath: argValue("--summary-json")
     )
@@ -82,6 +83,8 @@ func run() throws {
         try runSessionMode(opts: opts, lexiconBinPath: lexiconBinPath!, schemePath: schemePath!)
     case .formatting:
         try runFormattingMode(opts: opts)
+    case .paragraph:
+        try runParagraphMode(opts: opts, lexiconBinPath: lexiconBinPath!, schemePath: schemePath!)
     }
 }
 
