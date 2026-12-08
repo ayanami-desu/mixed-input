@@ -29,6 +29,14 @@
 合理吗	he li ma	60000
 还是吧	hai shi ba	40000
 网卡	wang ka	180000
+告警	gao jing	120000
+压测	ya ce	120000
+堆栈	dui zhan	120000
+语料	yu liao	120000
+走查	zou cha	60000
+重跑	chong pao	60000
+重算	chong suan	60000
+设计稿	she ji gao	120000
 
 # --- 适度提权（保留日常高频词出发/一处/演示/贷款基准，便于技术语境下消歧器翻转）---
 移除	yi chu	140000

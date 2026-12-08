@@ -539,4 +539,96 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
             "ANSI"
         )
     }
+
+    func testP0MixedCnEnStructuralAccuracyAndContinuationAndFuzzyRecovery() throws {
+        let scheme = try loadXiaoheScheme()
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("mixed-p0-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let dbURL = tempDir.appendingPathComponent("lexicon.sqlite")
+        let (lexicon, _) = try makeRealisticLexiconAndMemory(dbURL: dbURL)
+
+        // 1. Multi-word English continuation (`error code` must beat `error 错的`).
+        lexicon.addEnglishEntry(key: "error", canonical: "error", weight: 5_000, isProperNoun: false)
+        lexicon.addEnglishEntry(key: "code", canonical: "code", weight: 5_000, isProperNoun: false)
+        lexicon.addChineseEntry(spCode: "code", text: "错的", weight: 120_000)
+        lexicon.addChineseEntry(spCode: "budv", text: "不对", weight: 200_000)
+
+        // 2. Weight-scaled multiCharLengthBonus (`DB 索引要重建` vs low-weight `缩阴药`).
+        lexicon.addEnglishEntry(key: "db", canonical: "DB", weight: 5_000, isProperNoun: true)
+        lexicon.addChineseEntry(spCode: "soyb", text: "索引", weight: 188_885)
+        lexicon.addChineseEntry(spCode: "yc", text: "要", weight: 8_000_000)
+        lexicon.addChineseEntry(spCode: "isjm", text: "重建", weight: 120_000)
+        lexicon.addChineseEntry(spCode: "soybyc", text: "缩阴药", weight: 10)
+
+        // 3. Cross-EN Chinese syntactic frames (`在 SQLite 里建索引`, `用 FastAPI 写接口`, `OS 层`).
+        lexicon.addEnglishEntry(key: "sqlite", canonical: "SQLite", weight: 13_000, isProperNoun: true)
+        lexicon.addEnglishEntry(key: "fastapi", canonical: "FastAPI", weight: 13_000, isProperNoun: true)
+        lexicon.addEnglishEntry(key: "os", canonical: "OS", weight: 12_000, isProperNoun: true)
+        lexicon.addChineseEntry(spCode: "zd", text: "在", weight: 10_000_000)
+        lexicon.addChineseEntry(spCode: "li", text: "里", weight: 7_329_328)
+        lexicon.addChineseEntry(spCode: "li", text: "力", weight: 3_298_612)
+        lexicon.addChineseEntry(spCode: "jm", text: "建", weight: 2_200_000)
+        lexicon.addChineseEntry(spCode: "lijm", text: "立减", weight: 9_999)
+        lexicon.addChineseEntry(spCode: "ys", text: "用", weight: 3_170_468)
+        lexicon.addChineseEntry(spCode: "xp", text: "些", weight: 3_752_167)
+        lexicon.addChineseEntry(spCode: "xp", text: "写", weight: 605_147)
+        lexicon.addChineseEntry(spCode: "jpkz", text: "接口", weight: 240_000)
+        lexicon.addChineseEntry(spCode: "cg", text: "曾", weight: 621_971)
+        lexicon.addChineseEntry(spCode: "cg", text: "层", weight: 390_823)
+
+        // 4. Mixed CN-EN trailing CJK context (`U盘里` vs `U盘力`).
+        lexicon.addChineseEntry(spCode: "upj", text: "U盘", weight: 12_000)
+
+        // 5. Same-length proper-noun English fuzzy recovery (`dockre` -> `Docker`, `typescirpt` -> `TypeScript`).
+        lexicon.addEnglishEntry(key: "dock", canonical: "dock", weight: 5_000, isProperNoun: false)
+        lexicon.addEnglishEntry(key: "docker", canonical: "Docker", weight: 42_000, isProperNoun: true)
+        lexicon.addEnglishEntry(key: "types", canonical: "types", weight: 5_000, isProperNoun: false)
+        lexicon.addEnglishEntry(key: "type", canonical: "type", weight: 5_000, isProperNoun: false)
+        lexicon.addEnglishEntry(key: "script", canonical: "script", weight: 5_000, isProperNoun: false)
+        lexicon.addEnglishEntry(key: "typescript", canonical: "TypeScript", weight: 42_000, isProperNoun: true)
+        lexicon.addChineseEntry(spCode: "re", text: "热", weight: 1_500_000)
+        lexicon.addChineseEntry(spCode: "jkxl", text: "镜像", weight: 180_000)
+        lexicon.addChineseEntry(spCode: "jkxl", text: "景象", weight: 180_000)
+        lexicon.addChineseEntry(spCode: "hz", text: "后", weight: 5_000_000)
+        lexicon.addChineseEntry(spCode: "gg", text: "更", weight: 4_000_000)
+        lexicon.addChineseEntry(spCode: "wf", text: "稳", weight: 800_000)
+
+        let gramLM = SettingsStore.gramModelURL.flatMap { RimeGramLM(url: $0) }
+        let engine = MixedEngine(scheme: scheme, lexicon: lexicon, gramLM: gramLM)
+
+        XCTAssertEqual(
+            engine.decode(rawCode: "errorcodebudv", context: TypingContext(), limit: 5).first?.text,
+            "error code 不对"
+        )
+        XCTAssertEqual(
+            engine.decode(rawCode: "dbsoybycisjm", context: TypingContext(), limit: 5).first?.text,
+            "DB 索引要重建"
+        )
+        XCTAssertEqual(
+            engine.decode(rawCode: "zdsqlitelijmsoyb", context: TypingContext(), limit: 5).first?.text,
+            "在 SQLite 里建索引"
+        )
+        XCTAssertEqual(
+            engine.decode(rawCode: "ysfastapixpjpkz", context: TypingContext(), limit: 5).first?.text,
+            "用 FastAPI 写接口"
+        )
+        XCTAssertEqual(
+            engine.decode(rawCode: "oscg", context: TypingContext(precedingText: "系统架构的"), limit: 5).first?.text,
+            "OS 层"
+        )
+        XCTAssertEqual(
+            engine.decode(rawCode: "upjli", context: TypingContext(), limit: 5).first?.text,
+            "U盘里"
+        )
+        XCTAssertEqual(
+            engine.decode(rawCode: "dockrejkxl", context: TypingContext(), limit: 5).first?.text,
+            "Docker 镜像"
+        )
+        XCTAssertEqual(
+            engine.decode(rawCode: "typescirpthzggwf", context: TypingContext(), limit: 5).first?.text,
+            "TypeScript 后更稳"
+        )
+    }
 }

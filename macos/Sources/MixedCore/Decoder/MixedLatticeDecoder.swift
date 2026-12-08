@@ -247,13 +247,21 @@ public final class MixedLatticeDecoder: Sendable {
                     } else if len == 4 && !entries.isEmpty {
                         exact4CharPhraseHit = true
                     }
-                    // Penalize isolated single-character Chinese edges slightly relative to multi-char words
-                    // because single-char dict weights in rime-ice (`8105.dict`) are 100x-1000x larger than phrase weights.
-                    let singleCharAdjustment: Double = (charCount == 1)
-                        ? singleCharPenalty
-                        : Double(charCount - 1) * latticeWeights.multiCharLengthBonus
+                    // Penalize isolated single-character Chinese edges relative to multi-char words,
+                    // and scale multi-char length bonus by lexicon weight so obscure low-weight phrases
+                    // (e.g. w=10..100 web crawl noise) never hijack high-frequency compositional splits
+                    // (`索引+要`, `没+释放`) while normal vocabulary (w >= 32k) keeps the full bonus.
                     let isRear = (i + len == n)
                     for entry in entries {
+                        let singleCharAdjustment: Double
+                        if charCount == 1 {
+                            singleCharAdjustment = singleCharPenalty
+                        } else {
+                            let logW = log10(max(entry.weight, 10.0))
+                            let minFactor: Double = (charCount >= 4) ? 0.60 : 0.20
+                            let weightFactor = min(1.0, max(minFactor, (logW - 1.5) / 3.0))
+                            singleCharAdjustment = Double(charCount - 1) * latticeWeights.multiCharLengthBonus * weightFactor
+                        }
                         let seg = DecodedSegment(rawSlice: slice, text: entry.text, isEnglish: false)
                         let baClauseFinalDelta: Double
                         if isRear && charCount == 1 && slice.lowercased() == "ba" {
@@ -626,29 +634,39 @@ public final class MixedLatticeDecoder: Sendable {
             }
 
             let hasExactEn4PlusAtI = exactEnLens.contains(where: { $0 >= 4 })
-            let hasLongExactEnAtI = exactEnLens.contains(where: { $0 >= 5 })
+            let maxExactEnLenAtI = exactEnLens.max() ?? 0
             let hasNonFuzzyAtI = dp[i].contains(where: { $0.fuzzyPenalty == 0.0 })
 
-            // Evaluate queued English 1-edit fuzzy spans (`pytohn -> Python`, `claud -> Claude`, `dockre -> Docker`)
-            if !fuzzyCandidates.isEmpty && !hasLongExactEnAtI && !exact4CharPhraseHit && hasNonFuzzyAtI {
+            // Evaluate queued English 1-edit fuzzy spans (`pytohn -> Python`, `claud -> Claude`, `dockre -> Docker`, `typescirpt -> TypeScript`)
+            if !fuzzyCandidates.isEmpty && !exact4CharPhraseHit && hasNonFuzzyAtI {
                 for cand in fuzzyCandidates {
                     let j = cand.end
                     let slice = cand.slice
                     let sliceLen = j - i
+                    // Never fuzz a span that is near or shorter than an exact 5+ char English word at `i`
+                    // (e.g. `githu`/`githubc` around exact `github`), while still allowing much longer typos
+                    // such as `typescirpt` (len 10) even though `types` (len 5) is an exact word.
+                    if maxExactEnLenAtI >= 5 && sliceLen <= maxExactEnLenAtI + 1 {
+                        continue
+                    }
                     // Never fuzz a span that is just 1 char shorter than an exact English word at `i` (e.g. `githu` before `github`)
                     if sliceLen >= 4 && exactEnLens.contains(sliceLen + 1) {
                         continue
                     }
-                    // Never allow 1-edit English fuzzy matching to swallow across a clean CN|EN or EN|CN boundary
+                    // Never allow 1-edit English fuzzy matching to swallow across a clean CN|EN boundary
                     // (e.g. `bagit` in `bagitchku` = `ba(把)` + `git`, must never be fuzzed into `bait`).
-                    if sliceLen >= 5 && canSplitIntoChineseAndExactEnglish(slice) {
+                    if sliceLen >= 5 && canSplitIntoChinesePrefixAndExactEnglish(slice) {
                         continue
                     }
+                    let hasExactEnPrefixAndCnSuffix = (sliceLen >= 5) && canSplitIntoExactEnglishPrefixAndChinese(slice)
                     let lowerSlice = slice.lowercased()
                     let fuzzyHits = lexicon.lookupEnglishFuzzy(key: slice, limit: 2)
                     for hit in fuzzyHits {
                         let lowerCan = hit.entry.text.lowercased()
                         if sliceLen < n && (lowerSlice.dropFirst() == lowerCan || lowerSlice.dropLast() == lowerCan) {
+                            continue
+                        }
+                        if hasExactEnPrefixAndCnSuffix && (hit.entry.text.count != sliceLen || !hit.entry.isProperNoun) {
                             continue
                         }
                         if sliceLen >= 5 && hit.entry.text.count < sliceLen
@@ -1190,14 +1208,13 @@ public final class MixedLatticeDecoder: Sendable {
     }
 
     /// Returns `true` if `slice` (length >= 5) can be cleanly partitioned into a valid Chinese Shuangpin
-    /// prefix + an exact English lexicon word (e.g. `ba` + `git` in `bagit`), or an exact English word +
-    /// valid Chinese Shuangpin suffix. Guards 1-edit English fuzzy matching from swallowing across CN/EN boundaries.
-    private func canSplitIntoChineseAndExactEnglish(_ slice: String) -> Bool {
+    /// prefix + an exact English lexicon word (e.g. `ba` + `git` in `bagit`).
+    /// Guards 1-edit English fuzzy matching from swallowing across CN|EN boundaries (`bagit -> bait`).
+    private func canSplitIntoChinesePrefixAndExactEnglish(_ slice: String) -> Bool {
         let chars = Array(slice.lowercased())
         let len = chars.count
         guard len >= 5 else { return false }
 
-        // 1. Valid Chinese Shuangpin prefix (even length 2, 4, ...) + exact English suffix (length >= 2)
         var cnLen = 2
         while cnLen <= len - 2 {
             let cnPrefix = String(chars[0..<cnLen])
@@ -1209,8 +1226,17 @@ public final class MixedLatticeDecoder: Sendable {
             }
             cnLen += 2
         }
+        return false
+    }
 
-        // 2. Exact English prefix (length >= 2) + valid Chinese Shuangpin suffix (even length 2, 4, ...)
+    /// Returns `true` if `slice` (length >= 5) can be partitioned into an exact English prefix + valid
+    /// Chinese Shuangpin suffix (e.g. `dock` + `re`, `rei` + `ds`). Used to block insertion/deletion
+    /// boundary swallowing while still allowing same-length proper-noun typos (`dockre -> Docker`, `reids -> Redis`).
+    private func canSplitIntoExactEnglishPrefixAndChinese(_ slice: String) -> Bool {
+        let chars = Array(slice.lowercased())
+        let len = chars.count
+        guard len >= 5 else { return false }
+
         var suffixCnLen = 2
         while suffixCnLen <= len - 2 {
             let enPrefix = String(chars[0..<(len - suffixCnLen)])
@@ -1222,7 +1248,6 @@ public final class MixedLatticeDecoder: Sendable {
             }
             suffixCnLen += 2
         }
-
         return false
     }
 
@@ -1506,7 +1531,11 @@ public final class MixedLatticeDecoder: Sendable {
         let isTrailingCnParticle = !segment.isEnglish
             && segment.text.count == 1
             && Self.trailingChineseParticlesAfterEnglish.contains(segment.text)
-        let needsPriorLongEnCheck = isShortTechEnSeg || isTrailingCnParticle
+        let isPostEnglishSyntaxCue = !segment.isEnglish
+            && segment.text.count == 1
+            && (segment.text == "写" || segment.text == "做" || segment.text == "跑"
+                || segment.text == "层" || segment.text == "里" || segment.text == "上" || segment.text == "中")
+        let needsPriorLongEnCheck = isShortTechEnSeg || isTrailingCnParticle || isPostEnglishSyntaxCue
         let checkUserMargin = !activeMarginCodes.isEmpty
             && adaptiveMemory != nil
             && latticeWeights.userMarginWeight != 0.0
@@ -1517,9 +1546,14 @@ public final class MixedLatticeDecoder: Sendable {
             if let lastSeg = prev.segments.last {
                 if lastSeg.isEnglish != segment.isEnglish {
                     transition = switchPenalty
-                } else if lastSeg.isEnglish && segment.isEnglish && lastSeg.text.count >= 3 && segment.text.count >= 3
+                } else if lastSeg.isEnglish && segment.isEnglish
+                            && lastSeg.rawSlice.count >= 3 && segment.rawSlice.count >= 3
                             && edgeFuzzyPenalty == 0.0 && !prev.lastSegmentWasFuzzy {
-                    transition = enContinuityBonus
+                    // Protect multi-word English continuations (`error code`, `dark mode`, `source code`)
+                    // against 2-char Chinese Shuangpin homophones (`错的`, `磨的`) that carry 10x–40x higher
+                    // base dictionary weights than `en.dict.yaml`'s flat 5000. Check `rawSlice.count` so
+                    // 2-letter abbreviation expansions (e.g. `cs -> Counter-Strike`) never trigger continuity.
+                    transition = enContinuityBonus + (segment.rawSlice.count >= 4 ? 6.2 : 0.0)
                 }
             }
 
@@ -1537,16 +1571,50 @@ public final class MixedLatticeDecoder: Sendable {
                    (hasPriorLongEnInPath || hasPrevTechSignal || context.appPrior == .englishHeavy) {
                     transition += latticeWeights.particleAfterEnglishRelief
                 }
+                // Cross-EN discontinuous Chinese syntactic frames (`在 <EN> 里/上/中`, `用 <EN> 写/做/跑`, `<TECH_EN> 层`):
+                // English tokens reset `RimeGramLM.trailingChinese`, so restore high-frequency Chinese frames across `<EN>`.
+                if isPostEnglishSyntaxCue,
+                   let lastSeg = prev.segments.last,
+                   lastSeg.isEnglish {
+                    let prevBeforeEnText: String? = {
+                        if prev.segments.count >= 2 {
+                            let beforeEn = prev.segments[prev.segments.count - 2]
+                            return beforeEn.isEnglish ? nil : beforeEn.text
+                        }
+                        let trimmedPrev = Self.trailingCJK(of: context.precedingText, maxCount: 2)
+                        return trimmedPrev.isEmpty ? nil : trimmedPrev
+                    }()
+                    if let leftCN = prevBeforeEnText {
+                        if leftCN.hasSuffix("用") && (segment.text == "写" || segment.text == "做" || segment.text == "跑") {
+                            transition += 2.8
+                        } else if leftCN.hasSuffix("在") && (segment.text == "里" || segment.text == "上" || segment.text == "中") {
+                            transition += 3.6
+                        }
+                    }
+                    if segment.text == "层" && (lastSeg.isProperNoun || lastSeg.text.count >= 2) {
+                        transition += 1.6
+                    }
+                }
             }
 
             var nextTrailingCN: RimeGramLM.EncodedContext = .empty
             if !segment.isEnglish {
                 if let gramLM, let encodedWord, effectiveGramWeight > 0 {
                     if prev.trailingChinese.scalarCount > 0 {
+                        // Only apply end-of-sentence `word + "$"` rear fallback when `word` is multi-char
+                        // or a true sentence-final particle (`了`/`吧`/`吗`/`呢`/`啊`); for ordinary single
+                        // chars (`力$`, `度$`, `该$`, `起$`), `bgw`'s rear score aggregates every multi-char
+                        // word ending in that char (`能力$`, `速度$`, `应该$`) and would falsely outscore real
+                        // context collocations (`盘里`, `群里`, `好读`, `忘了改`).
+                        let allowRear = isRear && (
+                            encodedWord.fullScalarCount >= 2
+                                || segment.text == "了" || segment.text == "吧"
+                                || segment.text == "吗" || segment.text == "呢" || segment.text == "啊"
+                        )
                         let rawBonus = gramLM.collocationBonus(
                             context: prev.trailingChinese,
                             word: encodedWord,
-                            isRear: isRear
+                            isRear: allowRear
                         )
                         let centered = rawBonus > 0 ? (rawBonus - lmCenter) : lmMinPenalty
                         let lmDelta = max(lmMinPenalty, min(lmMaxBonus, centered))
@@ -1558,7 +1626,15 @@ public final class MixedLatticeDecoder: Sendable {
                             transition += rearDelta * effectiveGramWeight
                         }
                     }
-                    nextTrailingCN = prev.trailingChinese.appending(segment.text, maxScalars: 4)
+                    // For mixed CN-EN lexicon segments (e.g. `U盘`, `QQ群`, `B站`), keep only the trailing
+                    // CJK suffix (`盘`, `群`, `站`) so `RimeGramLM` does not prepend ASCII characters that break
+                    // whole-context bigram lookup (`盘里`, `群里`) and fall back to rear-only `力$`.
+                    if segment.text.allSatisfy(MixedTextFormatter.isCJK) {
+                        nextTrailingCN = prev.trailingChinese.appending(segment.text, maxScalars: 4)
+                    } else {
+                        let cjkSuffix = Self.trailingCJK(of: segment.text, maxCount: 4)
+                        nextTrailingCN = cjkSuffix.isEmpty ? .empty : RimeGramLM.EncodedContext(text: cjkSuffix, maxScalars: 4)
+                    }
                 }
             }
 
