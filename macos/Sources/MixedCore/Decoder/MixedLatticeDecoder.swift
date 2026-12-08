@@ -54,6 +54,20 @@ public struct Candidate: Sendable, Equatable, Codable {
     }
 }
 
+public struct DecodedCandidateWithFeatures: Sendable, Equatable {
+    public let candidate: Candidate
+    public let features: LatticeFeatureVector
+    /// Sum of non-parameterized constant edge/transition offsets so
+    /// `latticeWeights.score(features) + fixedOffset == candidate.score` holds identically.
+    public let fixedOffset: Double
+
+    public init(candidate: Candidate, features: LatticeFeatureVector, fixedOffset: Double) {
+        self.candidate = candidate
+        self.features = features
+        self.fixedOffset = fixedOffset
+    }
+}
+
 /// L1 ultra-fast (<5ms) Mixed Lattice DAG Decoder for Xiaohe Shuangpin + English + Hotwords.
 /// Uses proper negative log-probability scoring so multi-character Chinese words and whole English
 /// tokens naturally outrank fragmented single-character/subword splits.
@@ -147,6 +161,26 @@ public final class MixedLatticeDecoder: Sendable {
         context: TypingContext = TypingContext(),
         topK: Int = 5
     ) -> [Candidate] {
+        decodeInternal(rawCode: rawCode, context: context, topK: topK, trackFeatures: false).map(\.candidate)
+    }
+
+    /// Decode and return each ranked candidate paired with its exact 25-dimensional `LatticeFeatureVector`
+    /// and constant `fixedOffset` for offline `train_lattice_weights.py` calibration.
+    /// Zero overhead on the live `decode(...)` hot path because feature accumulation is disabled there.
+    public func decodeWithFeatures(
+        rawCode: String,
+        context: TypingContext = TypingContext(),
+        topK: Int = 5
+    ) -> [DecodedCandidateWithFeatures] {
+        decodeInternal(rawCode: rawCode, context: context, topK: topK, trackFeatures: true)
+    }
+
+    private func decodeInternal(
+        rawCode: String,
+        context: TypingContext,
+        topK: Int,
+        trackFeatures: Bool
+    ) -> [DecodedCandidateWithFeatures] {
         guard !rawCode.isEmpty else { return [] }
         let chars = Array(rawCode)
         let lowerChars = Array(rawCode.lowercased())
@@ -174,7 +208,9 @@ public final class MixedLatticeDecoder: Sendable {
                 fuzzyPenalty: 0.0,
                 classBonus: 0.0,
                 hasEnglishSegment: false,
-                lastSegmentWasFuzzy: false
+                lastSegmentWasFuzzy: false,
+                features: trackFeatures ? LatticeFeatureVector(segmentPenalty: 0.0) : nil,
+                fixedOffset: 0.0
             )
         ]
 
@@ -182,10 +218,12 @@ public final class MixedLatticeDecoder: Sendable {
         let maxEnLen = 24
 
         let effectiveGramWeight = (gramWeight != 0.8) ? gramWeight : latticeWeights.rimeGramWeight
+        let lexWeight = latticeWeights.lexiconLogProb
         let segmentBasePenalty = latticeWeights.segmentPenalty
         let singleCharPenalty = (gramLM != nil)
             ? latticeWeights.singleCharCnPenalty
             : (latticeWeights.singleCharCnPenalty == -3.0 ? -4.5 : latticeWeights.singleCharCnPenalty)
+        let singleCharFallbackDelta = singleCharPenalty - latticeWeights.singleCharCnPenalty
         let hasPrecedingClass = !(classLM?.precedingClasses(in: context.precedingText).isEmpty ?? true)
         let hasActiveTopicCache = (adaptiveMemory?.topicTokenCount() ?? 0) > 0
         let activeMarginCodes: Set<String> = (latticeWeights.userMarginWeight != 0.0)
@@ -265,13 +303,16 @@ public final class MixedLatticeDecoder: Sendable {
                     let isRear = (i + len == n)
                     for entry in entries {
                         let singleCharAdjustment: Double
+                        let multiCharFeatureVal: Double
                         if charCount == 1 {
                             singleCharAdjustment = singleCharPenalty
+                            multiCharFeatureVal = 0.0
                         } else {
                             let logW = log10(max(entry.weight, 10.0))
                             let minFactor: Double = (charCount >= 4) ? 0.60 : 0.20
                             let weightFactor = min(1.0, max(minFactor, (logW - 1.5) / 3.0))
-                            singleCharAdjustment = Double(charCount - 1) * latticeWeights.multiCharLengthBonus * weightFactor
+                            multiCharFeatureVal = Double(charCount - 1) * weightFactor
+                            singleCharAdjustment = multiCharFeatureVal * latticeWeights.multiCharLengthBonus
                         }
                         let seg = DecodedSegment(rawSlice: slice, text: entry.text, isEnglish: false)
                         let baClauseFinalDelta: Double
@@ -289,7 +330,16 @@ public final class MixedLatticeDecoder: Sendable {
                         } else {
                             baClauseFinalDelta = 0.0
                         }
-                        let edgeScore = entry.score + segmentBasePenalty + singleCharAdjustment + baClauseFinalDelta
+                        let edgeScore = lexWeight * entry.score + segmentBasePenalty + singleCharAdjustment + baClauseFinalDelta
+                        let edgeFeat: LatticeFeatureVector? = trackFeatures
+                            ? LatticeFeatureVector(
+                                lexiconLogProb: entry.score,
+                                segmentPenalty: 1.0,
+                                multiCharLengthBonus: multiCharFeatureVal,
+                                singleCharCnPenalty: charCount == 1 ? 1.0 : 0.0
+                            )
+                            : nil
+                        let edgeFixed = baClauseFinalDelta + (charCount == 1 ? singleCharFallbackDelta : 0.0)
                         let encodedWord = gramLM?.preencodeWord(entry.text)
                         let encodedCharWord = (charGramLM != nil && charGramWeight > 0)
                             ? charGramLM?.preencodeWord(entry.text)
@@ -307,7 +357,9 @@ public final class MixedLatticeDecoder: Sendable {
                             effectiveGramWeight: effectiveGramWeight,
                             hasPrecedingClass: hasPrecedingClass,
                             activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
-                            isMultiSyllableInput: n > 2
+                            isMultiSyllableInput: n > 2,
+                            edgeFeatures: edgeFeat,
+                            edgeFixedOffset: edgeFixed
                         )
                         addedOutgoing = true
                     }
@@ -337,15 +389,24 @@ public final class MixedLatticeDecoder: Sendable {
                         let initLimit = (n == 1) ? min(max(topK, 10), 20) : 6
                         let entries = lexicon.lookupChineseInitial(initial: lastCh, limit: initLimit)
                         for entry in entries {
-                            let curveBonus = latticeWeights.incompletePrefixFreqCurve
-                                * LatticeFeatureVector.incompletePrefixCurveValue(
-                                    lexiconScore: entry.score,
-                                    prefixCodeLength: 1,
-                                    targetCodeLength: 2
-                                )
+                            let curveVal = LatticeFeatureVector.incompletePrefixCurveValue(
+                                lexiconScore: entry.score,
+                                prefixCodeLength: 1,
+                                targetCodeLength: 2
+                            )
+                            let curveBonus = latticeWeights.incompletePrefixFreqCurve * curveVal
                             let seg = DecodedSegment(rawSlice: tailSlice, text: entry.text, isEnglish: false)
-                            let edgeScore = entry.score + segmentBasePenalty + singleCharPenalty
+                            let edgeScore = lexWeight * entry.score + segmentBasePenalty + singleCharPenalty
                                 + latticeWeights.incompleteInitialPenalty + curveBonus
+                            let edgeFeat: LatticeFeatureVector? = trackFeatures
+                                ? LatticeFeatureVector(
+                                    lexiconLogProb: entry.score,
+                                    segmentPenalty: 1.0,
+                                    singleCharCnPenalty: 1.0,
+                                    incompleteInitialPenalty: 1.0,
+                                    incompletePrefixFreqCurve: curveVal
+                                )
+                                : nil
                             let encodedWord = gramLM?.preencodeWord(entry.text)
                             extend(
                                 from: dp[i],
@@ -359,7 +420,9 @@ public final class MixedLatticeDecoder: Sendable {
                                 effectiveGramWeight: effectiveGramWeight,
                                 hasPrecedingClass: hasPrecedingClass,
                                 activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
-                                isMultiSyllableInput: n > 2
+                                isMultiSyllableInput: n > 2,
+                                edgeFeatures: edgeFeat,
+                                edgeFixedOffset: singleCharFallbackDelta
                             )
                             addedOutgoing = true
                         }
@@ -388,17 +451,26 @@ public final class MixedLatticeDecoder: Sendable {
                             let multiCharBonus = Double(charCount - 1) * latticeWeights.multiCharLengthBonus
                             for entry in entries {
                                 let isPreferredByUser = (preferredUserCN?.text == entry.text)
-                                let curveBonus = latticeWeights.incompletePrefixFreqCurve
-                                    * LatticeFeatureVector.incompletePrefixCurveValue(
-                                        lexiconScore: entry.score,
-                                        prefixCodeLength: tailSlice.count,
-                                        targetCodeLength: remaining + 1
-                                    )
+                                let curveVal = LatticeFeatureVector.incompletePrefixCurveValue(
+                                    lexiconScore: entry.score,
+                                    prefixCodeLength: tailSlice.count,
+                                    targetCodeLength: remaining + 1
+                                )
+                                let curveBonus = latticeWeights.incompletePrefixFreqCurve * curveVal
                                 let incompletePhrasePenalty = isPreferredByUser
                                     ? 2.0
                                     : (latticeWeights.incompletePhrasePenalty + curveBonus)
                                 let seg = DecodedSegment(rawSlice: tailSlice, text: entry.text, isEnglish: false)
-                                let edgeScore = entry.score + segmentBasePenalty + multiCharBonus + incompletePhrasePenalty
+                                let edgeScore = lexWeight * entry.score + segmentBasePenalty + multiCharBonus + incompletePhrasePenalty
+                                let edgeFeat: LatticeFeatureVector? = trackFeatures
+                                    ? LatticeFeatureVector(
+                                        lexiconLogProb: entry.score,
+                                        segmentPenalty: 1.0,
+                                        multiCharLengthBonus: Double(charCount - 1),
+                                        incompletePhrasePenalty: isPreferredByUser ? 0.0 : 1.0,
+                                        incompletePrefixFreqCurve: isPreferredByUser ? 0.0 : curveVal
+                                    )
+                                    : nil
                                 let encodedWord = gramLM?.preencodeWord(entry.text)
                                 extend(
                                     from: dp[i],
@@ -412,7 +484,9 @@ public final class MixedLatticeDecoder: Sendable {
                                     effectiveGramWeight: effectiveGramWeight,
                                     hasPrecedingClass: hasPrecedingClass,
                                     activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
-                                    isMultiSyllableInput: n > 2
+                                    isMultiSyllableInput: n > 2,
+                                    edgeFeatures: edgeFeat,
+                                    edgeFixedOffset: isPreferredByUser ? 2.0 : 0.0
                                 )
                                 addedOutgoing = true
                             }
@@ -428,9 +502,18 @@ public final class MixedLatticeDecoder: Sendable {
                 let slice = String(chars[i..<j])
                 for entry in hit.entries {
                     let seg = DecodedSegment(rawSlice: slice, text: entry.text, isEnglish: false, isProperNoun: entry.isProperNoun)
-                    let multiBonus = Double(max(entry.text.count - 1, 1)) * latticeWeights.multiCharLengthBonus
+                    let multiFactor = Double(max(entry.text.count - 1, 1))
+                    let multiBonus = multiFactor * latticeWeights.multiCharLengthBonus
                         + latticeWeights.mixedCnEnBonus
-                    let edgeScore = entry.score + segmentBasePenalty + multiBonus
+                    let edgeScore = lexWeight * entry.score + segmentBasePenalty + multiBonus
+                    let edgeFeat: LatticeFeatureVector? = trackFeatures
+                        ? LatticeFeatureVector(
+                            lexiconLogProb: entry.score,
+                            segmentPenalty: 1.0,
+                            multiCharLengthBonus: multiFactor,
+                            mixedCnEnBonus: 1.0
+                        )
+                        : nil
                     let encodedWord = gramLM?.preencodeWord(entry.text)
                     extend(
                         from: dp[i],
@@ -443,7 +526,8 @@ public final class MixedLatticeDecoder: Sendable {
                         encodedWord: encodedWord,
                         effectiveGramWeight: effectiveGramWeight,
                         hasPrecedingClass: hasPrecedingClass,
-                        activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal
+                        activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
+                        edgeFeatures: edgeFeat
                     )
                     addedOutgoing = true
                 }
@@ -474,7 +558,9 @@ public final class MixedLatticeDecoder: Sendable {
                         beamWidth: beamWidth,
                         effectiveGramWeight: effectiveGramWeight,
                         hasPrecedingClass: hasPrecedingClass,
-                        activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal
+                        activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
+                        edgeFeatures: trackFeatures ? LatticeFeatureVector(segmentPenalty: 1.0) : nil,
+                        edgeFixedOffset: -8.5
                     )
                     addedOutgoing = true
                     continue
@@ -496,7 +582,9 @@ public final class MixedLatticeDecoder: Sendable {
                         beamWidth: beamWidth,
                         effectiveGramWeight: effectiveGramWeight,
                         hasPrecedingClass: hasPrecedingClass,
-                        activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal
+                        activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
+                        edgeFeatures: trackFeatures ? LatticeFeatureVector(segmentPenalty: 1.0) : nil,
+                        edgeFixedOffset: atomicScore
                     )
                     addedOutgoing = true
                     continue
@@ -517,7 +605,9 @@ public final class MixedLatticeDecoder: Sendable {
                         beamWidth: beamWidth,
                         effectiveGramWeight: effectiveGramWeight,
                         hasPrecedingClass: hasPrecedingClass,
-                        activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal
+                        activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
+                        edgeFeatures: trackFeatures ? LatticeFeatureVector(segmentPenalty: 1.0) : nil,
+                        edgeFixedOffset: -8.2
                     )
                     addedOutgoing = true
                 }
@@ -552,6 +642,9 @@ public final class MixedLatticeDecoder: Sendable {
                         isLowFreqTitleCaseFourLetterCollidingCN = false
                     }
                     var adjust = 0.0
+                    var fixedAdjust = 0.0
+                    var properNounFeat = 0.0
+                    var shortBiasFeat = 0.0
                     if hasUpper { adjust += latticeWeights.englishUppercaseBonus }
                     if hasTechChar { adjust += latticeWeights.englishTechCharBonus }
                     if entry.isProperNoun
@@ -559,26 +652,29 @@ public final class MixedLatticeDecoder: Sendable {
                         && (hasUpper || sliceLen >= 4 || isKnownTech3)
                         && !(isLowFreqTitleCaseFourLetterCollidingCN && context.appPrior != .englishHeavy && !hasPrevTechSignal) {
                         adjust += latticeWeights.englishProperNounBonus
+                        properNounFeat = 1.0
                     }
                     if isLowFreqTitleCaseFourLetterCollidingCN {
                         switch context.appPrior {
                         case .englishHeavy:
                             break
                         case .balanced:
-                            if !hasPrevTechSignal { adjust += -11.0 }
+                            if !hasPrevTechSignal { adjust += -11.0; fixedAdjust += -11.0 }
                         case .chineseHeavy:
-                            adjust += hasPrevTechSignal ? -5.0 : -12.0
+                            let d = hasPrevTechSignal ? -5.0 : -12.0
+                            adjust += d
+                            fixedAdjust += d
                         }
                     }
                     if sliceLen == 2 && !hasUpper {
                         if Self.highConflictShortTokens.contains(lowerSlice) {
-                            adjust += latticeWeights.shortEnContextDelta
-                                * shortTokenContextBias(context: context, isKnownTechAcronym: true, tokenLower: lowerSlice)
+                            shortBiasFeat = shortTokenContextBias(context: context, isKnownTechAcronym: true, tokenLower: lowerSlice)
+                            adjust += latticeWeights.shortEnContextDelta * shortBiasFeat
                         } else {
                             // Non-tech 2-letter lowercase words (`he`, `cs`, `to`, `in`, `is`) should not
                             // easily hijack Chinese syllables without explicit English/uppercase context.
-                            adjust += latticeWeights.shortEnContextDelta
-                                * shortTokenContextBias(context: context, isKnownTechAcronym: false, tokenLower: lowerSlice)
+                            shortBiasFeat = shortTokenContextBias(context: context, isKnownTechAcronym: false, tokenLower: lowerSlice)
+                            adjust += latticeWeights.shortEnContextDelta * shortBiasFeat
                         }
                     } else if sliceLen == 3 && !hasUpper && !hasTechChar && !isKnownTech3 {
                         // Low-frequency / non-tech lowercase 3-letter English tokens (`soy`, `ann`, `tcl`, `nil`)
@@ -588,17 +684,32 @@ public final class MixedLatticeDecoder: Sendable {
                         case .englishHeavy:
                             break
                         case .balanced:
-                            adjust += hasPrevTechSignal ? -2.5 : -7.5
+                            let d = hasPrevTechSignal ? -2.5 : -7.5
+                            adjust += d
+                            fixedAdjust += d
                         case .chineseHeavy:
-                            adjust += hasPrevTechSignal ? -4.0 : -8.5
+                            let d = hasPrevTechSignal ? -4.0 : -8.5
+                            adjust += d
+                            fixedAdjust += d
                         }
                     } else if sliceLen == 3 && !hasUpper && !hasTechChar
                                 && context.appPrior == .chineseHeavy
                                 && !hasPrevTechSignal
                                 && Self.ambiguousTechThreeLetterWordsInChineseHeavy.contains(lowerSlice) {
                         adjust += -4.0
+                        fixedAdjust += -4.0
                     }
-                    let edgeScore = entry.score + segmentBasePenalty + adjust
+                    let edgeScore = lexWeight * entry.score + segmentBasePenalty + adjust
+                    let edgeFeat: LatticeFeatureVector? = trackFeatures
+                        ? LatticeFeatureVector(
+                            lexiconLogProb: entry.score,
+                            segmentPenalty: 1.0,
+                            englishUppercaseBonus: hasUpper ? 1.0 : 0.0,
+                            englishTechCharBonus: hasTechChar ? 1.0 : 0.0,
+                            englishProperNounBonus: properNounFeat,
+                            shortEnContextDelta: shortBiasFeat
+                        )
+                        : nil
                     extend(
                         from: dp[i],
                         into: &dp[j],
@@ -608,7 +719,9 @@ public final class MixedLatticeDecoder: Sendable {
                         beamWidth: beamWidth,
                         effectiveGramWeight: effectiveGramWeight,
                         hasPrecedingClass: hasPrecedingClass,
-                        activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal
+                        activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
+                        edgeFeatures: edgeFeat,
+                        edgeFixedOffset: fixedAdjust
                     )
                     addedOutgoing = true
                 }
@@ -644,7 +757,9 @@ public final class MixedLatticeDecoder: Sendable {
                         beamWidth: beamWidth,
                         effectiveGramWeight: effectiveGramWeight,
                         hasPrecedingClass: hasPrecedingClass,
-                        activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal
+                        activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
+                        edgeFeatures: trackFeatures ? LatticeFeatureVector(segmentPenalty: 1.0) : nil,
+                        edgeFixedOffset: alnum.score
                     )
                     addedOutgoing = true
                     continue
@@ -667,7 +782,9 @@ public final class MixedLatticeDecoder: Sendable {
                         beamWidth: beamWidth,
                         effectiveGramWeight: effectiveGramWeight,
                         hasPrecedingClass: hasPrecedingClass,
-                        activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal
+                        activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
+                        edgeFeatures: trackFeatures ? LatticeFeatureVector(segmentPenalty: isUpperAlnumCode ? 1.0 : 0.0) : nil,
+                        edgeFixedOffset: isUpperAlnumCode ? -8.2 : (-11.0 - Double(sliceLen) * 2.2)
                     )
                     addedOutgoing = true
                 }
@@ -725,7 +842,15 @@ public final class MixedLatticeDecoder: Sendable {
                             isEnglish: true,
                             isProperNoun: hit.entry.isProperNoun
                         )
-                        let edgeScore = hit.entry.score + segmentBasePenalty + fuzzyCost
+                        let edgeScore = lexWeight * hit.entry.score + segmentBasePenalty + fuzzyCost
+                        let edgeFeat: LatticeFeatureVector? = trackFeatures
+                            ? LatticeFeatureVector(
+                                lexiconLogProb: hit.entry.score,
+                                segmentPenalty: 1.0,
+                                fuzzySpatialPenalty: hit.penalty,
+                                fuzzyEnglishBias: 1.0
+                            )
+                            : nil
                         extend(
                             from: dp[i],
                             into: &dp[j],
@@ -736,7 +861,9 @@ public final class MixedLatticeDecoder: Sendable {
                             effectiveGramWeight: effectiveGramWeight,
                             hasPrecedingClass: hasPrecedingClass,
                             activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
-                            edgeFuzzyPenalty: fuzzyMag
+                            edgeFuzzyPenalty: fuzzyMag,
+                            edgeFeatures: edgeFeat,
+                            edgeFixedOffset: -0.8
                         )
                         addedOutgoing = true
                     }
@@ -769,7 +896,15 @@ public final class MixedLatticeDecoder: Sendable {
                                 let fuzzyCost = latticeWeights.fuzzyChineseTransposeBias + (trans.penalty + 4.6)
                                 for entry in entries {
                                     let seg = DecodedSegment(rawSlice: slice4, text: entry.text, isEnglish: false)
-                                    let edgeScore = entry.score + segmentBasePenalty + latticeWeights.multiCharLengthBonus + fuzzyCost
+                                    let edgeScore = lexWeight * entry.score + segmentBasePenalty + latticeWeights.multiCharLengthBonus + fuzzyCost
+                                    let edgeFeat: LatticeFeatureVector? = trackFeatures
+                                        ? LatticeFeatureVector(
+                                            lexiconLogProb: entry.score,
+                                            segmentPenalty: 1.0,
+                                            multiCharLengthBonus: 1.0,
+                                            fuzzyChineseTransposeBias: 1.0
+                                        )
+                                        : nil
                                     let encodedWord = gramLM?.preencodeWord(entry.text)
                                     extend(
                                         from: dp[i],
@@ -784,7 +919,9 @@ public final class MixedLatticeDecoder: Sendable {
                                         hasPrecedingClass: hasPrecedingClass,
                                         activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
                                         edgeFuzzyPenalty: fuzzyMag,
-                                        isMultiSyllableInput: n > 2
+                                        isMultiSyllableInput: n > 2,
+                                        edgeFeatures: edgeFeat,
+                                        edgeFixedOffset: trans.penalty + 4.6
                                     )
                                     addedOutgoing = true
                                 }
@@ -822,7 +959,16 @@ public final class MixedLatticeDecoder: Sendable {
                                 + latticeWeights.fuzzyChineseSubBias
                             for entry in entries {
                                 let seg = DecodedSegment(rawSlice: slice4, text: entry.text, isEnglish: false)
-                                let edgeScore = entry.score + segmentBasePenalty + latticeWeights.multiCharLengthBonus + fuzzyCost
+                                let edgeScore = lexWeight * entry.score + segmentBasePenalty + latticeWeights.multiCharLengthBonus + fuzzyCost
+                                let edgeFeat: LatticeFeatureVector? = trackFeatures
+                                    ? LatticeFeatureVector(
+                                        lexiconLogProb: entry.score,
+                                        segmentPenalty: 1.0,
+                                        multiCharLengthBonus: 1.0,
+                                        fuzzySpatialPenalty: sub.penalty,
+                                        fuzzyChineseSubBias: 1.0
+                                    )
+                                    : nil
                                 let encodedWord = gramLM?.preencodeWord(entry.text)
                                 extend(
                                     from: dp[i],
@@ -837,7 +983,8 @@ public final class MixedLatticeDecoder: Sendable {
                                     hasPrecedingClass: hasPrecedingClass,
                                     activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
                                     edgeFuzzyPenalty: fuzzyMag,
-                                    isMultiSyllableInput: n > 2
+                                    isMultiSyllableInput: n > 2,
+                                    edgeFeatures: edgeFeat
                                 )
                                 addedOutgoing = true
                             }
@@ -861,7 +1008,15 @@ public final class MixedLatticeDecoder: Sendable {
                                 let fuzzyCost = latticeWeights.fuzzyChineseTransposeBias + (trans.penalty + 4.6) - 1.5
                                 for entry in entries {
                                     let seg = DecodedSegment(rawSlice: pair, text: entry.text, isEnglish: false)
-                                    let edgeScore = entry.score + segmentBasePenalty + singleCharPenalty + fuzzyCost
+                                    let edgeScore = lexWeight * entry.score + segmentBasePenalty + singleCharPenalty + fuzzyCost
+                                    let edgeFeat: LatticeFeatureVector? = trackFeatures
+                                        ? LatticeFeatureVector(
+                                            lexiconLogProb: entry.score,
+                                            segmentPenalty: 1.0,
+                                            singleCharCnPenalty: 1.0,
+                                            fuzzyChineseTransposeBias: 1.0
+                                        )
+                                        : nil
                                     let encodedWord = gramLM?.preencodeWord(entry.text)
                                     extend(
                                         from: dp[i],
@@ -876,7 +1031,9 @@ public final class MixedLatticeDecoder: Sendable {
                                         hasPrecedingClass: hasPrecedingClass,
                                         activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
                                         edgeFuzzyPenalty: fuzzyMag,
-                                        isMultiSyllableInput: n > 2
+                                        isMultiSyllableInput: n > 2,
+                                        edgeFeatures: edgeFeat,
+                                        edgeFixedOffset: (trans.penalty + 4.6) - 1.5 + singleCharFallbackDelta
                                     )
                                     addedOutgoing = true
                                 }
@@ -896,7 +1053,16 @@ public final class MixedLatticeDecoder: Sendable {
                                 + latticeWeights.fuzzyChineseSubBias - 1.8
                             for entry in entries {
                                 let seg = DecodedSegment(rawSlice: pair, text: entry.text, isEnglish: false)
-                                let edgeScore = entry.score + segmentBasePenalty + singleCharPenalty + fuzzyCost
+                                let edgeScore = lexWeight * entry.score + segmentBasePenalty + singleCharPenalty + fuzzyCost
+                                let edgeFeat: LatticeFeatureVector? = trackFeatures
+                                    ? LatticeFeatureVector(
+                                        lexiconLogProb: entry.score,
+                                        segmentPenalty: 1.0,
+                                        singleCharCnPenalty: 1.0,
+                                        fuzzySpatialPenalty: sub.penalty,
+                                        fuzzyChineseSubBias: 1.0
+                                    )
+                                    : nil
                                 let encodedWord = gramLM?.preencodeWord(entry.text)
                                 extend(
                                     from: dp[i],
@@ -911,7 +1077,9 @@ public final class MixedLatticeDecoder: Sendable {
                                     hasPrecedingClass: hasPrecedingClass,
                                     activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
                                     edgeFuzzyPenalty: fuzzyMag,
-                                    isMultiSyllableInput: n > 2
+                                    isMultiSyllableInput: n > 2,
+                                    edgeFeatures: edgeFeat,
+                                    edgeFixedOffset: -1.8 + singleCharFallbackDelta
                                 )
                                 addedOutgoing = true
                             }
@@ -933,7 +1101,9 @@ public final class MixedLatticeDecoder: Sendable {
                     beamWidth: beamWidth,
                     effectiveGramWeight: effectiveGramWeight,
                     hasPrecedingClass: hasPrecedingClass,
-                    activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal
+                    activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
+                    edgeFeatures: trackFeatures ? LatticeFeatureVector(segmentPenalty: 0.0) : nil,
+                    edgeFixedOffset: -24.0
                 )
             }
         }
@@ -946,29 +1116,41 @@ public final class MixedLatticeDecoder: Sendable {
             finalStates = dp[n].map { path in
                 var delta = 0.0
                 var updatedClassBonus = path.classBonus
+                var updatedFeatures = path.features
                 if let classLM, latticeWeights.classLMWeight != 0.0,
                    (hasPrecedingClass || path.hasEnglishSegment) {
                     let fullClassBonus = classLM.crossBoundaryBonus(
                         precedingText: context.precedingText,
                         segments: path.segments
                     )
-                    delta += (fullClassBonus - path.classBonus) * latticeWeights.classLMWeight
+                    let classDelta = fullClassBonus - path.classBonus
+                    delta += classDelta * latticeWeights.classLMWeight
                     updatedClassBonus = fullClassBonus
+                    if updatedFeatures != nil {
+                        updatedFeatures!.classLMDelta += classDelta
+                    }
                 }
                 if let adaptiveMemory {
                     if hasActiveTopicCache && latticeWeights.cacheLMWeight != 0.0 {
                         let joined = joinSegments(path.segments)
-                        delta += adaptiveMemory.cacheBonus(forCandidateText: joined, segments: path.segments)
-                            * latticeWeights.cacheLMWeight
+                        let cacheRaw = adaptiveMemory.cacheBonus(forCandidateText: joined, segments: path.segments)
+                        delta += cacheRaw * latticeWeights.cacheLMWeight
+                        if updatedFeatures != nil {
+                            updatedFeatures!.cacheLMDelta += cacheRaw
+                        }
                     }
                     if hasActiveUserMargins && path.segments.count > 1 && latticeWeights.userMarginWeight != 0.0 {
                         let joined = joinSegments(path.segments)
-                        delta += adaptiveMemory.contextMarginBonus(
+                        let marginRaw = adaptiveMemory.contextMarginBonus(
                             rawCode: rawCode,
                             text: joined,
                             precedingText: context.precedingText,
                             appPrior: context.appPrior
-                        ) * latticeWeights.userMarginWeight
+                        )
+                        delta += marginRaw * latticeWeights.userMarginWeight
+                        if updatedFeatures != nil {
+                            updatedFeatures!.userMarginDelta += marginRaw
+                        }
                     }
                 }
                 if delta == 0.0 {
@@ -982,7 +1164,9 @@ public final class MixedLatticeDecoder: Sendable {
                     fuzzyPenalty: path.fuzzyPenalty,
                     classBonus: updatedClassBonus,
                     hasEnglishSegment: path.hasEnglishSegment,
-                    lastSegmentWasFuzzy: path.lastSegmentWasFuzzy
+                    lastSegmentWasFuzzy: path.lastSegmentWasFuzzy,
+                    features: updatedFeatures,
+                    fixedOffset: path.fixedOffset
                 )
             }
         } else {
@@ -992,7 +1176,7 @@ public final class MixedLatticeDecoder: Sendable {
         // Convert top paths into formatted Candidates.
         // Ties break on the joined text so the output never depends on insertion order.
         var seen: Set<String> = []
-        var candidates: [Candidate] = []
+        var candidates: [DecodedCandidateWithFeatures] = []
         let ranked = finalStates.sorted {
             if $0.score != $1.score { return $0.score > $1.score }
             return joinSegments($0.segments) < joinSegments($1.segments)
@@ -1001,14 +1185,19 @@ public final class MixedLatticeDecoder: Sendable {
             let joined = joinSegments(path.segments)
             let formatted = formatter.applyPanguSpacing(joined)
             if seen.insert(formatted).inserted {
+                let cand = Candidate(
+                    text: formatted,
+                    rawCode: rawCode,
+                    score: path.score,
+                    source: .l1Lexicon,
+                    segments: path.segments,
+                    fuzzyPenalty: path.fuzzyPenalty
+                )
                 candidates.append(
-                    Candidate(
-                        text: formatted,
-                        rawCode: rawCode,
-                        score: path.score,
-                        source: .l1Lexicon,
-                        segments: path.segments,
-                        fuzzyPenalty: path.fuzzyPenalty
+                    DecodedCandidateWithFeatures(
+                        candidate: cand,
+                        features: path.features ?? LatticeFeatureVector(segmentPenalty: 0.0),
+                        fixedOffset: path.fixedOffset
                     )
                 )
                 if candidates.count >= topK { break }
@@ -1017,13 +1206,18 @@ public final class MixedLatticeDecoder: Sendable {
 
         // Always keep raw ASCII input as last-resort fallback candidate
         if seen.insert(rawCode).inserted && candidates.count < topK {
+            let fallback = Candidate(
+                text: rawCode,
+                rawCode: rawCode,
+                score: -999.0,
+                source: .l1Lexicon,
+                segments: [DecodedSegment(rawSlice: rawCode, text: rawCode, isEnglish: true)]
+            )
             candidates.append(
-                Candidate(
-                    text: rawCode,
-                    rawCode: rawCode,
-                    score: -999.0,
-                    source: .l1Lexicon,
-                    segments: [DecodedSegment(rawSlice: rawCode, text: rawCode, isEnglish: true)]
+                DecodedCandidateWithFeatures(
+                    candidate: fallback,
+                    features: LatticeFeatureVector(segmentPenalty: 0.0),
+                    fixedOffset: -999.0
                 )
             )
         }
@@ -1625,15 +1819,19 @@ public final class MixedLatticeDecoder: Sendable {
         activeMarginCodes: Set<String> = [],
         hasPrevTechSignal: Bool = false,
         edgeFuzzyPenalty: Double = 0.0,
-        isMultiSyllableInput: Bool = false
+        isMultiSyllableInput: Bool = false,
+        edgeFeatures: LatticeFeatureVector? = nil,
+        edgeFixedOffset: Double = 0.0
     ) {
-        let switchPenalty: Double = (context.appPrior == .englishHeavy)
+        let isEnglishHeavyPrior = (context.appPrior == .englishHeavy)
+        let switchPenalty: Double = isEnglishHeavyPrior
             ? latticeWeights.crossLangSwitchEnHeavyPenalty
             : latticeWeights.crossLangSwitchPenalty
         // Strictly smaller than |segmentBasePenalty| (2.2) and requires length >= 3 on both sides
         // so 2-letter tokens (`he`/`cs`) never hijack Chinese `和`/`从`, while multi-word English
         // phrases (`dark mode`, `error code`, `code review`, `make build`) stay contiguous.
         let enContinuityBonus: Double = latticeWeights.englishContinuityBonus
+        let gramOverrideDelta = effectiveGramWeight - latticeWeights.rimeGramWeight
         // Center Rime `.gram` scaleValue around the model's typical valid collocation median:
         // - Zero mean shift preserves the calibrated CN-vs-EN equilibrium (no English hijack drift).
         // - Upper clamp (+1.8) stays strictly below |segmentBasePenalty| (2.2) so over-segmentation
@@ -1660,9 +1858,22 @@ public final class MixedLatticeDecoder: Sendable {
 
         for prev in prevStates {
             var transition = 0.0
+            var nextFeatures: LatticeFeatureVector? = nil
+            var nextFixedOffset = prev.fixedOffset + edgeFixedOffset
+            if var prevFeat = prev.features, let edgeFeat = edgeFeatures {
+                prevFeat.add(edgeFeat)
+                nextFeatures = prevFeat
+            }
             if let lastSeg = prev.segments.last {
                 if lastSeg.isEnglish != segment.isEnglish {
                     transition = switchPenalty
+                    if nextFeatures != nil {
+                        if isEnglishHeavyPrior {
+                            nextFeatures!.crossLangSwitchEnHeavyPenalty += 1.0
+                        } else {
+                            nextFeatures!.crossLangSwitchPenalty += 1.0
+                        }
+                    }
                 } else if lastSeg.isEnglish && segment.isEnglish
                             && lastSeg.rawSlice.count >= 3 && segment.rawSlice.count >= 3
                             && edgeFuzzyPenalty == 0.0 && !prev.lastSegmentWasFuzzy {
@@ -1670,7 +1881,12 @@ public final class MixedLatticeDecoder: Sendable {
                     // against 2-char Chinese Shuangpin homophones (`错的`, `磨的`) that carry 10x–40x higher
                     // base dictionary weights than `en.dict.yaml`'s flat 5000. Check `rawSlice.count` so
                     // 2-letter abbreviation expansions (e.g. `cs -> Counter-Strike`) never trigger continuity.
-                    transition = enContinuityBonus + (segment.rawSlice.count >= 4 ? 6.2 : 0.0)
+                    let longEnBonus = segment.rawSlice.count >= 4 ? 6.2 : 0.0
+                    transition = enContinuityBonus + longEnBonus
+                    if nextFeatures != nil {
+                        nextFeatures!.englishContinuityBonus += 1.0
+                        nextFixedOffset += longEnBonus
+                    }
                 }
             }
 
@@ -1679,6 +1895,9 @@ public final class MixedLatticeDecoder: Sendable {
                 // Keep short tech acronyms alive in the beam when the same sentence already contains an English/tech noun (e.g. `Claude ... AI`).
                 if isShortTechEnSeg && hasPriorLongEnInPath {
                     transition += latticeWeights.shortEnInLongEnPathBonus
+                    if nextFeatures != nil {
+                        nextFeatures!.shortEnInLongEnPathBonus += 1.0
+                    }
                 }
                 // Relax stacked single-char + switch penalties when a short Chinese particle (`了`/`的`/`吧`/`吗`)
                 // follows an English token in an English/tech context (e.g. `Claude 已经是最强的 AI 了`).
@@ -1687,6 +1906,9 @@ public final class MixedLatticeDecoder: Sendable {
                    lastSeg.isEnglish,
                    (hasPriorLongEnInPath || hasPrevTechSignal || context.appPrior == .englishHeavy) {
                     transition += latticeWeights.particleAfterEnglishRelief
+                    if nextFeatures != nil {
+                        nextFeatures!.particleAfterEnglishRelief += 1.0
+                    }
                 }
                 // Cross-EN discontinuous Chinese syntactic frames (`在 <EN> 里/上/中`, `用 <EN> 写/做/跑`, `<TECH_EN> 层`):
                 // English tokens reset `RimeGramLM.trailingChinese`, so restore high-frequency Chinese frames across `<EN>`.
@@ -1704,12 +1926,15 @@ public final class MixedLatticeDecoder: Sendable {
                     if let leftCN = prevBeforeEnText {
                         if leftCN.hasSuffix("用") && (segment.text == "写" || segment.text == "做" || segment.text == "跑") {
                             transition += 2.8
+                            nextFixedOffset += 2.8
                         } else if leftCN.hasSuffix("在") && (segment.text == "里" || segment.text == "上" || segment.text == "中") {
                             transition += 3.6
+                            nextFixedOffset += 3.6
                         }
                     }
                     if segment.text == "层" && (lastSeg.isProperNoun || lastSeg.text.count >= 2) {
                         transition += 1.6
+                        nextFixedOffset += 1.6
                     }
                 }
             }
@@ -1756,11 +1981,23 @@ public final class MixedLatticeDecoder: Sendable {
                             lmDelta = lmMinPenalty
                         }
                         transition += lmDelta * effectiveGramWeight
+                        if nextFeatures != nil {
+                            nextFeatures!.rimeGramDelta += lmDelta
+                            if gramOverrideDelta != 0.0 {
+                                nextFixedOffset += lmDelta * gramOverrideDelta
+                            }
+                        }
                     } else if isRear {
                         let rear = gramLM.rearBonus(word: encodedWord)
                         if rear > 0 {
                             let rearDelta = max(-2.0, min(lmMaxBonus, (rear - 13.0) * 0.6))
                             transition += rearDelta * effectiveGramWeight
+                            if nextFeatures != nil {
+                                nextFeatures!.rimeGramDelta += rearDelta
+                                if gramOverrideDelta != 0.0 {
+                                    nextFixedOffset += rearDelta * gramOverrideDelta
+                                }
+                            }
                         }
                     }
                     // For mixed CN-EN lexicon segments (e.g. `U盘`, `QQ群`, `B站`), keep only the trailing
@@ -1783,7 +2020,11 @@ public final class MixedLatticeDecoder: Sendable {
                     precedingText: context.precedingText,
                     segments: nextSegments
                 )
-                transition += (nextClassBonus - prev.classBonus) * latticeWeights.classLMWeight
+                let classStepDelta = nextClassBonus - prev.classBonus
+                transition += classStepDelta * latticeWeights.classLMWeight
+                if nextFeatures != nil {
+                    nextFeatures!.classLMDelta += classStepDelta
+                }
             }
 
             if checkUserMargin, let adaptiveMemory {
@@ -1801,6 +2042,9 @@ public final class MixedLatticeDecoder: Sendable {
                     bigramOnly: requireBigramOnly
                 )
                 transition += margin * latticeWeights.userMarginWeight
+                if nextFeatures != nil {
+                    nextFeatures!.userMarginDelta += margin
+                }
             }
 
             let nextScore = prev.score + edgeScore + transition
@@ -1823,7 +2067,9 @@ public final class MixedLatticeDecoder: Sendable {
                     fuzzyPenalty: prev.fuzzyPenalty + edgeFuzzyPenalty,
                     classBonus: nextClassBonus,
                     hasEnglishSegment: nextHasEnglish,
-                    lastSegmentWasFuzzy: (edgeFuzzyPenalty > 0.0)
+                    lastSegmentWasFuzzy: (edgeFuzzyPenalty > 0.0),
+                    features: nextFeatures,
+                    fixedOffset: nextFixedOffset
                 )
             )
         }
@@ -1885,4 +2131,6 @@ private struct PathState {
     let classBonus: Double
     let hasEnglishSegment: Bool
     let lastSegmentWasFuzzy: Bool
+    let features: LatticeFeatureVector?
+    let fixedOffset: Double
 }

@@ -14,6 +14,7 @@ public final class SettingsStore: @unchecked Sendable {
         static let enableShiftToggleEnglish = "mixedinput.enableShiftToggleEnglish"
         static let enableFuzzyTyping = "mixedinput.enableFuzzyTyping"
         static let enablePunctuationTapFlip = "mixedinput.enablePunctuationTapFlip"
+        static let enableGhostPreview = "mixedinput.enableGhostPreview"
         static let enableFrictionLogging = "mixedinput.enableFrictionLogging"
     }
 
@@ -26,6 +27,7 @@ public final class SettingsStore: @unchecked Sendable {
             Keys.enableShiftToggleEnglish: true,
             Keys.enableFuzzyTyping: true,
             Keys.enablePunctuationTapFlip: true,
+            Keys.enableGhostPreview: true,
             Keys.enableFrictionLogging: false,
         ])
     }
@@ -58,6 +60,12 @@ public final class SettingsStore: @unchecked Sendable {
     public var enablePunctuationTapFlip: Bool {
         get { lock.withLock { defaults.bool(forKey: Keys.enablePunctuationTapFlip) } }
         set { lock.withLock { defaults.set(newValue, forKey: Keys.enablePunctuationTapFlip) } }
+    }
+
+    /// Subtle inline ghost preview appended to preedit for English prefixes, fuzzy typos, and short completions.
+    public var enableGhostPreview: Bool {
+        get { lock.withLock { defaults.bool(forKey: Keys.enableGhostPreview) } }
+        set { lock.withLock { defaults.set(newValue, forKey: Keys.enableGhostPreview) } }
     }
 
     /// Opt-in local friction logging (default OFF) for collecting real disfluency/correction samples.

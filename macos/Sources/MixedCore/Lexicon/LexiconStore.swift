@@ -466,7 +466,8 @@ public final class LexiconStore: @unchecked Sendable {
         if !boosts.isEmpty {
             let existingTexts = Set(results.map(\.text))
             for (text, rec) in boosts where rec.count > 0 && !existingTexts.contains(text) {
-                if Self.isLearnableChineseEntry(rawCode: key, text: text) {
+                if Self.isLearnableChineseEntry(rawCode: key, text: text),
+                   passesPhoneticGuardLocked(rawCode: key, text: text) {
                     results.append(
                         LexiconEntry(
                             text: text,
@@ -835,6 +836,17 @@ public final class LexiconStore: @unchecked Sendable {
     /// Verify that a candidate string can round-trip back to the user's exact typed `rawCode`
     /// (allowing polyphones, whitespace, and optional hyphens) in <0.1ms.
     public func verifyPhoneticMatch(candidate: String, rawCode: String) -> Bool {
+        lock.lock()
+        let codeMap = hanziToCodes
+        lock.unlock()
+        return Self.matchesPhoneticMap(candidate: candidate, rawCode: rawCode, codeMap: codeMap)
+    }
+
+    private static func matchesPhoneticMap(
+        candidate: String,
+        rawCode: String,
+        codeMap: [Character: Set<String>]
+    ) -> Bool {
         guard !candidate.isEmpty else { return false }
         let forbiddenPunct: Set<Character> = ["，", "。", "！", "？", "；", "：", "、", "“", "”", "‘", "’", "（", "）"]
         if candidate.contains(where: { forbiddenPunct.contains($0) }) {
@@ -843,10 +855,6 @@ public final class LexiconStore: @unchecked Sendable {
 
         let target = Array(rawCode.lowercased().filter { $0 != "-" })
         let targetLen = target.count
-
-        lock.lock()
-        let codeMap = hanziToCodes
-        lock.unlock()
 
         var positions: Set<Int> = [0]
         for ch in candidate {
@@ -880,6 +888,20 @@ public final class LexiconStore: @unchecked Sendable {
             }
         }
         return positions.contains(targetLen)
+    }
+
+    /// Guard user-phrase learning against typo/fuzzy contamination (e.g. `keiy` -> `可以`):
+    /// when every CJK character in `text` exists in `hanziToCodes`, require exact phonetic alignment
+    /// before promoting `(rawCode, text)` into `userPhraseMemory`. If a rare/unseeded character is
+    /// absent from `hanziToCodes`, allow learning gracefully.
+    private func passesPhoneticGuardLocked(rawCode: String, text: String) -> Bool {
+        guard !hanziToCodes.isEmpty else { return true }
+        for ch in text where MixedTextFormatter.isCJK(ch) {
+            if hanziToCodes[ch]?.isEmpty ?? true {
+                return true
+            }
+        }
+        return Self.matchesPhoneticMap(candidate: text, rawCode: rawCode, codeMap: hanziToCodes)
     }
 
     /// Record a committed user selection to boost personalized frequency and learn custom phrases in future decodes.
@@ -1114,7 +1136,8 @@ public final class LexiconStore: @unchecked Sendable {
     }
 
     private func upsertUserPhraseInMemoryLocked(rawCode: String, text: String, count: Int) {
-        guard Self.isLearnableUserChinesePhrase(rawCode: rawCode, text: text) else { return }
+        guard Self.isLearnableUserChinesePhrase(rawCode: rawCode, text: text),
+              passesPhoneticGuardLocked(rawCode: rawCode, text: text) else { return }
         let weight = Self.calibratedUserPhraseWeight(count: count, charCount: text.count)
         let entry = LexiconEntry(text: text, weight: weight, isEnglish: false)
         var list = userPhraseMemory[rawCode] ?? []

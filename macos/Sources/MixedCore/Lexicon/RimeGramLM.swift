@@ -117,15 +117,14 @@ public final class RimeGramLM: @unchecked Sendable {
 
         while remainingCtxLen > 0 && ctxByteOffset < encodedContext.count {
             let ctxSlice = encodedContext[ctxByteOffset...]
-            let matches = lookup(contextBytes: ctxSlice, wordBytes: encodedWord)
-            for match in matches {
-                let matchUnicodeLen = Self.encodedUnicodeLength(encodedWord, byteLength: match.byteLength)
+            forEachMatch(contextBytes: ctxSlice, wordBytes: encodedWord) { byteLength, value in
+                let matchUnicodeLen = Self.encodedUnicodeLength(encodedWord, byteLength: byteLength)
                 let collocationLen = remainingCtxLen + matchUnicodeLen
-                let matchesWhole = (ctxByteOffset == 0 && match.byteLength == encodedWord.count)
+                let matchesWhole = (ctxByteOffset == 0 && byteLength == encodedWord.count)
                 let penalty = (collocationLen >= config.collocationMinLength || matchesWhole)
                     ? config.collocationPenalty
                     : config.weakCollocationPenalty
-                let score = Self.scaleValue(match.value) + penalty
+                let score = Self.scaleValue(value) + penalty
                 if score > result {
                     result = score
                 }
@@ -135,9 +134,8 @@ public final class RimeGramLM: @unchecked Sendable {
         }
 
         if isRear && wordScalars.count == wordAllScalars.count {
-            let rearMatches = lookup(contextBytes: encodedWord[...], wordBytes: Self.dollarBytes)
-            if let first = rearMatches.first {
-                let score = Self.scaleValue(first.value) + config.rearPenalty
+            if let value = firstMatchValue(contextBytes: encodedWord[...], wordBytes: Self.dollarBytes) {
+                let score = Self.scaleValue(value) + config.rearPenalty
                 if score > result {
                     result = score
                 }
@@ -224,15 +222,14 @@ public final class RimeGramLM: @unchecked Sendable {
         var result = config.nonCollocationPenalty
         while remainingCtxLen > 0 && ctxByteOffset < context.bytes.count {
             let ctxSlice = context.bytes[ctxByteOffset...]
-            let matches = lookup(contextBytes: ctxSlice, wordBytes: word.bytes)
-            for match in matches {
-                let matchUnicodeLen = Self.encodedUnicodeLength(word.bytes, byteLength: match.byteLength)
+            forEachMatch(contextBytes: ctxSlice, wordBytes: word.bytes) { byteLength, value in
+                let matchUnicodeLen = Self.encodedUnicodeLength(word.bytes, byteLength: byteLength)
                 let collocationLen = remainingCtxLen + matchUnicodeLen
-                let matchesWhole = (ctxByteOffset == initialOffset && match.byteLength == word.bytes.count)
+                let matchesWhole = (ctxByteOffset == initialOffset && byteLength == word.bytes.count)
                 let penalty = (collocationLen >= config.collocationMinLength || matchesWhole)
                     ? config.collocationPenalty
                     : config.weakCollocationPenalty
-                let score = Self.scaleValue(match.value) + penalty
+                let score = Self.scaleValue(value) + penalty
                 if score > result {
                     result = score
                 }
@@ -242,9 +239,8 @@ public final class RimeGramLM: @unchecked Sendable {
         }
 
         if isRear && word.queryScalarCount == word.fullScalarCount {
-            let rearMatches = lookup(contextBytes: word.bytes[...], wordBytes: Self.dollarBytes)
-            if let first = rearMatches.first {
-                let score = Self.scaleValue(first.value) + config.rearPenalty
+            if let value = firstMatchValue(contextBytes: word.bytes[...], wordBytes: Self.dollarBytes) {
+                let score = Self.scaleValue(value) + config.rearPenalty
                 if score > result {
                     result = score
                 }
@@ -256,9 +252,8 @@ public final class RimeGramLM: @unchecked Sendable {
     /// Fast zero-reencode rear-only bonus (`word + "$"`).
     public func rearBonus(word: EncodedWord) -> Double {
         guard !word.bytes.isEmpty, word.queryScalarCount == word.fullScalarCount else { return 0.0 }
-        let rearMatches = lookup(contextBytes: word.bytes[...], wordBytes: Self.dollarBytes)
-        guard let first = rearMatches.first else { return 0.0 }
-        let score = Self.scaleValue(first.value) + config.rearPenalty
+        guard let value = firstMatchValue(contextBytes: word.bytes[...], wordBytes: Self.dollarBytes) else { return 0.0 }
+        let score = Self.scaleValue(value) + config.rearPenalty
         return max(0.0, score - config.nonCollocationPenalty)
     }
 
@@ -274,24 +269,22 @@ public final class RimeGramLM: @unchecked Sendable {
         let n = min(Self.kMaxEncodedUnicode, max(1, config.collocationMaxLength - 1))
         guard !wordScalars.isEmpty, wordScalars.count <= n else { return 0.0 }
         let encodedWord = Self.encode(scalars: wordScalars)
-        let rearMatches = lookup(contextBytes: encodedWord[...], wordBytes: Self.dollarBytes)
-        guard let first = rearMatches.first else { return 0.0 }
-        let score = Self.scaleValue(first.value) + config.rearPenalty
+        guard let value = firstMatchValue(contextBytes: encodedWord[...], wordBytes: Self.dollarBytes) else { return 0.0 }
+        let score = Self.scaleValue(value) + config.rearPenalty
         return max(0.0, score - config.nonCollocationPenalty)
     }
 
-    // MARK: - Darts-clone Double-Array Trie Lookup
+    // MARK: - Darts-clone Double-Array Trie Lookup (Zero Heap Allocation)
 
-    private struct Match {
-        let byteLength: Int
-        let value: Int32
-    }
+    private func forEachMatch(
+        contextBytes: ArraySlice<UInt8>,
+        wordBytes: [UInt8],
+        _ body: (_ byteLength: Int, _ value: Int32) -> Void
+    ) {
+        guard !wordBytes.isEmpty else { return }
 
-    private func lookup(contextBytes: ArraySlice<UInt8>, wordBytes: [UInt8]) -> [Match] {
-        guard !wordBytes.isEmpty else { return [] }
-
-        return mappedData.withUnsafeBytes { rawBuf -> [Match] in
-            guard let basePtr = rawBuf.baseAddress else { return [] }
+        mappedData.withUnsafeBytes { rawBuf in
+            guard let basePtr = rawBuf.baseAddress else { return }
             let units = basePtr.advanced(by: arrayOffset).assumingMemoryBound(to: UInt32.self)
 
             var nodePos: UInt32 = 0
@@ -300,15 +293,14 @@ public final class RimeGramLM: @unchecked Sendable {
             // 1. Traverse `contextBytes`
             for b in contextBytes {
                 let nextPos = nodePos ^ Self.daOffset(unit) ^ UInt32(b)
-                guard Int(nextPos) < unitCount else { return [] }
+                guard Int(nextPos) < unitCount else { return }
                 unit = UInt32(littleEndian: units[Int(nextPos)])
-                guard Self.daLabel(unit) == UInt32(b) else { return [] }
+                guard Self.daLabel(unit) == UInt32(b) else { return }
                 nodePos = nextPos
             }
 
-            // 2. Common-prefix search `wordBytes` from `nodePos`
-            var results: [Match] = []
-            results.reserveCapacity(4)
+            // 2. Common-prefix search `wordBytes` from `nodePos` with zero heap allocations
+            var matchCount = 0
             var pos = nodePos ^ Self.daOffset(unit)
             for i in 0..<wordBytes.count {
                 let b = wordBytes[i]
@@ -320,11 +312,46 @@ public final class RimeGramLM: @unchecked Sendable {
                 if Self.daHasLeaf(unit) {
                     guard Int(pos) < unitCount else { break }
                     let leafUnit = UInt32(littleEndian: units[Int(pos)])
-                    results.append(Match(byteLength: i + 1, value: Self.daValue(leafUnit)))
-                    if results.count >= Self.kMaxResults { break }
+                    body(i + 1, Self.daValue(leafUnit))
+                    matchCount += 1
+                    if matchCount >= Self.kMaxResults { break }
                 }
             }
-            return results
+        }
+    }
+
+    private func firstMatchValue(contextBytes: ArraySlice<UInt8>, wordBytes: [UInt8]) -> Int32? {
+        guard !wordBytes.isEmpty else { return nil }
+
+        return mappedData.withUnsafeBytes { rawBuf -> Int32? in
+            guard let basePtr = rawBuf.baseAddress else { return nil }
+            let units = basePtr.advanced(by: arrayOffset).assumingMemoryBound(to: UInt32.self)
+
+            var nodePos: UInt32 = 0
+            var unit = UInt32(littleEndian: units[0])
+
+            for b in contextBytes {
+                let nextPos = nodePos ^ Self.daOffset(unit) ^ UInt32(b)
+                guard Int(nextPos) < unitCount else { return nil }
+                unit = UInt32(littleEndian: units[Int(nextPos)])
+                guard Self.daLabel(unit) == UInt32(b) else { return nil }
+                nodePos = nextPos
+            }
+
+            var pos = nodePos ^ Self.daOffset(unit)
+            for b in wordBytes {
+                pos ^= UInt32(b)
+                guard Int(pos) < unitCount else { return nil }
+                unit = UInt32(littleEndian: units[Int(pos)])
+                guard Self.daLabel(unit) == UInt32(b) else { return nil }
+                pos ^= Self.daOffset(unit)
+                if Self.daHasLeaf(unit) {
+                    guard Int(pos) < unitCount else { return nil }
+                    let leafUnit = UInt32(littleEndian: units[Int(pos)])
+                    return Self.daValue(leafUnit)
+                }
+            }
+            return nil
         }
     }
 

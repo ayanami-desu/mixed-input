@@ -424,27 +424,6 @@ public enum KeyboardGeometry {
         return results
     }
 
-    /// Generate all unique single adjacent character transpositions of an ASCII token.
-    public static func adjacentTranspositions(
-        of token: String,
-        penalty: Double = -3.4
-    ) -> [(text: String, swappedIndex: Int, penalty: Double)] {
-        let chars = Array(token)
-        guard chars.count >= 2 else { return [] }
-        var out: [(text: String, swappedIndex: Int, penalty: Double)] = []
-        var seen: Set<String> = [token]
-        for idx in 0..<(chars.count - 1) {
-            if chars[idx] == chars[idx + 1] { continue }
-            var mutated = chars
-            mutated.swapAt(idx, idx + 1)
-            let s = String(mutated)
-            if seen.insert(s).inserted {
-                out.append((text: s, swappedIndex: idx, penalty: penalty))
-            }
-        }
-        return out
-    }
-
     /// Classify a pair `(typed, intended)` if it has Damerau-Levenshtein distance <= 1, else `nil`.
     public static func classifySingleEdit(
         typed: String,
@@ -507,55 +486,6 @@ public enum KeyboardGeometry {
             return (.insertion, penalty)
         }
         return nil
-    }
-
-    /// Optimal String Alignment (restricted Damerau-Levenshtein) edit distance.
-    /// If `maxDistance` is provided, exits early returning `maxDistance + 1` when exceeded.
-    public static func damerauLevenshteinDistance(
-        _ lhs: String,
-        _ rhs: String,
-        maxDistance: Int? = nil
-    ) -> Int {
-        let a = Array(lhs.lowercased())
-        let b = Array(rhs.lowercased())
-        let n = a.count
-        let m = b.count
-        if let maxD = maxDistance, abs(n - m) > maxD {
-            return maxD + 1
-        }
-        if n == 0 { return m }
-        if m == 0 { return n }
-
-        if maxDistance == 1 {
-            if let hit = classifySingleEdit(typed: lhs, intended: rhs) {
-                return hit.kind == .exact ? 0 : 1
-            }
-            return 2
-        }
-
-        var prevPrev = Array(repeating: 0, count: m + 1)
-        var prev = Array(0...m)
-        var curr = Array(repeating: 0, count: m + 1)
-
-        for i in 1...n {
-            curr[0] = i
-            var rowMin = curr[0]
-            for j in 1...m {
-                let cost = (a[i - 1] == b[j - 1]) ? 0 : 1
-                var best = min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
-                if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
-                    best = min(best, prevPrev[j - 2] + 1)
-                }
-                curr[j] = best
-                if best < rowMin { rowMin = best }
-            }
-            if let maxD = maxDistance, rowMin > maxD {
-                return maxD + 1
-            }
-            swap(&prevPrev, &prev)
-            swap(&prev, &curr)
-        }
-        return prev[m]
     }
 
     /// Sub-millisecond English fuzzy matcher using a pre-built `EnglishFuzzyIndex`
@@ -666,77 +596,6 @@ public enum KeyboardGeometry {
             return (.insertion, penalty)
         }
         return nil
-    }
-
-    /// English fuzzy matcher over a plain word list using length + boundary-character bucketing
-    /// (Damerau-Levenshtein edit distance <= 1, strict length >= 4).
-    public static func fuzzyEnglishMatches(
-        for query: String,
-        in words: [String],
-        maxEditDistance: Int = 1,
-        includeExact: Bool = false,
-        limit: Int = 5
-    ) -> [FuzzyEnglishMatch] {
-        guard maxEditDistance >= 0,
-              limit > 0,
-              query.count >= minEnglishFuzzyLength,
-              query.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" || $0 == ".") }) else {
-            return []
-        }
-
-        let lower = query.lowercased()
-        let qFirst = lower.first
-        let qLast = lower.last
-        let qLen = lower.count
-        let clampedMaxDist = min(maxEditDistance, 2)
-
-        var seenLower: Set<String> = []
-        var matches: [FuzzyEnglishMatch] = []
-
-        for word in words {
-            let trimmed = word.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard trimmed.count >= minEnglishFuzzyLength,
-                  abs(trimmed.count - qLen) <= clampedMaxDist else {
-                continue
-            }
-            let candLower = trimmed.lowercased()
-            // Prefix/suffix bucketing filter for distance == 1: at least one boundary char must match.
-            if clampedMaxDist == 1 && candLower.first != qFirst && candLower.last != qLast {
-                continue
-            }
-            guard seenLower.insert(candLower).inserted else { continue }
-
-            if let edit = classifySingleEdit(typed: lower, intended: candLower) {
-                let dist = (edit.kind == .exact) ? 0 : 1
-                if dist == 0 && !includeExact { continue }
-                matches.append(
-                    FuzzyEnglishMatch(
-                        canonical: trimmed,
-                        editDistance: dist,
-                        editKind: edit.kind,
-                        penalty: edit.penalty,
-                        weight: 5_000.0,
-                        isProperNoun: trimmed.contains(where: \.isUppercase)
-                    )
-                )
-            } else if clampedMaxDist >= 2 && qLen >= 6 {
-                let dist = damerauLevenshteinDistance(lower, candLower, maxDistance: clampedMaxDist)
-                if dist <= clampedMaxDist && (dist > 0 || includeExact) {
-                    matches.append(
-                        FuzzyEnglishMatch(
-                            canonical: trimmed,
-                            editDistance: dist,
-                            editKind: .substitution,
-                            penalty: -4.2 * Double(dist),
-                            weight: 5_000.0,
-                            isProperNoun: trimmed.contains(where: \.isUppercase)
-                        )
-                    )
-                }
-            }
-        }
-
-        return rankFuzzyEnglishMatches(matches, limit: limit)
     }
 
     private static func rankFuzzyEnglishMatches(

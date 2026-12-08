@@ -333,6 +333,43 @@ class TestLexiconCompilerAndHygiene(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM user_context_margin").fetchone()[0], 0)
             conn.close()
 
+    def test_train_lattice_weights_respects_fixed_offset_and_val_selection(self) -> None:
+        from mixed_ml.train_lattice_weights import (
+            DEFAULT_WEIGHTS,
+            LatticeCandidate,
+            LatticeQuery,
+            evaluate,
+            train_structured_perceptron,
+        )
+
+        # Gold relies on fixed_offset (+5.0) while negative has stronger raw feature[2] (multi_char_length_bonus).
+        gold_feats = [0.0] * len(DEFAULT_WEIGHTS)
+        gold_feats[1] = 2.0  # segment_penalty
+        gold_feats[2] = 0.0  # multi_char_length_bonus
+        neg_feats = [0.0] * len(DEFAULT_WEIGHTS)
+        neg_feats[1] = 1.0
+        neg_feats[2] = 2.0
+
+        q = LatticeQuery(
+            query_id="q1",
+            candidates=[
+                LatticeCandidate(features=gold_feats, is_gold=True, is_cn_hijack=False, fixed_offset=5.0),
+                LatticeCandidate(features=neg_feats, is_gold=False, is_cn_hijack=False, fixed_offset=0.0),
+            ],
+        )
+        # With DEFAULT_WEIGHTS: gold = 2*(-2.2) + 5.0 = +0.6; neg = 1*(-2.2) + 2*(1.4) = +0.6 (tie/borderline)
+        # Training with perceptron + val_queries must separate gold cleanly above negative.
+        trained = train_structured_perceptron(
+            queries=[q],
+            prior=DEFAULT_WEIGHTS,
+            epochs=10,
+            lr=0.05,
+            val_queries=[q],
+        )
+        acc, fp = evaluate([q], trained)
+        self.assertEqual(acc, 1.0)
+        self.assertEqual(fp, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

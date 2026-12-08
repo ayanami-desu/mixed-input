@@ -84,7 +84,6 @@ public struct RerankerModel: Sendable, Codable, Equatable {
 
     public static let `default`: RerankerModel = {
         let dim = featureCount
-        let hidden = 16
         let linear: [Double] = [
             1.0,     // f0: lattice_margin
             -1.3434, // f1: cn_unmatched_ratio
@@ -107,14 +106,17 @@ public struct RerankerModel: Sendable, Codable, Equatable {
             0.55,    // f18: prev_english_proper_noun
             0.70,    // f19: clause_consistency
         ]
+        // Empirical held-out A/B tests show pure linear weights (hiddenDim = 0) generalize
+        // better than a 16-unit ReLU MLP over these sparse features; optional MLP layers remain
+        // supported for JSON backward compatibility.
         return RerankerModel(
             version: 2,
             inputDim: dim,
-            hiddenDim: hidden,
+            hiddenDim: 0,
             wLinear: linear,
-            w1: Array(repeating: Array(repeating: 0.0, count: dim), count: hidden),
-            b1: Array(repeating: 0.0, count: hidden),
-            w2: Array(repeating: 0.0, count: hidden),
+            w1: [],
+            b1: [],
+            w2: [],
             b2: 0.0,
             featureNames: defaultFeatureNames
         )
@@ -156,8 +158,11 @@ public struct RerankerModel: Sendable, Codable, Equatable {
             linear += wLinear[i] * features[i]
         }
 
-        var mlp = b2
         let hCount = min(hiddenDim, min(w1.count, min(b1.count, w2.count)))
+        if hCount == 0 {
+            return linear + b2
+        }
+        var mlp = b2
         for h in 0..<hCount {
             let weight = w2[h]
             if weight == 0.0 { continue }

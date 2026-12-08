@@ -275,6 +275,18 @@ public struct GhostPreview: Sendable, Equatable {
     public let ghostSuffix: String
     public let kind: Kind
 
+    /// Formatted suffix ready for inline preedit display after `remainingRawCode`:
+    /// - English prefix completion appends seamlessly (`pyth` + `on`).
+    /// - Chinese completion & fuzzy correction include a subtle separator (`key` + ` ▸ 可以`, `pytohn` + ` ▸ Python`).
+    public var displaySuffix: String {
+        switch kind {
+        case .englishPrefixCompletion:
+            return ghostSuffix
+        case .incompleteSyllableCompletion, .phrasePrefixCompletion, .fuzzyCorrectionPreview:
+            return " ▸ \(ghostSuffix)"
+        }
+    }
+
     public init(ghostSuffix: String, kind: Kind) {
         self.ghostSuffix = ghostSuffix
         self.kind = kind
@@ -350,6 +362,11 @@ public enum GhostPreviewGenerator: Sendable {
         }
 
         if cnCharCount > 0 && cnCharCount * 2 > cnRawLen {
+            // Keep inline Chinese ghost previews compact (short words/phrases only) so long
+            // multi-clause compositions don't echo an entire sentence behind the preedit syllables.
+            guard remainingRawCode.count <= 8, cand.text.count <= 4 else {
+                return nil
+            }
             let kind: GhostPreview.Kind = hasOddChineseSlice
                 ? .incompleteSyllableCompletion
                 : .phrasePrefixCompletion
@@ -357,6 +374,9 @@ public enum GhostPreviewGenerator: Sendable {
         }
 
         if hasFuzzyEnglishSegment {
+            guard remainingRawCode.count <= 16, cand.text.count <= 20 else {
+                return nil
+            }
             return GhostPreview(ghostSuffix: cand.text, kind: .fuzzyCorrectionPreview)
         }
 
@@ -372,6 +392,9 @@ public enum GhostPreviewGenerator: Sendable {
 
         if cjkCount > 0 && asciiCount == 0 {
             if cjkCount * 2 > remainingRawCode.count {
+                guard remainingRawCode.count <= 8, candidate.text.count <= 4 else {
+                    return nil
+                }
                 let kind: GhostPreview.Kind = (remainingRawCode.count % 2 == 1)
                     ? .incompleteSyllableCompletion
                     : .phrasePrefixCompletion
