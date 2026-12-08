@@ -35,6 +35,7 @@ final class SharedRuntime: @unchecked Sendable {
 
     private(set) var lexicon: LexiconStore!
     private(set) var gramLM: RimeGramLM?
+    private(set) var charGramLM: RimeGramLM?
     private(set) var scheme: ShuangpinScheme!
     private(set) var workspaceService: WorkspaceHotwordService!
     private var hotwordsWatcher: HotwordsFileWatcher?
@@ -76,6 +77,9 @@ final class SharedRuntime: @unchecked Sendable {
         adaptiveMemory = AdaptiveUserMemory(sqliteURL: dbURL)
         if let gramURL = SettingsStore.gramModelURL {
             gramLM = RimeGramLM(url: gramURL)
+        }
+        if let charGramURL = SettingsStore.charGramModelURL {
+            charGramLM = RimeGramLM(url: charGramURL)
         }
         if let weightsURL = Bundle.main.url(forResource: "disambiguator_weights", withExtension: "json"),
            let loadedWeights = try? DisambiguatorWeights.load(from: weightsURL) {
@@ -120,6 +124,8 @@ final class SharedRuntime: @unchecked Sendable {
             lexicon: lexicon,
             formatter: formatter,
             gramLM: gramLM,
+            charGramLM: charGramLM,
+            charGramWeight: charGramLM != nil ? 0.30 : 0.0,
             disambiguatorWeights: disambiguatorWeights,
             latticeWeights: latticeWeights,
             classLM: classLM,

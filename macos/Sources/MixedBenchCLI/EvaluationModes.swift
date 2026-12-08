@@ -77,6 +77,11 @@ struct BenchCLIOptions {
     let datasetPath: String
     let gramPath: String?
     let gramWeight: Double
+    let charGramPath: String?
+    let charGramWeight: Double
+    let beamWidthOverride: Int?
+    let enableBeamDeduplication: Bool
+    let topK: Int
     let weightsPath: String?
     let classLMPath: String?
     let latticeWeightsPath: String?
@@ -163,6 +168,10 @@ struct BenchEngineConfig {
     let noiseMode: String
     let gramLM: RimeGramLM?
     let gramWeight: Double
+    let charGramLM: RimeGramLM?
+    let charGramWeight: Double
+    let beamWidthOverride: Int?
+    let enableBeamDeduplication: Bool
     let disambiguatorWeights: DisambiguatorWeights?
     let classLM: CrossLingualClassLM
     let latticeWeights: LogLinearLatticeWeights
@@ -208,6 +217,16 @@ struct BenchEngineConfig {
             gramLM = loaded
         }
 
+        var charGramLM: RimeGramLM?
+        if let charGramPath = opts.charGramPath {
+            let charGramURL = URL(fileURLWithPath: charGramPath)
+            guard let loaded = RimeGramLM(url: charGramURL) else {
+                fputs("Error: failed to load Rime char .gram model at \(charGramPath)\n", stderr)
+                exit(1)
+            }
+            charGramLM = loaded
+        }
+
         var weights: DisambiguatorWeights? = opts.disableDisambiguator ? nil : .default
         if !opts.disableDisambiguator, let weightsPath = opts.weightsPath {
             weights = try DisambiguatorWeights.load(from: URL(fileURLWithPath: weightsPath))
@@ -244,6 +263,10 @@ struct BenchEngineConfig {
             noiseMode: opts.noiseMode,
             gramLM: gramLM,
             gramWeight: opts.gramWeight,
+            charGramLM: charGramLM,
+            charGramWeight: opts.charGramWeight,
+            beamWidthOverride: opts.beamWidthOverride,
+            enableBeamDeduplication: opts.enableBeamDeduplication,
             disambiguatorWeights: weights,
             classLM: classLM,
             latticeWeights: latticeWeights,
@@ -279,6 +302,10 @@ struct BenchEngineConfig {
             lexicon: lexicon,
             gramLM: gramLM,
             gramWeight: gramWeight,
+            charGramLM: charGramLM,
+            charGramWeight: charGramWeight,
+            beamWidthOverride: beamWidthOverride,
+            enableBeamDeduplication: enableBeamDeduplication,
             disambiguatorWeights: disambiguatorWeights,
             latticeWeights: latticeWeights,
             classLM: classLM,
@@ -562,14 +589,14 @@ func runStaticMode(opts: BenchCLIOptions, dbPath: String, schemePath: String) th
         }
 
         let start = Date()
-        let cands = engine.decode(rawCode: testCase.raw_code, context: ctx, limit: 5)
+        let cands = engine.decode(rawCode: testCase.raw_code, context: ctx, limit: max(5, opts.topK))
         let elapsedMs = Date().timeIntervalSince(start) * 1000.0
         latencies.append(elapsedMs)
 
         let topText = cands.first?.text ?? ""
         let topTexts = cands.map(\.text)
         let isExact = (topText == testCase.expected)
-        let inTop5 = topTexts.contains(testCase.expected)
+        let inTop5 = topTexts.prefix(5).contains(testCase.expected)
 
         let isPureChineseTarget = !containsASCIILetter(testCase.expected)
         let isHijackFP = isPureChineseTarget && containsASCIILetter(topText)

@@ -234,6 +234,9 @@ def run_bench_summary(
     ]
     if gram_path and gram_path.exists():
         cmd.extend(["--gram", str(gram_path)])
+        char_gram = gram_path.parent / "zh-hans-t-essay-bgc-compact.gram"
+        if "bgc" not in gram_path.name.lower() and char_gram.exists():
+            cmd.extend(["--char-gram", str(char_gram)])
     if hotwords_path and hotwords_path.exists():
         cmd.extend(["--hotwords", str(hotwords_path)])
     proc = subprocess.run(cmd, capture_output=True, text=True)

@@ -63,6 +63,10 @@ public final class MixedLatticeDecoder: Sendable {
     private let formatter: MixedTextFormatter
     private let gramLM: RimeGramLM?
     private let gramWeight: Double
+    private let charGramLM: RimeGramLM?
+    private let charGramWeight: Double
+    private let beamWidthOverride: Int?
+    private let enableBeamDeduplication: Bool
     private let latticeWeights: LogLinearLatticeWeights
     private let classLM: CrossLingualClassLM?
     private let adaptiveMemory: AdaptiveUserMemory?
@@ -114,6 +118,10 @@ public final class MixedLatticeDecoder: Sendable {
         formatter: MixedTextFormatter = MixedTextFormatter(),
         gramLM: RimeGramLM? = nil,
         gramWeight: Double = 0.8,
+        charGramLM: RimeGramLM? = nil,
+        charGramWeight: Double = 0.0,
+        beamWidthOverride: Int? = nil,
+        enableBeamDeduplication: Bool = true,
         latticeWeights: LogLinearLatticeWeights = .default,
         classLM: CrossLingualClassLM? = .default,
         adaptiveMemory: AdaptiveUserMemory? = nil,
@@ -124,6 +132,10 @@ public final class MixedLatticeDecoder: Sendable {
         self.formatter = formatter
         self.gramLM = gramLM
         self.gramWeight = gramWeight
+        self.charGramLM = charGramLM
+        self.charGramWeight = charGramWeight
+        self.beamWidthOverride = beamWidthOverride
+        self.enableBeamDeduplication = enableBeamDeduplication
         self.latticeWeights = latticeWeights
         self.classLM = classLM
         self.adaptiveMemory = adaptiveMemory
@@ -141,7 +153,9 @@ public final class MixedLatticeDecoder: Sendable {
         let n = chars.count
 
         let beamWidth: Int
-        if topK > 15 {
+        if let override = beamWidthOverride, override > 0 {
+            beamWidth = override
+        } else if topK > 15 {
             beamWidth = min(max(topK + 5, 24), 50)
         } else {
             beamWidth = (gramLM != nil) ? max(min(topK * 2, 16), 12) : max(min(topK * 2, 14), 10)
@@ -155,6 +169,7 @@ public final class MixedLatticeDecoder: Sendable {
             PathState(
                 score: 0.0,
                 segments: [],
+                surfaceText: "",
                 trailingChinese: initialEncodedCN,
                 fuzzyPenalty: 0.0,
                 classBonus: 0.0,
@@ -215,12 +230,8 @@ public final class MixedLatticeDecoder: Sendable {
 
         for i in 0..<n {
             guard !dp[i].isEmpty else { continue }
-            if dp[i].count > beamWidth {
-                dp[i].sort {
-                    if $0.score != $1.score { return $0.score > $1.score }
-                    return $0.segments.map(\.text).joined() < $1.segments.map(\.text).joined()
-                }
-                dp[i].removeLast(dp[i].count - beamWidth)
+            if dp[i].count > beamWidth || (enableBeamDeduplication && dp[i].count > 1) {
+                pruneBeam(&dp[i], maxCount: beamWidth)
             }
             var addedOutgoing = false
             var exact4CharPhraseHit = false
@@ -280,6 +291,9 @@ public final class MixedLatticeDecoder: Sendable {
                         }
                         let edgeScore = entry.score + segmentBasePenalty + singleCharAdjustment + baClauseFinalDelta
                         let encodedWord = gramLM?.preencodeWord(entry.text)
+                        let encodedCharWord = (charGramLM != nil && charGramWeight > 0)
+                            ? charGramLM?.preencodeWord(entry.text)
+                            : nil
                         extend(
                             from: dp[i],
                             into: &dp[i + len],
@@ -289,6 +303,7 @@ public final class MixedLatticeDecoder: Sendable {
                             beamWidth: beamWidth,
                             isRear: isRear,
                             encodedWord: encodedWord,
+                            encodedCharWord: encodedCharWord,
                             effectiveGramWeight: effectiveGramWeight,
                             hasPrecedingClass: hasPrecedingClass,
                             activeMarginCodes: activeMarginCodes, hasPrevTechSignal: hasPrevTechSignal,
@@ -937,6 +952,7 @@ public final class MixedLatticeDecoder: Sendable {
                 return PathState(
                     score: path.score + delta,
                     segments: path.segments,
+                    surfaceText: path.surfaceText,
                     trailingChinese: path.trailingChinese,
                     fuzzyPenalty: path.fuzzyPenalty,
                     classBonus: updatedClassBonus,
@@ -1503,6 +1519,7 @@ public final class MixedLatticeDecoder: Sendable {
         beamWidth: Int,
         isRear: Bool = false,
         encodedWord: RimeGramLM.EncodedWord? = nil,
+        encodedCharWord: RimeGramLM.EncodedWord? = nil,
         effectiveGramWeight: Double = 0.8,
         hasPrecedingClass: Bool = false,
         activeMarginCodes: Set<String> = [],
@@ -1616,8 +1633,28 @@ public final class MixedLatticeDecoder: Sendable {
                             word: encodedWord,
                             isRear: allowRear
                         )
-                        let centered = rawBonus > 0 ? (rawBonus - lmCenter) : lmMinPenalty
-                        let lmDelta = max(lmMinPenalty, min(lmMaxBonus, centered))
+                        let lmDelta: Double
+                        if rawBonus > 0 {
+                            lmDelta = max(lmMinPenalty, min(lmMaxBonus, rawBonus - lmCenter))
+                        } else if !prev.segments.isEmpty, let charGramLM, let encodedCharWord, charGramWeight > 0 {
+                            let charRaw = charGramLM.collocationBonus(
+                                context: prev.trailingChinese,
+                                word: encodedCharWord,
+                                isRear: false
+                            )
+                            if charRaw > 0 {
+                                // Intra-composition char-bigram fallback when word-level bgw misses:
+                                // gently lifts plausible Chinese transitions above zero-evidence noise
+                                // while staying strictly below genuine bgw collocations and never bridging
+                                // across preceding-text clause boundaries.
+                                let relief = max(0.0, min(3.0, (charRaw - 6.0) * charGramWeight))
+                                lmDelta = min(-1.5, lmMinPenalty + relief)
+                            } else {
+                                lmDelta = lmMinPenalty
+                            }
+                        } else {
+                            lmDelta = lmMinPenalty
+                        }
                         transition += lmDelta * effectiveGramWeight
                     } else if isRear {
                         let rear = gramLM.rearBonus(word: encodedWord)
@@ -1667,10 +1704,21 @@ public final class MixedLatticeDecoder: Sendable {
             }
 
             let nextScore = prev.score + edgeScore + transition
+            let nextSurfaceText: String
+            if let lastSeg = prev.segments.last, lastSeg.isEnglish && segment.isEnglish {
+                let pWordLike = lastSeg.text.count >= 2 || lastSeg.text.allSatisfy({ $0.isASCII && $0.isNumber })
+                let sWordLike = segment.text.count >= 2 || segment.text.allSatisfy({ $0.isASCII && $0.isNumber })
+                nextSurfaceText = (pWordLike && sWordLike)
+                    ? (prev.surfaceText + " " + segment.text)
+                    : (prev.surfaceText + segment.text)
+            } else {
+                nextSurfaceText = prev.surfaceText + segment.text
+            }
             nextBucket.append(
                 PathState(
                     score: nextScore,
                     segments: nextSegments,
+                    surfaceText: nextSurfaceText,
                     trailingChinese: nextTrailingCN,
                     fuzzyPenalty: prev.fuzzyPenalty + edgeFuzzyPenalty,
                     classBonus: nextClassBonus,
@@ -1680,11 +1728,29 @@ public final class MixedLatticeDecoder: Sendable {
             )
         }
         if nextBucket.count > beamWidth * 2 {
-            nextBucket.sort {
-                if $0.score != $1.score { return $0.score > $1.score }
-                return $0.segments.map(\.text).joined() < $1.segments.map(\.text).joined()
+            pruneBeam(&nextBucket, maxCount: beamWidth)
+        }
+    }
+
+    private func pruneBeam(_ bucket: inout [PathState], maxCount: Int) {
+        bucket.sort {
+            if $0.score != $1.score { return $0.score > $1.score }
+            return $0.surfaceText < $1.surfaceText
+        }
+        if enableBeamDeduplication {
+            var seen: Set<String> = []
+            seen.reserveCapacity(min(bucket.count, maxCount))
+            var unique: [PathState] = []
+            unique.reserveCapacity(min(bucket.count, maxCount))
+            for state in bucket {
+                if seen.insert(state.surfaceText).inserted {
+                    unique.append(state)
+                    if unique.count >= maxCount { break }
+                }
             }
-            nextBucket.removeLast(nextBucket.count - beamWidth)
+            bucket = unique
+        } else if bucket.count > maxCount {
+            bucket.removeLast(bucket.count - maxCount)
         }
     }
 
@@ -1713,6 +1779,7 @@ public final class MixedLatticeDecoder: Sendable {
 private struct PathState {
     let score: Double
     let segments: [DecodedSegment]
+    let surfaceText: String
     let trailingChinese: RimeGramLM.EncodedContext
     let fuzzyPenalty: Double
     let classBonus: Double

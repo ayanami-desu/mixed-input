@@ -99,6 +99,17 @@ public final class SettingsStore: @unchecked Sendable {
         return nil
     }
 
+    /// Secondary character-level Rime `.gram` model used strictly as an intra-composition fallback
+    /// when the primary word-level `.gram` misses. Returns `nil` if the primary model is already char-level.
+    public static var charGramModelURL: URL? {
+        guard let primary = gramModelURL,
+              !primary.lastPathComponent.lowercased().contains("bgc") else {
+            return nil
+        }
+        let url = appSupportDirectory.appendingPathComponent("zh-hans-t-essay-bgc-compact.gram")
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
     public static var userHotwordsURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".config/mixed-input/hotwords.yaml")
