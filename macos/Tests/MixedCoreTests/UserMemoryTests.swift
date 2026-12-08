@@ -624,4 +624,41 @@ final class UserMemoryTests: XCTestCase {
         let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
         XCTAssertLessThan(elapsedMs, 50.0, "1000 snapshot grabs + O(1) lookups took \(elapsedMs) ms")
     }
+
+    // MARK: - 10. English/Mixed Lookup Isolation (`includeUserChinesePhrases: false`) & Standalone Models
+
+    func testEnglishAndMixedLookupIsolationExcludesUserChinesePhrases() {
+        let mem = UserMemory(sqliteURL: nil)
+        // User coined a 4-char Chinese phrase on a code that collides with an English word (`bash` -> `博士` if 2+2, or `bosh` -> `博士`)
+        mem.recordSelection(rawCode: "bash", selectedText: "把事", timestamp: 100)
+        mem.recordSelection(rawCode: "upjj", selectedText: "U盘", timestamp: 101)
+
+        let snap = mem.snapshot()
+
+        // Chinese lookup (`includeUserChinesePhrases: true`, default) includes `把事`.
+        let cnResults = snap.applyUserFreqBoosts([], rawCode: "bash", limit: 5)
+        XCTAssertEqual(cnResults.map(\.text), ["把事"])
+
+        // English/Mixed lookup (`includeUserChinesePhrases: false`) MUST return [] when baseEntries is empty,
+        // and MUST NOT inject `把事` alongside English `bash`.
+        XCTAssertTrue(snap.applyUserFreqBoosts([], rawCode: "bash", limit: 5, includeUserChinesePhrases: false).isEmpty)
+
+        let enResults = snap.applyUserFreqBoosts(
+            [LexiconEntry(text: "bash", weight: 12_000, isEnglish: true)],
+            rawCode: "bash",
+            limit: 5,
+            includeUserChinesePhrases: false
+        )
+        XCTAssertEqual(enResults.map(\.text), ["bash"])
+        XCTAssertFalse(enResults.contains(where: { !$0.isEnglish }))
+
+        // Standalone snapshot inspection models work without referencing legacy types.
+        let freqEntries: [UserMemoryFrequencyEntry] = mem.allUserFrequencyEntries()
+        XCTAssertEqual(freqEntries.count, 2)
+        XCTAssertEqual(freqEntries.first(where: { $0.rawCode == "bash" })?.category, .chinesePhrase)
+
+        mem.recordSelectionWithFeedback(rawCode: "bash", chosenText: "bash", precedingText: "run ", appPrior: .englishHeavy)
+        let marginEntries: [UserMemoryMarginEntry] = mem.snapshotMarginEntries()
+        XCTAssertFalse(marginEntries.isEmpty)
+    }
 }
