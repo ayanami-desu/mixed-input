@@ -86,7 +86,10 @@ fi
 
 echo "=== [5/6] 就地安装至 ${IME_INSTALL_DIR}/MixedInput.app ==="
 # In-place ditto avoids momentarily deleting the bundle, which would cause HIToolbox
-# to purge MixedInput from AppleEnabledInputSources.
+# to purge MixedInput from AppleEnabledInputSources; clear stale Contents subdirs first.
+rm -rf "${IME_INSTALL_DIR}/MixedInput.app/Contents/_CodeSignature" \
+       "${IME_INSTALL_DIR}/MixedInput.app/Contents/Helpers" \
+       "${IME_INSTALL_DIR}/MixedInput.app/Contents/Resources"
 ditto "${BUILT_APP}" "${IME_INSTALL_DIR}/MixedInput.app"
 LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 if [ -x "${LSREGISTER}" ]; then
