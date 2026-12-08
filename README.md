@@ -17,7 +17,7 @@
 
 ## 目录结构
 
-- [DESIGN.md](DESIGN.md)：当前纯 Swift 单进程架构、两阶段解码与交互策略说明。
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)：当前完整技术栈、四层可插拔解码架构、CoreML ANE 神经重排与离线工具链全景图。
 - [config/](config/)：小鹤双拼键位表（`shuangpin/xiaohe.json`）、补充技术词表（`en_dicts/tech_supplement.txt`）、候选消歧权重（`disambiguator_weights.json`）与用户热词示例（`user_hotwords.example.yaml`）。
 - [macos/](macos/)：macOS 原生纯 Swift 工程，包含 `MixedCore` 核心库、`MixedBenchCLI`（`mixed-bench`）离线评测 CLI、`MixedInputApp` IMK 输入法与单元测试/属性测试（`MixedCoreTests`）。
 - [ml/](ml/)：Python 离线管线，包含词典编译（`lexicon_compiler.py`）、小鹤双拼编解码（`shuangpin.py`）、消歧器权重训练（`train_disambiguator.py`）与评测数据集（`data/benchmark_all.jsonl`、`data/workspace_noise_500.txt`）。
