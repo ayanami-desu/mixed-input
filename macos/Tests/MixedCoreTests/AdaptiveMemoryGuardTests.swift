@@ -631,4 +631,48 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
             "TypeScript 后更稳"
         )
     }
+
+    func testP10BeamDeduplicationAndIntraCompositionCharGramFallback() throws {
+        let scheme = try loadXiaoheScheme()
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("mixed-p10-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let dbURL = tempDir.appendingPathComponent("lexicon.sqlite")
+        let (lexicon, _) = try makeRealisticLexiconAndMemory(dbURL: dbURL)
+
+        // Intra-composition bgc fallback case: `周末会下大雨` vs `周末麾下大雨` (`会` vs `麾下`).
+        lexicon.addChineseEntry(spCode: "vzmo", text: "周末", weight: 250_000)
+        lexicon.addChineseEntry(spCode: "hv", text: "会", weight: 5_000_000)
+        lexicon.addChineseEntry(spCode: "xx", text: "下", weight: 4_000_000)
+        lexicon.addChineseEntry(spCode: "hvxx", text: "麾下", weight: 40_000)
+        lexicon.addChineseEntry(spCode: "hvxx", text: "会下", weight: 15_000)
+        lexicon.addChineseEntry(spCode: "dayu", text: "大雨", weight: 180_000)
+
+        // Preceding-text boundary guard: `bgc` must NOT bridge across precedingText (`测试框架`) to turn `把 Jest` into `吧 Jest`.
+        lexicon.addChineseEntry(spCode: "ba", text: "把", weight: 6_500_000)
+        lexicon.addChineseEntry(spCode: "ba", text: "吧", weight: 6_200_000)
+        lexicon.addEnglishEntry(key: "jest", canonical: "Jest", weight: 13_000, isProperNoun: true)
+        lexicon.addEnglishEntry(key: "vitest", canonical: "Vitest", weight: 13_000, isProperNoun: true)
+        lexicon.addChineseEntry(spCode: "hrig", text: "换成", weight: 300_000)
+
+        let gramLM = SettingsStore.gramModelURL.flatMap { RimeGramLM(url: $0) }
+        let charGramLM = SettingsStore.charGramModelURL.flatMap { RimeGramLM(url: $0) }
+        let engine = MixedEngine(
+            scheme: scheme,
+            lexicon: lexicon,
+            gramLM: gramLM,
+            charGramLM: charGramLM,
+            charGramWeight: charGramLM != nil ? 0.30 : 0.0,
+            enableBeamDeduplication: true
+        )
+
+        let rain = engine.decode(rawCode: "vzmohvxxdayu", context: TypingContext(precedingText: "天气预报说"), limit: 5)
+        XCTAssertEqual(rain.first?.text, "周末会下大雨")
+        // Beam deduplication must never produce duplicate surface candidates.
+        XCTAssertEqual(Set(rain.map(\.text)).count, rain.count)
+
+        let jest = engine.decode(rawCode: "bajesthrigvitest", context: TypingContext(precedingText: "测试框架"), limit: 5)
+        XCTAssertEqual(jest.first?.text, "把 Jest 换成 Vitest")
+    }
 }

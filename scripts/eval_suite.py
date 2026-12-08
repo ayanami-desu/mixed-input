@@ -48,6 +48,7 @@ DEFAULT_V2_BIN = V2_ROOT / "macos" / ".build" / "release" / "mixed-bench"
 DEFAULT_APP_SUPPORT = Path.home() / "Library" / "Application Support" / "MixedInput"
 DEFAULT_DB = DEFAULT_APP_SUPPORT / "lexicon.sqlite"
 DEFAULT_GRAM = DEFAULT_APP_SUPPORT / "zh-hans-t-essay-bgw-compact.gram"
+DEFAULT_CHAR_GRAM = DEFAULT_APP_SUPPORT / "zh-hans-t-essay-bgc-compact.gram"
 DEFAULT_SCHEME = V2_ROOT / "config" / "shuangpin" / "xiaohe.json"
 DEFAULT_HOTWORDS = V2_ROOT / "config" / "user_hotwords.example.yaml"
 DEFAULT_NOISE = V2_ROOT / "ml" / "data" / "workspace_noise_500.txt"
@@ -268,6 +269,14 @@ def run_mixed_bench(
             cmd.extend(["--hotwords", str(hotwords_path)])
         if gram_path and gram_path.exists() and "--gram" in supported_flags:
             cmd.extend(["--gram", str(gram_path)])
+            char_gram_candidate = gram_path.parent / "zh-hans-t-essay-bgc-compact.gram"
+            if (
+                "bgc" not in gram_path.name.lower()
+                and char_gram_candidate.exists()
+                and "--char-gram" in supported_flags
+                and "--char-gram" not in extra_args
+            ):
+                cmd.extend(["--char-gram", str(char_gram_candidate)])
         if noise_path and noise_path.exists() and "--workspace-noise" in supported_flags:
             cmd.extend(["--workspace-noise", str(noise_path)])
             if "--noise-mode" in supported_flags:

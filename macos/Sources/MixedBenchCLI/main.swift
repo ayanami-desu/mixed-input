@@ -4,7 +4,8 @@ import MixedCore
 private func printUsage() {
     fputs(
         "Usage: mixed-bench [--mode <static|streaming|session|formatting>] --db <lexicon.sqlite> --scheme <xiaohe.json> --dataset <benchmark.jsonl> "
-            + "[--gram <model.gram>] [--gram-weight <double>] [--weights <weights.json>] [--no-disambiguator] "
+            + "[--gram <model.gram>] [--gram-weight <double>] [--char-gram <bgc.gram>] [--char-gram-weight <double>] "
+            + "[--beam-width <int>] [--no-beam-dedup] [--top-k <int>] [--weights <weights.json>] [--no-disambiguator] "
             + "[--class-lm <class_lm.json>] [--reranker <reranker_weights.json>] [--lattice-weights <lattice_weights.json>] "
             + "[--no-fuzzy] [--hotwords <hotwords.yaml>] [--workspace-noise <identifiers.txt>] "
             + "[--noise-mode <tiered|naive>] [--dump-features <features.jsonl>] [--dump-v2-features <features.jsonl>] "
@@ -50,6 +51,11 @@ func run() throws {
         datasetPath: datasetPath,
         gramPath: argValue("--gram"),
         gramWeight: argValue("--gram-weight").flatMap(Double.init) ?? 0.8,
+        charGramPath: argValue("--char-gram"),
+        charGramWeight: argValue("--char-gram-weight").flatMap(Double.init) ?? 0.30,
+        beamWidthOverride: argValue("--beam-width").flatMap(Int.init),
+        enableBeamDeduplication: !args.contains("--no-beam-dedup"),
+        topK: argValue("--top-k").flatMap(Int.init) ?? 5,
         weightsPath: argValue("--weights"),
         classLMPath: argValue("--class-lm"),
         latticeWeightsPath: argValue("--lattice-weights"),
