@@ -36,6 +36,7 @@ final class SharedRuntime: @unchecked Sendable {
     private(set) var lexicon: LexiconStore!
     private(set) var gramLM: RimeGramLM?
     private(set) var charGramLM: RimeGramLM?
+    private(set) var neuralLM: CoreMLNeuralLM?
     private(set) var scheme: ShuangpinScheme!
     private(set) var workspaceService: WorkspaceHotwordService!
     private var hotwordsWatcher: HotwordsFileWatcher?
@@ -80,6 +81,10 @@ final class SharedRuntime: @unchecked Sendable {
         }
         if let charGramURL = SettingsStore.charGramModelURL {
             charGramLM = RimeGramLM(url: charGramURL)
+        }
+        if let neuralURL = SettingsStore.neuralLMModelURL,
+           let neuralTokURL = SettingsStore.neuralLMTokenizerURL {
+            neuralLM = CoreMLNeuralLM(modelURL: neuralURL, tokenizerURL: neuralTokURL)
         }
         if let weightsURL = Bundle.main.url(forResource: "disambiguator_weights", withExtension: "json"),
            let loadedWeights = try? DisambiguatorWeights.load(from: weightsURL) {
@@ -131,6 +136,8 @@ final class SharedRuntime: @unchecked Sendable {
             classLM: classLM,
             rerankerModel: rerankerModel,
             adaptiveMemory: adaptiveMemory,
+            neuralLM: neuralLM,
+            neuralLMWeight: neuralLM != nil ? 1.00 : 0.0,
             enableFuzzyTyping: settings.enableFuzzyTyping
         )
     }

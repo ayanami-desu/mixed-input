@@ -49,6 +49,7 @@ DEFAULT_APP_SUPPORT = Path.home() / "Library" / "Application Support" / "MixedIn
 DEFAULT_DB = DEFAULT_APP_SUPPORT / "lexicon.sqlite"
 DEFAULT_GRAM = DEFAULT_APP_SUPPORT / "zh-hans-t-essay-bgw-compact.gram"
 DEFAULT_CHAR_GRAM = DEFAULT_APP_SUPPORT / "zh-hans-t-essay-bgc-compact.gram"
+DEFAULT_NEURAL_LM = DEFAULT_APP_SUPPORT / "models" / "neural_lm.mlmodelc"
 DEFAULT_SCHEME = V2_ROOT / "config" / "shuangpin" / "xiaohe.json"
 DEFAULT_HOTWORDS = V2_ROOT / "config" / "user_hotwords.example.yaml"
 DEFAULT_NOISE = V2_ROOT / "ml" / "data" / "workspace_noise_500.txt"
@@ -277,6 +278,13 @@ def run_mixed_bench(
                 and "--char-gram" not in extra_args
             ):
                 cmd.extend(["--char-gram", str(char_gram_candidate)])
+        if (
+            DEFAULT_NEURAL_LM.exists()
+            and "--neural-lm" in supported_flags
+            and "--neural-lm" not in extra_args
+            and "--no-neural-lm" not in extra_args
+        ):
+            cmd.extend(["--neural-lm", str(DEFAULT_NEURAL_LM)])
         if noise_path and noise_path.exists() and "--workspace-noise" in supported_flags:
             cmd.extend(["--workspace-noise", str(noise_path)])
             if "--noise-mode" in supported_flags:

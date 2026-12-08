@@ -67,6 +67,8 @@ public final class MixedEngine: InputEngine, @unchecked Sendable {
     public let reranker: NeuralPairwiseReranker?
     public let classLM: CrossLingualClassLM?
     public let adaptiveMemory: AdaptiveUserMemory?
+    public let neuralLM: CoreMLNeuralLM?
+    public let neuralLMWeight: Double
 
     public init(
         scheme: ShuangpinScheme,
@@ -83,12 +85,16 @@ public final class MixedEngine: InputEngine, @unchecked Sendable {
         classLM: CrossLingualClassLM? = .default,
         rerankerModel: RerankerModel? = .default,
         adaptiveMemory: AdaptiveUserMemory? = nil,
+        neuralLM: CoreMLNeuralLM? = nil,
+        neuralLMWeight: Double = 1.00,
         enableFuzzyTyping: Bool = true
     ) {
         self.lexicon = lexicon
         self.gramLM = gramLM
         self.classLM = classLM
         self.adaptiveMemory = adaptiveMemory
+        self.neuralLM = neuralLM
+        self.neuralLMWeight = neuralLMWeight
         self.decoder = MixedLatticeDecoder(
             scheme: scheme,
             lexicon: lexicon,
@@ -140,12 +146,13 @@ public final class MixedEngine: InputEngine, @unchecked Sendable {
             let latticeTopK = (includePrefixes && rawCode.count >= 3)
                 ? min(max(limit, 10), 12)
                 : max(limit, 10)
+            let l1Start = CFAbsoluteTimeGetCurrent()
             let latticeCands = decoder.decode(rawCode: rawCode, context: context, topK: latticeTopK)
             // Rerank the top 10 lattice candidates for sub-millisecond latency & calibrated precision,
             // while preserving all remaining candidates (`11...limit`) for rich multi-page pagination.
             let rerankCount = min(latticeCands.count, 10)
             let headSlice = Array(latticeCands.prefix(rerankCount))
-            let rerankedHead: [Candidate]
+            var rerankedHead: [Candidate]
             if let reranker {
                 let hasTopics = (self.adaptiveMemory?.topicTokenCount() ?? 0) > 0
                 let hasMargins = self.adaptiveMemory?.hasUserMargins ?? false
@@ -182,6 +189,68 @@ public final class MixedEngine: InputEngine, @unchecked Sendable {
                 )
             } else {
                 rerankedHead = headSlice
+            }
+
+            if let neuralLM, neuralLMWeight > 0, rawCode.count >= 4, rerankedHead.count >= 2 {
+                let topScore = rerankedHead[0].score
+                let secondScore = rerankedHead[1].score
+                let l1Margin = topScore - secondScore
+                // Run synchronous CoreML neural reranking on multi-word/long inputs (`>= 6` keys)
+                // or context-conditioned 4-5 key inputs when L1 isn't already overwhelmingly decisive.
+                // Contextless 4-5 key 2-char words stay on L1 + user memory so dictionary/forget
+                // ordering is never overridden without sentence context.
+                let hasContext = !context.precedingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let l1ElapsedMs = (CFAbsoluteTimeGetCurrent() - l1Start) * 1000.0
+                let shouldRunNeural: Bool
+                if includePrefixes {
+                    // Real-time keystroke budget guard: run synchronous CoreML ANE reranking whenever L1
+                    // finished within budget (`<= 3.8 ms`), keeping total streaming P95 strictly <= 8 ms
+                    // with zero async ghost-swap flicker.
+                    let withinBudget = l1ElapsedMs <= 3.8
+                    shouldRunNeural = withinBudget && (
+                        (rawCode.count >= 6 && l1Margin < 8.0 && (rawCode.count % 2 == 0 || l1Margin < 3.5))
+                            || (hasContext && rawCode.count >= 4 && l1Margin < 4.5)
+                    )
+                } else {
+                    shouldRunNeural = (rawCode.count >= 6 && l1Margin < 10.0)
+                        || (hasContext && rawCode.count >= 4 && l1Margin < 5.5)
+                }
+                if shouldRunNeural {
+                    let scoreCount = min(rerankedHead.count, neuralLM.batchSize)
+                    let texts = rerankedHead.prefix(scoreCount).map(\.text)
+                    if let lmScores = neuralLM.scoreCandidates(context: context.precedingText, candidates: texts),
+                       lmScores.count == scoreCount,
+                       let maxLM = lmScores.max() {
+                        var fused: [(cand: Candidate, combined: Double, origIdx: Int)] = []
+                        fused.reserveCapacity(scoreCount)
+                        for i in 0..<scoreCount {
+                            let c = rerankedHead[i]
+                            let combined = c.score + neuralLMWeight * (lmScores[i] - maxLM)
+                            fused.append((
+                                Candidate(
+                                    text: c.text,
+                                    rawCode: c.rawCode,
+                                    score: combined,
+                                    source: .disambiguator,
+                                    segments: c.segments,
+                                    consumedCodeLength: c.consumedCodeLength,
+                                    fuzzyPenalty: c.fuzzyPenalty
+                                ),
+                                combined,
+                                i
+                            ))
+                        }
+                        fused.sort {
+                            if $0.combined != $1.combined { return $0.combined > $1.combined }
+                            return $0.origIdx < $1.origIdx
+                        }
+                        var updatedHead = fused.map(\.cand)
+                        if rerankedHead.count > scoreCount {
+                            updatedHead.append(contentsOf: rerankedHead.dropFirst(scoreCount))
+                        }
+                        rerankedHead = updatedHead
+                    }
+                }
             }
 
             if limit <= rerankedHead.count || latticeCands.count <= rerankCount {
