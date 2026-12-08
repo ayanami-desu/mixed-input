@@ -400,8 +400,82 @@ public final class CrossLingualClassLM: Sendable {
     public func crossBoundaryBonus(precedingText: String, segments: [DecodedSegment]) -> Double {
         guard !segments.isEmpty else { return 0.0 }
 
-        // 1. Parse trailing context once from `precedingText.suffix(48)`
-        let contextSummary = parsePrecedingContext(precedingText)
+        let contextSummary = summarizePrecedingContext(precedingText)
+        return crossBoundaryBonus(precedingSummary: contextSummary, segments: segments)
+    }
+
+    /// Pre-parsed preceding-context summary reusable across all candidates in a single decode/rerank call.
+    public struct PrecedingContextSummary: Sendable, Equatable {
+        public let trailingCN: String
+        public let lastClass: CrossLingualClass?
+        public let recentClasses: [CrossLingualClass]
+        public var hasTrailingCN: Bool { !trailingCN.isEmpty }
+        public var hasClasses: Bool { !recentClasses.isEmpty }
+
+        public static let empty = PrecedingContextSummary(trailingCN: "", lastClass: nil, recentClasses: [])
+    }
+
+    /// Parse trailing CJK + English semantic classes from `precedingText` once per decode/rerank pass.
+    public func summarizePrecedingContext(_ precedingText: String) -> PrecedingContextSummary {
+        guard !precedingText.isEmpty else {
+            return .empty
+        }
+        let window = precedingText.count <= 48 ? precedingText : String(precedingText.suffix(48))
+
+        // Only scan the active clause since the last sentence/clause delimiter.
+        let clauseChars: ArraySlice<Character>
+        let allChars = Array(window)
+        if let resetIdx = allChars.lastIndex(where: { Self.clauseResetPunctuation.contains($0) }) {
+            clauseChars = allChars[(resetIdx + 1)...]
+        } else {
+            clauseChars = allChars[...]
+        }
+
+        var classes: [CrossLingualClass] = []
+        var cnTail: [Character] = []
+        var token = ""
+
+        func flushToken() {
+            guard !token.isEmpty else { return }
+            let cls = classifyEnglishToken(token)
+            if cls != .genericProseEn {
+                classes.append(cls)
+                if classes.count > 3 {
+                    classes.removeFirst(classes.count - 3)
+                }
+            }
+            token.removeAll(keepingCapacity: true)
+        }
+
+        for ch in clauseChars {
+            if Self.isTokenChar(ch) {
+                token.append(ch)
+                cnTail.removeAll(keepingCapacity: true)
+            } else {
+                flushToken()
+                if MixedTextFormatter.isCJK(ch) {
+                    cnTail.append(ch)
+                    if cnTail.count > 4 {
+                        cnTail.removeFirst(cnTail.count - 4)
+                    }
+                }
+            }
+        }
+        flushToken()
+
+        return PrecedingContextSummary(
+            trailingCN: String(cnTail),
+            lastClass: classes.last,
+            recentClasses: classes
+        )
+    }
+
+    /// Fast-path `crossBoundaryBonus` reusing a precomputed `PrecedingContextSummary`.
+    public func crossBoundaryBonus(
+        precedingSummary contextSummary: PrecedingContextSummary,
+        segments: [DecodedSegment]
+    ) -> Double {
+        guard !segments.isEmpty else { return 0.0 }
         var trailingCN = contextSummary.trailingCN
         var activePrevClass = contextSummary.lastClass
         var recentClasses = contextSummary.recentClasses
@@ -415,7 +489,7 @@ public final class CrossLingualClassLM: Sendable {
                 let rawWasLower = !seg.rawSlice.contains(where: \.isUppercase)
                 let isHighConflictShort = rawWasLower
                     && seg.rawSlice.count <= 3
-                    && PostLatticeDisambiguator.highConflictShortAcronyms.contains(seg.text.lowercased())
+                    && CandidateReranker.highConflictShortAcronyms.contains(seg.text.lowercased())
 
                 var segBonus = 0.0
 
@@ -485,67 +559,6 @@ public final class CrossLingualClassLM: Sendable {
     }
 
     // MARK: - Fast Window Helpers
-
-    private struct PrecedingSummary {
-        let trailingCN: String
-        let lastClass: CrossLingualClass?
-        let recentClasses: [CrossLingualClass]
-        var hasTrailingCN: Bool { !trailingCN.isEmpty }
-    }
-
-    private func parsePrecedingContext(_ precedingText: String) -> PrecedingSummary {
-        guard !precedingText.isEmpty else {
-            return PrecedingSummary(trailingCN: "", lastClass: nil, recentClasses: [])
-        }
-        let window = precedingText.count <= 48 ? precedingText : String(precedingText.suffix(48))
-
-        // Only scan the active clause since the last sentence/clause delimiter.
-        let clauseChars: ArraySlice<Character>
-        let allChars = Array(window)
-        if let resetIdx = allChars.lastIndex(where: { Self.clauseResetPunctuation.contains($0) }) {
-            clauseChars = allChars[(resetIdx + 1)...]
-        } else {
-            clauseChars = allChars[...]
-        }
-
-        var classes: [CrossLingualClass] = []
-        var cnTail: [Character] = []
-        var token = ""
-
-        func flushToken() {
-            guard !token.isEmpty else { return }
-            let cls = classifyEnglishToken(token)
-            if cls != .genericProseEn {
-                classes.append(cls)
-                if classes.count > 3 {
-                    classes.removeFirst(classes.count - 3)
-                }
-            }
-            token.removeAll(keepingCapacity: true)
-        }
-
-        for ch in clauseChars {
-            if Self.isTokenChar(ch) {
-                token.append(ch)
-                cnTail.removeAll(keepingCapacity: true)
-            } else {
-                flushToken()
-                if MixedTextFormatter.isCJK(ch) {
-                    cnTail.append(ch)
-                    if cnTail.count > 4 {
-                        cnTail.removeFirst(cnTail.count - 4)
-                    }
-                }
-            }
-        }
-        flushToken()
-
-        return PrecedingSummary(
-            trailingCN: String(cnTail),
-            lastClass: classes.last,
-            recentClasses: classes
-        )
-    }
 
     private func bestCNBeforeClassWeight(trailingCN: String, targetClass: CrossLingualClass) -> Double {
         let chars = Array(trailingCN)

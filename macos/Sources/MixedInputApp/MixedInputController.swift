@@ -26,17 +26,75 @@ final class MixedInputController: IMKInputController {
         let timestamp: TimeInterval
     }
 
+    private struct CandidatePresentationState {
+        var candidates: [Candidate] = []
+        var selectedIndex: Int = 0
+        var isExpanded: Bool = false
+
+        var activeCandidate: Candidate? {
+            selectedIndex < candidates.count ? candidates[selectedIndex] : nil
+        }
+
+        mutating func reset() {
+            candidates = []
+            selectedIndex = 0
+            isExpanded = false
+        }
+
+        mutating func set(_ newCandidates: [Candidate], selectedIndex: Int = 0) {
+            self.candidates = newCandidates
+            self.selectedIndex = newCandidates.isEmpty ? 0 : min(max(0, selectedIndex), newCandidates.count - 1)
+            self.isExpanded = false
+        }
+
+        mutating func applyMove(to newIndex: Int, pageSize: Int) -> Bool {
+            let shouldExpand: Bool
+            if newIndex >= pageSize && candidates.count > pageSize {
+                shouldExpand = true
+            } else if newIndex < pageSize {
+                shouldExpand = false
+            } else {
+                shouldExpand = isExpanded
+            }
+            guard newIndex != selectedIndex || shouldExpand != isExpanded else { return false }
+            selectedIndex = newIndex
+            isExpanded = shouldExpand
+            return true
+        }
+
+        mutating func applyPaginate(to newIndex: Int, pageSize: Int) -> Bool {
+            let shouldExpand = (newIndex >= pageSize && candidates.count > pageSize)
+            guard newIndex != selectedIndex || shouldExpand != isExpanded else { return false }
+            selectedIndex = newIndex
+            isExpanded = shouldExpand
+            return true
+        }
+
+        mutating func applySetExpanded(_ expanded: Bool, to newIndex: Int, pageSize: Int) -> Bool {
+            let effectiveExpanded = expanded && candidates.count > pageSize
+            guard effectiveExpanded != isExpanded || newIndex != selectedIndex else { return false }
+            isExpanded = effectiveExpanded
+            selectedIndex = newIndex
+            return true
+        }
+
+        mutating func toggleExpanded(pageSize: Int) -> Bool {
+            guard candidates.count > pageSize else { return false }
+            isExpanded.toggle()
+            if !isExpanded {
+                selectedIndex = min(selectedIndex, pageSize - 1)
+            }
+            return true
+        }
+    }
+
     private var session = CompositionSession()
-    private var candidates: [Candidate] = []
-    private var selectedIndex: Int = 0
-    private var isCandidatePanelExpanded: Bool = false
+    private var normalPanel = CandidatePresentationState()
+    private var revisionPanel = CandidatePresentationState()
     private var pendingEnglishAutoSpace: Bool = false
     private var quoteState = PairedQuoteState()
     private var punctuationFlipState = PunctuationFlipState()
     private var inlineRevision = InlineRevisionState()
-    private var revisionCandidates: [Candidate] = []
-    private var revisionSelectedIndex: Int = 0
-    private var isRevisionPanelExpanded: Bool = false
     private var pendingPartialSkippedFeedback: [String: [String]] = [:]
     private var shiftTapDetector = ShiftTapDetector()
     private var lastLearnedCommit: LearnedCommitState?
@@ -104,9 +162,8 @@ final class MixedInputController: IMKInputController {
            hasOption,
            !hasCommand,
            !hasControl,
-           selectedIndex < candidates.count,
-           candidates[selectedIndex].segments.count >= 2 {
-            let targetCandidate = candidates[selectedIndex]
+           let targetCandidate = normalPanel.activeCandidate,
+           targetCandidate.segments.count >= 2 {
             let lockedPrefix = session.lockedText(formatter: SharedRuntime.shared.formatter)
             if inlineRevision.enterRevision(
                 candidate: targetCandidate,
@@ -137,22 +194,22 @@ final class MixedInputController: IMKInputController {
             || (hasControl && !allowControlDelete)
         let pageSize = CandidateWindowController.pageSize
 
-        let topCandidateIsEnglish = candidates.first.map {
+        let topCandidateIsEnglish = normalPanel.candidates.first.map {
             !$0.text.contains(where: MixedTextFormatter.isCJK)
         } ?? false
-        let tailSegment = candidates.first?.segments.last
+        let tailSegment = normalPanel.candidates.first?.segments.last
         let tailSegmentIsEnglish = tailSegment?.isEnglish ?? false
         let charBeforeCursor = session.charBeforeCursor
         let tailCharIsTechOrDigit = charBeforeCursor.map {
             $0.isNumber || $0 == "-" || $0 == "." || $0 == "_" || $0 == ":"
         } ?? false
-        let hasEnglishTailInTop3 = candidates.prefix(3).contains {
+        let hasEnglishTailInTop3 = normalPanel.candidates.prefix(3).contains {
             guard let lastSeg = $0.segments.last else { return false }
             return lastSeg.isEnglish && lastSeg.rawSlice.count >= 2
         }
         let allowHyphenInToken = session.isComposing
-            && !isCandidatePanelExpanded
-            && selectedIndex < pageSize
+            && !normalPanel.isExpanded
+            && normalPanel.selectedIndex < pageSize
             && charBeforeCursor != nil
             && charBeforeCursor != "-"
             && (topCandidateIsEnglish || tailSegmentIsEnglish || tailCharIsTechOrDigit || hasEnglishTailInTop3)
@@ -163,12 +220,12 @@ final class MixedInputController: IMKInputController {
             hasCommandControlOption: hasBlockedMods,
             isComposing: session.isComposing,
             rawBufferLastChar: charBeforeCursor,
-            candidateCount: candidates.count,
-            selectedIndex: selectedIndex,
+            candidateCount: normalPanel.candidates.count,
+            selectedIndex: normalPanel.selectedIndex,
             pageSize: pageSize,
             inputMode: currentMode,
             isCapsLockOn: event.modifierFlags.contains(.capsLock),
-            isExpanded: isCandidatePanelExpanded,
+            isExpanded: normalPanel.isExpanded,
             hasShift: hasShift,
             hasControl: hasControl,
             hasOption: hasOption,
@@ -245,7 +302,7 @@ final class MixedInputController: IMKInputController {
 
         case .commitSelected:
             punctuationFlipState.reset()
-            selectCandidate(at: selectedIndex, client: textClient)
+            selectCandidate(at: normalPanel.selectedIndex, client: textClient)
             return true
 
         case .commitRawBuffer:
@@ -256,41 +313,22 @@ final class MixedInputController: IMKInputController {
 
         case .moveSelection(let newIndex):
             punctuationFlipState.reset()
-            let shouldExpand: Bool
-            if newIndex >= pageSize && candidates.count > pageSize {
-                shouldExpand = true
-            } else if newIndex < pageSize {
-                shouldExpand = false
-            } else {
-                shouldExpand = isCandidatePanelExpanded
-            }
-            if newIndex != selectedIndex || shouldExpand != isCandidatePanelExpanded {
-                selectedIndex = newIndex
-                isCandidatePanelExpanded = shouldExpand
-                updateMarkedText(client: textClient)
-                runOnMainActor { self.renderCandidateWindow(for: textClient) }
+            if normalPanel.applyMove(to: newIndex, pageSize: pageSize) {
+                presentActivePanel(client: textClient, isRevision: false)
             }
             return true
 
         case .paginate(let newIndex):
             punctuationFlipState.reset()
-            let shouldExpand = (newIndex >= pageSize && candidates.count > pageSize)
-            if newIndex != selectedIndex || shouldExpand != isCandidatePanelExpanded {
-                selectedIndex = newIndex
-                isCandidatePanelExpanded = shouldExpand
-                updateMarkedText(client: textClient)
-                runOnMainActor { self.renderCandidateWindow(for: textClient) }
+            if normalPanel.applyPaginate(to: newIndex, pageSize: pageSize) {
+                presentActivePanel(client: textClient, isRevision: false)
             }
             return true
 
         case .setExpanded(let expanded, let newIndex):
             punctuationFlipState.reset()
-            let effectiveExpanded = expanded && candidates.count > pageSize
-            if effectiveExpanded != isCandidatePanelExpanded || newIndex != selectedIndex {
-                isCandidatePanelExpanded = effectiveExpanded
-                selectedIndex = newIndex
-                updateMarkedText(client: textClient)
-                runOnMainActor { self.renderCandidateWindow(for: textClient) }
+            if normalPanel.applySetExpanded(expanded, to: newIndex, pageSize: pageSize) {
+                presentActivePanel(client: textClient, isRevision: false)
             }
             return true
 
@@ -364,9 +402,7 @@ final class MixedInputController: IMKInputController {
         }
         guard session.isComposing, let textClient = sender as? IMKTextInput else {
             inlineRevision.exitRevision()
-            revisionCandidates = []
-            revisionSelectedIndex = 0
-            isRevisionPanelExpanded = false
+            revisionPanel.reset()
             pendingEnglishAutoSpace = false
             return
         }
@@ -387,13 +423,9 @@ final class MixedInputController: IMKInputController {
         session.clear()
         sessionBaseContext = nil
         sessionCursorRect = nil
-        candidates = []
-        selectedIndex = 0
-        isCandidatePanelExpanded = false
+        normalPanel.reset()
         inlineRevision.exitRevision()
-        revisionCandidates = []
-        revisionSelectedIndex = 0
-        isRevisionPanelExpanded = false
+        revisionPanel.reset()
         pendingPartialSkippedFeedback.removeAll()
         pendingEnglishAutoSpace = false
         lastLearnedCommit = nil
@@ -590,18 +622,12 @@ final class MixedInputController: IMKInputController {
             limit: 63,
             includePrefixes: true
         )
-        self.candidates = decoded
-        self.selectedIndex = 0
-        self.isCandidatePanelExpanded = false
-        updateMarkedText(client: client)
-        runOnMainActor {
-            ModeIndicatorWindowController.shared.hide()
-            self.renderCandidateWindow(for: client)
-        }
+        normalPanel.set(decoded)
+        presentActivePanel(client: client, isRevision: false, hideModeIndicator: true)
     }
 
     private func updateMarkedText(client: IMKTextInput) {
-        let activeCandidate = (selectedIndex < candidates.count) ? candidates[selectedIndex] : nil
+        let activeCandidate = normalPanel.activeCandidate
         let lockedPrefix = session.lockedText(formatter: SharedRuntime.shared.formatter)
         let preedit = PreeditFormatter.formatWithCursor(
             lockedPrefix: lockedPrefix,
@@ -673,16 +699,16 @@ final class MixedInputController: IMKInputController {
     }
 
     private func selectCandidate(at index: Int, client: IMKTextInput) {
-        guard index < candidates.count else {
+        guard index < normalPanel.candidates.count else {
             let result = session.commitRawAll(formatter: SharedRuntime.shared.formatter)
             finalizeCommitResult(result, client: client, recordLearning: false)
             return
         }
-        let chosen = candidates[index]
+        let chosen = normalPanel.candidates[index]
         let skippedTopTexts = skippedSameSpanTexts(before: index, consumedCodeLength: chosen.consumedCodeLength)
         let consumedLen = max(1, min(chosen.consumedCodeLength, session.remainingRawCode.count))
         let stepRawCode = String(session.remainingRawCode.prefix(consumedLen)).lowercased()
-        lastCommitTop5 = Array(candidates.prefix(5).map(\.text))
+        lastCommitTop5 = Array(normalPanel.candidates.prefix(5).map(\.text))
         lastCommitChosenRank = index
 
         switch session.select(candidate: chosen, formatter: SharedRuntime.shared.formatter) {
@@ -704,11 +730,11 @@ final class MixedInputController: IMKInputController {
     }
 
     private func commitAllComposition(client: IMKTextInput) {
-        let highlighted = (selectedIndex < candidates.count) ? candidates[selectedIndex] : nil
-        let fullSpanFallback = candidates.first(where: { !$0.isPartial })
+        let highlighted = normalPanel.activeCandidate
+        let fullSpanFallback = normalPanel.candidates.first(where: { !$0.isPartial })
         let usedHighlighted = highlighted != nil && !(highlighted?.isPartial ?? true)
-        let skippedTopTexts = (usedHighlighted && selectedIndex > 0)
-            ? highlighted.map { skippedSameSpanTexts(before: selectedIndex, consumedCodeLength: $0.consumedCodeLength) } ?? []
+        let skippedTopTexts = (usedHighlighted && normalPanel.selectedIndex > 0)
+            ? highlighted.map { skippedSameSpanTexts(before: normalPanel.selectedIndex, consumedCodeLength: $0.consumedCodeLength) } ?? []
             : []
         let stepRawCode = session.remainingRawCode.lowercased()
         let stepText = usedHighlighted ? (highlighted?.text ?? "") : (fullSpanFallback?.text ?? "")
@@ -871,9 +897,7 @@ final class MixedInputController: IMKInputController {
         switch event.keyCode {
         case 53, 51: // Esc or Backspace -> exit revision cleanly back to normal composition
             inlineRevision.exitRevision()
-            revisionCandidates = []
-            revisionSelectedIndex = 0
-            isRevisionPanelExpanded = false
+            revisionPanel.reset()
             refreshCandidates(client: textClient)
             return true
 
@@ -890,11 +914,9 @@ final class MixedInputController: IMKInputController {
             return true
 
         case 49, 36: // Space or Return -> apply highlighted candidate if changed & finalize revised sentence
-            if revisionSelectedIndex < revisionCandidates.count {
-                let chosen = revisionCandidates[revisionSelectedIndex]
-                if chosen.text != inlineRevision.focusedSegment?.text {
-                    inlineRevision.replaceFocusedSegment(with: chosen)
-                }
+            if let chosen = revisionPanel.activeCandidate,
+               chosen.text != inlineRevision.focusedSegment?.text {
+                inlineRevision.replaceFocusedSegment(with: chosen)
             }
             commitInlineRevision(client: textClient)
             return true
@@ -909,51 +931,32 @@ final class MixedInputController: IMKInputController {
             hasCommandControlOption: event.modifierFlags.contains(.option),
             isComposing: true,
             rawBufferLastChar: inlineRevision.focusedRawSlice?.last,
-            candidateCount: revisionCandidates.count,
-            selectedIndex: revisionSelectedIndex,
+            candidateCount: revisionPanel.candidates.count,
+            selectedIndex: revisionPanel.selectedIndex,
             pageSize: pageSize,
             inputMode: .chineseMixed,
             isCapsLockOn: event.modifierFlags.contains(.capsLock),
-            isExpanded: isRevisionPanelExpanded,
+            isExpanded: revisionPanel.isExpanded,
             hasShift: hasShift,
             hasControl: false
         )
 
         switch action {
         case .moveSelection(let newIndex):
-            let shouldExpand: Bool
-            if newIndex >= pageSize && revisionCandidates.count > pageSize {
-                shouldExpand = true
-            } else if newIndex < pageSize {
-                shouldExpand = false
-            } else {
-                shouldExpand = isRevisionPanelExpanded
-            }
-            if newIndex != revisionSelectedIndex || shouldExpand != isRevisionPanelExpanded {
-                revisionSelectedIndex = newIndex
-                isRevisionPanelExpanded = shouldExpand
-                updateRevisionMarkedText(client: textClient)
-                Task { @MainActor in self.renderRevisionCandidateWindow(for: textClient) }
+            if revisionPanel.applyMove(to: newIndex, pageSize: pageSize) {
+                presentActivePanel(client: textClient, isRevision: true)
             }
             return true
 
         case .paginate(let newIndex):
-            let shouldExpand = (newIndex >= pageSize && revisionCandidates.count > pageSize)
-            if newIndex != revisionSelectedIndex || shouldExpand != isRevisionPanelExpanded {
-                revisionSelectedIndex = newIndex
-                isRevisionPanelExpanded = shouldExpand
-                updateRevisionMarkedText(client: textClient)
-                Task { @MainActor in self.renderRevisionCandidateWindow(for: textClient) }
+            if revisionPanel.applyPaginate(to: newIndex, pageSize: pageSize) {
+                presentActivePanel(client: textClient, isRevision: true)
             }
             return true
 
         case .setExpanded(let expanded, let newIndex):
-            let effectiveExpanded = expanded && revisionCandidates.count > pageSize
-            if effectiveExpanded != isRevisionPanelExpanded || newIndex != revisionSelectedIndex {
-                isRevisionPanelExpanded = effectiveExpanded
-                revisionSelectedIndex = newIndex
-                updateRevisionMarkedText(client: textClient)
-                Task { @MainActor in self.renderRevisionCandidateWindow(for: textClient) }
+            if revisionPanel.applySetExpanded(expanded, to: newIndex, pageSize: pageSize) {
+                presentActivePanel(client: textClient, isRevision: true)
             }
             return true
 
@@ -963,9 +966,7 @@ final class MixedInputController: IMKInputController {
 
         case .appendRawChar(let ch):
             inlineRevision.exitRevision()
-            revisionCandidates = []
-            revisionSelectedIndex = 0
-            isRevisionPanelExpanded = false
+            revisionPanel.reset()
             session.append(ch)
             refreshCandidates(client: textClient)
             return true
@@ -995,14 +996,12 @@ final class MixedInputController: IMKInputController {
     private func refreshRevisionCandidates(client: IMKTextInput) {
         guard inlineRevision.isActive, let rawSlice = inlineRevision.focusedRawSlice else {
             inlineRevision.exitRevision()
-            revisionCandidates = []
-            revisionSelectedIndex = 0
-            isRevisionPanelExpanded = false
+            revisionPanel.reset()
             refreshCandidates(client: client)
             return
         }
 
-        let baseCtx = captureContext(from: client)
+        let baseCtx = sessionBaseContext ?? captureContext(from: client)
         let revPreceding = inlineRevision.prefixContext(
             basePrecedingText: baseCtx.precedingText,
             formatter: SharedRuntime.shared.formatter
@@ -1020,33 +1019,22 @@ final class MixedInputController: IMKInputController {
             limit: 63,
             includePrefixes: false
         )
-        revisionCandidates = decoded
-        if let currentText = inlineRevision.focusedSegment?.text,
-           let matchIdx = decoded.firstIndex(where: { $0.text == currentText }) {
-            revisionSelectedIndex = matchIdx
-        } else {
-            revisionSelectedIndex = 0
-        }
-        isRevisionPanelExpanded = false
-        updateRevisionMarkedText(client: client)
-        Task { @MainActor in
-            ModeIndicatorWindowController.shared.hide()
-            self.renderRevisionCandidateWindow(for: client)
-        }
+        let initialIdx = inlineRevision.focusedSegment.flatMap { seg in
+            decoded.firstIndex(where: { $0.text == seg.text })
+        } ?? 0
+        revisionPanel.set(decoded, selectedIndex: initialIdx)
+        presentActivePanel(client: client, isRevision: true, hideModeIndicator: true)
     }
 
     private func selectRevisionCandidate(at index: Int, client: IMKTextInput) {
-        guard inlineRevision.isActive, index < revisionCandidates.count else { return }
-        let chosen = revisionCandidates[index]
-        inlineRevision.replaceFocusedSegment(with: chosen)
+        guard inlineRevision.isActive, index < revisionPanel.candidates.count else { return }
+        inlineRevision.replaceFocusedSegment(with: revisionPanel.candidates[index])
         refreshRevisionCandidates(client: client)
     }
 
     private func commitInlineRevision(client: IMKTextInput) {
         let result = inlineRevision.finalize(formatter: SharedRuntime.shared.formatter)
-        revisionCandidates = []
-        revisionSelectedIndex = 0
-        isRevisionPanelExpanded = false
+        revisionPanel.reset()
         finalizeCommitResult(result, client: client, recordLearning: true)
     }
 
@@ -1055,9 +1043,7 @@ final class MixedInputController: IMKInputController {
         let lockedPrefix = inlineRevision.lockedPrefix
         let segPrefix = inlineRevision.prefixText(formatter: formatter)
         var prefix = joinWithSpacing(lockedPrefix, segPrefix)
-        let focused = (revisionSelectedIndex < revisionCandidates.count
-            ? revisionCandidates[revisionSelectedIndex].text
-            : inlineRevision.focusedSegment?.text) ?? ""
+        let focused = (revisionPanel.activeCandidate?.text ?? inlineRevision.focusedSegment?.text) ?? ""
         var suffix = inlineRevision.suffixText(formatter: formatter)
 
         if needsSegmentBoundarySpace(prefix, focused) {
@@ -1095,34 +1081,28 @@ final class MixedInputController: IMKInputController {
         )
     }
 
-    @MainActor
-    private func renderRevisionCandidateWindow(for client: IMKTextInput) {
-        var lineRect = NSRect.zero
-        client.attributes(forCharacterIndex: 0, lineHeightRectangle: &lineRect)
-        CandidateWindowController.shared.show(
-            candidates: revisionCandidates,
-            selectedIndex: revisionSelectedIndex,
-            isExpanded: isRevisionPanelExpanded,
-            near: lineRect,
-            onSelect: { [weak self] clickedIndex in
-                self?.selectRevisionCandidate(at: clickedIndex, client: client)
-            },
-            onToggleExpand: { [weak self] in
-                guard let self, self.revisionCandidates.count > CandidateWindowController.pageSize else { return }
-                self.isRevisionPanelExpanded.toggle()
-                if !self.isRevisionPanelExpanded {
-                    self.revisionSelectedIndex = min(self.revisionSelectedIndex, CandidateWindowController.pageSize - 1)
-                }
-                self.updateRevisionMarkedText(client: client)
-                self.renderRevisionCandidateWindow(for: client)
+    private func presentActivePanel(
+        client: IMKTextInput,
+        isRevision: Bool,
+        hideModeIndicator: Bool = false
+    ) {
+        if isRevision {
+            updateRevisionMarkedText(client: client)
+        } else {
+            updateMarkedText(client: client)
+        }
+        runOnMainActor {
+            if hideModeIndicator {
+                ModeIndicatorWindowController.shared.hide()
             }
-        )
+            self.renderCandidateWindow(for: client, isRevision: isRevision)
+        }
     }
 
     private func skippedSameSpanTexts(before index: Int, consumedCodeLength: Int) -> [String] {
         guard index > 0 else { return [] }
         return Array(
-            candidates.prefix(index)
+            normalPanel.candidates.prefix(index)
                 .filter { $0.consumedCodeLength == consumedCodeLength }
                 .prefix(2)
                 .map(\.text)
@@ -1150,8 +1130,7 @@ final class MixedInputController: IMKInputController {
     }
 
     private func forgetHighlightedCandidate(client: IMKTextInput) {
-        guard session.isComposing, selectedIndex < candidates.count else { return }
-        let chosen = candidates[selectedIndex]
+        guard session.isComposing, let chosen = normalPanel.activeCandidate else { return }
         let consumedLen = min(max(chosen.consumedCodeLength, 1), session.remainingRawCode.count)
         let rawSlice = String(session.remainingRawCode.prefix(consumedLen))
         if SharedRuntime.shared.settings.enableFrictionLogging {
@@ -1160,9 +1139,9 @@ final class MixedInputController: IMKInputController {
                 type: .forgetCandidate,
                 context: ctx,
                 rawCode: rawSlice,
-                topCandidates: Array(candidates.prefix(5).map(\.text)),
+                topCandidates: Array(normalPanel.candidates.prefix(5).map(\.text)),
                 chosenText: chosen.text,
-                chosenRank: selectedIndex
+                chosenRank: normalPanel.selectedIndex
             )
         }
         SharedRuntime.shared.engine.forgetSelection(rawCode: rawSlice, selectedText: chosen.text)
@@ -1173,13 +1152,9 @@ final class MixedInputController: IMKInputController {
         session.clear()
         sessionBaseContext = nil
         sessionCursorRect = nil
-        candidates = []
-        selectedIndex = 0
-        isCandidatePanelExpanded = false
+        normalPanel.reset()
         inlineRevision.exitRevision()
-        revisionCandidates = []
-        revisionSelectedIndex = 0
-        isRevisionPanelExpanded = false
+        revisionPanel.reset()
         pendingPartialSkippedFeedback.removeAll()
         client.setMarkedText(
             "",
@@ -1200,7 +1175,7 @@ final class MixedInputController: IMKInputController {
     }
 
     @MainActor
-    private func renderCandidateWindow(for client: IMKTextInput) {
+    private func renderCandidateWindow(for client: IMKTextInput, isRevision: Bool) {
         var lineRect = sessionCursorRect ?? NSRect.zero
         if lineRect == NSRect.zero {
             client.attributes(forCharacterIndex: 0, lineHeightRectangle: &lineRect)
@@ -1208,22 +1183,27 @@ final class MixedInputController: IMKInputController {
                 sessionCursorRect = lineRect
             }
         }
+        let panel = isRevision ? revisionPanel : normalPanel
         CandidateWindowController.shared.show(
-            candidates: candidates,
-            selectedIndex: selectedIndex,
-            isExpanded: isCandidatePanelExpanded,
+            candidates: panel.candidates,
+            selectedIndex: panel.selectedIndex,
+            isExpanded: panel.isExpanded,
             near: lineRect,
             onSelect: { [weak self] clickedIndex in
-                self?.selectCandidate(at: clickedIndex, client: client)
+                if isRevision {
+                    self?.selectRevisionCandidate(at: clickedIndex, client: client)
+                } else {
+                    self?.selectCandidate(at: clickedIndex, client: client)
+                }
             },
             onToggleExpand: { [weak self] in
-                guard let self, self.candidates.count > CandidateWindowController.pageSize else { return }
-                self.isCandidatePanelExpanded.toggle()
-                if !self.isCandidatePanelExpanded {
-                    self.selectedIndex = min(self.selectedIndex, CandidateWindowController.pageSize - 1)
-                }
-                self.updateMarkedText(client: client)
-                self.renderCandidateWindow(for: client)
+                guard let self else { return }
+                let pageSize = CandidateWindowController.pageSize
+                let toggled = isRevision
+                    ? self.revisionPanel.toggleExpanded(pageSize: pageSize)
+                    : self.normalPanel.toggleExpanded(pageSize: pageSize)
+                guard toggled else { return }
+                self.presentActivePanel(client: client, isRevision: isRevision)
             }
         )
     }

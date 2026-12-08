@@ -57,18 +57,18 @@ public extension InputEngine {
 }
 
 /// Default single-process mixed Chinese/English input engine backed by `MixedLatticeDecoder`,
-/// optional zero-copy `RimeGramLM`, `NeuralPairwiseReranker`, `CrossLingualClassLM`,
+/// optional zero-copy `RimeGramLM`, unified `CandidateReranker`, `CrossLingualClassLM`,
 /// `AdaptiveUserMemory`, and `LexiconStore`.
 public final class MixedEngine: InputEngine, @unchecked Sendable {
     public let lexicon: LexiconStore
     public let gramLM: RimeGramLM?
     public let decoder: MixedLatticeDecoder
-    public let disambiguator: PostLatticeDisambiguator?
-    public let reranker: NeuralPairwiseReranker?
+    public let reranker: CandidateReranker?
     public let classLM: CrossLingualClassLM?
     public let adaptiveMemory: AdaptiveUserMemory?
     public let neuralLM: CoreMLNeuralLM?
     public let neuralLMWeight: Double
+    private let needsFallbackAdaptiveSignals: Bool
 
     public init(
         scheme: ShuangpinScheme,
@@ -95,6 +95,8 @@ public final class MixedEngine: InputEngine, @unchecked Sendable {
         self.adaptiveMemory = adaptiveMemory
         self.neuralLM = neuralLM
         self.neuralLMWeight = neuralLMWeight
+        self.needsFallbackAdaptiveSignals = adaptiveMemory != nil
+            && (latticeWeights.cacheLMWeight == 0.0 || latticeWeights.userMarginWeight == 0.0)
         self.decoder = MixedLatticeDecoder(
             scheme: scheme,
             lexicon: lexicon,
@@ -110,20 +112,19 @@ public final class MixedEngine: InputEngine, @unchecked Sendable {
             adaptiveMemory: adaptiveMemory,
             enableFuzzyTyping: enableFuzzyTyping
         )
-        if let weights = disambiguatorWeights {
-            let base = PostLatticeDisambiguator(weights: weights, gramLM: gramLM)
-            self.disambiguator = base
-            if let rerankerModel {
-                self.reranker = NeuralPairwiseReranker(
-                    model: rerankerModel,
-                    baseDisambiguator: base,
-                    classLM: classLM ?? .default
-                )
-            } else {
-                self.reranker = nil
-            }
+        if let rerankerModel, disambiguatorWeights != nil {
+            self.reranker = CandidateReranker(
+                model: rerankerModel,
+                gramLM: gramLM,
+                classLM: classLM ?? .default
+            )
+        } else if let weights = disambiguatorWeights {
+            self.reranker = CandidateReranker(
+                disambiguatorWeights: weights,
+                gramLM: gramLM,
+                classLM: classLM ?? .default
+            )
         } else {
-            self.disambiguator = nil
             self.reranker = nil
         }
     }
@@ -139,40 +140,36 @@ public final class MixedEngine: InputEngine, @unchecked Sendable {
         includePrefixes: Bool
     ) -> [Candidate] {
         let fullSpan: [Candidate]
-        if reranker != nil || disambiguator != nil {
+        if let reranker {
             // When interleaving prefixes for multi-key streams (n >= 3), `interleavePrefixCandidates` keeps
             // at most Top-8 full-span phrases (n == 3..4) or Top-2 sentences (n >= 5), so cap latticeTopK at 12
             // (keeping beamWidth <= 16 instead of 50) while leaving n <= 2 at full limit for single-syllable pages.
             let latticeTopK = (includePrefixes && rawCode.count >= 3)
                 ? min(max(limit, 10), 12)
                 : max(limit, 10)
-            let l1Start = CFAbsoluteTimeGetCurrent()
             let latticeCands = decoder.decode(rawCode: rawCode, context: context, topK: latticeTopK)
-            // Rerank the top 10 lattice candidates for sub-millisecond latency & calibrated precision,
-            // while preserving all remaining candidates (`11...limit`) for rich multi-page pagination.
+            // Rerank the top 10 lattice candidates directly from L1 pre-accumulated stats
+            // while preserving remaining candidates (`11...limit`) for rich multi-page pagination.
             let rerankCount = min(latticeCands.count, 10)
             let headSlice = Array(latticeCands.prefix(rerankCount))
             var rerankedHead: [Candidate]
-            if let reranker {
-                let hasTopics = (self.adaptiveMemory?.topicTokenCount() ?? 0) > 0
-                let hasMargins = self.adaptiveMemory?.hasUserMargins ?? false
+            if needsFallbackAdaptiveSignals, let adaptiveMemory {
+                let hasTopics = adaptiveMemory.topicTokenCount() > 0
+                let hasMargins = adaptiveMemory.hasUserMargins
                 rerankedHead = reranker.rerank(
                     candidates: headSlice,
                     context: context,
                     signalsProvider: { cand in
-                        let cacheScore = hasTopics
-                            ? (self.adaptiveMemory?.cacheBonus(
-                                forCandidateText: cand.text,
-                                segments: cand.segments
-                            ) ?? 0.0)
-                            : 0.0
-                        let marginScore = hasMargins
-                            ? self.userContextMargin(
-                                rawCode: rawCode,
-                                candidate: cand,
-                                context: context
-                            )
-                            : 0.0
+                        let cacheScore = cand.latticeStats?.cacheBonus ?? (
+                            hasTopics
+                                ? adaptiveMemory.cacheBonus(forCandidateText: cand.text, segments: cand.segments)
+                                : 0.0
+                        )
+                        let marginScore = cand.latticeStats?.userContextMargin ?? (
+                            hasMargins
+                                ? self.userContextMargin(rawCode: rawCode, candidate: cand, context: context)
+                                : 0.0
+                        )
                         return RerankerSignals(
                             cacheLMScore: cacheScore,
                             userContextMargin: marginScore,
@@ -181,36 +178,29 @@ public final class MixedEngine: InputEngine, @unchecked Sendable {
                     },
                     limit: rerankCount
                 )
-            } else if let disambiguator {
-                rerankedHead = disambiguator.rerank(
+            } else {
+                rerankedHead = reranker.rerank(
                     candidates: headSlice,
                     context: context,
                     limit: rerankCount
                 )
-            } else {
-                rerankedHead = headSlice
             }
 
             if let neuralLM, neuralLMWeight > 0, rawCode.count >= 4, rerankedHead.count >= 2 {
                 let topScore = rerankedHead[0].score
                 let secondScore = rerankedHead[1].score
                 let l1Margin = topScore - secondScore
-                // Run synchronous CoreML neural reranking on multi-word/long inputs (`>= 6` keys)
-                // or context-conditioned 4-5 key inputs when L1 isn't already overwhelmingly decisive.
-                // Contextless 4-5 key 2-char words stay on L1 + user memory so dictionary/forget
-                // ordering is never overridden without sentence context.
+                // Purely deterministic neural reranking gate (no wall-clock branch):
+                // triggers on multi-word/long inputs (`>= 6` keys) or context-conditioned 4-5 key inputs
+                // when L1/L2A top candidates remain competitive.
                 let hasContext = !context.precedingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                let l1ElapsedMs = (CFAbsoluteTimeGetCurrent() - l1Start) * 1000.0
                 let shouldRunNeural: Bool
                 if includePrefixes {
-                    // Real-time keystroke budget guard: run synchronous CoreML ANE reranking whenever L1
-                    // finished within budget (`<= 3.8 ms`), keeping total streaming P95 strictly <= 8 ms
-                    // with zero async ghost-swap flicker.
-                    let withinBudget = l1ElapsedMs <= 3.8
-                    shouldRunNeural = withinBudget && (
-                        (rawCode.count >= 6 && l1Margin < 8.0 && (rawCode.count % 2 == 0 || l1Margin < 3.5))
-                            || (hasContext && rawCode.count >= 4 && l1Margin < 4.5)
-                    )
+                    shouldRunNeural = (
+                        rawCode.count >= 6
+                            && l1Margin < 8.0
+                            && (rawCode.count % 2 == 0 || l1Margin < 3.5)
+                    ) || (hasContext && rawCode.count >= 4 && l1Margin < 4.5)
                 } else {
                     shouldRunNeural = (rawCode.count >= 6 && l1Margin < 10.0)
                         || (hasContext && rawCode.count >= 4 && l1Margin < 5.5)
@@ -302,7 +292,7 @@ public final class MixedEngine: InputEngine, @unchecked Sendable {
     ) {
         let isScopedShortEnAcronym = adaptiveMemory != nil
             && appPrior != .balanced
-            && PostLatticeDisambiguator.highConflictShortAcronyms.contains(rawCode.lowercased())
+            && CandidateReranker.highConflictShortAcronyms.contains(rawCode.lowercased())
             && !chosenText.contains(where: MixedTextFormatter.isCJK)
         if !isScopedShortEnAcronym {
             lexicon.recordSelection(rawCode: rawCode, selectedText: chosenText)
@@ -325,7 +315,7 @@ public final class MixedEngine: InputEngine, @unchecked Sendable {
     ) {
         let isScopedShortEnAcronym = adaptiveMemory != nil
             && appPrior != .balanced
-            && PostLatticeDisambiguator.highConflictShortAcronyms.contains(rawCode.lowercased())
+            && CandidateReranker.highConflictShortAcronyms.contains(rawCode.lowercased())
             && !chosenText.contains(where: MixedTextFormatter.isCJK)
         if !isScopedShortEnAcronym {
             lexicon.revertSelection(rawCode: rawCode, selectedText: chosenText)
