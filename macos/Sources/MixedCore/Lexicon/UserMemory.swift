@@ -748,8 +748,13 @@ public final class UserMemory: @unchecked Sendable {
         guard let (key, chosen) = Self.normalizedPair(rawCode, chosenText) else { return }
         let appScope = Self.scopeKey(for: appPrior)
         let prevToken = Self.extractPrevToken(from: precedingText)
-        let isScopedShortEnAcronym = Self.isAppScopedShortEnAcronym(rawCode: key, text: chosen, appPrior: appPrior)
         let uniqueSkipped = Self.deduplicatedSkipped(skippedTopTexts, excluding: chosen)
+        let isScopedShortEnAcronym = Self.isAppScopedSelection(
+            rawCode: key,
+            text: chosen,
+            skippedTexts: uniqueSkipped,
+            appPrior: appPrior
+        )
 
         let isSingleCharCn = Self.isSingleCharChineseCode(rawCode: key, text: chosen)
         let isTwoCharSingleCn = Self.isTwoCharSingleChineseCode(rawCode: key, text: chosen)
@@ -818,8 +823,13 @@ public final class UserMemory: @unchecked Sendable {
         guard let (key, chosen) = Self.normalizedPair(rawCode, chosenText) else { return }
         let appScope = Self.scopeKey(for: appPrior)
         let prevToken = Self.extractPrevToken(from: precedingText)
-        let isScopedShortEnAcronym = Self.isAppScopedShortEnAcronym(rawCode: key, text: chosen, appPrior: appPrior)
         let uniqueSkipped = Self.deduplicatedSkipped(skippedTopTexts, excluding: chosen)
+        let isScopedShortEnAcronym = Self.isAppScopedSelection(
+            rawCode: key,
+            text: chosen,
+            skippedTexts: uniqueSkipped,
+            appPrior: appPrior
+        )
 
         let isSingleCharCn = Self.isSingleCharChineseCode(rawCode: key, text: chosen)
         let isTwoCharSingleCn = Self.isTwoCharSingleChineseCode(rawCode: key, text: chosen)
@@ -845,6 +855,11 @@ public final class UserMemory: @unchecked Sendable {
                 }
                 if !prevToken.isEmpty {
                     revertMarginLocked(for: UserMemorySnapshot.MarginKey(appScope: appScope, prevToken: prevToken, rawCode: key, text: skipped), delta: config.negativeStepEta, countDelta: 0, ops: &ops)
+                }
+            }
+            if !isScopedShortEnAcronym {
+                for token in Self.extractTopicTokens(from: chosen) {
+                    removeLatestTopicTokenLocked(key: token.key)
                 }
             }
             publishSnapshotLocked()
@@ -1143,6 +1158,13 @@ public final class UserMemory: @unchecked Sendable {
         topicIndex[key] = list.isEmpty ? nil : list
     }
 
+    private func removeLatestTopicTokenLocked(key: String) {
+        guard var list = topicIndex[key], !list.isEmpty else { return }
+        list.removeLast()
+        activeTopicCount = max(0, activeTopicCount - 1)
+        topicIndex[key] = list.isEmpty ? nil : list
+    }
+
     private func pruneExpiredTopicsLocked(nowTs: TimeInterval) {
         let cutoff = nowTs - config.cacheTauSeconds * 5.0
         while topicQueueHead < topicQueue.count {
@@ -1189,10 +1211,21 @@ public final class UserMemory: @unchecked Sendable {
         }
     }
 
-    private static func isAppScopedShortEnAcronym(rawCode: String, text: String, appPrior: AppLanguagePrior) -> Bool {
-        appPrior != .balanced
-            && CandidateReranker.highConflictShortAcronyms.contains(rawCode)
-            && !text.contains(where: MixedTextFormatter.isCJK)
+    private static func isAppScopedSelection(
+        rawCode: String,
+        text: String,
+        skippedTexts: [String],
+        appPrior: AppLanguagePrior
+    ) -> Bool {
+        guard appPrior != .balanced else { return false }
+        let chosenHasCJK = text.contains(where: MixedTextFormatter.isCJK)
+        if !chosenHasCJK && CandidateReranker.highConflictShortAcronyms.contains(rawCode) {
+            return true
+        }
+        guard rawCode.count == 4 else { return false }
+        return skippedTexts.contains { skipped in
+            skipped.contains(where: MixedTextFormatter.isCJK) != chosenHasCJK
+        }
     }
 
     static func isSingleCharChineseCode(rawCode: String, text: String) -> Bool {
