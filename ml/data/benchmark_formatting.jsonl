@@ -97,3 +97,144 @@
 {"id": "fmt_097", "category": "clause_state", "kind": "clause_state", "preceding": "版本 3.14", "active_raw": "", "app_prior": "balanced", "expected": "codeOrURL"}
 {"id": "fmt_098", "category": "clause_state", "kind": "clause_state", "preceding": "当前时间 12", "active_raw": "", "app_prior": "balanced", "expected": "codeOrURL"}
 {"id": "fmt_099", "category": "clause_state", "kind": "clause_state", "preceding": "调用 foo_bar", "active_raw": "", "app_prior": "balanced", "expected": "codeOrURL"}
+{"id": "fmt_100", "category": "cn_en_tail_punctuation", "kind": "punctuation", "key": ".", "preceding": "本地先跑通 Docker", "active_raw": "", "app_prior": "englishHeavy", "expected": "。"}
+{"id": "fmt_101", "category": "cn_en_tail_punctuation", "kind": "punctuation", "key": ",", "preceding": "先用 Swift", "active_raw": "", "app_prior": "englishHeavy", "expected": "，"}
+{"id": "fmt_102", "category": "cn_en_tail_punctuation", "kind": "punctuation", "key": "?", "preceding": "要不要升级 macOS", "active_raw": "", "app_prior": "balanced", "expected": "？"}
+{"id": "fmt_103", "category": "cn_en_tail_punctuation", "kind": "punctuation", "key": "!", "preceding": "终于跑通 Kubernetes", "active_raw": "", "app_prior": "englishHeavy", "expected": "！"}
+{"id": "fmt_104", "category": "cn_en_tail_punctuation", "kind": "punctuation", "key": ":", "preceding": "关键依赖如下 Redis", "active_raw": "", "app_prior": "balanced", "expected": "："}
+{"id": "fmt_105", "category": "cn_en_tail_punctuation", "kind": "punctuation", "key": ";", "preceding": "前端用 React", "active_raw": "", "app_prior": "englishHeavy", "expected": "；"}
+{"id": "fmt_106", "category": "cn_en_tail_punctuation", "kind": "punctuation", "key": "(", "preceding": "接入 OpenAI", "active_raw": "", "app_prior": "balanced", "expected": "（"}
+{"id": "fmt_107", "category": "cn_en_tail_punctuation", "kind": "punctuation", "key": "[", "preceding": "查看 GitHub", "active_raw": "", "app_prior": "balanced", "expected": "【"}
+{"id": "fmt_108", "category": "cn_en_tail_punctuation", "kind": "punctuation", "key": "<", "preceding": "推荐看 Rust", "active_raw": "", "app_prior": "balanced", "expected": "《"}
+{"id": "fmt_109", "category": "cn_en_tail_punctuation", "kind": "punctuation", "key": "\\", "preceding": "支持 Python", "active_raw": "", "app_prior": "balanced", "expected": "、"}
+{"id": "fmt_110", "category": "cn_en_tail_punctuation", "kind": "punctuation", "key": "^", "preceding": "试了好几次 Cursor", "active_raw": "", "app_prior": "balanced", "expected": "……"}
+{"id": "fmt_111", "category": "cn_en_tail_punctuation", "kind": "punctuation", "key": "$", "preceding": "买了会员花了 ChatGPT", "active_raw": "", "app_prior": "balanced", "expected": "￥"}
+{"id": "fmt_112", "category": "cn_punctuation", "kind": "punctuation", "key": ".", "preceding": "全部验证通过", "active_raw": "", "app_prior": "balanced", "expected": "。"}
+{"id": "fmt_113", "category": "cn_punctuation", "kind": "punctuation", "key": ",", "preceding": "如果方便的话", "active_raw": "", "app_prior": "balanced", "expected": "，"}
+{"id": "fmt_114", "category": "cn_punctuation", "kind": "punctuation", "key": "?", "preceding": "这个方案可行吗", "active_raw": "", "app_prior": "balanced", "expected": "？"}
+{"id": "fmt_115", "category": "cn_punctuation", "kind": "punctuation", "key": "!", "preceding": "速度提升太明显了", "active_raw": "", "app_prior": "balanced", "expected": "！"}
+{"id": "fmt_116", "category": "cn_punctuation", "kind": "punctuation", "key": ":", "preceding": "核心步骤包括", "active_raw": "", "app_prior": "balanced", "expected": "："}
+{"id": "fmt_117", "category": "cn_punctuation", "kind": "punctuation", "key": ";", "preceding": "第一阶段完成", "active_raw": "", "app_prior": "balanced", "expected": "；"}
+{"id": "fmt_118", "category": "cn_punctuation", "kind": "punctuation", "key": "<", "preceding": "今天读完", "active_raw": "", "app_prior": "balanced", "expected": "《"}
+{"id": "fmt_119", "category": "cn_punctuation", "kind": "punctuation", "key": ">", "preceding": "《三体", "active_raw": "", "app_prior": "balanced", "expected": "》"}
+{"id": "fmt_120", "category": "cn_punctuation", "kind": "punctuation", "key": "(", "preceding": "详见说明", "active_raw": "", "app_prior": "balanced", "expected": "（"}
+{"id": "fmt_121", "category": "cn_punctuation", "kind": "punctuation", "key": ")", "preceding": "详见说明（附后", "active_raw": "", "app_prior": "balanced", "expected": "）"}
+{"id": "fmt_122", "category": "cn_punctuation", "kind": "punctuation", "key": "[", "preceding": "标签", "active_raw": "", "app_prior": "balanced", "expected": "【"}
+{"id": "fmt_123", "category": "cn_punctuation", "kind": "punctuation", "key": "]", "preceding": "标签【重要", "active_raw": "", "app_prior": "balanced", "expected": "】"}
+{"id": "fmt_124", "category": "cn_punctuation", "kind": "punctuation", "key": "\\", "preceding": "包含北京", "active_raw": "", "app_prior": "balanced", "expected": "、"}
+{"id": "fmt_125", "category": "cn_punctuation", "kind": "punctuation", "key": "^", "preceding": "先等等看", "active_raw": "", "app_prior": "balanced", "expected": "……"}
+{"id": "fmt_126", "category": "cn_punctuation", "kind": "punctuation", "key": ",", "preceding": "太棒了！接下来继续", "active_raw": "", "app_prior": "englishHeavy", "expected": "，"}
+{"id": "fmt_127", "category": "en_punctuation", "kind": "punctuation", "key": ".", "preceding": "all tests passed", "active_raw": "", "app_prior": "balanced", "expected": "."}
+{"id": "fmt_128", "category": "en_punctuation", "kind": "punctuation", "key": ",", "preceding": "first of all", "active_raw": "", "app_prior": "balanced", "expected": ","}
+{"id": "fmt_129", "category": "en_punctuation", "kind": "punctuation", "key": "?", "preceding": "ready to deploy", "active_raw": "", "app_prior": "balanced", "expected": "?"}
+{"id": "fmt_130", "category": "en_punctuation", "kind": "punctuation", "key": "!", "preceding": "ship it now", "active_raw": "", "app_prior": "balanced", "expected": "!"}
+{"id": "fmt_131", "category": "en_punctuation", "kind": "punctuation", "key": ":", "preceding": "summary", "active_raw": "", "app_prior": "balanced", "expected": ":"}
+{"id": "fmt_132", "category": "en_punctuation", "kind": "punctuation", "key": ";", "preceding": "let x = 1", "active_raw": "", "app_prior": "balanced", "expected": ";"}
+{"id": "fmt_133", "category": "en_punctuation", "kind": "punctuation", "key": "(", "preceding": "call func", "active_raw": "", "app_prior": "balanced", "expected": "("}
+{"id": "fmt_134", "category": "en_punctuation", "kind": "punctuation", "key": ")", "preceding": "call func(arg", "active_raw": "", "app_prior": "balanced", "expected": ")"}
+{"id": "fmt_135", "category": "en_punctuation", "kind": "punctuation", "key": "[", "preceding": "items", "active_raw": "", "app_prior": "balanced", "expected": "["}
+{"id": "fmt_136", "category": "en_punctuation", "kind": "punctuation", "key": "]", "preceding": "items[0", "active_raw": "", "app_prior": "balanced", "expected": "]"}
+{"id": "fmt_137", "category": "en_punctuation", "kind": "punctuation", "key": "'", "preceding": "it", "active_raw": "", "app_prior": "balanced", "expected": "'"}
+{"id": "fmt_138", "category": "en_punctuation", "kind": "punctuation", "key": ",", "preceding": "没问题？let us check", "active_raw": "", "app_prior": "balanced", "expected": ","}
+{"id": "fmt_139", "category": "numeric_code_punctuation", "kind": "punctuation", "key": ".", "preceding": "打开 https://github.com/org", "active_raw": "", "app_prior": "balanced", "expected": "."}
+{"id": "fmt_140", "category": "numeric_code_punctuation", "kind": "punctuation", "key": ",", "preceding": "打开 https://github.com/org", "active_raw": "", "app_prior": "balanced", "expected": "，"}
+{"id": "fmt_141", "category": "numeric_code_punctuation", "kind": "punctuation", "key": "?", "preceding": "访问 docs.example.com", "active_raw": "", "app_prior": "balanced", "expected": "？"}
+{"id": "fmt_142", "category": "numeric_code_punctuation", "kind": "punctuation", "key": "/", "preceding": "打开 https://github.com/org", "active_raw": "", "app_prior": "balanced", "expected": "/"}
+{"id": "fmt_143", "category": "numeric_code_punctuation", "kind": "punctuation", "key": "/", "preceding": "编辑 /usr/local", "active_raw": "", "app_prior": "balanced", "expected": "/"}
+{"id": "fmt_144", "category": "numeric_code_punctuation", "kind": "punctuation", "key": ".", "preceding": "打开 ", "active_raw": "src/main.swift", "app_prior": "balanced", "expected": "."}
+{"id": "fmt_145", "category": "numeric_code_punctuation", "kind": "punctuation", "key": ":", "preceding": "打开 src/main.swift", "active_raw": "", "app_prior": "balanced", "expected": ":"}
+{"id": "fmt_146", "category": "numeric_code_punctuation", "kind": "punctuation", "key": ",", "preceding": "打开 src/main.swift", "active_raw": "", "app_prior": "balanced", "expected": "，"}
+{"id": "fmt_147", "category": "numeric_code_punctuation", "kind": "punctuation", "key": "\\", "preceding": "路径 C:\\Users\\dev", "active_raw": "", "app_prior": "balanced", "expected": "\\"}
+{"id": "fmt_148", "category": "numeric_code_punctuation", "kind": "punctuation", "key": ".", "preceding": "升级到 v2.3", "active_raw": "", "app_prior": "balanced", "expected": "."}
+{"id": "fmt_149", "category": "numeric_code_punctuation", "kind": "punctuation", "key": ",", "preceding": "升级到 v2.3.1", "active_raw": "", "app_prior": "balanced", "expected": "，"}
+{"id": "fmt_150", "category": "numeric_code_punctuation", "kind": "punctuation", "key": ".", "preceding": "版本号 ", "active_raw": "v2.3.1", "app_prior": "balanced", "expected": "."}
+{"id": "fmt_151", "category": "numeric_code_punctuation", "kind": "punctuation", "key": ".", "preceding": "准确率达到 99", "active_raw": "", "app_prior": "balanced", "expected": "."}
+{"id": "fmt_152", "category": "numeric_code_punctuation", "kind": "punctuation", "key": ",", "preceding": "准确率达到 99.5%", "active_raw": "", "app_prior": "balanced", "expected": "，"}
+{"id": "fmt_153", "category": "numeric_code_punctuation", "kind": "punctuation", "key": "$", "preceding": "一共花了 100", "active_raw": "", "app_prior": "balanced", "expected": "$"}
+{"id": "fmt_154", "category": "numeric_code_punctuation", "kind": "punctuation", "key": ":", "preceding": "监听 localhost:8080", "active_raw": "", "app_prior": "balanced", "expected": ":"}
+{"id": "fmt_155", "category": "numeric_code_punctuation", "kind": "punctuation", "key": ":", "preceding": "当前时间 12:30", "active_raw": "", "app_prior": "balanced", "expected": ":"}
+{"id": "fmt_156", "category": "numeric_code_punctuation", "kind": "punctuation", "key": ",", "preceding": "加上 --strict", "active_raw": "", "app_prior": "balanced", "expected": "，"}
+{"id": "fmt_157", "category": "numeric_code_punctuation", "kind": "punctuation", "key": "(", "preceding": "加上 --strict", "active_raw": "", "app_prior": "balanced", "expected": "("}
+{"id": "fmt_158", "category": "numeric_code_punctuation", "kind": "punctuation", "key": "!", "preceding": "命令跑挂了 --strict", "active_raw": "", "app_prior": "balanced", "expected": "！"}
+{"id": "fmt_159", "category": "numeric_code_punctuation", "kind": "punctuation", "key": ".", "preceding": "调用 foo_bar", "active_raw": "", "app_prior": "balanced", "expected": "."}
+{"id": "fmt_160", "category": "numeric_code_punctuation", "kind": "punctuation", "key": "(", "preceding": "调用 foo_bar", "active_raw": "", "app_prior": "balanced", "expected": "("}
+{"id": "fmt_161", "category": "numeric_code_punctuation", "kind": "punctuation", "key": ";", "preceding": "调用 foo_bar", "active_raw": "", "app_prior": "balanced", "expected": "；"}
+{"id": "fmt_162", "category": "numeric_code_punctuation", "kind": "punctuation", "key": ",", "preceding": "发送给 dev@example.com", "active_raw": "", "app_prior": "balanced", "expected": "，"}
+{"id": "fmt_163", "category": "numeric_code_punctuation", "kind": "punctuation", "key": "<", "preceding": "使用 std::", "active_raw": "", "app_prior": "balanced", "expected": "<"}
+{"id": "fmt_164", "category": "numeric_code_punctuation", "kind": "punctuation", "key": ".", "preceding": "进入 ~/Documents/", "active_raw": "", "app_prior": "balanced", "expected": "."}
+{"id": "fmt_165", "category": "app_prior_punctuation", "kind": "punctuation", "key": ".", "preceding": "", "active_raw": "", "app_prior": "englishHeavy", "expected": "."}
+{"id": "fmt_166", "category": "app_prior_punctuation", "kind": "punctuation", "key": "?", "preceding": "", "active_raw": "", "app_prior": "englishHeavy", "expected": "?"}
+{"id": "fmt_167", "category": "app_prior_punctuation", "kind": "punctuation", "key": "!", "preceding": "", "active_raw": "", "app_prior": "englishHeavy", "expected": "!"}
+{"id": "fmt_168", "category": "app_prior_punctuation", "kind": "punctuation", "key": "(", "preceding": "", "active_raw": "", "app_prior": "englishHeavy", "expected": "("}
+{"id": "fmt_169", "category": "app_prior_punctuation", "kind": "punctuation", "key": "\"", "preceding": "", "active_raw": "", "app_prior": "englishHeavy", "expected": "\""}
+{"id": "fmt_170", "category": "app_prior_punctuation", "kind": "punctuation", "key": ".", "preceding": "", "active_raw": "", "app_prior": "chineseHeavy", "expected": "。"}
+{"id": "fmt_171", "category": "app_prior_punctuation", "kind": "punctuation", "key": "?", "preceding": "", "active_raw": "", "app_prior": "chineseHeavy", "expected": "？"}
+{"id": "fmt_172", "category": "app_prior_punctuation", "kind": "punctuation", "key": "!", "preceding": "", "active_raw": "", "app_prior": "chineseHeavy", "expected": "！"}
+{"id": "fmt_173", "category": "app_prior_punctuation", "kind": "punctuation", "key": "(", "preceding": "", "active_raw": "", "app_prior": "chineseHeavy", "expected": "（"}
+{"id": "fmt_174", "category": "app_prior_punctuation", "kind": "punctuation", "key": "\"", "preceding": "", "active_raw": "", "app_prior": "chineseHeavy", "expected": "“"}
+{"id": "fmt_175", "category": "app_prior_punctuation", "kind": "punctuation", "key": ".", "preceding": "测试通过！", "active_raw": "", "app_prior": "englishHeavy", "expected": "。"}
+{"id": "fmt_176", "category": "app_prior_punctuation", "kind": "punctuation", "key": ",", "preceding": "第一行\n", "active_raw": "", "app_prior": "englishHeavy", "expected": "，"}
+{"id": "fmt_177", "category": "tap_flip", "kind": "tap_flip", "keys": [".", "."], "delays": [0.0, 1.49], "preceding": "为了保住 cache", "app_prior": "balanced", "expected_final": "."}
+{"id": "fmt_178", "category": "tap_flip", "kind": "tap_flip", "keys": [".", "."], "delays": [0.0, 1.51], "preceding": "为了保住 cache", "app_prior": "balanced", "expected_final": "。。"}
+{"id": "fmt_179", "category": "tap_flip", "kind": "tap_flip", "keys": ["\"", "\""], "delays": [0.0, 0.3], "preceding": "他说", "app_prior": "balanced", "expected_final": "“”"}
+{"id": "fmt_180", "category": "tap_flip", "kind": "tap_flip", "keys": ["'", "'"], "delays": [0.0, 0.3], "preceding": "所谓", "app_prior": "balanced", "expected_final": "‘’"}
+{"id": "fmt_181", "category": "tap_flip", "kind": "tap_flip", "keys": ["(", "("], "delays": [0.0, 0.3], "preceding": "注意", "app_prior": "balanced", "expected_final": "（（"}
+{"id": "fmt_182", "category": "tap_flip", "kind": "tap_flip", "keys": ["[", "["], "delays": [0.0, 0.3], "preceding": "参考", "app_prior": "balanced", "expected_final": "【【"}
+{"id": "fmt_183", "category": "tap_flip", "kind": "tap_flip", "keys": [".", "."], "delays": [0.0, 0.4], "preceding": "访问 github.com", "app_prior": "balanced", "expected_final": "。"}
+{"id": "fmt_184", "category": "tap_flip", "kind": "tap_flip", "keys": [",", ","], "delays": [0.0, 0.4], "preceding": "版本 v2.3.1", "app_prior": "balanced", "expected_final": ","}
+{"id": "fmt_185", "category": "tap_flip", "kind": "tap_flip", "keys": ["?", "!"], "delays": [0.0, 0.3], "preceding": "真的吗", "app_prior": "balanced", "expected_final": "？！"}
+{"id": "fmt_186", "category": "tap_flip", "kind": "tap_flip", "keys": [";", ":"], "delays": [0.0, 0.3], "preceding": "注意以下几点", "app_prior": "balanced", "expected_final": "；："}
+{"id": "fmt_187", "category": "tap_flip", "kind": "tap_flip", "keys": [".", ".", "."], "delays": [0.0, 0.3, 0.6], "preceding": "hello world", "app_prior": "balanced", "expected_final": "。。"}
+{"id": "fmt_188", "category": "tap_flip", "kind": "tap_flip", "keys": ["!", "!", "!"], "delays": [0.0, 0.3, 0.6], "preceding": "太棒了", "app_prior": "balanced", "expected_final": "!！"}
+{"id": "fmt_189", "category": "tap_flip", "kind": "tap_flip", "keys": [",", ","], "delays": [0.0, 0.4], "preceding": "", "app_prior": "englishHeavy", "expected_final": "，"}
+{"id": "fmt_190", "category": "tap_flip", "kind": "tap_flip", "keys": [".", "."], "delays": [0.0, 0.4], "preceding": "", "app_prior": "chineseHeavy", "expected_final": "."}
+{"id": "fmt_191", "category": "tap_flip", "kind": "tap_flip", "keys": [":", ":", ":"], "delays": [0.0, 0.2, 0.4], "preceding": "说明如下", "app_prior": "balanced", "expected_final": ":："}
+{"id": "fmt_192", "category": "pangu_compound", "kind": "pangu", "text": "清理E盘空间", "expected": "清理E盘空间"}
+{"id": "fmt_193", "category": "pangu_compound", "kind": "pangu", "text": "去查O型血", "expected": "去查O型血"}
+{"id": "fmt_194", "category": "pangu_compound", "kind": "pangu", "text": "画了S型曲线", "expected": "画了S型曲线"}
+{"id": "fmt_195", "category": "pangu_compound", "kind": "pangu", "text": "试了N次还是不行", "expected": "试了N次还是不行"}
+{"id": "fmt_196", "category": "pangu_compound", "kind": "pangu", "text": "微博大V都在转发", "expected": "微博大V都在转发"}
+{"id": "fmt_197", "category": "pangu_compound", "kind": "pangu", "text": "看一眼K线走势", "expected": "看一眼K线走势"}
+{"id": "fmt_198", "category": "pangu_mixed", "kind": "pangu", "text": "升级到v2.3.1版本", "expected": "升级到 v2.3.1 版本"}
+{"id": "fmt_199", "category": "pangu_mixed", "kind": "pangu", "text": "准确率达到99.5%以上", "expected": "准确率达到 99.5%以上"}
+{"id": "fmt_200", "category": "pangu_mixed", "kind": "pangu", "text": "花费$100美元", "expected": "花费$100 美元"}
+{"id": "fmt_201", "category": "pangu_mixed", "kind": "pangu", "text": "使用(Python)和“AI”", "expected": "使用(Python)和“AI”"}
+{"id": "fmt_202", "category": "pangu_mixed", "kind": "pangu", "text": "运行--strict模式", "expected": "运行--strict 模式"}
+{"id": "fmt_203", "category": "pangu_mixed", "kind": "pangu", "text": "打开/usr/local/bin目录", "expected": "打开/usr/local/bin 目录"}
+{"id": "fmt_204", "category": "pangu_mixed", "kind": "pangu", "text": "调用foo_bar函数", "expected": "调用 foo_bar 函数"}
+{"id": "fmt_205", "category": "pangu_mixed", "kind": "pangu", "text": "共128个测试用例", "expected": "共 128 个测试用例"}
+{"id": "fmt_206", "category": "pangu_mixed", "kind": "pangu", "text": "在macOS15上跑CoreML", "expected": "在 macOS15 上跑 CoreML"}
+{"id": "fmt_207", "category": "pangu_mixed", "kind": "pangu", "text": "用P图软件处理JPG图片", "expected": "用P图软件处理 JPG 图片"}
+{"id": "fmt_208", "category": "pangu_preserve_space", "kind": "pangu", "text": "用 Python 3", "expected": "用 Python 3"}
+{"id": "fmt_209", "category": "pangu_preserve_space", "kind": "pangu", "text": "A 股市场", "expected": "A 股市场"}
+{"id": "fmt_210", "category": "pangu_preserve_space", "kind": "pangu", "text": "第 10 次", "expected": "第 10 次"}
+{"id": "fmt_211", "category": "pangu_idempotent", "kind": "pangu", "text": "用 GitHub Actions 跑 CI 测试", "expected": "用 GitHub Actions 跑 CI 测试"}
+{"id": "fmt_212", "category": "pangu_idempotent", "kind": "pangu", "text": "第 3 代 Qwen3 模型", "expected": "第 3 代 Qwen3 模型"}
+{"id": "fmt_213", "category": "pangu_idempotent", "kind": "pangu", "text": "支持 iOS 18 和 macOS 15", "expected": "支持 iOS 18 和 macOS 15"}
+{"id": "fmt_214", "category": "pangu_pure_cn", "kind": "pangu", "text": "测试环境准备就绪", "expected": "测试环境准备就绪"}
+{"id": "fmt_215", "category": "pangu_pure_cn", "kind": "pangu", "text": "中文标点：你好，世界！", "expected": "中文标点：你好，世界！"}
+{"id": "fmt_216", "category": "commit_smart_space", "kind": "commit", "candidate": "compose", "preceding": "docker", "pending_auto_space": true, "expected": " compose"}
+{"id": "fmt_217", "category": "commit_smart_space", "kind": "commit", "candidate": "test", "preceding": "cargo", "pending_auto_space": true, "expected": " test"}
+{"id": "fmt_218", "category": "commit_smart_space", "kind": "commit", "candidate": "build", "preceding": "swift", "pending_auto_space": true, "expected": " build"}
+{"id": "fmt_219", "category": "commit_smart_space", "kind": "commit", "candidate": "install", "preceding": "brew ", "pending_auto_space": true, "expected": "install"}
+{"id": "fmt_220", "category": "commit_cross_pangu", "kind": "commit", "candidate": "v2.3.1", "preceding": "版本", "pending_auto_space": false, "expected": " v2.3.1"}
+{"id": "fmt_221", "category": "commit_cross_pangu", "kind": "commit", "candidate": "文档", "preceding": "Markdown", "pending_auto_space": false, "expected": " 文档"}
+{"id": "fmt_222", "category": "commit_cross_pangu", "kind": "commit", "candidate": "测试CI", "preceding": "跑", "pending_auto_space": false, "expected": "测试 CI"}
+{"id": "fmt_223", "category": "commit_cross_pangu", "kind": "commit", "candidate": "128", "preceding": "一共", "pending_auto_space": false, "expected": " 128"}
+{"id": "fmt_224", "category": "commit_cross_pangu", "kind": "commit", "candidate": "个", "preceding": "128", "pending_auto_space": false, "expected": " 个"}
+{"id": "fmt_225", "category": "commit_cancel_punct", "kind": "commit", "candidate": "？", "preceding": "cache", "pending_auto_space": true, "expected": "？"}
+{"id": "fmt_226", "category": "commit_cancel_punct", "kind": "commit", "candidate": "/", "preceding": "github.com", "pending_auto_space": true, "expected": "/"}
+{"id": "fmt_227", "category": "commit_cancel_punct", "kind": "commit", "candidate": "org", "preceding": "github.com/", "pending_auto_space": false, "expected": "org"}
+{"id": "fmt_228", "category": "clause_state", "kind": "clause_state", "preceding": "打开 https://github.com/org/", "active_raw": "", "app_prior": "balanced", "expected": "codeOrURL"}
+{"id": "fmt_229", "category": "clause_state", "kind": "clause_state", "preceding": "编辑 src/main.swift", "active_raw": "", "app_prior": "balanced", "expected": "codeOrURL"}
+{"id": "fmt_230", "category": "clause_state", "kind": "clause_state", "preceding": "执行 swift test --filter", "active_raw": "", "app_prior": "balanced", "expected": "codeOrURL"}
+{"id": "fmt_231", "category": "clause_state", "kind": "clause_state", "preceding": "升级到 v2.3.1", "active_raw": "", "app_prior": "balanced", "expected": "codeOrURL"}
+{"id": "fmt_232", "category": "clause_state", "kind": "clause_state", "preceding": "联系 dev@example.com", "active_raw": "", "app_prior": "balanced", "expected": "codeOrURL"}
+{"id": "fmt_233", "category": "clause_state", "kind": "clause_state", "preceding": "成功率 99.5%", "active_raw": "", "app_prior": "balanced", "expected": "codeOrURL"}
+{"id": "fmt_234", "category": "clause_state", "kind": "clause_state", "preceding": "调用 self.", "active_raw": "", "app_prior": "balanced", "expected": "codeOrURL"}
+{"id": "fmt_235", "category": "clause_state", "kind": "clause_state", "preceding": "使用 std::", "active_raw": "", "app_prior": "balanced", "expected": "codeOrURL"}
+{"id": "fmt_236", "category": "clause_state", "kind": "clause_state", "preceding": "访问 http://", "active_raw": "", "app_prior": "balanced", "expected": "codeOrURL"}
+{"id": "fmt_237", "category": "clause_state", "kind": "clause_state", "preceding": "今天不错。let us test this", "active_raw": "", "app_prior": "balanced", "expected": "englishPrimary"}
+{"id": "fmt_238", "category": "clause_state", "kind": "clause_state", "preceding": "hello world\n你好", "active_raw": "", "app_prior": "balanced", "expected": "chinesePrimary"}
+{"id": "fmt_239", "category": "clause_state", "kind": "clause_state", "preceding": "", "active_raw": "", "app_prior": "balanced", "expected": "chinesePrimary"}
+{"id": "fmt_240", "category": "clause_state", "kind": "clause_state", "preceding": "用 Python ", "active_raw": "", "app_prior": "balanced", "expected": "chinesePrimary"}
