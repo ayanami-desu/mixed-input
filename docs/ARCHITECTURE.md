@@ -57,7 +57,7 @@ MixedInput 是一款面向 macOS（Apple Silicon）的**纯 Swift、零第三方
 - **规则 + `.gram` 驱动的离线清洗**（[lexicon_compiler.py](../ml/src/mixed_ml/lexicon_compiler.py)）：
   - 丢弃超长不可达编码（`len(sp_code) > 16`）、非 BMP 生僻字、纯数字中文串及结构截断词；
   - 保留常用单字、2 字词与人工维护的现代词表，借助分源阈值与 `bgw` `.gram` 统计支撑过滤百科/长尾噪声，并完整保留技术中英文补充词表与用户热词；
-  - 最终收敛为约 140 万中文词条与 2.4 万英文/混排词条（`lexicon.bin` 约 70 MB）。
+  - 最终收敛为约 152 万中文词条与 2.4 万英文/混排词条（`lexicon.bin` 约 67 MB）。
 - **只读零拷贝二进制格式**（[lexicon_binary.py](../ml/src/mixed_ml/lexicon_binary.py) & [MmapLexicon.swift](../macos/Sources/MixedCore/Lexicon/MmapLexicon.swift)）：
   - 8 字节对齐 Little-Endian 文件（带 CRC32 校验），包含：文件头、双拼合法性位图、中文双数组 Trie 与降序预排词条池、离线预计算的声母 Top 表与奇数长度前缀补全表、英文/混排双数组 Trie 与词条池、离线序列化的 SymSpell 1-edit 模糊索引表，以及去重 UTF-8 字符串池；
   - 每条紧凑词条在编译期固化预校准量化分与词性/领域/易混标志位；运行时通过 `mmap` 零拷贝映射加载，全程无锁、冷启动亚毫秒级。
@@ -90,7 +90,7 @@ MixedInput 是一款面向 macOS（Apple Silicon）的**纯 Swift、零第三方
 
 | 类别 | 关键脚本 | 作用 |
 |---|---|---|
-| **词库清洗与二进制编译** | [ml/src/mixed_ml/lexicon_compiler.py](../ml/src/mixed_ml/lexicon_compiler.py)、[ml/src/mixed_ml/lexicon_binary.py](../ml/src/mixed_ml/lexicon_binary.py)、[ml/src/mixed_ml/rime_gram.py](../ml/src/mixed_ml/rime_gram.py)、[scripts/install_macos.sh](../scripts/install_macos.sh) | 合并 `rime-ice` 与技术补丁词表，执行规则 + `.gram` 清洗并编译只读 `lexicon.bin` |
+| **词库清洗与二进制编译** | [ml/src/mixed_ml/lexicon_compiler.py](../ml/src/mixed_ml/lexicon_compiler.py)、[ml/src/mixed_ml/lexicon_binary.py](../ml/src/mixed_ml/lexicon_binary.py)、[ml/src/mixed_ml/rime_gram.py](../ml/src/mixed_ml/rime_gram.py)、[scripts/install_macos.sh](../scripts/install_macos.sh) | 合并 `rime-wanxiang` 中文词库、`rime-ice` 单字/英文词表与技术补丁词表，去调清洗并编译只读 `lexicon.bin` |
 | **端侧神经模型导出** | [ml/src/mixed_ml/export_coreml_reranker.py](../ml/src/mixed_ml/export_coreml_reranker.py) | 将蒸馏后的小模型导出为静态形状、FP16 防溢出、可选 INT8 量化的 `.mlmodelc` 与配套 BPE 词表 |
 | **参数训练与语料采集** | [ml/src/mixed_ml/train_lattice_weights.py](../ml/src/mixed_ml/train_lattice_weights.py)、[ml/src/mixed_ml/train_reranker.py](../ml/src/mixed_ml/train_reranker.py)、[ml/src/mixed_ml/collect_community_corpus.py](../ml/src/mixed_ml/collect_community_corpus.py) | 晶格权重与线性精排权重训练、多源社区混输语料构建（严格划分 train / heldout） |
 | **5 维硬指标评测** | [scripts/eval_suite.py](../scripts/eval_suite.py) | 统一评测静态解码、流式延迟/稳定性、模糊纠错误伤、多轮记忆/遗忘与排版标点，并强制红线门禁 |
@@ -104,10 +104,10 @@ MixedInput 是一款面向 macOS（Apple Silicon）的**纯 Swift、零第三方
 
 | 本机路径 | 典型体积 | 说明 |
 |---|---:|---|
-| `~/Library/Application Support/MixedInput/lexicon.bin` | ~70 MB | 只读零拷贝二进制词库（约 140 万中文词条 + 2.4 万英文/混排词条） |
+| `~/Library/Application Support/MixedInput/lexicon.bin` | ~67 MB | 只读零拷贝二进制词库（约 152 万中文词条 + 2.4 万英文/混排词条） |
 | `~/Library/Application Support/MixedInput/user.sqlite` | ~1 MB | 统一动态个人记忆库（词频、语境边际与遗忘表），WAL 后台批量写盘 |
 | `~/Library/Application Support/MixedInput/lexicon.sqlite` | ~130 MB | 旧版升级迁移源（不再作为运行期词库；若存在，首次启动时自动一次性迁移历史个人数据至 `user.sqlite`） |
-| `~/Library/Application Support/MixedInput/zh-hans-t-essay-bgw-compact.gram` | ~39 MB | 词级 Octagram 语言模型（可选，主统计 LM） |
+| `~/Library/Application Support/MixedInput/wanxiang-lts-zh-hans.gram` | ~366 MiB | 万象词级 Octagram 语言模型（主统计 LM） |
 | `~/Library/Application Support/MixedInput/zh-hans-t-essay-bgc-compact.gram` | ~10 MB | 字级双字语言模型（可选，句内兜底 LM） |
 | `~/Library/Application Support/MixedInput/models/neural_lm.mlmodelc` | ~25 MB | 蒸馏 INT8 CoreML 语义重排模型（可选） |
 | `~/Library/Application Support/MixedInput/models/neural_lm_tokenizer.json` | ~430 KB | 配套 ByteLevel BPE 词表（可选） |

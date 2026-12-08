@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -32,8 +33,32 @@ DANGLING_HEAD_CHARS = frozenset("的了着过地得吗呢吧啊嘛")
 CN_NUMERAL_CHARS = frozenset("〇零一二三四五六七八九十百千万亿两")
 
 
+def strip_pinyin_tones(syllable: str) -> str:
+    """Normalize a possibly tone-marked pinyin syllable (e.g. `lǜ`, `ā`, `zhǎng`) to plain ASCII (`lv`, `a`, `zhang`)."""
+    if syllable.isascii():
+        return syllable.lower()
+    nfd = unicodedata.normalize("NFD", syllable.lower())
+    out: List[str] = []
+    i = 0
+    n = len(nfd)
+    while i < n:
+        ch = nfd[i]
+        j = i + 1
+        has_diaeresis = False
+        while j < n and unicodedata.category(nfd[j]) == "Mn":
+            if nfd[j] == "\u0308":
+                has_diaeresis = True
+            j += 1
+        if ch == "u" and has_diaeresis:
+            out.append("v")
+        elif ch.isascii() and ch.isalpha():
+            out.append(ch)
+        i = j
+    return "".join(out)
+
+
 def parse_rime_dict_yaml(path: Path) -> Iterable[Tuple[str, List[str], int]]:
-    """Stream (text, full_pinyin_syllables, weight) rows from a Rime .dict.yaml file."""
+    """Stream (text, full_pinyin_syllables, weight) rows from a Rime .dict.yaml file (plain or tone-marked)."""
     in_body = False
     with path.open("r", encoding="utf-8") as fh:
         for raw_line in fh:
@@ -48,7 +73,7 @@ def parse_rime_dict_yaml(path: Path) -> Iterable[Tuple[str, List[str], int]]:
             if len(parts) < 2:
                 continue
             text = parts[0].strip()
-            syllables = [s for s in parts[1].strip().split() if s]
+            syllables = [strip_pinyin_tones(s) for s in parts[1].strip().split() if s]
             weight = 100
             if len(parts) >= 3:
                 try:
@@ -430,7 +455,7 @@ def _collect_lexicon_entries(
             len(parsed_rows) >= 50 and all(w == 100 for _, _, w in parsed_rows)
         )
         dict_name = dict_path.name.lower()
-        if "8105" in dict_name:
+        if "8105" in dict_name or dict_name == "zi.dict.yaml":
             src_kind = "8105"
         elif is_flat_curated or "ext" in dict_name:
             src_kind = "ext"
