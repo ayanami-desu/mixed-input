@@ -87,8 +87,6 @@ struct BenchCLIOptions {
     let datasetPath: String
     let gramPath: String?
     let gramWeight: Double
-    let charGramPath: String?
-    let charGramWeight: Double
     let neuralLMPath: String?
     let neuralLMTokenizerPath: String?
     let neuralLMWeight: Double
@@ -180,8 +178,6 @@ struct BenchEngineConfig {
     let noiseMode: String
     let gramLM: RimeGramLM?
     let gramWeight: Double
-    let charGramLM: RimeGramLM?
-    let charGramWeight: Double
     let neuralLM: CoreMLNeuralLM?
     let neuralLMWeight: Double
     let beamWidthOverride: Int?
@@ -228,16 +224,6 @@ struct BenchEngineConfig {
                 exit(1)
             }
             gramLM = loaded
-        }
-
-        var charGramLM: RimeGramLM?
-        if let charGramPath = opts.charGramPath {
-            let charGramURL = URL(fileURLWithPath: charGramPath)
-            guard let loaded = RimeGramLM(url: charGramURL) else {
-                fputs("Error: failed to load Rime char .gram model at \(charGramPath)\n", stderr)
-                exit(1)
-            }
-            charGramLM = loaded
         }
 
         var neuralLM: CoreMLNeuralLM?
@@ -287,8 +273,6 @@ struct BenchEngineConfig {
             noiseMode: opts.noiseMode,
             gramLM: gramLM,
             gramWeight: opts.gramWeight,
-            charGramLM: charGramLM,
-            charGramWeight: opts.charGramWeight,
             neuralLM: neuralLM,
             neuralLMWeight: opts.neuralLMWeight,
             beamWidthOverride: opts.beamWidthOverride,
@@ -350,8 +334,6 @@ struct BenchEngineConfig {
             userMemory: userMemory,
             gramLM: gramLM,
             gramWeight: gramWeight,
-            charGramLM: charGramLM,
-            charGramWeight: charGramWeight,
             beamWidthOverride: beamWidthOverride,
             enableBeamDeduplication: enableBeamDeduplication,
             latticeWeights: latticeWeights,

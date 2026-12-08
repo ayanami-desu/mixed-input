@@ -27,7 +27,7 @@ MixedInput 是一款面向 macOS（Apple Silicon）的**纯 Swift、零第三方
   │  在扁平 LatticeNode / LatticeEdge Arena 上增量扩展 DAG（复用前序 dp 状态）：
   │   ├─ ShuangpinScheme：紧凑合法双拼位图与声母掩码，O(1) 判断双拼编码
   │   ├─ MmapLexicon (lexicon.bin) + LexiconStore：零拷贝只读静态词库，配合纯内存用户热词与工作区标识符叠加层
-  │   ├─ RimeGramLM (bgw / bgc)：零拷贝 mmap 双数组 Trie 统计语言模型，支持词级主模型与字级兜底模型
+  │   ├─ RimeGramLM：零拷贝 mmap 双数组 Trie 统计语言模型（`wanxiang-lts-zh-hans.gram`）
   │   ├─ Bridged-EN + CrossLingualClassLM：跨英文段保留衰减中文上下文，并与英文技术类别联合转移
   │   ├─ UserMemory (UserMemorySnapshot)：统一提供个人词频、语境边际、遗忘降权与滑动话题缓存
   │   └─ 惰性 Fuzzy 与无递归前缀交错：高置信精确路径跳过无效模糊扩展，前缀候选直接复用已算好的 dp 状态
@@ -108,7 +108,6 @@ MixedInput 是一款面向 macOS（Apple Silicon）的**纯 Swift、零第三方
 | `~/Library/Application Support/MixedInput/user.sqlite` | ~1 MB | 统一动态个人记忆库（词频、语境边际与遗忘表），WAL 后台批量写盘 |
 | `~/Library/Application Support/MixedInput/lexicon.sqlite` | ~130 MB | 旧版升级迁移源（不再作为运行期词库；若存在，首次启动时自动一次性迁移历史个人数据至 `user.sqlite`） |
 | `~/Library/Application Support/MixedInput/wanxiang-lts-zh-hans.gram` | ~366 MiB | 万象词级 Octagram 语言模型（主统计 LM） |
-| `~/Library/Application Support/MixedInput/zh-hans-t-essay-bgc-compact.gram` | ~10 MB | 字级双字语言模型（可选，句内兜底 LM） |
 | `~/Library/Application Support/MixedInput/models/neural_lm.mlmodelc` | ~25 MB | 蒸馏 INT8 CoreML 语义重排模型（可选） |
 | `~/Library/Application Support/MixedInput/models/neural_lm_tokenizer.json` | ~430 KB | 配套 ByteLevel BPE 词表（可选） |
 | `~/.config/mixed-input/hotwords.yaml` | ~4 KB | 用户自定义热词配置（支持热重载） |
@@ -122,7 +121,7 @@ MixedInput 是一款面向 macOS（Apple Silicon）的**纯 Swift、零第三方
 整个解码栈分为 4 层，每一层向上叠加能力、向下无损兼容：
 
 1. **L1 词图底座（必需）**：`xiaohe.json` + `lexicon.bin` + `MixedLatticeDecoder` — 无任何外部模型也能完成基本中英混输。
-2. **统计 LM 层（可选）**：放置 `bgw` / `bgc` `.gram` 文件 — 自动启用零拷贝 `mmap` 句法搭配与字级兜底。
+2. **统计 LM 层（可选）**：放置 `wanxiang-lts-zh-hans.gram` — 自动启用零拷贝 `mmap` 句法搭配。
 3. **跨语种精排与个人记忆层（内置）**：`Bridged-EN` + `CrossLingualClassLM` + `CandidateReranker` + `UserMemory` — 负责短英文消歧、跨英文语境桥接、App 场景倾向与单次纠错即时学习/遗忘。
 4. **CoreML ANE 语义层（可选）**：放置 `models/neural_lm.mlmodelc` + `neural_lm_tokenizer.json` — 按确定性门控触发 Apple Neural Engine 同步整句语义重排；移除或传入 `--no-neural-lm` 后自动退回前 3 层。
 

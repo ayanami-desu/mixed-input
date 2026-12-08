@@ -515,19 +515,20 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
         )
     }
 
-    func testP10BeamDeduplicationAndIntraCompositionCharGramFallback() throws {
+    func testP10BeamDeduplicationAndPrecedingBoundaryGuard() throws {
         let scheme = try loadXiaoheScheme()
         let (lexicon, _) = makeRealisticLexiconAndMemory()
 
-        // Intra-composition bgc fallback case: `周末会下大雨` vs `周末麾下大雨` (`会` vs `麾下`).
+        // Multi-path surface deduplication (`会`+`下`+`大雨` vs `会下`+`大雨` vs `会`+`下大雨`).
         lexicon.addChineseEntry(spCode: "vzmo", text: "周末", weight: 250_000)
         lexicon.addChineseEntry(spCode: "hv", text: "会", weight: 5_000_000)
         lexicon.addChineseEntry(spCode: "xx", text: "下", weight: 4_000_000)
         lexicon.addChineseEntry(spCode: "hvxx", text: "麾下", weight: 40_000)
         lexicon.addChineseEntry(spCode: "hvxx", text: "会下", weight: 15_000)
+        lexicon.addChineseEntry(spCode: "xxdayu", text: "下大雨", weight: 80_000)
         lexicon.addChineseEntry(spCode: "dayu", text: "大雨", weight: 180_000)
 
-        // Preceding-text boundary guard: `bgc` must NOT bridge across precedingText (`测试框架`) to turn `把 Jest` into `吧 Jest`.
+        // Preceding-text boundary guard: must NOT bridge across precedingText (`测试框架`) to turn `把 Jest` into `吧 Jest`.
         lexicon.addChineseEntry(spCode: "ba", text: "把", weight: 6_500_000)
         lexicon.addChineseEntry(spCode: "ba", text: "吧", weight: 6_200_000)
         lexicon.addEnglishEntry(key: "jest", canonical: "Jest", weight: 13_000, isProperNoun: true)
@@ -535,13 +536,10 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
         lexicon.addChineseEntry(spCode: "hrig", text: "换成", weight: 300_000)
 
         let gramLM = SettingsStore.gramModelURL.flatMap { RimeGramLM(url: $0) }
-        let charGramLM = SettingsStore.charGramModelURL.flatMap { RimeGramLM(url: $0) }
         let engine = MixedEngine(
             scheme: scheme,
             lexicon: lexicon,
             gramLM: gramLM,
-            charGramLM: charGramLM,
-            charGramWeight: charGramLM != nil ? 0.30 : 0.0,
             enableBeamDeduplication: true
         )
 
