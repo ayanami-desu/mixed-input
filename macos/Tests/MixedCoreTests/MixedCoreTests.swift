@@ -477,58 +477,6 @@ final class MixedCoreTests: XCTestCase {
         }
     }
 
-    func testGhostPreviewGeneratorCoversAllKindsAndCapsLongChinese() {
-        // 1. English prefix completion: seamless suffix without separator
-        let enPrefix = Candidate(
-            text: "Python",
-            rawCode: "pyth",
-            score: -1.0,
-            source: .l1Lexicon,
-            segments: [DecodedSegment(rawSlice: "pyth", text: "Python", isEnglish: true, isProperNoun: true)]
-        )
-        let g1 = GhostPreviewGenerator.generate(remainingRawCode: "pyth", topCandidate: enPrefix)
-        XCTAssertEqual(g1?.kind, .englishPrefixCompletion)
-        XCTAssertEqual(g1?.ghostSuffix, "on")
-        XCTAssertEqual(g1?.displaySuffix, "on")
-
-        // 2. Fuzzy English correction preview
-        let enFuzzy = Candidate(
-            text: "Python",
-            rawCode: "pytohn",
-            score: -2.0,
-            source: .l1Lexicon,
-            segments: [DecodedSegment(rawSlice: "pytohn", text: "Python", isEnglish: true, isProperNoun: true)],
-            fuzzyPenalty: 3.4
-        )
-        let g2 = GhostPreviewGenerator.generate(remainingRawCode: "pytohn", topCandidate: enFuzzy)
-        XCTAssertEqual(g2?.kind, .fuzzyCorrectionPreview)
-        XCTAssertEqual(g2?.ghostSuffix, "Python")
-        XCTAssertEqual(g2?.displaySuffix, " ▸ Python")
-
-        // 3. Short trailing incomplete Chinese syllable completion
-        let cnIncomplete = Candidate(
-            text: "可以",
-            rawCode: "key",
-            score: -2.0,
-            source: .l1Lexicon,
-            segments: [DecodedSegment(rawSlice: "key", text: "可以", isEnglish: false)]
-        )
-        let g3 = GhostPreviewGenerator.generate(remainingRawCode: "key", topCandidate: cnIncomplete)
-        XCTAssertEqual(g3?.kind, .incompleteSyllableCompletion)
-        XCTAssertEqual(g3?.ghostSuffix, "可以")
-        XCTAssertEqual(g3?.displaySuffix, " ▸ 可以")
-
-        // 4. Long Chinese sentence must NOT echo the entire sentence behind preedit syllables
-        let longCN = Candidate(
-            text: "我们今天晚上去吃火锅吧",
-            rawCode: "womfjmtxwjuhqucihogo",
-            score: -5.0,
-            source: .l1Lexicon,
-            segments: [DecodedSegment(rawSlice: "womfjmtxwjuhqucihogo", text: "我们今天晚上去吃火锅吧", isEnglish: false)]
-        )
-        XCTAssertNil(GhostPreviewGenerator.generate(remainingRawCode: "womfjmtxwjuhqucihogo", topCandidate: longCN))
-    }
-
     func testPhoneticGuardBlocksTypoContaminationInUserPhrases() {
         let lexicon = LexiconStore()
         lexicon.addChineseEntry(spCode: "ke", text: "可", weight: 5_000_000)
@@ -656,15 +604,13 @@ final class MixedCoreTests: XCTestCase {
 
         let initialSnap = settings.snapshot
         XCTAssertEqual(initialSnap.enablePanguSpacing, settings.enablePanguSpacing)
-        XCTAssertEqual(initialSnap.enableGhostPreview, settings.enableGhostPreview)
+        XCTAssertEqual(initialSnap.enableFuzzyTyping, settings.enableFuzzyTyping)
 
         settings.enablePanguSpacing = false
         settings.enableFuzzyTyping = false
-        settings.enableGhostPreview = false
         let updatedSnap = settings.snapshot
         XCTAssertFalse(updatedSnap.enablePanguSpacing)
         XCTAssertFalse(updatedSnap.enableFuzzyTyping)
-        XCTAssertFalse(updatedSnap.enableGhostPreview)
         XCTAssertEqual(updatedSnap.formattingSettings.enablePanguSpacing, false)
         XCTAssertEqual(updatedSnap.enableSmartAutoSpace, settings.enableSmartAutoSpace)
     }
