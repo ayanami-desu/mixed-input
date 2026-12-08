@@ -287,44 +287,18 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
     private var _cache = IncrementalLatticeCache()
     #endif
 
-    private static let highConflictShortTokens: Set<String> = [
-        "ui", "ts", "go", "ai", "js", "os", "pr",
-        "db", "ml", "pm", "ux", "ci", "cd", "qa",
-        "kv", "vm", "io", "ip", "id",
-    ]
-    private static let highFreqTechThreeLetterTokens: Set<String> = [
+    /// Compact 3-letter tech fallback for in-memory `LexiconStore` overlays;
+    /// production `MmapLexicon` reads `EntryFlags.isKnownTech3` directly from `lexicon.bin`.
+    private static let overlayTechThreeLetterTokens: Set<String> = [
         "bug", "api", "git", "log", "tcp", "dns", "sql", "llm", "gpu", "cpu", "ssh",
-        "key", "get", "set", "dev", "run", "map", "fix", "max", "min", "pip", "npm",
-        "hot", "wrk", "mlx", "ios", "ram", "rom", "ssd", "hdd", "css", "dom",
-        "cli", "cmd", "esc", "sdk", "ide", "url", "uri", "app", "env", "var", "err",
-        "req", "res", "ctx", "cfg", "arg", "int", "str", "obj", "val", "ptr", "ref",
-        "len", "idx", "sum", "avg", "add", "del", "put", "pop", "new", "old", "out",
-        "top", "end", "tab", "tag", "nav", "btn", "img", "txt", "msg", "src", "bin",
-        "lib", "tmp", "doc", "pkg", "usr", "foo", "bar", "baz", "tls", "ssl", "cdn",
-        "vpn", "nat", "ack", "syn", "fin", "rpc", "ipc", "jwt", "dto", "pid", "uid",
-        "tid", "tty", "pty", "eof", "nan", "inf", "ops", "sre", "rag", "ocr", "nlp",
-        "vlm", "moe", "npu", "tts", "asr", "ssr", "csr", "pwa", "koa", "zed", "sku",
-        "kyc", "amd", "arm", "x86", "mac", "vim", "zsh", "awk", "sed", "lua", "php",
-        "gcc", "gdb", "asm", "elf", "pdf", "csv", "xml", "svg", "png", "jpg", "gif",
-        "zip", "tar", "iso", "md5", "sha", "utf", "rfc", "gui", "usb", "nfc", "gps",
-        "led", "lcd", "fps", "hdr", "rgb", "hex", "gpt", "bot", "aws", "gcp", "waf",
-        "slb", "qps", "tps", "sla", "slo", "mvc", "orm", "svn", "pod", "jar", "war",
-        "apk", "dmg", "exe", "bat", "yml", "jsx", "tsx", "vue", "mcp", "tun", "sso",
-        "rss", "aur", "gpg", "wal", "oom", "udp", "lru", "pro", "web", "gib", "kib",
-        "mib", "nas", "gpl", "mit", "zig", "nio", "pin", "row", "for", "cut", "dna",
-        "rna", "com", "org", "net",
+        "cli", "sdk", "ide", "url", "app", "dev", "run", "get", "set", "fix", "map", "key", "pip", "npm",
     ]
-    /// 3-letter words that are common in tech AND everyday English/Chinese-chat overlap:
-    /// keep them Top-1 in `balanced`/`englishHeavy` (and tech contexts), but yield to high-freq
-    /// 4-code Chinese prefixes in `chineseHeavy` prose contexts when no tech signal is present.
-    private static let ambiguousTechThreeLetterWordsInChineseHeavy: Set<String> = [
-        "key", "run", "map", "get", "set", "hot", "max", "min",
-        "add", "put", "pop", "new", "old", "out", "top", "end",
-        "cut", "pin", "row", "for",
+    private static let trailingChineseParticlesAfterEnglish: Set<String> = [
+        "了", "的", "吧", "吗", "啊", "呢", "里", "上", "中", "和",
     ]
-    private static let knownTLDs: Set<String> = [
-        "com", "org", "io", "dev", "net", "cn", "ai", "co",
-        "md", "py", "js", "ts", "json", "yaml", "yml", "swift", "cpp", "sqlite", "txt",
+    private static let clauseBreakers: Set<Character> = [
+        "，", "。", "！", "？", "；", "：", "、", "（", "）", "“", "”", "‘", "’",
+        ",", ".", "!", "?", ";", ":", "(", ")", "[", "]", "{", "}", "\"", "'", "\n", "\r", "\t",
     ]
 
     public init(
@@ -487,10 +461,7 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
         } else {
             precedingClassSummary = classLM?.summarizePrecedingContext(context.precedingText)
             let prevWindowForBonus = String(context.precedingText.suffix(36))
-            hasPrevTechSignal = !prevWindowForBonus.isEmpty && (
-                Self.hasPrecedingTechEnglishToken(prevWindowForBonus)
-                    || Self.techContextHints.contains(where: { prevWindowForBonus.contains($0) })
-            )
+            hasPrevTechSignal = !prevWindowForBonus.isEmpty && LexicalTokenRecognizer.hasPrecedingTechEnglishToken(prevWindowForBonus)
             prevTrailingCJK2 = Self.trailingCJK(of: context.precedingText, maxCount: 2)
             let initialTrailingCN = Self.trailingCJK(of: context.precedingText, maxCount: 4)
             initialEncodedCN = (gramLM != nil && !initialTrailingCN.isEmpty)
@@ -1087,7 +1058,7 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                         let charCount = len / 2
                         let isFullSpan = (isEndOfInput && i == 0 && len == n)
                         let lookupLimit: Int = isFullSpan ? max(topK, 20) : (charCount == 1 ? 8 : 6)
-                        let isBaPair = (isRear && charCount == 1 && lowerBytes[i] == 98 && lowerBytes[i + 1] == 97) // "ba"
+                        let isCompoundTailBa = (isRear && charCount == 1 && n >= 4 && i > 0 && lowerBytes[i] == 98 && lowerBytes[i + 1] == 97)
                         var firstWeight = 0.0
                         var hitCount = 0
                         forEachChineseHit(start: i, end: targetJ, limit: lookupLimit) { text, weight, score in
@@ -1105,20 +1076,8 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                                 multiCharFeatureVal = Double(charCount - 1) * weightFactor
                                 singleCharAdjustment = multiCharFeatureVal * latticeWeights.multiCharLengthBonus
                             }
-                            let baClauseFinalDelta: Double
-                            if isBaPair {
-                                baClauseFinalDelta = Self.clauseFinalBaAdjustment(
-                                    charText: text,
-                                    rawInputLength: n,
-                                    precedingText: context.precedingText,
-                                    precedingInComposition: i > 0 ? asciiSliceString(0, i) : ""
-                                )
-                            } else if isRear && charCount >= 3 && text.hasSuffix("把") {
-                                baClauseFinalDelta = -1.6
-                            } else {
-                                baClauseFinalDelta = 0.0
-                            }
-                            let edgeScore = lexWeight * score + segmentBasePenalty + singleCharAdjustment + baClauseFinalDelta
+                            let baDelta: Double = isCompoundTailBa ? (text == "吧" ? 1.1 : (text == "把" ? -0.6 : 0.0)) : 0.0
+                            let edgeScore = lexWeight * score + segmentBasePenalty + singleCharAdjustment + baDelta
                             let edgeFeat: LatticeFeatureVector? = trackFeatures
                                 ? LatticeFeatureVector(
                                     lexiconLogProb: score,
@@ -1127,7 +1086,7 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                                     singleCharCnPenalty: charCount == 1 ? 1.0 : 0.0
                                 )
                                 : nil
-                            let edgeFixed = baClauseFinalDelta + (charCount == 1 ? singleCharFallbackDelta : 0.0)
+                            let edgeFixed = baDelta + (charCount == 1 ? singleCharFallbackDelta : 0.0)
                             let encodedWord = gramLM?.preencodeWord(text)
                             extendArena(
                                 cache: &cache, prevRange: prevRange, into: &bucket, env: env,
@@ -1225,9 +1184,7 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                 hasUpper: Bool,
                 hasTechChar: Bool,
                 isKnownTech3: Bool,
-                isLowFreqTitleCase4: Bool,
                 isHighConflict2: Bool,
-                isAmbiguousTech3: Bool,
                 lowerSlice: String
             ) {
                 var adjust = 0.0
@@ -1238,20 +1195,9 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                 if hasTechChar { adjust += latticeWeights.englishTechCharBonus }
                 if isProper
                     && sliceLen >= 3
-                    && (hasUpper || sliceLen >= 4 || isKnownTech3)
-                    && !(isLowFreqTitleCase4 && context.appPrior != .englishHeavy && !hasPrevTechSignal) {
+                    && (hasUpper || sliceLen >= 4 || isKnownTech3) {
                     adjust += latticeWeights.englishProperNounBonus
                     properNounFeat = 1.0
-                }
-                if isLowFreqTitleCase4 {
-                    switch context.appPrior {
-                    case .englishHeavy: break
-                    case .balanced:
-                        if !hasPrevTechSignal { adjust += -11.0; fixedAdjust += -11.0 }
-                    case .chineseHeavy:
-                        let d = hasPrevTechSignal ? -5.0 : -12.0
-                        adjust += d; fixedAdjust += d
-                    }
                 }
                 if sliceLen == 2 && !hasUpper {
                     shortBiasFeat = shortTokenContextBias(
@@ -1270,11 +1216,6 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                         let d = hasPrevTechSignal ? -4.0 : -8.5
                         adjust += d; fixedAdjust += d
                     }
-                } else if sliceLen == 3 && !hasUpper && !hasTechChar
-                            && context.appPrior == .chineseHeavy
-                            && !hasPrevTechSignal
-                            && isAmbiguousTech3 {
-                    adjust += -4.0; fixedAdjust += -4.0
                 }
                 let edgeScore = lexWeight * entryScore + segmentBasePenalty + adjust
                 let edgeFeat: LatticeFeatureVector? = trackFeatures
@@ -1364,7 +1305,7 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                     // Atomic URL / domain / filename / version
                     if hasTechChar {
                         let slice = asciiSliceString(i, targetJ)
-                        if let atomicScore = atomicDomainOrVersionScore(slice, hasEnglish: hasEnglishEntryKey) {
+                        if let atomicScore = LexicalTokenRecognizer.atomicDomainOrVersionScore(slice, hasEnglish: hasEnglishEntryKey) {
                             let displayText = (sliceLen == 9 && lowerSliceString(i, targetJ) == "readme.md") ? "README.md" : slice
                             extendArena(
                                 cache: &cache, prevRange: prevRange, into: &bucket, env: env,
@@ -1378,7 +1319,7 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                         }
                     }
 
-                    let isCamelOrAcronym = hasUpper && isExplicitCamelOrAcronymRun(bytes: rawBytes, start: i, end: targetJ, hasEnglish: hasEnglishEntry)
+                    let isCamelOrAcronym = hasUpper && LexicalTokenRecognizer.isExplicitCamelOrAcronymRun(bytes: rawBytes, start: i, end: targetJ, hasEnglish: hasEnglishEntry)
                     if isCamelOrAcronym {
                         let slice = asciiSliceString(i, targetJ)
                         extendArena(
@@ -1397,7 +1338,7 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                         if hasMmapEnHits {
                             spanHasExactEn = true
                             if sliceLen < 32 { exactEnStartsMask |= (1 &<< UInt32(sliceLen)) }
-                            let needLowerStr = (sliceLen == 2 && !hasUpper) || ((sliceLen == 3 || sliceLen == 4) && !context.workspaceTier2Tokens.isEmpty)
+                            let needLowerStr = (sliceLen == 2 && !hasUpper) || (sliceLen == 3 && !context.workspaceTier2Tokens.isEmpty)
                             let lowerSlice = needLowerStr ? lowerSliceString(i, targetJ) : ""
                             let hitEnd = min(enHitEndIdx, enHitStartIdx + 1)
                             for k in enHitStartIdx...hitEnd {
@@ -1405,10 +1346,6 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                                 let isKnownTech3 = (sliceLen == 3) && (
                                     hit.flags.contains(.isKnownTech3) || context.workspaceTier2Tokens.contains(lowerSlice)
                                 )
-                                let isLowFreqTitleCase4 = (sliceLen == 4 && !hasUpper && !hasTechChar)
-                                    && hit.flags.contains(.isLowFreqTitleCase4)
-                                    && !context.workspaceTier2Tokens.contains(lowerSlice)
-                                    && (i + 3 < n && validLowerPairAt[i] && validLowerPairAt[i + 2])
                                 let text = hasUpper
                                     ? asciiSliceString(i, targetJ)
                                     : mmapLexicon.decodeString(offset: hit.textOffset, length: hit.textLen)
@@ -1416,9 +1353,8 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                                     prevRange: prevRange, rawStart: i, sliceLen: sliceLen, text: text,
                                     entryScore: hit.score, isProper: hit.flags.contains(.isProper),
                                     hasUpper: hasUpper, hasTechChar: hasTechChar,
-                                    isKnownTech3: isKnownTech3, isLowFreqTitleCase4: isLowFreqTitleCase4,
+                                    isKnownTech3: isKnownTech3,
                                     isHighConflict2: hit.flags.contains(.isHighConflict2),
-                                    isAmbiguousTech3: hit.flags.contains(.isAmbiguousTech3),
                                     lowerSlice: lowerSlice
                                 )
                             }
@@ -1453,29 +1389,17 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                             let sliceStr = hasUpper ? asciiSliceString(i, targetJ) : ""
                             for entry in enEntries {
                                 let isKnownTech3 = (sliceLen == 3) && (
-                                    Self.highFreqTechThreeLetterTokens.contains(lowerSlice)
+                                    Self.overlayTechThreeLetterTokens.contains(lowerSlice)
                                         || context.workspaceTier2Tokens.contains(lowerSlice)
                                         || entry.weight >= 30_000.0
                                 )
-                                let isLowFreqTitleCase4: Bool
-                                if sliceLen == 4 && !hasUpper && !hasTechChar
-                                    && entry.isProperNoun
-                                    && entry.weight <= 5_000.0
-                                    && !context.workspaceTier2Tokens.contains(lowerSlice)
-                                    && (i + 3 < n && validLowerPairAt[i] && validLowerPairAt[i + 2]) {
-                                    let upperCount = entry.text.filter(\.isUppercase).count
-                                    isLowFreqTitleCase4 = (upperCount == 1 && entry.text.first?.isUppercase == true)
-                                } else {
-                                    isLowFreqTitleCase4 = false
-                                }
                                 emitEnglishCandidate(
                                     prevRange: prevRange, rawStart: i, sliceLen: sliceLen,
                                     text: hasUpper ? sliceStr : entry.text,
                                     entryScore: entry.score, isProper: entry.isProperNoun,
                                     hasUpper: hasUpper, hasTechChar: hasTechChar,
-                                    isKnownTech3: isKnownTech3, isLowFreqTitleCase4: isLowFreqTitleCase4,
-                                    isHighConflict2: Self.highConflictShortTokens.contains(lowerSlice),
-                                    isAmbiguousTech3: Self.ambiguousTechThreeLetterWordsInChineseHeavy.contains(lowerSlice),
+                                    isKnownTech3: isKnownTech3,
+                                    isHighConflict2: CandidateReranker.highConflictShortAcronyms.contains(lowerSlice),
                                     lowerSlice: lowerSlice
                                 )
                             }
@@ -1490,7 +1414,13 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                             && allASCIILetters {
                             enSpanInfo.append((i, hasUpper, hasTechChar, allASCIILetters, allUpperLetters, isCamelOrAcronym, true))
                         }
-                        if hasTechChar, let alnum = attachedEnglishNumericCandidate(bytes: rawBytes, start: i, end: targetJ, lookupEnglish: lookupEnglishEntries) {
+                        if hasTechChar, let alnum = LexicalTokenRecognizer.attachedEnglishNumericCandidate(
+                            bytes: rawBytes,
+                            start: i,
+                            end: targetJ,
+                            isAllValidShuangpinPairs: { self.isAllValidShuangpinPairs(bytes: rawBytes, start: $0, end: $1) },
+                            lookupEnglish: lookupEnglishEntries
+                        ) {
                             extendArena(
                                 cache: &cache, prevRange: prevRange, into: &bucket, env: env,
                                 rawStart: i, rawLen: sliceLen, text: alnum.text, isEnglish: true, isProperNoun: alnum.isProperNoun,
@@ -1501,7 +1431,12 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                             i -= 1
                             continue
                         }
-                        if sliceLen >= 2 && sliceLen <= 12 && isCompactOOVTechToken(bytes: rawBytes, start: i, end: targetJ) {
+                        if sliceLen >= 2 && sliceLen <= 12 && LexicalTokenRecognizer.isCompactOOVTechToken(
+                            bytes: rawBytes,
+                            start: i,
+                            end: targetJ,
+                            isAllValidShuangpinPairs: { self.isAllValidShuangpinPairs(bytes: rawBytes, start: $0, end: $1) }
+                        ) {
                             let slice = asciiSliceString(i, targetJ)
                             let isUpperAlnumCode = Self.isASCIIUpper(rawBytes[i]) && hasTechChar && Self.containsASCIIDigit(rawBytes, start: i, end: targetJ)
                             let edgeScore = isUpperAlnumCode ? (-8.2 + segmentBasePenalty) : (-11.0 - Double(sliceLen) * 2.2)
@@ -1681,8 +1616,8 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                         if hasNonFuzzyAtI && (needsTrans || candSub1 || candSub2) {
                             let p1 = (candSub1 || candSub2) ? asciiSliceString(i, i + 2) : ""
                             let p2 = (candSub1 || candSub2) ? asciiSliceString(i + 2, targetJ) : ""
-                            let needsSub1 = candSub1 && !Self.highConflictShortTokens.contains(p1)
-                            let needsSub2 = candSub2 && !Self.highConflictShortTokens.contains(p2)
+                            let needsSub1 = candSub1 && !CandidateReranker.highConflictShortAcronyms.contains(p1)
+                            let needsSub2 = candSub2 && !CandidateReranker.highConflictShortAcronyms.contains(p2)
                             if needsTrans || needsSub1 || needsSub2 {
                                 let enSummary = exactEnSummary(at: i)
                                 if !enSummary.has4Plus {
@@ -1887,7 +1822,7 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                 }
             }
 
-            // Lightweight end-of-input `ba` + `.gram` `isRear` adjustment over the <= beamWidth surviving nodes.
+            // Lightweight end-of-input `.gram` `isRear` adjustment over the <= beamWidth surviving nodes.
             let lmCenter: Double = gramLM?.config.recommendedCenter ?? 8.5
             let lmMaxBonus: Double = 1.8
             let lmMinPenalty: Double = -5.5
@@ -1902,17 +1837,9 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                 let edge = cache.edgeArena[Int(node.edgeIdx)]
                 guard !edge.isEnglish else { continue }
                 let rStart = Int(edge.rawStart), rLen = Int(edge.rawLen)
-                if rLen == 2 && lowerBytes[rStart] == 98 && lowerBytes[rStart + 1] == 97 {
-                    let baDelta = Self.clauseFinalBaAdjustment(
-                        charText: edge.text,
-                        rawInputLength: n,
-                        precedingText: context.precedingText,
-                        precedingInComposition: rStart > 0 ? asciiSliceString(0, rStart) : ""
-                    )
+                if n >= 4 && rStart > 0 && rLen == 2 && lowerBytes[rStart] == 98 && lowerBytes[rStart + 1] == 97 {
+                    let baDelta: Double = (edge.text == "吧") ? 1.1 : (edge.text == "把" ? -0.6 : 0.0)
                     if baDelta != 0.0 { bucket[idx].score += baDelta; bucketModified = true }
-                } else if rLen >= 6 && edge.text.hasSuffix("把") {
-                    bucket[idx].score += -1.6
-                    bucketModified = true
                 }
                 if let gramLM, effectiveGramWeight > 0 {
                     if node.edgeIdx != lastRearEdgeIdx {
@@ -2523,7 +2450,7 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
         let isShortTechEnSeg: Bool
         if isEnglish && rawLen == 2 && !(rawBytes[rawStart] >= 65 && rawBytes[rawStart] <= 90) && !(rawBytes[rawStart + 1] >= 65 && rawBytes[rawStart + 1] <= 90) {
             let lower2 = String(decoding: lowerBytes[rawStart..<(rawStart + 2)], as: UTF8.self)
-            isShortTechEnSeg = Self.highConflictShortTokens.contains(lower2)
+            isShortTechEnSeg = CandidateReranker.highConflictShortAcronyms.contains(lower2)
         } else {
             isShortTechEnSeg = false
         }
@@ -3058,244 +2985,6 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
         return false
     }
 
-    private static let baPrepositionCueSuffixes: [String] = [
-        "决定", "打算", "准备", "想要", "希望", "建议", "同意", "试图", "尝试", "愿意",
-        "应该", "可以", "能够", "必须", "需要", "不要", "不能", "不用", "不会", "最好",
-        "干脆", "顺便", "顺手", "直接", "然后", "接着", "马上", "立刻", "能否", "怎么",
-        "为什么", "帮我", "替我", "给我", "让我", "叫我",
-    ]
-    private static let baPrepositionSingleCharCues: Set<Character> = [
-        "先", "再", "就", "要", "想", "请", "别", "帮", "给", "让", "去", "来",
-        "我", "你", "他", "她", "它", "们", "也", "都", "又", "还", "只", "才",
-        "一", "两", "三", "四", "五", "几", "这", "那", "每", "半", "大", "小",
-    ]
-    private static let baClauseBreakers: Set<Character> = [
-        "，", "。", "！", "？", "；", "：", "、", "（", "）", "“", "”", "‘", "’",
-        ",", ".", "!", "?", ";", ":", "(", ")", "[", "]", "{", "}", "\"", "'", "\n", "\r", "\t",
-    ]
-
-    private static func clauseFinalBaAdjustment(
-        charText: String,
-        rawInputLength: Int,
-        precedingText: String,
-        precedingInComposition: String
-    ) -> Double {
-        guard charText == "吧" || charText == "把" else { return 0.0 }
-
-        if rawInputLength >= 4 && !precedingInComposition.isEmpty {
-            return (charText == "吧") ? 1.1 : -0.6
-        }
-
-        let trimmed = precedingText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let last = trimmed.last, !baClauseBreakers.contains(last) else {
-            return (charText == "把") ? 0.8 : -0.8
-        }
-        if baPrepositionSingleCharCues.contains(last) {
-            return 0.0
-        }
-        for cue in baPrepositionCueSuffixes where trimmed.hasSuffix(cue) {
-            return 0.0
-        }
-        return (charText == "吧") ? 0.9 : -0.4
-    }
-
-    private func attachedEnglishNumericCandidate(
-        bytes: [UInt8],
-        start: Int,
-        end: Int,
-        lookupEnglish: (Int, Int, Int) -> [LexiconEntry]
-    ) -> (text: String, score: Double, isProperNoun: Bool)? {
-        let len = end - start
-        guard len >= 3, len <= 20 else { return nil }
-        let b0 = bytes[start]
-        guard (b0 >= 65 && b0 <= 90) || (b0 >= 97 && b0 <= 122) else { return nil }
-
-        var split = start
-        while split < end {
-            let b = bytes[split]
-            if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) {
-                split += 1
-            } else {
-                break
-            }
-        }
-        let alphaLen = split - start
-        guard alphaLen >= 2 && split < end else { return nil }
-
-        let suffixStart = (bytes[split] == 45) ? (split + 1) : split // '-'
-        guard suffixStart < end else { return nil }
-        var dotCount = 0
-        var prevWasDot = true
-        for k in suffixStart..<end {
-            let b = bytes[k]
-            if b == 46 { // '.'
-                if prevWasDot || dotCount >= 2 { return nil }
-                dotCount += 1
-                prevWasDot = true
-            } else if b >= 48 && b <= 57 {
-                prevWasDot = false
-            } else {
-                return nil
-            }
-        }
-        if prevWasDot { return nil }
-
-        let alphaPrefix = String(decoding: bytes[start..<split], as: UTF8.self)
-        let suffix = String(decoding: bytes[split..<end], as: UTF8.self)
-        let entries = lookupEnglish(start, split, 6)
-        guard let topEntry = entries.first else { return nil }
-
-        let alphaLower = alphaPrefix.lowercased()
-        let entry: LexiconEntry
-        let baseCanonical: String
-        if let exact = entries.first(where: { $0.text.lowercased() == alphaLower }) {
-            entry = exact
-            baseCanonical = exact.text
-        } else if let cleanAlias = entries.first(where: { !$0.text.contains(where: \.isNumber) && !$0.text.contains(" ") }) {
-            entry = cleanAlias
-            baseCanonical = cleanAlias.text
-        } else if let numberedAlias = entries.first(where: { $0.text.lowercased().hasPrefix(alphaLower) }) {
-            entry = numberedAlias
-            baseCanonical = String(numberedAlias.text.prefix(alphaPrefix.count))
-        } else {
-            return nil
-        }
-
-        var prefixHasUpper = false
-        var prefixAllUpper = true
-        for k in start..<split {
-            if bytes[k] >= 65 && bytes[k] <= 90 { prefixHasUpper = true } else { prefixAllUpper = false }
-        }
-        if !prefixHasUpper && (alphaLen & 1) == 0 && isAllValidShuangpinPairs(bytes: bytes, start: start, end: split) {
-            let isClearTechBrandOrVersion = entry.isProperNoun && (alphaLen >= 4 || dotCount >= 1)
-            if !isClearTechBrandOrVersion {
-                return nil
-            }
-        }
-
-        let formattedPrefix: String
-        if prefixAllUpper && alphaLen >= 2 {
-            formattedPrefix = alphaPrefix
-        } else if prefixHasUpper {
-            formattedPrefix = alphaPrefix
-        } else {
-            formattedPrefix = baseCanonical
-        }
-        let baseScore = max(entry.score, topEntry.score)
-        return (formattedPrefix + suffix, baseScore - 0.35, entry.isProperNoun || prefixHasUpper)
-    }
-
-    private func isCompactOOVTechToken(bytes: [UInt8], start: Int, end: Int) -> Bool {
-        let len = end - start
-        guard len > 0 else { return false }
-        let first = bytes[start]
-        if first >= 65 && first <= 90 {
-            for k in start..<end {
-                let b = bytes[k]
-                let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95
-                if !ok { return false }
-            }
-            return true
-        }
-        if len <= 6, (first >= 97 && first <= 122) {
-            var hasDigit = false
-            for k in start..<end {
-                let b = bytes[k]
-                if b == 46 || b == 45 { return false }
-                if b >= 48 && b <= 57 {
-                    hasDigit = true
-                } else if !((b >= 65 && b <= 90) || (b >= 97 && b <= 122)) {
-                    return false
-                }
-            }
-            guard hasDigit else { return false }
-            var runStart = -1
-            for k in start..<end {
-                let b = bytes[k]
-                let isLetter = (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
-                if isLetter {
-                    if runStart < 0 { runStart = k }
-                } else if runStart >= 0 {
-                    if (k - runStart) >= 2 && isAllValidShuangpinPairs(bytes: bytes, start: runStart, end: k) {
-                        return false
-                    }
-                    runStart = -1
-                }
-            }
-            if runStart >= 0 && (end - runStart) >= 2 && isAllValidShuangpinPairs(bytes: bytes, start: runStart, end: end) {
-                return false
-            }
-            return true
-        }
-        return false
-    }
-
-    private func isExplicitCamelOrAcronymRun(bytes: [UInt8], start: Int, end: Int, hasEnglish: (Int, Int) -> Bool) -> Bool {
-        let len = end - start
-        guard len >= 3, len <= 22, Self.isASCIIUpper(bytes[start]) else { return false }
-        if start > 0 && Self.isASCIIUpper(bytes[start - 1]) { return false }
-        var upperCount = 0
-        var digitCount = 0
-        var lastUpperIdx = start
-        for k in start..<end {
-            let b = bytes[k]
-            if b >= 65 && b <= 90 {
-                upperCount += 1
-                lastUpperIdx = k
-            } else if b >= 48 && b <= 57 {
-                digitCount += 1
-            } else if !(b >= 97 && b <= 122) {
-                return false
-            }
-        }
-        guard upperCount >= 2 || (upperCount >= 1 && digitCount >= 1) else { return false }
-        let tailLowerCount = (end - lastUpperIdx) - 1
-        if tailLowerCount > 0 && !hasEnglish(lastUpperIdx, end) {
-            return false
-        }
-        return true
-    }
-
-    private func atomicDomainOrVersionScore(_ slice: String, hasEnglish: (String) -> Bool) -> Double? {
-        if slice.contains(":") {
-            let parts = slice.split(separator: ":", omittingEmptySubsequences: false)
-            if parts.count == 2,
-               !parts[0].isEmpty,
-               parts[1].allSatisfy({ $0.isASCII && $0.isNumber }),
-               (2...5).contains(parts[1].count),
-               hasEnglish(String(parts[0])) {
-                return -8.5
-            }
-            return nil
-        }
-
-        let parts = slice.split(separator: ".", omittingEmptySubsequences: false)
-        guard (2...3).contains(parts.count), parts.allSatisfy({ !$0.isEmpty }) else { return nil }
-
-        if parts.count == 2 && parts[1].allSatisfy({ $0.isASCII && $0.isNumber }) {
-            let p0 = parts[0]
-            if p0.allSatisfy({ $0.isASCII && $0.isNumber }) { return -8.5 }
-            if (p0.first == "v" || p0.first == "V"), p0.dropFirst().allSatisfy({ $0.isASCII && $0.isNumber }), p0.count >= 2 {
-                return -8.5
-            }
-        }
-
-        guard let last = parts.last, Self.knownTLDs.contains(last.lowercased()) else { return nil }
-        let stemParts = parts.dropLast()
-        guard stemParts.allSatisfy({ part in
-            part.count >= 2 && part.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
-        }) else { return nil }
-
-        let allKnown = stemParts.allSatisfy { hasEnglish(String($0)) }
-        if allKnown {
-            return -8.0
-        }
-        if stemParts.count == 1, let first = stemParts.first, first.count <= 6 {
-            return -9.2 - Double(max(0, 5 - first.count)) * 0.4
-        }
-        return nil
-    }
-
     private func shortTokenContextBias(
         context: TypingContext,
         isKnownTechAcronym: Bool = true,
@@ -3313,58 +3002,14 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
         }
 
         let workspaceBoost: Double = (!tokenLower.isEmpty && context.workspaceTier2Tokens.contains(tokenLower)) ? 1.8 : 0.0
-
         guard !context.precedingText.isEmpty else { return appBias + workspaceBoost }
-        let window = String(context.precedingText.suffix(36))
-        let cnTech = Self.techContextHints.reduce(0) { $0 + (window.contains($1) ? 1 : 0) }
-        let enTech = Self.hasPrecedingTechEnglishToken(window) ? 1 : 0
-        let tech = cnTech + enTech
-        let prose = Self.proseContextHints.reduce(0) { $0 + (window.contains($1) ? 1 : 0) }
-
-        return appBias + workspaceBoost + Double(min(tech, 3)) * 2.0 - Double(min(prose, 3)) * 2.0
+        let enTechBoost: Double = LexicalTokenRecognizer.hasPrecedingTechEnglishToken(String(context.precedingText.suffix(36))) ? 2.0 : 0.0
+        return appBias + workspaceBoost + enTechBoost
     }
 
-    private static let trailingChineseParticlesAfterEnglish: Set<String> = [
-        "了", "的", "吧", "吗", "啊", "呢", "里", "上", "中", "和",
-    ]
-
-    /// Detect English proper nouns / tech acronyms in preceding text (e.g. `Claude`, `Python`, `LLM`, `GPT-4o`).
     static func hasPrecedingTechEnglishToken(_ text: String) -> Bool {
-        var token = ""
-        func isTechToken(_ tok: String) -> Bool {
-            guard tok.count >= 2 else { return false }
-            let hasDigitOrSep = tok.contains(where: { $0.isNumber || $0 == "-" || $0 == "_" || $0 == "." })
-            if hasDigitOrSep && tok.contains(where: \.isLetter) { return true }
-            if tok.count >= 2 && tok.allSatisfy({ $0.isASCII && $0.isUppercase }) { return true }
-            if tok.count >= 3, let first = tok.first, first.isUppercase, tok.contains(where: \.isLowercase) {
-                return true
-            }
-            return false
-        }
-        for ch in text {
-            if ch.isASCII && (ch.isLetter || ch.isNumber || ch == "-" || ch == "_" || ch == ".") {
-                token.append(ch)
-            } else if !token.isEmpty {
-                if isTechToken(token) { return true }
-                token.removeAll(keepingCapacity: true)
-            }
-        }
-        return !token.isEmpty && isTechToken(token)
+        LexicalTokenRecognizer.hasPrecedingTechEnglishToken(text)
     }
-
-    private static let techContextHints: [String] = [
-        "前端", "后端", "全栈", "服务端", "客户端", "接口", "组件", "框架", "编译", "部署",
-        "测试", "代码", "函数", "变量", "类型", "仓库", "流水线", "设计稿", "重构", "上线",
-        "版本", "内存", "进程", "线程", "缓存", "数据库", "索引", "算法", "模型", "推理",
-        "训练", "参数", "权重", "脚本", "日志", "报错", "调试", "迁移", "构建", "合并",
-        "分支", "提交", "需求", "评审", "产品", "运营", "视觉", "交互", "页面", "渲染",
-    ]
-
-    private static let proseContextHints: [String] = [
-        "你觉得", "我觉得", "我们对", "他说", "她说", "老师", "同学", "朋友", "家人",
-        "吃饭", "睡觉", "天气", "周末", "电影", "旅游", "生病", "医院", "孩子", "放学",
-        "时间", "决定", "约定", "会议", "同意", "商量", "打算", "心情", "感觉",
-    ]
 
     private static func trailingCJK(of text: String, maxCount: Int) -> String {
         guard !text.isEmpty else { return "" }
@@ -3376,7 +3021,7 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                 if chars.count >= maxCount { break }
             } else if !chars.isEmpty {
                 break
-            } else if baClauseBreakers.contains(ch) {
+            } else if clauseBreakers.contains(ch) {
                 break
             } else if ch.isASCII && (ch.isLetter || ch.isNumber) {
                 break

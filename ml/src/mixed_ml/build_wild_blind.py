@@ -50,14 +50,10 @@ DEFAULT_CACHE_PATH = Path("/tmp/wild_blind_raw_cache.json")
 # All existing datasets that MUST have ZERO overlap with benchmark_wild_blind.jsonl
 LEAK_CHECK_FILES: Tuple[Path, ...] = (
     REPO_ROOT / "ml" / "data" / "real_multisource_train.jsonl",
-    REPO_ROOT / "ml" / "data" / "real_corpus_train.jsonl",
     REPO_ROOT / "ml" / "data" / "real_multisource_heldout.jsonl",
-    REPO_ROOT / "ml" / "data" / "real_corpus_heldout.jsonl",
     REPO_ROOT / "ml" / "data" / "benchmark_all.jsonl",
     REPO_ROOT / "ml" / "data" / "benchmark_heldout.jsonl",
     REPO_ROOT / "ml" / "data" / "benchmark_real_pain.jsonl",
-    REPO_ROOT / "ml" / "data" / "benchmark_v1.jsonl",
-    REPO_ROOT / "ml" / "data" / "benchmark_seed.jsonl",
     REPO_ROOT / "ml" / "data" / "benchmark_fluency_v2.jsonl",
 )
 

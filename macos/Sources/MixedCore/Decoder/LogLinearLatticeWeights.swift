@@ -211,10 +211,6 @@ public struct LatticeFeatureVector: Sendable, Codable, Equatable {
             userMarginDelta: userMarginDelta + other.userMarginDelta
         )
     }
-
-    public func toDictionary() -> [String: Double] {
-        Dictionary(uniqueKeysWithValues: zip(Self.featureNames, toArray()))
-    }
 }
 
 /// Calibrated log-linear weights unifying all lattice edge and transition scoring
@@ -363,37 +359,6 @@ public struct LogLinearLatticeWeights: Sendable, Codable, Equatable {
         total += cacheLMWeight * features.cacheLMDelta
         total += userMarginWeight * features.userMarginDelta
         return total
-    }
-
-    /// Return weights ordered identically to `LatticeFeatureVector.featureNames`.
-    public func weightsVector() -> [Double] {
-        [
-            lexiconLogProb,
-            segmentPenalty,
-            multiCharLengthBonus,
-            singleCharCnPenalty,
-            incompleteInitialPenalty,
-            incompletePhrasePenalty,
-            incompletePrefixFreqCurve,
-            mixedCnEnBonus,
-            fuzzySpatialPenalty,
-            fuzzyChineseSubBias,
-            fuzzyChineseTransposeBias,
-            fuzzyEnglishBias,
-            englishUppercaseBonus,
-            englishTechCharBonus,
-            englishProperNounBonus,
-            shortEnContextDelta,
-            crossLangSwitchPenalty,
-            crossLangSwitchEnHeavyPenalty,
-            englishContinuityBonus,
-            shortEnInLongEnPathBonus,
-            particleAfterEnglishRelief,
-            rimeGramWeight,
-            classLMWeight,
-            cacheLMWeight,
-            userMarginWeight,
-        ]
     }
 
     public static func load(from url: URL) throws -> LogLinearLatticeWeights {

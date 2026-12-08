@@ -497,25 +497,10 @@ public final class RimeGramLM: @unchecked Sendable {
         }
     }
 
-    private static func encodedUnicodeLength(_ encoded: [UInt8], byteLength: Int) -> Int {
-        var idx = 0
-        var count = 0
-        let end = min(byteLength, encoded.count)
-        while idx < end {
-            idx += advanceEncodedByteCount(encoded[idx])
-            count += 1
-        }
-        return count
-    }
-
     private static func readUInt32LE(_ data: Data, at offset: Int) -> UInt32 {
         UInt32(data[offset])
             | (UInt32(data[offset + 1]) << 8)
             | (UInt32(data[offset + 2]) << 16)
             | (UInt32(data[offset + 3]) << 24)
-    }
-
-    private static func readInt32LE(_ data: Data, at offset: Int) -> Int32 {
-        Int32(bitPattern: readUInt32LE(data, at: offset))
     }
 }

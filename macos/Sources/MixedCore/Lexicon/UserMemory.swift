@@ -69,14 +69,6 @@ public struct UserMemoryMarginEntry: Sendable, Equatable {
     }
 }
 
-public struct UserMemoryForgottenEntry: Sendable, Equatable {
-    public let rawCode, text: String
-    public let forgottenTs: Int64
-    public init(rawCode: String, text: String, forgottenTs: Int64) {
-        self.rawCode = rawCode; self.text = text; self.forgottenTs = forgottenTs
-    }
-}
-
 public struct UserMemoryMigrationResult: Sendable, Equatable {
     public let migratedFreqRows, migratedMarginRows: Int
     public let skippedBecauseNotEmpty, legacyNotFound: Bool
@@ -479,14 +471,6 @@ public final class UserMemorySnapshot: @unchecked Sendable {
             if abs($0.margin) != abs($1.margin) { return abs($0.margin) > abs($1.margin) }
             if $0.rawCode != $1.rawCode { return $0.rawCode < $1.rawCode }
             if $0.appScope != $1.appScope { return $0.appScope < $1.appScope }
-            return $0.text < $1.text
-        }
-    }
-
-    public func allForgottenEntries() -> [UserMemoryForgottenEntry] {
-        forgottenTimestamps.map { UserMemoryForgottenEntry(rawCode: $0.key.rawCode, text: $0.key.text, forgottenTs: $0.value) }.sorted {
-            if $0.forgottenTs != $1.forgottenTs { return $0.forgottenTs > $1.forgottenTs }
-            if $0.rawCode != $1.rawCode { return $0.rawCode < $1.rawCode }
             return $0.text < $1.text
         }
     }
@@ -978,7 +962,6 @@ public final class UserMemory: @unchecked Sendable {
     }
 
     public var hasUserMargins: Bool { snapshot().hasUserMargins }
-    public func marginRawCodesSnapshot() -> Set<String> { snapshot().marginRawCodes }
     public func allUserFrequencyEntries() -> [UserMemoryFrequencyEntry] { snapshot().allUserFrequencyEntries() }
     public func snapshotMarginEntries() -> [UserMemoryMarginEntry] { snapshot().allMarginEntries() }
 

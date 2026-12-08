@@ -230,10 +230,10 @@ def main() -> int:
     seen_raw: Set[str] = set()
     by_source: Dict[str, List[Dict[str, object]]] = {}
 
-    # 1. Reuse already collected GitHub corpus
+    # 1. Reuse already collected GitHub rows from existing multisource corpus if present
     gh_rows = load_existing_github_rows(
-        REPO_ROOT / "ml" / "data" / "real_corpus_train.jsonl",
-        REPO_ROOT / "ml" / "data" / "real_corpus_heldout.jsonl",
+        REPO_ROOT / "ml" / "data" / "real_multisource_train.jsonl",
+        REPO_ROOT / "ml" / "data" / "real_multisource_heldout.jsonl",
         seen_expected,
         seen_raw,
     )

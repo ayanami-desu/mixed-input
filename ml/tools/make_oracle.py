@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 DEFAULT_LEXICON_BIN = Path.home() / "Library" / "Application Support" / "MixedInput" / "lexicon.bin"
-DEFAULT_INPUT = Path(__file__).resolve().parents[1] / "data" / "benchmark_v1.jsonl"
+DEFAULT_INPUT = Path(__file__).resolve().parents[1] / "data" / "benchmark_all.jsonl"
 DEFAULT_OUTPUT = Path("/tmp/bench_oracle.jsonl")
 
 TOKEN_RE = re.compile(r"[\u4e00-\u9fff]+|[^\u4e00-\u9fff]+")
