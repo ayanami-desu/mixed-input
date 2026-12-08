@@ -1,0 +1,223 @@
+import Foundation
+import XCTest
+@testable import MixedCore
+
+final class MmapLexiconTests: XCTestCase {
+    private static var repoRoot: URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+    }
+
+    private func buildBinaryFixture(in dir: URL) throws -> URL {
+        let dict8105 = dir.appendingPathComponent("8105.dict.yaml")
+        try """
+        ---
+        name: 8105
+        ...
+        了\tle\t3480000
+        来\tlai\t14800000
+        把\tba\t5000000
+        吧\tba\t3000000
+        可\tke\t6000000
+        以\tyi\t6000000
+        什\tshen\t3000000
+        么\tme\t3000000
+        样\tyang\t3000000
+        子\tzi\t3000000
+        """.write(to: dict8105, atomically: true, encoding: .utf8)
+
+        let dictBase = dir.appendingPathComponent("base.dict.yaml")
+        try """
+        ---
+        name: base
+        ...
+        可以\tke yi\t500000
+        什么样子\tshen me yang zi\t80000
+        阿巴敦重甲\ta ba dun zhong jia\t10
+        """.write(to: dictBase, atomically: true, encoding: .utf8)
+
+        let mixedTbl = dir.appendingPathComponent("cn_en_flypy.txt")
+        try """
+        U盘\tupj\t12000
+        B站\tbvj\t12000
+        T恤\ttxu\t12000
+        """.write(to: mixedTbl, atomically: true, encoding: .utf8)
+
+        let enDict = dir.appendingPathComponent("en.dict.yaml")
+        try """
+        ---
+        name: en
+        ...
+        UI\tui\t5000
+        key\tkey\t5000
+        Mark\tmark\t3000
+        Claude\tclaude\t12000
+        PyTorch\tpytorch\t12000
+        Kubernetes\tkubernetes\t13000
+        """.write(to: enDict, atomically: true, encoding: .utf8)
+
+        let outBin = dir.appendingPathComponent("lexicon.bin")
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        proc.arguments = [
+            "python3", "-m", "mixed_ml.lexicon_compiler",
+            "--binary-output", outBin.path,
+            "--scheme", Self.repoRoot.appendingPathComponent("config/shuangpin/xiaohe.json").path,
+            "--rime-dict", dict8105.path,
+            "--rime-dict", dictBase.path,
+            "--rime-en-dict", enDict.path,
+            "--rime-mixed-table", mixedTbl.path,
+            "--cn-dict", Self.repoRoot.appendingPathComponent("config/cn_dicts/tech_cn_supplement.txt").path,
+            "--en-dict", Self.repoRoot.appendingPathComponent("config/en_dicts/tech_supplement.txt").path,
+            "--hotwords", Self.repoRoot.appendingPathComponent("config/user_hotwords.example.yaml").path,
+        ]
+        var env = ProcessInfo.processInfo.environment
+        env["PYTHONPATH"] = Self.repoRoot.appendingPathComponent("ml/src").path
+        proc.environment = env
+        let pipe = Pipe()
+        proc.standardError = pipe
+        try proc.run()
+        proc.waitUntilExit()
+        if proc.terminationStatus != 0 {
+            let err = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            XCTFail("lexicon_compiler failed: \(err)")
+        }
+        return outBin
+    }
+
+    func testMmapLexiconLookupsFlagsAndCRC() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mmaplex-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let binURL = try buildBinaryFixture(in: dir)
+        let loadStart = DispatchTime.now().uptimeNanoseconds
+        guard let lex = MmapLexicon(url: binURL) else {
+            XCTFail("Failed to mmap lexicon.bin")
+            return
+        }
+        let loadMs = Double(DispatchTime.now().uptimeNanoseconds - loadStart) / 1_000_000.0
+        XCTAssertLessThan(loadMs, 2.0)
+        XCTAssertTrue(lex.verifyChecksum())
+
+        // Corrupt checksum fails verification
+        var raw = try Data(contentsOf: binURL)
+        raw[raw.count - 1] ^= 0xFF
+        let badURL = dir.appendingPathComponent("bad.bin")
+        try raw.write(to: badURL)
+        XCTAssertNil(MmapLexicon(url: badURL, verifyChecksum: true))
+
+        // Shuangpin 88B bitmap
+        XCTAssertTrue(lex.isValidShuangpinPair(UInt8(ascii: "k"), UInt8(ascii: "e")))
+        XCTAssertTrue(lex.isValidShuangpinPair(UInt8(ascii: "L"), UInt8(ascii: "E")))
+        XCTAssertFalse(lex.isValidShuangpinPair(UInt8(ascii: "q"), UInt8(ascii: "z")))
+        XCTAssertTrue(lex.isValidShuangpinInitial(UInt8(ascii: "l")))
+
+        // Chinese lookup (String + [UInt8] + zero-alloc forEach)
+        let keyi = lex.lookupChinese(spCode: "keyi", limit: 4)
+        XCTAssertEqual(keyi.first?.text, "可以")
+        XCTAssertEqual(lex.lookupChinese(bytes: Array("keyi".utf8), limit: 4).first?.text, "可以")
+
+        var dvdrFlags: EntryFlags = []
+        Array("dvdr".utf8).withUnsafeBufferPointer { buf in
+            lex.forEachChinese(bytes: buf) { hit in
+                if lex.decodeString(offset: hit.textOffset, length: hit.textLen) == "对端" {
+                    dvdrFlags = hit.flags
+                }
+            }
+        }
+        XCTAssertTrue(dvdrFlags.contains(.isTech))
+
+        // Particle flag & initial l -> 了
+        XCTAssertEqual(lex.lookupChineseInitial(initial: "l", limit: 5).first?.text, "了")
+        var baFlags: EntryFlags = []
+        Array("ba".utf8).withUnsafeBufferPointer { buf in
+            lex.forEachChinese(bytes: buf, limit: 4) { hit in
+                if lex.decodeString(offset: hit.textOffset, length: hit.textLen) == "吧" { baFlags = hit.flags }
+            }
+        }
+        XCTAssertTrue(baFlags.contains(.isParticle))
+
+        // Odd prefix completion (3/5/7 codes)
+        XCTAssertEqual(lex.lookupChineseOddPrefix(spPrefix: "ufmeyhz", exactCodeLength: 8).first?.text, "什么样子")
+        XCTAssertEqual(lex.lookupChineseOddPrefix(bytes: Array("ziddl".utf8)).first?.text, "子代理")
+
+        // English Trie stepping O(L) with early break + EntryFlags
+        let stream = Array("claude2025".utf8)
+        var stepped: [(Int, String, EntryFlags)] = []
+        lex.stepEnglishTrie(bytes: stream, startingAt: 0, maxLength: 24) { len, hit in
+            if hit.flags.contains(.isEnglish) {
+                stepped.append((len, lex.decodeString(offset: hit.textOffset, length: hit.textLen), hit.flags))
+            }
+        }
+        XCTAssertEqual(stepped.first?.0, 6)
+        XCTAssertEqual(stepped.first?.1, "Claude")
+        XCTAssertEqual(stepped.first?.2.crossLingualClass, .llm)
+
+        // Pre-encoded decoder flags
+        var uiFlags: EntryFlags = []
+        lex.stepEnglishTrie(bytes: Array("ui".utf8)) { _, hit in uiFlags = hit.flags }
+        XCTAssertTrue(uiFlags.contains(.isHighConflict2))
+
+        var keyFlags: EntryFlags = []
+        lex.stepEnglishTrie(bytes: Array("key".utf8)) { _, hit in keyFlags = hit.flags }
+        XCTAssertTrue(keyFlags.contains(.isKnownTech3))
+        XCTAssertTrue(keyFlags.contains(.isAmbiguousTech3))
+
+        var markFlags: EntryFlags = []
+        lex.stepEnglishTrie(bytes: Array("mark".utf8)) { _, hit in markFlags = hit.flags }
+        XCTAssertTrue(markFlags.contains(.isLowFreqTitleCase4))
+
+        // Mixed CN-EN matches
+        let mixedMatches = lex.lookupMixedCnEnMatches(in: Array("upjxx".utf8), startingAt: 0)
+        XCTAssertEqual(mixedMatches.first?.length, 3)
+        XCTAssertEqual(mixedMatches.first?.entries.first?.text, "U盘")
+        XCTAssertEqual(lex.lookupMixedCnEn(code: "bvj").first?.text, "B站")
+
+        // SymSpell 1-edit English fuzzy lookup (deletion, insertion, transposition, substitution)
+        XCTAssertEqual(lex.lookupEnglishFuzzy(key: "claud").first?.entry.text, "Claude")
+        XCTAssertEqual(lex.lookupEnglishFuzzy(key: "claudee").first?.entry.text, "Claude")
+        XCTAssertEqual(lex.lookupEnglishFuzzy(key: "calude").first?.entry.text, "Claude")
+        XCTAssertEqual(lex.lookupEnglishFuzzy(key: "claufe").first?.entry.text, "Claude")
+        XCTAssertTrue(lex.lookupEnglishFuzzy(key: "claude").isEmpty) // exact match skips fuzzy
+        XCTAssertEqual(lex.lookupEnglishFuzzy(key: "pytorhc").first?.entry.text, "PyTorch")
+    }
+
+    func testPreviewBinaryLoadAndLookupLatencyIfPresent() throws {
+        let previewURL = URL(fileURLWithPath: "/tmp/mixedinput-lexicon-preview.bin")
+        guard FileManager.default.fileExists(atPath: previewURL.path) else {
+            return
+        }
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        guard let lex = MmapLexicon(url: previewURL) else {
+            XCTFail("Failed to mmap /tmp/mixedinput-lexicon-preview.bin")
+            return
+        }
+        let loadMs = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000.0
+        XCTAssertLessThan(loadMs, 2.0, "Cold mmap load exceeded 2 ms: \(loadMs) ms")
+        XCTAssertGreaterThan(lex.cnEntryCount, 300_000)
+        XCTAssertEqual(lex.lookupChinese(spCode: "keyi", limit: 3).first?.text, "可以")
+        XCTAssertEqual(lex.lookupChineseInitial(initial: "l", limit: 3).first?.text, "了")
+        XCTAssertEqual(lex.lookupChineseOddPrefix(spPrefix: "ufmeyhz", exactCodeLength: 8).first?.text, "什么样子")
+        XCTAssertEqual(lex.lookupMixedCnEn(code: "upj").first?.text, "U盘")
+        XCTAssertEqual(lex.lookupEnglishFuzzy(key: "claud").first?.entry.text, "Claude")
+
+        // Zero-alloc lookup microbenchmark (10,000 queries)
+        let queries: [[UInt8]] = ["wo", "keyi", "ddma", "vihu", "ufme", "jijm", "dvdr", "ziddli"].map { Array($0.utf8) }
+        var totalHits = 0
+        let qStart = DispatchTime.now().uptimeNanoseconds
+        for i in 0..<10_000 {
+            let q = queries[i & 7]
+            q.withUnsafeBufferPointer { buf in
+                lex.forEachChinese(bytes: buf, limit: 6) { hit in totalHits &+= Int(hit.textLen) }
+            }
+        }
+        let avgNs = Double(DispatchTime.now().uptimeNanoseconds - qStart) / 10_000.0
+        XCTAssertGreaterThan(totalHits, 0)
+        print(String(format: "[MmapLexiconPerf] coldLoad=%.3f ms, avgZeroAllocCnLookup=%.1f ns (cnEntries=%d)", loadMs, avgNs, lex.cnEntryCount))
+        XCTAssertLessThan(avgNs, 2_000.0, "Expected sub-2us lookup (sub-us in release): \(avgNs) ns")
+    }
+}
