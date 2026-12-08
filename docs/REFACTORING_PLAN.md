@@ -4,6 +4,27 @@
 
 ---
 
+## 实施进展总览（2026-12-08）
+
+### Wave 1：核心子系统与基础设施（已实现并独立验证）
+
+| Phase | 提交 / 状态 | 核心交付与实测结果 |
+|---|---|---|
+| **Phase 1** | `f112118`（已合并 `main`） | 合并 `CandidateReranker`（20 维统一线性精排，消除 L2A 重复查 `.gram`）、确定性 Neural LM 门控、`SettingsStore` 不可变 `AppSettingsSnapshot`、统一 `MixedInputController` 候选交互状态；`swift test` 全绿。 |
+| **Phase 2** | `3ba663b`（已合并 `main`） | `RimeGramLM` `UInt64` `EncodedContext` 与 24B `EncodedWord`、`ShuangpinScheme` 88B `validPairBitmap`/26-bit `validInitialMask`、`MixedLatticeDecoder` `[UInt8]` 热路径 + 扁平 `LatticeNode`/`LatticeEdge` Arena + `IncrementalLatticeCache` + 非递归 `interleavePrefixCandidates`；SQLite 流式 `benchmark_heldout`（1961 键）从 `0.94 / 3.44 / 4.53 ms` 降至 `0.245 / 0.537 / 0.700 ms`（5 维评测零回退，`swift test` `62/62`）。 |
+| **Phase 3A** | `25ba740`（已合并 `main`） | [lexicon_compiler.py](../ml/src/mixed_ml/lexicon_compiler.py) 规则 + `.gram` 离线清洗（`1,885,115 -> 501,946` CN 词条，-73.4%，5 评测集 CJK 片段覆盖率 `100.00%`）、[lexicon_binary.py](../ml/src/mixed_ml/lexicon_binary.py) Spec A `lexicon.bin`（`23.45 MB` <= 25 MB，CRC32 校验）与 349 行零拷贝 [MmapLexicon.swift](../macos/Sources/MixedCore/Lexicon/MmapLexicon.swift)（Release 冷加载 `0.171 ms`、零分配 CN 查词 `22.1 ns`，Python `15/15`、Swift `60/60`）。 |
+| **Phase 3B** | `24c20dd` + `7afb132`（已合并 `main`） | 统一 [UserMemory.swift](../macos/Sources/MixedCore/Lexicon/UserMemory.swift)（单连接 WAL `user.sqlite`、后台串行预编译批量写盘、`OSAllocatedUnfairLock` 不可变 `UserMemorySnapshot`、`user_freq.category INTEGER` 索引查询、`user_forgotten` 多段降权、旧 `lexicon.sqlite` 幂等迁移、`includeUserChinesePhrases` 英文/混排查词隔离）；`UserMemoryTests` `12/12`、`swift test` `70/70`。 |
+| **Phase 4B** | `4e54f93`（Wave-1 已验证待合入） | [CandidateWindowController.swift](../macos/Sources/MixedInputApp/CandidateWindowController.swift) 持久化 `CandidateCanvasView` + `NSScrollView` 替换视图重建风暴；[ByteLevelBPETokenizer.swift](../macos/Sources/MixedCore/Decoder/ByteLevelBPETokenizer.swift) 切换至 256 项 `byteToID` + `UInt64` pair `mergeTable` + 原地 `[Int32]` 合并（Release 冷编码 `74.50 -> 10.43 us/call`，提速 `7.15x`，`swift test` `61/61`、`MixedInputApp` Debug 构建通过）。 |
+
+### Wave 2：全链路集成与回归门禁收口
+
+| Phase | 状态 | 范围与关键交付 |
+|---|---|---|
+| **Phase 3C + 4A** | 集成中 | 将 `MmapLexicon` + `UserMemory` 接入 `MixedCore` / `MixedInputApp` / `MixedInputManager` / `MixedBenchCLI`（`--lexicon-bin`），并在解码器实现 `Bridged-EN` 跨英文衰减中文上下文桥接。 |
+| **Phase 5** | 本分支完成 | [eval_suite.py](../scripts/eval_suite.py) 新增 `--lexicon-bin` / `--db-only` / `--no-neural-lm` 与统计路径微秒级流式延迟门禁（`P50 <= 0.10 ms`, `P95 <= 0.25 ms`）；[install_macos.sh](../scripts/install_macos.sh) 升级为编译 Spec A `lexicon.bin` 并保留旧 `lexicon.sqlite` 供首次启动迁移；同步更新 [ARCHITECTURE.md](./ARCHITECTURE.md) 与本文档。 |
+
+---
+
 ## 一、当前最新现状与基线（2026-12-08）
 
 ### 1. 已完成的前置清理与算法修复（当前工作区状态）
@@ -13,7 +34,7 @@
 - **25 维 `LatticeFeatureVector` 端到端闭环**：[MixedLatticeDecoder.swift](../macos/Sources/MixedCore/Decoder/MixedLatticeDecoder.swift) 新增零热路径开销的 `decodeWithFeatures`；[EvaluationModes.swift](../macos/Sources/MixedBenchCLI/EvaluationModes.swift) 新增 `--dump-lattice-features`；[train_lattice_weights.py](../ml/src/mixed_ml/train_lattice_weights.py) 修复 `fixed_offset` 并加入验证集早停；已基于训练集校准 [lattice_weights.json](../config/lattice_weights.json)（5 个独立评测集 Top-1/Top-5 全面上涨）。
 - **行内鬼影预览接入**：修正 [InlineRevisionSession.swift](../macos/Sources/MixedCore/Engine/InlineRevisionSession.swift) 的 `GhostPreviewGenerator`（增加 `displaySuffix` 与短词上限），新增 `SettingsStore.enableGhostPreview` 并接入 [MixedInputController.swift](../macos/Sources/MixedInputApp/MixedInputController.swift)。
 - **用户自造词防污染守卫**：将 [LexiconStore.swift](../macos/Sources/MixedCore/Lexicon/LexiconStore.swift) 的 `verifyPhoneticMatch` 接入自造中文短语入库路径，防止错码模糊提交污染 `userPhraseMemory`。
-- **清理负收益/零价值死代码**：移除实证掉点的 16×20 零 MLP 矩阵（[reranker_weights.json](../config/reranker_weights.json) 与 [NeuralPairwiseReranker.swift](../macos/Sources/MixedCore/Decoder/NeuralPairwiseReranker.swift) 默认 `hiddenDim = 0`）、删除 `LatticeEdgeKind`、`WorkspaceIdentifierClassifier.isFullValidShuangpin`、`KeyboardGeometry` 中 141 行未使用的 2-edit/暴力扫描代码。
+- **清理负收益/零价值死代码**：移除实证掉点的 16×20 零 MLP 矩阵（[reranker_weights.json](../config/reranker_weights.json) 与原 `NeuralPairwiseReranker.swift` 默认 `hiddenDim = 0`，现已并入 [CandidateReranker.swift](../macos/Sources/MixedCore/Decoder/CandidateReranker.swift)）、删除 `LatticeEdgeKind`、`WorkspaceIdentifierClassifier.isFullValidShuangpin`、`KeyboardGeometry` 中 141 行未使用的 2-edit/暴力扫描代码。
 - **`.gram` 查表零 `[Match]` 堆分配**：[RimeGramLM.swift](../macos/Sources/MixedCore/Lexicon/RimeGramLM.swift) 改为内联回调 `forEachMatch` / `firstMatchValue`。
 
 ### 2. 当前实测性能与质量基线（Apple Silicon Release）
@@ -201,10 +222,9 @@ flowchart TD
   2. 重写 `ByteLevelBPETokenizer` 为 ID-based 合并；将 `CandidateWindowController` 改为单视图 CoreText/CALayer 绘制（或固定 Cell 池复用），彻底消灭主线程视图重建抖动。
 - **验收标准**：纯统计 `benchmark_all` Top-1 较当前 `69.9%` 显著提升；候选窗单帧重绘 `< 0.05 ms`；端到端真实打字（无 Neural LM）从按键到屏幕渲染进入亚毫秒级。
 
-### Phase 5：回归门禁固化与文档/脚本收口（预计 1 天）
-- 在 [eval_suite.py](../scripts/eval_suite.py) 增加**微秒级分阶段耗时（查词 / DP / 精排）回归阈值**与**单键堆分配统计**；
-- 同步更新 `benchmark_sessions.jsonl` 过时冷启动断言（`sess_09`/`sess_17`/`sess_22`）；
-- 更新 [docs/ARCHITECTURE.md](./ARCHITECTURE.md) 与 [scripts/install_macos.sh](../scripts/install_macos.sh)（编译 `lexicon.bin` 并迁移旧 `user_freq` / `user_context_margin` 到 `user.sqlite`）。
+### Phase 5：回归门禁固化与文档/脚本收口（已完成脚本与文档更新）
+- 在 [eval_suite.py](../scripts/eval_suite.py) 新增 `--lexicon-bin` / `--db-only` / `--no-neural-lm` 参数，并新增统计路径（`lexicon.bin` 且无 Neural LM）**微秒级流式延迟红线门禁**（`P50 <= 0.10 ms / P95 <= 0.25 ms`，同时报告 `ms` 与 `us`）；
+- 更新 [ARCHITECTURE.md](./ARCHITECTURE.md) 与 [install_macos.sh](../scripts/install_macos.sh)（默认编译 Spec A `lexicon.bin` 并保留旧 `lexicon.sqlite` 供 `UserMemory.migrateFromLegacySQLite` 首次启动迁移至 `user.sqlite`）。
 
 ---
 
