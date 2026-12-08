@@ -33,9 +33,9 @@ codesign --verify --deep --strict "${BUILT_APP}"
 
 echo "=== [3/5] 就地安装至 ${INSTALLED_APP} ==="
 mkdir -p "${HOME}/Library/Input Methods"
-# Remove stale _CodeSignature / Helpers before ditto while keeping the top-level .app folder intact
-# so HIToolbox never purges MixedInput from enabled input sources.
-rm -rf "${INSTALLED_APP}/Contents/_CodeSignature" "${INSTALLED_APP}/Contents/Helpers"
+# Remove stale _CodeSignature / Helpers / Resources before ditto while keeping the top-level .app folder intact
+# so HIToolbox never purges MixedInput from enabled input sources and deleted resources never break codesign.
+rm -rf "${INSTALLED_APP}/Contents/_CodeSignature" "${INSTALLED_APP}/Contents/Helpers" "${INSTALLED_APP}/Contents/Resources"
 ditto "${BUILT_APP}" "${INSTALLED_APP}"
 codesign --verify --deep --strict "${INSTALLED_APP}"
 
