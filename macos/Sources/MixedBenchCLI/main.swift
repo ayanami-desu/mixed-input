@@ -3,7 +3,7 @@ import MixedCore
 
 private func printUsage() {
     fputs(
-        "Usage: mixed-bench [--mode <static|streaming|session|formatting>] --db <lexicon.sqlite> --scheme <xiaohe.json> --dataset <benchmark.jsonl> "
+        "Usage: mixed-bench [--mode <static|streaming|session|formatting>] (--db <lexicon.sqlite> | --lexicon-bin <lexicon.bin>) --scheme <xiaohe.json> --dataset <benchmark.jsonl> "
             + "[--gram <model.gram>] [--gram-weight <double>] [--char-gram <bgc.gram>] [--char-gram-weight <double>] "
             + "[--neural-lm <neural_lm.mlmodelc>] [--neural-lm-tokenizer <tokenizer.json>] [--neural-lm-weight <double>] "
             + "[--beam-width <int>] [--no-beam-dedup] [--top-k <int>] [--weights <weights.json>] [--no-disambiguator] "
@@ -39,8 +39,9 @@ func run() throws {
     }
 
     let dbPath = argValue("--db")
+    let lexiconBinPath = argValue("--lexicon-bin")
     let schemePath = argValue("--scheme")
-    if mode != .formatting && (dbPath == nil || schemePath == nil) {
+    if mode != .formatting && ((dbPath == nil && lexiconBinPath == nil) || schemePath == nil) {
         printUsage()
         exit(2)
     }
@@ -48,6 +49,7 @@ func run() throws {
     let opts = BenchCLIOptions(
         mode: mode,
         dbPath: dbPath,
+        lexiconBinPath: lexiconBinPath,
         schemePath: schemePath,
         datasetPath: datasetPath,
         gramPath: argValue("--gram"),
@@ -79,11 +81,11 @@ func run() throws {
 
     switch mode {
     case .static:
-        try runStaticMode(opts: opts, dbPath: dbPath!, schemePath: schemePath!)
+        try runStaticMode(opts: opts, dbPath: dbPath, lexiconBinPath: lexiconBinPath, schemePath: schemePath!)
     case .streaming:
-        try runStreamingMode(opts: opts, dbPath: dbPath!, schemePath: schemePath!)
+        try runStreamingMode(opts: opts, dbPath: dbPath, lexiconBinPath: lexiconBinPath, schemePath: schemePath!)
     case .session:
-        try runSessionMode(opts: opts, dbPath: dbPath!, schemePath: schemePath!)
+        try runSessionMode(opts: opts, dbPath: dbPath, lexiconBinPath: lexiconBinPath, schemePath: schemePath!)
     case .formatting:
         try runFormattingMode(opts: opts)
     }

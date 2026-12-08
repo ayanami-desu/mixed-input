@@ -1,6 +1,5 @@
 import Foundation
 import MixedCore
-import SQLite3
 import SwiftUI
 
 enum ManagerTab: String, CaseIterable, Identifiable {
@@ -83,7 +82,17 @@ final class PersonalLexiconStore: ObservableObject {
 
     @Published var statusBanner: String?
 
-    private static let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    private var activeUserDatabaseURL: URL {
+        let userURL = SettingsStore.userDatabaseURL
+        if FileManager.default.fileExists(atPath: userURL.path) {
+            return userURL
+        }
+        let legacyURL = SettingsStore.lexiconDatabaseURL
+        if FileManager.default.fileExists(atPath: legacyURL.path) {
+            return legacyURL
+        }
+        return userURL
+    }
 
     var languageDistribution: [LanguageShareItem] {
         UserWordLanguageCategory.allCases.compactMap { cat in
@@ -148,15 +157,13 @@ final class PersonalLexiconStore: ObservableObject {
     }
 
     func loadSQLiteStats() {
-        let dbURL = SettingsStore.lexiconDatabaseURL
-        summary = PersonalLexiconQueryEngine.fetchSummary(fromDatabaseAt: dbURL, topLimit: 10)
+        summary = PersonalLexiconQuery.fetchSummary(fromDatabaseAt: activeUserDatabaseURL, topLimit: 10)
         loadWordPage()
     }
 
     func loadWordPage() {
-        let dbURL = SettingsStore.lexiconDatabaseURL
-        let page = PersonalLexiconQueryEngine.fetchPage(
-            fromDatabaseAt: dbURL,
+        let page = PersonalLexiconQuery.fetchPage(
+            fromDatabaseAt: activeUserDatabaseURL,
             query: wordSearchText,
             filter: wordFilterScope,
             sort: wordSortMode,
@@ -170,21 +177,11 @@ final class PersonalLexiconStore: ObservableObject {
     }
 
     func deleteWord(_ item: UserWordRecord) {
-        mutateDatabase { handle in
-            var stmt: OpaquePointer?
-            if sqlite3_prepare_v2(handle, "DELETE FROM user_freq WHERE raw_code = ? AND selected_text = ?;", -1, &stmt, nil) == SQLITE_OK {
-                defer { sqlite3_finalize(stmt) }
-                _ = item.rawCode.withCString { sqlite3_bind_text(stmt, 1, $0, -1, Self.sqliteTransient) }
-                _ = item.text.withCString { sqlite3_bind_text(stmt, 2, $0, -1, Self.sqliteTransient) }
-                sqlite3_step(stmt)
-            }
-            var mStmt: OpaquePointer?
-            if sqlite3_prepare_v2(handle, "DELETE FROM user_context_margin WHERE raw_code = ? AND text = ?;", -1, &mStmt, nil) == SQLITE_OK {
-                defer { sqlite3_finalize(mStmt) }
-                _ = item.rawCode.withCString { sqlite3_bind_text(mStmt, 1, $0, -1, Self.sqliteTransient) }
-                _ = item.text.withCString { sqlite3_bind_text(mStmt, 2, $0, -1, Self.sqliteTransient) }
-                sqlite3_step(mStmt)
-            }
+        let dbURL = activeUserDatabaseURL
+        if FileManager.default.fileExists(atPath: dbURL.path) {
+            let mem = UserMemory(sqliteURL: dbURL)
+            mem.deleteEntry(rawCode: item.rawCode, text: item.text)
+            mem.flushSync()
         }
         loadSQLiteStats()
         notifyInputMethodMemoryChanged()
@@ -192,29 +189,16 @@ final class PersonalLexiconStore: ObservableObject {
     }
 
     func clearAllUserMemory() {
-        mutateDatabase { handle in
-            sqlite3_exec(handle, "DELETE FROM user_freq;", nil, nil, nil)
-            sqlite3_exec(handle, "DELETE FROM user_context_margin;", nil, nil, nil)
+        let dbURL = activeUserDatabaseURL
+        if FileManager.default.fileExists(atPath: dbURL.path) {
+            let mem = UserMemory(sqliteURL: dbURL)
+            mem.clearAll()
+            mem.flushSync()
         }
         wordPageIndex = 0
         loadSQLiteStats()
         notifyInputMethodMemoryChanged()
         showTransientBanner("已清空全部个人词频与语境记忆")
-    }
-
-    private func mutateDatabase(_ operation: (OpaquePointer) -> Void) {
-        let dbURL = SettingsStore.lexiconDatabaseURL
-        guard FileManager.default.fileExists(atPath: dbURL.path) else { return }
-
-        var handle: OpaquePointer?
-        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX
-        guard sqlite3_open_v2(dbURL.path, &handle, flags, nil) == SQLITE_OK, let handle else {
-            if let handle { sqlite3_close(handle) }
-            return
-        }
-        defer { sqlite3_close(handle) }
-        sqlite3_exec(handle, "PRAGMA busy_timeout = 2000;", nil, nil, nil)
-        operation(handle)
     }
 
     private func notifyInputMethodMemoryChanged() {

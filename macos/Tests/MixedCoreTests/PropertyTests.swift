@@ -1495,7 +1495,7 @@ final class PropertyTests: XCTestCase {
         }
 
         // 1. Summary KPIs match ground truth.
-        let summary = PersonalLexiconQueryEngine.fetchSummary(fromDatabaseAt: dbURL, topLimit: 10)
+        let summary = PersonalLexiconQuery.fetchSummary(fromDatabaseAt: dbURL, topLimit: 10)
         let activeTruth = allRecords.filter { !$0.isDemoted }
         let demotedTruth = allRecords.filter { $0.isDemoted }
         XCTAssertEqual(summary.totalWordCount, allRecords.count)
@@ -1542,7 +1542,7 @@ final class PropertyTests: XCTestCase {
                     }
 
                     for pageSize in [7, 30, 50] {
-                        let firstPage = PersonalLexiconQueryEngine.fetchPage(
+                        let firstPage = PersonalLexiconQuery.fetchPage(
                             fromDatabaseAt: dbURL,
                             query: query,
                             filter: scope,
@@ -1557,7 +1557,7 @@ final class PropertyTests: XCTestCase {
                         var collected: [UserWordRecord] = []
                         var nextStart = 1
                         for p in 0..<firstPage.totalPages {
-                            let page = PersonalLexiconQueryEngine.fetchPage(
+                            let page = PersonalLexiconQuery.fetchPage(
                                 fromDatabaseAt: dbURL,
                                 query: query,
                                 filter: scope,
@@ -1582,7 +1582,7 @@ final class PropertyTests: XCTestCase {
                         XCTAssertEqual(collected, expected, "Concatenated pages must match full sorted/filtered set for scope=\(scope) sort=\(sort) query=\(query)")
 
                         // Clamping out-of-range page index
-                        let overflowPage = PersonalLexiconQueryEngine.fetchPage(
+                        let overflowPage = PersonalLexiconQuery.fetchPage(
                             fromDatabaseAt: dbURL,
                             query: query,
                             filter: scope,

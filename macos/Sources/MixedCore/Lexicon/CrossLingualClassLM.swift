@@ -308,8 +308,18 @@ public final class CrossLingualClassLM: Sendable {
 
     /// O(1) dictionary + single-pass lexical shape classifier for an English/tech token.
     public func classifyEnglishToken(_ token: String) -> CrossLingualClass {
-        let cleaned = token.trimmingCharacters(in: Self.trimChars)
-        guard !cleaned.isEmpty else { return .genericProseEn }
+        guard !token.isEmpty else { return .genericProseEn }
+        let utf8 = token.utf8
+        @inline(__always) func isFastCleanByte(_ b: UInt8) -> Bool {
+            (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95 || b == 46 || b == 43
+        }
+        let cleaned: String
+        if let first = utf8.first, let last = utf8.last, isFastCleanByte(first) && isFastCleanByte(last) {
+            cleaned = token
+        } else {
+            cleaned = token.trimmingCharacters(in: Self.trimChars)
+            guard !cleaned.isEmpty else { return .genericProseEn }
+        }
         let lower = cleaned.lowercased()
 
         if let mapped = tokenToClass[lower] {

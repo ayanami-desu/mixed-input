@@ -27,8 +27,12 @@ DEFAULT_CN_TECH_SUPPLEMENT_PATH = (
 )
 
 MAX_CN_CODE_LEN = 16
-DANGLING_TAIL_CHARS = frozenset("的把了是在可能会要着过地得和与及也就都而还但或吗呢吧啊嘛将让给被")
-DANGLING_HEAD_CHARS = frozenset("的把了是在可能会要想去来将让给被对向从往跟和与及也就都而还但或")
+# Strict grammatical boundary filters for uncalibrated extension / web-crawl entries (len >= 3):
+# never include productive lexical endings like `地` (基地/高地), `都` (首都), `了` (记下了/人麻了),
+# or productive starters like `把` (把关), `可` (可以), `对` (对端), `和` (和平).
+DANGLING_TAIL_CHARS = frozenset("把被的与及或而但")
+DANGLING_HEAD_CHARS = frozenset("的了着过地得吗呢吧啊嘛")
+CN_NUMERAL_CHARS = frozenset("〇零一二三四五六七八九十百千万亿两")
 
 
 SCHEMA_SQL = """
@@ -324,6 +328,14 @@ def _is_bmp_text(text: str) -> bool:
     return all(ord(ch) <= 0xFFFF for ch in text)
 
 
+def _is_clean_cjk_phrase(text: str) -> bool:
+    return all((0x4E00 <= ord(ch) <= 0x9FFF) or ch == "〇" for ch in text)
+
+
+def _is_pure_numeral_phrase(text: str) -> bool:
+    return all(ch in CN_NUMERAL_CHARS for ch in text)
+
+
 def _has_dangling_boundary(text: str) -> bool:
     return len(text) >= 3 and (text[-1] in DANGLING_TAIL_CHARS or text[0] in DANGLING_HEAD_CHARS)
 
@@ -337,15 +349,24 @@ def _should_keep_cleaned_cn_entry(
     source_kind: str,
     gram_scores_fn: Any,
 ) -> bool:
-    """Apply strict rule-based & .gram-grounded hygiene filters.
+    """Apply principled source-aware hygiene filters to Chinese lexicon entries.
 
     source_kind: '8105' | 'base' | 'ext' | 'tencent'
+    - `8105`: keep all valid single-character readings.
+    - `base`: preserve empirical-frequency vocabulary, pruning only ultra-rare encyclopedic /
+      species / game-item tails (`weight < 10/15/30` with no `.gram` backing) and non-BMP / `·` / `len > 8`.
+    - `ext`: preserve curated modern Chinese vocabulary (`len 3..6`), pruning only structural defects,
+      dangling clause boundaries, and unbacked 7–8 char translated titles (never gating modern 3–6 char
+      curated words on the 2015 `.gram` corpus).
+    - `tencent`: strictly clean unannotated web-crawl word2vec dump — drop numeral spam, dangling
+      boundaries, unbacked 3-char fragments (require `.gram >= 7.0`), and unbacked 5–8 char web
+      sentence fragments, while preserving clean 4-char (8-code) compounds whose collision risk is negligible.
     """
     if not sp_code or not sp_code.isascii() or len(sp_code) > MAX_CN_CODE_LEN:
         return False
     if source_kind == "8105":
-        return len(text) == 1 and len(syllables) == 1
-    if not _is_bmp_text(text) or "·" in text or len(text) != len(syllables):
+        return len(text) == 1 and len(syllables) == 1 and _is_bmp_text(text)
+    if not _is_bmp_text(text) or "·" in text or "-" in text or len(text) != len(syllables):
         return False
     if len(sp_code) != len(text) * 2:
         return False
@@ -355,26 +376,30 @@ def _should_keep_cleaned_cn_entry(
         return True
 
     if source_kind == "base":
-        thresh_w = 10 if char_len == 3 else 100
-        if weight > thresh_w:
+        min_w = 10 if char_len == 3 else (15 if char_len == 4 else 30)
+        if weight >= min_w:
             return True
         if gram_scores_fn is None:
             return False
+        ex, re_s = gram_scores_fn(text)
+        return (re_s is not None) or (ex is not None and ex >= 7.0)
+
+    if source_kind == "ext":
+        if not _is_clean_cjk_phrase(text):
+            return False
+        if _has_dangling_boundary(text):
+            if gram_scores_fn is None:
+                return False
+            _, re_s = gram_scores_fn(text)
+            return re_s is not None
+        if char_len <= 6 or gram_scores_fn is None:
+            return True
         ex, re_s = gram_scores_fn(text)
         return (re_s is not None) or (ex is not None and ex >= 7.5)
 
-    if source_kind == "ext":
-        if _has_dangling_boundary(text):
-            if gram_scores_fn is None:
-                return False
-            _, re_s = gram_scores_fn(text)
-            return re_s is not None
-        if gram_scores_fn is None:
-            return True
-        ex, re_s = gram_scores_fn(text)
-        return (re_s is not None) or (ex is not None and ex >= 8.2)
-
     if source_kind == "tencent":
+        if not _is_clean_cjk_phrase(text) or _is_pure_numeral_phrase(text):
+            return False
         if _has_dangling_boundary(text):
             if gram_scores_fn is None:
                 return False
@@ -383,8 +408,15 @@ def _should_keep_cleaned_cn_entry(
         if gram_scores_fn is None:
             return False
         ex, re_s = gram_scores_fn(text)
-        min_ex = 10.0 if char_len == 3 else 9.5
-        return (re_s is not None) or (ex is not None and ex >= min_ex)
+        if char_len == 3:
+            return (re_s is not None) or (ex is not None and ex >= 7.0)
+        if char_len == 4:
+            # Clean 4-char (8-code) compounds have negligible accidental collision risk and include
+            # modern tech/daily compounds absent from the 2015 `.gram` corpus; calibrated to weight 80.
+            return True
+        if char_len <= 6:
+            return (re_s is not None) or (ex is not None and ex >= 7.5)
+        return (re_s is not None) or (ex is not None and ex >= 9.0)
 
     return True
 

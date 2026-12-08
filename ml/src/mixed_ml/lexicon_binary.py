@@ -258,6 +258,7 @@ class DartsCloneBuilder:
     def __init__(self) -> None:
         self._units: List[int] = [0] * 256
         self._used = bytearray(256)
+        self._used_bases = bytearray(256)
         self._block_free: List[int] = [256]
         self._open_blocks: List[int] = [0]
         self._used[0] = 1
@@ -267,6 +268,7 @@ class DartsCloneBuilder:
         block_id = len(self._block_free)
         self._units.extend([0] * 256)
         self._used.extend(b"\x00" * 256)
+        self._used_bases.extend(b"\x00" * 256)
         self._block_free.append(256)
         self._open_blocks.append(block_id)
         return block_id
@@ -275,6 +277,7 @@ class DartsCloneBuilder:
         first_label = labels[0]
         needed = len(labels)
         used = self._used
+        used_bases = self._used_bases
         block_free = self._block_free
         open_blocks = self._open_blocks
         node_low = node_pos & 0xFF
@@ -294,16 +297,20 @@ class DartsCloneBuilder:
             offset_large = node_high ^ base_b
             if offset_large >= (1 << 21):
                 # Large offsets (>= 2^21) must have (offset & 0xFF) == 0.
+                # Darts-clone invariant: `base = node_pos ^ offset` must be globally unique
+                # so two distinct nodes can never alias each other's children with the same label.
                 if offset_large < (1 << 29):
-                    ok = True
-                    for lbl in labels:
-                        if used[base_b | (node_low ^ lbl)]:
-                            ok = False
-                            break
-                    if ok:
-                        for idx in reversed(retired):
-                            open_blocks.pop(idx)
-                        return offset_large
+                    base_val = base_b | node_low
+                    if not used_bases[base_val]:
+                        ok = True
+                        for lbl in labels:
+                            if used[base_val ^ lbl]:
+                                ok = False
+                                break
+                        if ok:
+                            for idx in reversed(retired):
+                                open_blocks.pop(idx)
+                            return offset_large
             else:
                 search_start = base_b
                 search_end = base_b + 256
@@ -311,17 +318,19 @@ class DartsCloneBuilder:
                     free_pos = used.find(0, search_start, search_end)
                     if free_pos < 0:
                         break
-                    offset = node_pos ^ free_pos ^ first_label
-                    if offset < (1 << 21):
-                        ok = True
-                        for lbl in labels[1:]:
-                            if used[node_pos ^ offset ^ lbl]:
-                                ok = False
-                                break
-                        if ok:
-                            for idx in reversed(retired):
-                                open_blocks.pop(idx)
-                            return offset
+                    base_val = free_pos ^ first_label
+                    if not used_bases[base_val]:
+                        offset = node_pos ^ base_val
+                        if offset < (1 << 21):
+                            ok = True
+                            for lbl in labels[1:]:
+                                if used[base_val ^ lbl]:
+                                    ok = False
+                                    break
+                            if ok:
+                                for idx in reversed(retired):
+                                    open_blocks.pop(idx)
+                                return offset
                     search_start = free_pos + 1
 
             if block_free[b] <= 6 or len(open_blocks) - len(retired) > 64:
@@ -384,6 +393,7 @@ class DartsCloneBuilder:
                 idx = j
 
             offset = self._find_valid_offset(node_pos, labels)
+            self._used_bases[node_pos ^ offset] = 1
             is_large = 1 if offset >= (1 << 21) else 0
             shifted_offset = (offset >> 8) if is_large else offset
             units[node_pos] = (
@@ -539,8 +549,9 @@ def write_lexicon_bin(
             cn_initial_bytes.extend(b"\x00" * ENTRY_SIZE)
 
     # 4. CnOddPrefixTopTable (sorted UInt64 keys + triples of UInt32 CnEntryPool indices)
-    # Keep all 3-code prefixes (covering 2-char words) and high-value 5/7-code prefixes (weight >= 200).
-    min_long_odd_score_q = score_to_score_q(200)
+    # Keep all 3-code prefixes (covering 2-char words) and 5/7-code prefixes (weight >= 50,
+    # covering calibrated curated ext=60 and clean 4-char compounds=80).
+    min_long_odd_score_q = score_to_score_q(50)
     sorted_odd_keys = sorted(odd_prefix_candidates.keys())
     odd_keys_bytes = bytearray()
     odd_triples_bytes = bytearray()

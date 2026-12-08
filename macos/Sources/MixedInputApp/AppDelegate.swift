@@ -34,6 +34,8 @@ final class SharedRuntime: @unchecked Sendable {
     let frictionLogger = FrictionLogger(logURL: SettingsStore.frictionLogURL)
 
     private(set) var lexicon: LexiconStore!
+    private(set) var mmapLexicon: MmapLexicon?
+    private(set) var userMemory: UserMemory?
     private(set) var gramLM: RimeGramLM?
     private(set) var charGramLM: RimeGramLM?
     private(set) var neuralLM: CoreMLNeuralLM?
@@ -73,9 +75,27 @@ final class SharedRuntime: @unchecked Sendable {
             fatalError("Missing bundled xiaohe.json configuration")
         }
 
+        let binURL = SettingsStore.lexiconBinaryURL
         let dbURL = SettingsStore.lexiconDatabaseURL
-        lexicon = LexiconStore(sqliteURL: FileManager.default.fileExists(atPath: dbURL.path) ? dbURL : nil)
-        adaptiveMemory = AdaptiveUserMemory(sqliteURL: dbURL)
+        let userDBURL = SettingsStore.userDatabaseURL
+        if let mapped = MmapLexicon(url: binURL) {
+            mmapLexicon = mapped
+            lexicon = LexiconStore(sqliteURL: nil)
+            let mem = UserMemory(sqliteURL: userDBURL)
+            if FileManager.default.fileExists(atPath: dbURL.path) {
+                _ = mem.migrateFromLegacySQLite(legacyURL: dbURL)
+            }
+            userMemory = mem
+            adaptiveMemory = nil
+            workspaceQueue.async {
+                mem.setPhoneticMap(mapped.buildSingleCharPhoneticMap())
+            }
+        } else {
+            mmapLexicon = nil
+            userMemory = nil
+            lexicon = LexiconStore(sqliteURL: FileManager.default.fileExists(atPath: dbURL.path) ? dbURL : nil)
+            adaptiveMemory = AdaptiveUserMemory(sqliteURL: dbURL)
+        }
         if let gramURL = SettingsStore.gramModelURL {
             gramLM = RimeGramLM(url: gramURL)
         }
@@ -119,14 +139,18 @@ final class SharedRuntime: @unchecked Sendable {
     }
 
     func reloadUserMemoryFromDisk() {
+        userMemory?.reloadFromDB()
         lexicon?.reloadUserFrequencyFromDB()
         adaptiveMemory?.reloadFromDB()
+        (engine as? MixedEngine)?.decoder.invalidateCache()
     }
 
     func rebuildEngine() {
         engine = MixedEngine(
             scheme: scheme,
             lexicon: lexicon,
+            mmapLexicon: mmapLexicon,
+            userMemory: userMemory,
             formatter: formatter,
             gramLM: gramLM,
             charGramLM: charGramLM,
@@ -149,6 +173,7 @@ final class SharedRuntime: @unchecked Sendable {
             let snap = ws.refreshFromEnvironment()
             lex.setWorkspaceTier1Overlay(snap.tier1Tokens)
             guard let self else { return }
+            (self.engine as? MixedEngine)?.decoder.invalidateCache()
             let currentTokens = Set(snap.tier1Tokens.values).union(snap.tier2Tokens)
             let newTokens = currentTokens.subtracting(self.lastObservedWorkspaceTokens)
             self.lastObservedWorkspaceTokens = currentTokens
@@ -183,6 +208,7 @@ final class SharedRuntime: @unchecked Sendable {
         } else {
             lexicon.loadHotwords([])
         }
+        (engine as? MixedEngine)?.decoder.invalidateCache()
     }
 
     func openManagerApp(tab: String) {
