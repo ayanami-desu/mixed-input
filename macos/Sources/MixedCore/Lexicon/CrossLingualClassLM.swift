@@ -376,33 +376,6 @@ public final class CrossLingualClassLM: Sendable {
         return classPairWeights[lhs]?[rhs] ?? 0.0
     }
 
-    /// Extract semantic classes for English/tech tokens found in a short preceding text window.
-    public func precedingClasses(in text: String) -> [CrossLingualClass] {
-        guard !text.isEmpty else { return [] }
-        let window = text.count <= 48 ? text : String(text.suffix(48))
-        var result: [CrossLingualClass] = []
-        var token = ""
-
-        func flushToken() {
-            guard !token.isEmpty else { return }
-            let cls = classifyEnglishToken(token)
-            if cls != .genericProseEn {
-                result.append(cls)
-            }
-            token.removeAll(keepingCapacity: true)
-        }
-
-        for ch in window {
-            if Self.isTokenChar(ch) {
-                token.append(ch)
-            } else {
-                flushToken()
-            }
-        }
-        flushToken()
-        return result
-    }
-
     /// Compute bidirectional cross-lingual transition and collocation bonus across a candidate's segments:
     /// - CN -> Class (e.g. `最强的 <AI/LLM>`, `用 <LANG> 写`, `部署到 <DEVOPS>`, `接入 <DB>`, `这个 <UI> 组件`)
     /// - Class -> CN (e.g. `<LLM> ... 模型/AI`, `<DEVOPS> 集群/容器/部署`, `<LANG> 代码/脚本/类型`)

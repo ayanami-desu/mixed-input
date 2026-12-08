@@ -317,7 +317,6 @@ public final class LexiconStore: @unchecked Sendable {
     private var hotwordMemory: [String: [LexiconEntry]] = [:]
     private var workspaceTier1Overlay: [String: LexiconEntry] = [:]
     private var hanziToCodes: [Character: Set<String>] = [:]
-    private var hotwordCanonicals: [String] = []
     private var overlaySnapshot: EnglishOverlaySnapshot = .empty
     private var overlaySnapshotVersion: UInt64 = 0
     private var _mutationVersion: UInt64 = 0
@@ -382,7 +381,6 @@ public final class LexiconStore: @unchecked Sendable {
             for k in keys { nextHotwordMemory[k, default: []].append(entry) }
         }
         lock.withLock {
-            hotwordCanonicals = hotwords.map(\.canonical)
             hotwordMemory = nextHotwordMemory
             rebuildOverlaySnapshotLocked()
         }
@@ -445,18 +443,6 @@ public final class LexiconStore: @unchecked Sendable {
             }
             workspaceTier1Overlay = nextOverlay
             rebuildOverlaySnapshotLocked()
-        }
-    }
-
-    public func matchingHotwords(for rawCode: String, limit: Int = 8) -> [String] {
-        let lower = rawCode.lowercased()
-        return lock.withLock {
-            var matched: [String] = []
-            for canonical in hotwordCanonicals where lower.contains(canonical.lowercased()) {
-                matched.append(canonical)
-                if matched.count >= limit { break }
-            }
-            return matched
         }
     }
 

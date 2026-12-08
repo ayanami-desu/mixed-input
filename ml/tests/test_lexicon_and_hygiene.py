@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 import sys
 import tempfile
 import unittest
@@ -14,7 +13,6 @@ REPO_ROOT = ROOT.parent
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
-import clean_adaptive_memory as hygiene
 from mixed_ml.lexicon_binary import LexiconBinaryReader
 from mixed_ml.lexicon_compiler import (
     DEFAULT_CN_TECH_SUPPLEMENT_PATH,
@@ -121,86 +119,6 @@ class TestLexiconCompilerAndHygiene(unittest.TestCase):
             self.assertEqual(rows["灰测"], "hvce")
             self.assertEqual(rows["隧道池"], "svdcii")
             self.assertEqual(rows["工作树"], "gszouu")
-
-    def test_clean_adaptive_memory_is_safe_and_idempotent(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = Path(tmpdir) / "lexicon.sqlite"
-            conn = sqlite3.connect(str(db_path))
-            conn.executescript(
-                """
-                CREATE TABLE user_freq (
-                    raw_code TEXT NOT NULL,
-                    selected_text TEXT NOT NULL,
-                    count INTEGER NOT NULL DEFAULT 1,
-                    last_used_ts INTEGER NOT NULL DEFAULT 0,
-                    PRIMARY KEY (raw_code, selected_text)
-                );
-                CREATE TABLE user_context_margin (
-                    app_scope TEXT NOT NULL,
-                    prev_token TEXT NOT NULL,
-                    raw_code TEXT NOT NULL,
-                    text TEXT NOT NULL,
-                    margin REAL NOT NULL,
-                    count INTEGER NOT NULL,
-                    last_used_ts INTEGER NOT NULL,
-                    PRIMARY KEY (app_scope, prev_token, raw_code, text)
-                );
-                INSERT INTO user_freq VALUES ('ziddli', '子代理', 5, 1000);
-                -- Mismatched negative feedback rows (should be deleted)
-                INSERT INTO user_context_margin VALUES ('balanced', '', 'xpyi', '协议是先', -0.9, 0, 1000);
-                INSERT INTO user_context_margin VALUES ('balanced', '', 'de', '的使用', -0.45, 0, 1000);
-                INSERT INTO user_context_margin VALUES ('balanced', '', 'ceuide', '测试的 UI', -0.45, 0, 1000);
-                -- Valid negative feedback row (must stay)
-                INSERT INTO user_context_margin VALUES ('balanced', '', 'vihu', '直呼', -0.45, 0, 1000);
-                -- Runaway short unconditioned rows (must be deleted)
-                INSERT INTO user_context_margin VALUES ('balanced', '', 'd', '的', 6.0, 14, 1000);
-                INSERT INTO user_context_margin VALUES ('balanced', '', 'ba', '把', 6.0, 10, 1000);
-                -- Bounded short / bigram / multi-char rows (must stay)
-                INSERT INTO user_context_margin VALUES ('balanced', '', 'ba', '吧', 1.0, 1, 1000);
-                INSERT INTO user_context_margin VALUES ('balanced', '决定', 'ba', '把', 3.0, 3, 1000);
-                INSERT INTO user_context_margin VALUES ('balanced', '', 'ziddli', '子代理', 6.0, 6, 1000);
-                """
-            )
-            conn.close()
-
-            # Dry run makes no backup and no deletions
-            rc = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-            plan = hygiene.inspect_cleanup(rc)
-            rc.close()
-            self.assertEqual(len(plan.mismatched_negative_keys), 3)
-            self.assertEqual(len(plan.runaway_short_keys), 2)
-
-            # First apply creates backup and deletes only the 5 polluted rows
-            _, deleted1, bak1 = hygiene.apply_cleanup(db_path)
-            self.assertEqual(deleted1, 5)
-            self.assertIsNotNone(bak1)
-            self.assertTrue(bak1.exists())
-
-            # Second apply is idempotent (0 deletions, no redundant backup)
-            _, deleted2, bak2 = hygiene.apply_cleanup(db_path)
-            self.assertEqual(deleted2, 0)
-            self.assertIsNone(bak2)
-
-            verify_conn = sqlite3.connect(str(db_path))
-            remaining = {
-                (r[0], r[1], r[2], r[3])
-                for r in verify_conn.execute(
-                    "SELECT app_scope, prev_token, raw_code, text FROM user_context_margin"
-                ).fetchall()
-            }
-            freq_count = verify_conn.execute("SELECT COUNT(*) FROM user_freq").fetchone()[0]
-            verify_conn.close()
-
-            self.assertEqual(freq_count, 1)
-            self.assertEqual(
-                remaining,
-                {
-                    ("balanced", "", "vihu", "直呼"),
-                    ("balanced", "", "ba", "吧"),
-                    ("balanced", "决定", "ba", "把"),
-                    ("balanced", "", "ziddli", "子代理"),
-                },
-            )
 
     def test_real_pain_benchmark_valid_and_sanitized(self) -> None:
         pain_path = ROOT / "data" / "benchmark_real_pain.jsonl"

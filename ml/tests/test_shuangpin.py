@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import tempfile
 import unittest
@@ -10,12 +11,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from mixed_ml.eval_benchmark import (
-    compute_casing_score,
-    compute_english_f1,
-    evaluate_predictions,
-    load_benchmark,
-)
 from mixed_ml.lexicon_binary import LexiconBinaryReader
 from mixed_ml.lexicon_compiler import compile_binary_lexicon, parse_simple_hotwords_yaml
 from mixed_ml.shuangpin import encode_annotated_segments, load_xiaohe
@@ -80,16 +75,24 @@ class TestXiaoheShuangpin(unittest.TestCase):
             reader = LexiconBinaryReader(bin_path)
             self.assertEqual(reader.lookup_english("pytorch", limit=1)[0].text, "PyTorch")
 
-    def test_eval_metrics_and_seed_benchmark(self) -> None:
-        self.assertEqual(compute_english_f1("我用 PyTorch 写代码", "我用 PyTorch 写代码"), 1.0)
-        self.assertEqual(compute_casing_score("我用 pytorch 写代码", "我用 PyTorch 写代码"), 0.0)
-        self.assertEqual(compute_casing_score("我用 PyTorch 写代码", "我用 PyTorch 写代码"), 1.0)
+    def test_benchmark_schema_integrity(self) -> None:
+        all_rows = [
+            json.loads(line)
+            for line in (ROOT / "data" / "benchmark_all.jsonl").read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        self.assertGreaterEqual(len(all_rows), 250)
+        for row in all_rows:
+            self.assertTrue(row["raw_code"])
+            self.assertTrue(row["expected"])
 
-        cases = load_benchmark(ROOT / "data" / "benchmark_seed.jsonl")
-        self.assertGreaterEqual(len(cases), 30)
-        perfect = evaluate_predictions(cases, lambda c: c.expected)
-        self.assertEqual(perfect.exact_match, 1.0)
-        self.assertEqual(perfect.casing_accuracy, 1.0)
+        wild_rows = [
+            json.loads(line)
+            for line in (ROOT / "data" / "benchmark_wild_blind.jsonl").read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        self.assertGreaterEqual(len(wild_rows), 1800)
+        self.assertEqual(len({r["id"] for r in wild_rows}), len(wild_rows))
 
 
 if __name__ == "__main__":

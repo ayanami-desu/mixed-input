@@ -177,10 +177,4 @@ public struct ShuangpinScheme: Sendable, Codable {
             .replacingOccurrences(of: "u:", with: "v")
         return syllableToCode[normalized]
     }
-
-    /// Check whether a single trailing character can start a valid syllable (for live typing prefixes).
-    public func isValidInitialPrefix(_ char: Character) -> Bool {
-        let k = String(char).lowercased()
-        return initials[k] != nil || k == "a" || k == "e" || k == "o"
-    }
 }

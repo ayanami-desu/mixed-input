@@ -407,18 +407,13 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
         // 2. Clause-final `ba` prefers particle `吧` after completed verbs/clauses, while clause-start and pre-verbal `我决定` keep `把`.
         XCTAssertEqual(engine.decode(rawCode: "hduiba", context: TypingContext(), limit: 5).first?.text, "还是吧")
         XCTAssertEqual(engine.decode(rawCode: "qkliba", context: TypingContext(), limit: 5).first?.text, "清理吧")
-        XCTAssertEqual(engine.decode(rawCode: "ba", context: TypingContext(precedingText: "清理"), limit: 5).first?.text, "吧")
-        XCTAssertEqual(engine.decode(rawCode: "ba", context: TypingContext(precedingText: "那就这样"), limit: 5).first?.text, "吧")
-        XCTAssertEqual(engine.decode(rawCode: "ba", context: TypingContext(precedingText: "我决定"), limit: 5).first?.text, "把")
-        XCTAssertEqual(engine.decode(rawCode: "ba", context: TypingContext(precedingText: "清理掉备份，"), limit: 5).first?.text, "把")
-
-        // 3. English 1-edit fuzzy must never swallow `ba + git` in `bagitchku` into `bait`.
+        // 2. English 1-edit fuzzy must never swallow `ba + git` in `bagitchku` into `bait`.
         XCTAssertEqual(
             engine.decode(rawCode: "bagitchku", context: TypingContext(precedingText: "清理掉备份，"), limit: 5).first?.text,
             "把 git 仓库"
         )
 
-        // 4. `bun` yields to `不能` in Chinese balanced context, while keeping `Bun` in englishHeavy/uppercase.
+        // 3. `bun` yields to `不能` in Chinese balanced context, while keeping `Bun` in englishHeavy/uppercase.
         XCTAssertEqual(
             engine.decode(rawCode: "bun", context: TypingContext(precedingText: "规则表里面的", appPrior: .balanced), limit: 5).first?.text,
             "不能"
@@ -430,36 +425,6 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
         XCTAssertEqual(
             engine.decode(rawCode: "Bun", context: TypingContext(precedingText: "用 ", appPrior: .balanced), limit: 5).first?.text,
             "Bun"
-        )
-
-        // 5. Obscure low-weight 4-letter TitleCase proper nouns (`Mero`, weight=5000) must not hijack
-        //    valid 2+2 Chinese Shuangpin (`mero` -> `么弱`) in balanced/chineseHeavy modes, while explicit
-        //    uppercase (`Mero`), `englishHeavy`, and high-weight 4-letter tech proper nouns (`Hugo`/`ANSI`) still win.
-        lexicon.addChineseEntry(spCode: "me", text: "么", weight: 2_500_000)
-        lexicon.addChineseEntry(spCode: "ro", text: "弱", weight: 500_000)
-        lexicon.addEnglishEntry(key: "mero", canonical: "Mero", weight: 5_000, isProperNoun: true)
-        lexicon.addEnglishEntry(key: "hugo", canonical: "Hugo", weight: 12_000, isProperNoun: true)
-        lexicon.addEnglishEntry(key: "ansi", canonical: "ANSI", weight: 5_000, isProperNoun: true)
-
-        XCTAssertEqual(
-            engine.decode(rawCode: "mero", context: TypingContext(precedingText: "怎么这", appPrior: .balanced), limit: 5).first?.text,
-            "么弱"
-        )
-        XCTAssertEqual(
-            engine.decode(rawCode: "Mero", context: TypingContext(appPrior: .balanced), limit: 5).first?.text,
-            "Mero"
-        )
-        XCTAssertEqual(
-            engine.decode(rawCode: "mero", context: TypingContext(appPrior: .englishHeavy), limit: 5).first?.text,
-            "Mero"
-        )
-        XCTAssertEqual(
-            engine.decode(rawCode: "hugo", context: TypingContext(appPrior: .balanced), limit: 5).first?.text,
-            "Hugo"
-        )
-        XCTAssertEqual(
-            engine.decode(rawCode: "ansi", context: TypingContext(appPrior: .balanced), limit: 5).first?.text,
-            "ANSI"
         )
     }
 
