@@ -62,7 +62,10 @@ DEFAULT_FLUENCY_DATASET = V2_ROOT / "ml" / "data" / "benchmark_fluency_v2.jsonl"
 DEFAULT_STREAMING_DATASET = V2_ROOT / "ml" / "data" / "benchmark_heldout.jsonl"
 DEFAULT_SESSIONS_DATASET = V2_ROOT / "ml" / "data" / "benchmark_sessions.jsonl"
 DEFAULT_FORMATTING_DATASET = V2_ROOT / "ml" / "data" / "benchmark_formatting.jsonl"
+DEFAULT_SEALED_OOD_DATASET = V2_ROOT / "ml" / "data" / "benchmark_sealed_ood.jsonl"
+DEFAULT_PARAGRAPHS_DATASET = V2_ROOT / "ml" / "data" / "benchmark_paragraphs.jsonl"
 DEFAULT_STREAMING_WILD_LIMIT = 500
+DEFAULT_WILD_NOISY_LIMIT = 500
 
 
 @dataclass(frozen=True)
@@ -79,6 +82,10 @@ class StaticSystemMetrics:
     kspc: Optional[float] = None
     prefix_reach_hits: Optional[int] = None
     prefix_reach_total: Optional[int] = None
+    case_insensitive_top1: Optional[int] = None
+    cer: Optional[float] = None
+    cer_edits: Optional[int] = None
+    cer_ref_chars: Optional[int] = None
     by_category: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     predictions: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     skipped_reason: Optional[str] = None
@@ -209,16 +216,42 @@ def compute_static_from_predictions(
     kspc: Optional[float] = None
     pr_hits: Optional[int] = None
     pr_total: Optional[int] = None
+    ci_top1: Optional[int] = None
+    cer: Optional[float] = None
+    cer_edits: Optional[int] = None
+    cer_ref_chars: Optional[int] = None
     if summary_json:
         if "kspc" in summary_json:
             kspc = float(summary_json["kspc"])
         if "prefix_reach_hits" in summary_json and "prefix_reach_total" in summary_json:
             pr_hits = int(summary_json["prefix_reach_hits"])
             pr_total = int(summary_json["prefix_reach_total"])
+        if "case_insensitive_top1" in summary_json:
+            ci_top1 = int(summary_json["case_insensitive_top1"])
+        if "cer" in summary_json:
+            cer = float(summary_json["cer"])
+        if "cer_edits" in summary_json:
+            cer_edits = int(summary_json["cer_edits"])
+        if "cer_ref_chars" in summary_json:
+            cer_ref_chars = int(summary_json["cer_ref_chars"])
         if "p50_ms" in summary_json:
             p50 = float(summary_json["p50_ms"])
         if "p95_ms" in summary_json:
             p95 = float(summary_json["p95_ms"])
+        if not preds_by_id and "total" in summary_json:
+            total = int(summary_json["total"])
+            top1 = int(summary_json.get("top1", 0))
+            top5 = int(summary_json.get("top5", 0))
+            cn_target_total = int(summary_json.get("cn_target_total", 0))
+            cn_hijack_fp = int(summary_json.get("cn_hijack_fp", 0))
+
+    if ci_top1 is None and preds_by_id:
+        ci_top1 = sum(
+            1
+            for case in cases
+            if str((preds_by_id.get(str(case["id"])) or {}).get("predicted", "")).lower()
+            == str(case["expected"]).lower()
+        )
 
     summary_cats = (summary_json.get("categories") or {}) if summary_json else {}
     for cat, stats in by_cat.items():
@@ -229,6 +262,10 @@ def compute_static_from_predictions(
             if "prefix_reach_hits" in cs and "prefix_reach_total" in cs:
                 stats["prefix_reach_hits"] = int(cs["prefix_reach_hits"])
                 stats["prefix_reach_total"] = int(cs["prefix_reach_total"])
+            if "case_insensitive_top1" in cs:
+                stats["case_insensitive_top1"] = int(cs["case_insensitive_top1"])
+            if "cer" in cs:
+                stats["cer"] = float(cs["cer"])
 
     return StaticSystemMetrics(
         system=system,
@@ -243,6 +280,10 @@ def compute_static_from_predictions(
         kspc=kspc,
         prefix_reach_hits=pr_hits,
         prefix_reach_total=pr_total,
+        case_insensitive_top1=ci_top1,
+        cer=cer,
+        cer_edits=cer_edits,
+        cer_ref_chars=cer_ref_chars,
         by_category=by_cat,
         predictions=preds_by_id,
     )
@@ -875,13 +916,17 @@ def build_scorecard_markdown(
     wild_streaming_limit: Optional[int] = None,
     fluency_cases: Optional[Sequence[Dict[str, Any]]] = None,
     streaming_dataset_name: str = "benchmark_heldout",
+    sealed_ood_summary: Optional[Dict[str, Any]] = None,
+    wild_noisy_summary: Optional[Dict[str, Any]] = None,
+    paragraph_summary: Optional[Dict[str, Any]] = None,
 ) -> str:
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     passed_count = sum(1 for g in gates if g.passed)
     overall_badge = "PASS" if passed_count == len(gates) and gates else "FAIL"
 
+    dim_count = 5 + int(bool(sealed_ood_summary)) + int(bool(wild_noisy_summary)) + int(bool(paragraph_summary))
     lines: List[str] = [
-        "# MixedInput V2 — 5-Dimension Hard-Standard Scorecard",
+        f"# MixedInput V2 — {dim_count}-Dimension Hard-Standard Scorecard",
         "",
         f"- Generated: `{now_str}`",
         f"- Lexicon mode: `{lexicon_source}`",
@@ -933,16 +978,18 @@ def build_scorecard_markdown(
         lines.extend([
             f"### Dataset: `{ds_name}`",
             "",
-            "| System | Top-1 | Top-5 | KSPC | PrefixReach@7 | CN-Hijack FPR | P50 / P95 |",
-            "|---|---:|---:|---:|---:|---:|---:|",
+            "| System | Top-1 | CI-Top1 | Top-5 | CER | KSPC | PrefixReach@7 | CN-Hijack FPR | P50 / P95 |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
         ])
         for sys_name in system_order:
             m = ds_results.get(sys_name)
             if m is None:
                 continue
             if m.skipped_reason:
-                lines.append(f"| `{sys_name}` | *(skipped: {esc_md(m.skipped_reason)})* | - | - | - | - | - |")
+                lines.append(f"| `{sys_name}` | *(skipped: {esc_md(m.skipped_reason)})* | - | - | - | - | - | - | - |")
                 continue
+            ci_s = pct_str(m.case_insensitive_top1, m.total) if m.case_insensitive_top1 is not None else "N/A"
+            cer_s = f"{m.cer * 100.0:.2f}%" if m.cer is not None else "N/A"
             kspc_s = f"{m.kspc:.3f}" if m.kspc is not None else "N/A"
             pr_s = (
                 pct_str(m.prefix_reach_hits, m.prefix_reach_total)
@@ -951,8 +998,8 @@ def build_scorecard_markdown(
             )
             fpr_s = pct_str(m.cn_hijack_fp, m.cn_target_total) if m.cn_target_total else "N/A"
             lines.append(
-                f"| `{sys_name}` | {pct_str(m.top1, m.total)} | {pct_str(m.top5, m.total)} "
-                f"| {kspc_s} | {pr_s} | {fpr_s} | {m.p50_ms:.3f} / {m.p95_ms:.3f} ms |"
+                f"| `{sys_name}` | {pct_str(m.top1, m.total)} | {ci_s} | {pct_str(m.top5, m.total)} "
+                f"| {cer_s} | {kspc_s} | {pr_s} | {fpr_s} | {m.p50_ms:.3f} / {m.p95_ms:.3f} ms |"
             )
         lines.append("")
         if ds_name in {wild_dataset_name, multisource_dataset_name, "benchmark_wild_blind"}:
@@ -1149,6 +1196,128 @@ def build_scorecard_markdown(
     else:
         lines.append("*(Formatting evaluation not run)*")
 
+    # Dimension 6: Sealed Cross-Domain OOD Lockbox (strictly aggregate-only)
+    if sealed_ood_summary:
+        lines.extend([
+            "",
+            f"## Dimension 6 — Sealed Cross-Domain OOD Lockbox (`{sealed_ood_summary.get('dataset', 'benchmark_sealed_ood')}`, aggregate-only)",
+            "",
+            "| System | Top-1 | CI-Top1 | Top-5 | CER | CN-Hijack FPR | P50 / P95 |",
+            "|---|---:|---:|---:|---:|---:|---:|",
+        ])
+        for sys_name in ("MixedInput V2 (No-Fuzzy)", "MixedInput V2 (Full)"):
+            ov = (sealed_ood_summary.get("overall") or {}).get(sys_name)
+            if not ov:
+                continue
+            tot = int(ov.get("total", 0))
+            cn_tot = int(ov.get("cn_target_total", 0))
+            lines.append(
+                f"| `{sys_name}` | {pct_str(int(ov.get('top1', 0)), tot)} "
+                f"| {pct_str(int(ov.get('case_insensitive_top1', 0)), tot)} "
+                f"| {pct_str(int(ov.get('top5', 0)), tot)} "
+                f"| {float(ov.get('cer', 0.0)) * 100.0:.2f}% "
+                f"| {pct_str(int(ov.get('cn_hijack_fp', 0)), cn_tot) if cn_tot else 'N/A'} "
+                f"| {float(ov.get('p50_ms', 0.0)):.3f} / {float(ov.get('p95_ms', 0.0)):.3f} ms |"
+            )
+        by_dom = sealed_ood_summary.get("by_domain") or {}
+        if by_dom:
+            lines.extend([
+                "",
+                "### Sealed OOD Per-Domain Breakdown (`MixedInput V2 (Full)`)",
+                "",
+                "| Domain | N | Top-1 | CI-Top1 | Top-5 | CER | CN-FP |",
+                "|---|---:|---:|---:|---:|---:|---:|",
+            ])
+            for dom, st in sorted(by_dom.items()):
+                n_d = int(st.get("total", 0))
+                cn_d = int(st.get("cn_target_total", 0))
+                lines.append(
+                    f"| `{dom}` | {n_d} | {pct_str(int(st.get('top1', 0)), n_d)} "
+                    f"| {pct_str(int(st.get('case_insensitive_top1', 0)), n_d)} "
+                    f"| {pct_str(int(st.get('top5', 0)), n_d)} "
+                    f"| {float(st.get('cer', 0.0)) * 100.0:.2f}% "
+                    f"| {pct_str(int(st.get('cn_hijack_fp', 0)), cn_d) if cn_d else '-'} |"
+                )
+
+    # Dimension 7: Dynamic Seeded Wild-Noisy Stress
+    if wild_noisy_summary:
+        lines.extend([
+            "",
+            f"## Dimension 7 — Dynamic Seeded Wild-Noisy Stress (seed=`{wild_noisy_summary.get('seed')}`, source=`{wild_noisy_summary.get('source')}`)",
+            "",
+            "| Slice | N | No-Fuzzy Top-1 | Full Top-1 | Δ Top-1 | No-Fuzzy CER | Full CER |",
+            "|---|---:|---:|---:|---:|---:|---:|",
+        ])
+        for slice_key, label in [("noisy", "Perturbed (Noisy)"), ("clean", "Clean Control (Guard)"), ("overall", "Overall")]:
+            sl = (wild_noisy_summary.get("slices") or {}).get(slice_key)
+            if not sl:
+                continue
+            n_s = int(sl.get("total", 0))
+            nf_t1 = int(sl.get("no_fuzzy_top1", 0))
+            f_t1 = int(sl.get("full_top1", 0))
+            delta_pp = ((f_t1 - nf_t1) * 100.0 / n_s) if n_s else 0.0
+            lines.append(
+                f"| {label} | {n_s} | {pct_str(nf_t1, n_s)} | {pct_str(f_t1, n_s)} "
+                f"| {delta_pp:+.1f} pp | {float(sl.get('no_fuzzy_cer', 0.0)) * 100.0:.2f}% "
+                f"| {float(sl.get('full_cer', 0.0)) * 100.0:.2f}% |"
+            )
+        fc_count = wild_noisy_summary.get("clean_false_corrections")
+        fc_tot = wild_noisy_summary.get("clean_total")
+        if fc_count is not None and fc_tot:
+            lines.append("")
+            lines.append(
+                f"- Clean Control False-Correction Rate (`exact -> wrong`): **{fc_count}/{fc_tot} ({fc_count * 100.0 / fc_tot:.2f}%)**"
+            )
+
+    # Dimension 8: Multi-Turn Paragraph Continuity
+    if paragraph_summary:
+        lines.extend([
+            "",
+            "## Dimension 8 — Multi-Turn Paragraph Continuity (`benchmark_paragraphs.jsonl`, aggregate-only)",
+            "",
+        ])
+        n_p = int(paragraph_summary.get("total_paragraphs", 0))
+        n_s = int(paragraph_summary.get("total_sentences", 0))
+        f_tot = int(paragraph_summary.get("first_sentence_total", 0))
+        f_hit = int(paragraph_summary.get("first_sentence_real_top1", 0))
+        fu_tot = int(paragraph_summary.get("followup_sentence_total", 0))
+        fu_real = int(paragraph_summary.get("followup_sentence_real_top1", 0))
+        fu_or = int(paragraph_summary.get("followup_sentence_oracle_top1", 0))
+        lines.extend([
+            f"- Scope: **{n_p} paragraphs / {n_s} sentences** | Per-sentence P50 / P95: **{float(paragraph_summary.get('p50_ms', 0.0)):.3f} / {float(paragraph_summary.get('p95_ms', 0.0)):.3f} ms**",
+            f"- First Sentence Top-1: **{pct_str(f_hit, f_tot)}** | Follow-up Sentences Top-1: Real **{pct_str(fu_real, fu_tot)}** vs Oracle **{pct_str(fu_or, fu_tot)}**",
+            "",
+            "| Chain | Top-1 | CI-Top1 | Top-5 | CER |",
+            "|---|---:|---:|---:|---:|",
+            f"| `real_chain` (actual prev output + TopicCache) | {pct_str(int(paragraph_summary.get('real_top1', 0)), n_s)} "
+            f"| {pct_str(int(paragraph_summary.get('real_ci_top1', 0)), n_s)} "
+            f"| {pct_str(int(paragraph_summary.get('real_top5', 0)), n_s)} "
+            f"| {float(paragraph_summary.get('real_cer', 0.0)) * 100.0:.2f}% |",
+            f"| `oracle_chain` (gold prev context + TopicCache) | {pct_str(int(paragraph_summary.get('oracle_top1', 0)), n_s)} "
+            f"| {pct_str(int(paragraph_summary.get('oracle_ci_top1', 0)), n_s)} "
+            f"| {pct_str(int(paragraph_summary.get('oracle_top5', 0)), n_s)} "
+            f"| {float(paragraph_summary.get('oracle_cer', 0.0)) * 100.0:.2f}% |",
+        ])
+        by_dom = paragraph_summary.get("by_domain") or {}
+        if by_dom:
+            lines.extend([
+                "",
+                "### Paragraph Per-Domain Breakdown",
+                "",
+                "| Domain | Paragraphs | Sentences | Real Top-1 | Real CI-Top1 | Real CER | Oracle Top-1 | Oracle CER |",
+                "|---|---:|---:|---:|---:|---:|---:|---:|",
+            ])
+            for dom, st in sorted(by_dom.items()):
+                ds_n = int(st.get("sentences", 0))
+                lines.append(
+                    f"| `{dom}` | {int(st.get('paragraphs', 0))} | {ds_n} "
+                    f"| {pct_str(int(st.get('real_top1', 0)), ds_n)} "
+                    f"| {pct_str(int(st.get('real_ci_top1', 0)), ds_n)} "
+                    f"| {float(st.get('real_cer', 0.0)) * 100.0:.2f}% "
+                    f"| {pct_str(int(st.get('oracle_top1', 0)), ds_n)} "
+                    f"| {float(st.get('oracle_cer', 0.0)) * 100.0:.2f}% |"
+                )
+
     lines.append("")
     return "\n".join(lines)
 
@@ -1205,6 +1374,26 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--fluency-dataset", type=Path, default=DEFAULT_FLUENCY_DATASET)
     parser.add_argument("--sessions-dataset", type=Path, default=DEFAULT_SESSIONS_DATASET)
     parser.add_argument("--formatting-dataset", type=Path, default=DEFAULT_FORMATTING_DATASET)
+    parser.add_argument(
+        "--include-sealed",
+        action="store_true",
+        help="Run Dimension 6 Sealed Cross-Domain OOD Lockbox in aggregate-only --sealed mode",
+    )
+    parser.add_argument("--sealed-dataset", type=Path, default=DEFAULT_SEALED_OOD_DATASET)
+    parser.add_argument(
+        "--wild-noisy-seed",
+        type=int,
+        default=None,
+        help="Enable Dimension 7 Dynamic Seeded Wild-Noisy stress test with this RNG seed",
+    )
+    parser.add_argument("--wild-noisy-limit", type=int, default=DEFAULT_WILD_NOISY_LIMIT)
+    parser.add_argument("--wild-noisy-source", type=Path, default=DEFAULT_WILD_DATASET)
+    parser.add_argument(
+        "--include-paragraphs",
+        action="store_true",
+        help="Run Dimension 8 Multi-Turn Paragraph Continuity evaluation (--mode paragraph --sealed)",
+    )
+    parser.add_argument("--paragraphs-dataset", type=Path, default=DEFAULT_PARAGRAPHS_DATASET)
     parser.add_argument(
         "--local-replay",
         type=Path,
@@ -1620,6 +1809,200 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 use_neural_lm=use_neural_lm,
             )
 
+        # Dimension 6: Sealed Cross-Domain OOD Lockbox (strictly aggregate-only via --sealed)
+        sealed_ood_summary: Optional[Dict[str, Any]] = None
+        if args.include_sealed and args.sealed_dataset.exists():
+            sealed_cases = load_jsonl(args.sealed_dataset)
+            dataset_coverage.append(
+                build_coverage_entry(
+                    args.sealed_dataset.stem,
+                    "Dim 6 (Sealed OOD)",
+                    sealed_cases,
+                    kind="decoding",
+                )
+            )
+            sealed_overall: Dict[str, Any] = {}
+            for sys_label, extra in [
+                ("MixedInput V2 (No-Fuzzy)", ["--no-fuzzy", "--sealed"]),
+                ("MixedInput V2 (Full)", ["--sealed"]),
+            ]:
+                tag = "nofuzzy" if "--no-fuzzy" in extra else "full"
+                sum_p = work_dir / f"v2_{tag}_sealed_summary.json"
+                _, sum_json = run_mixed_bench(
+                    args.v2_bin,
+                    v2_flags,
+                    "static",
+                    args.sealed_dataset,
+                    lexicon_bin_path,
+                    args.scheme,
+                    hotwords_path,
+                    gram_path,
+                    noise_path,
+                    args.noise_mode,
+                    extra,
+                    None,
+                    sum_p,
+                    use_neural_lm=use_neural_lm,
+                )
+                if sum_json:
+                    sealed_overall[sys_label] = sum_json
+
+            by_dom_rows: Dict[str, List[Dict[str, Any]]] = {}
+            for row in sealed_cases:
+                by_dom_rows.setdefault(str(row.get("domain") or "unknown"), []).append(row)
+            sealed_by_domain: Dict[str, Any] = {}
+            for dom, dom_rows in sorted(by_dom_rows.items()):
+                dom_path = work_dir / f"sealed_dom_{dom}.jsonl"
+                dom_path.write_text(
+                    "\n".join(json.dumps(r, ensure_ascii=False) for r in dom_rows) + "\n",
+                    encoding="utf-8",
+                )
+                dom_sum_p = work_dir / f"sealed_dom_{dom}_summary.json"
+                _, dom_sum = run_mixed_bench(
+                    args.v2_bin,
+                    v2_flags,
+                    "static",
+                    dom_path,
+                    lexicon_bin_path,
+                    args.scheme,
+                    hotwords_path,
+                    gram_path,
+                    noise_path,
+                    args.noise_mode,
+                    ["--sealed"],
+                    None,
+                    dom_sum_p,
+                    use_neural_lm=use_neural_lm,
+                )
+                if dom_sum:
+                    sealed_by_domain[dom] = dom_sum
+            sealed_ood_summary = {
+                "dataset": args.sealed_dataset.stem,
+                "overall": sealed_overall,
+                "by_domain": sealed_by_domain,
+            }
+
+        # Dimension 7: Dynamic Seeded Wild-Noisy Stress
+        wild_noisy_summary: Optional[Dict[str, Any]] = None
+        if args.wild_noisy_seed is not None and args.wild_noisy_source.exists():
+            ml_src = str(V2_ROOT / "ml" / "src")
+            if ml_src not in sys.path:
+                sys.path.insert(0, ml_src)
+            from mixed_ml.wild_noisy import generate_wild_noisy_dataset
+
+            noisy_path = work_dir / f"wild_noisy_seed_{args.wild_noisy_seed}.jsonl"
+            gen_stats = generate_wild_noisy_dataset(
+                source_jsonl=args.wild_noisy_source,
+                out_jsonl=noisy_path,
+                seed=args.wild_noisy_seed,
+                limit=args.wild_noisy_limit,
+            )
+            noisy_cases = load_jsonl(noisy_path)
+            dataset_coverage.append(
+                build_coverage_entry(
+                    f"wild_noisy(seed={args.wild_noisy_seed})",
+                    "Dim 7 (Wild-Noisy)",
+                    noisy_cases,
+                    kind="decoding",
+                )
+            )
+            wn_preds: Dict[str, Dict[str, Dict[str, Any]]] = {}
+            for sys_label, extra in [
+                ("no_fuzzy", ["--no-fuzzy"]),
+                ("full", []),
+            ]:
+                out_p = work_dir / f"v2_{sys_label}_wild_noisy.jsonl"
+                sum_p = work_dir / f"v2_{sys_label}_wild_noisy_sum.json"
+                rows, _ = run_mixed_bench(
+                    args.v2_bin,
+                    v2_flags,
+                    "static",
+                    noisy_path,
+                    lexicon_bin_path,
+                    args.scheme,
+                    hotwords_path,
+                    gram_path,
+                    noise_path,
+                    args.noise_mode,
+                    extra,
+                    out_p,
+                    sum_p,
+                    use_neural_lm=use_neural_lm,
+                )
+                wn_preds[sys_label] = {str(r["id"]): r for r in (rows or [])}
+
+            slices_out: Dict[str, Any] = {}
+            for skey, subset in [
+                ("noisy", [c for c in noisy_cases if c.get("is_noisy")]),
+                ("clean", [c for c in noisy_cases if not c.get("is_noisy")]),
+                ("overall", noisy_cases),
+            ]:
+                nf_t1 = sum(1 for c in subset if bool((wn_preds["no_fuzzy"].get(str(c["id"])) or {}).get("exact", False)))
+                f_t1 = sum(1 for c in subset if bool((wn_preds["full"].get(str(c["id"])) or {}).get("exact", False)))
+                ref_chars = sum(len(str(c["expected"])) for c in subset)
+                nf_ed = sum(int((wn_preds["no_fuzzy"].get(str(c["id"])) or {}).get("cer_edits", 0)) for c in subset)
+                f_ed = sum(int((wn_preds["full"].get(str(c["id"])) or {}).get("cer_edits", 0)) for c in subset)
+                slices_out[skey] = {
+                    "total": len(subset),
+                    "no_fuzzy_top1": nf_t1,
+                    "full_top1": f_t1,
+                    "no_fuzzy_cer": (nf_ed / ref_chars) if ref_chars else 0.0,
+                    "full_cer": (f_ed / ref_chars) if ref_chars else 0.0,
+                }
+            clean_subset = [c for c in noisy_cases if not c.get("is_noisy")]
+            clean_fc = sum(
+                1
+                for c in clean_subset
+                if bool((wn_preds["no_fuzzy"].get(str(c["id"])) or {}).get("exact", False))
+                and not bool((wn_preds["full"].get(str(c["id"])) or {}).get("exact", False))
+            )
+            wild_noisy_summary = {
+                "seed": args.wild_noisy_seed,
+                "source": args.wild_noisy_source.stem,
+                "gen_stats": gen_stats,
+                "slices": slices_out,
+                "clean_false_corrections": clean_fc,
+                "clean_total": len(clean_subset),
+            }
+
+        # Dimension 8: Multi-Turn Paragraph Continuity (--mode paragraph --sealed)
+        paragraph_summary: Optional[Dict[str, Any]] = None
+        if args.include_paragraphs and args.paragraphs_dataset.exists() and "--sealed" in v2_flags:
+            para_cases = load_jsonl(args.paragraphs_dataset)
+            total_para_sents = sum(len(p.get("sentences") or []) for p in para_cases)
+            mixed_paras = sum(
+                1
+                for p in para_cases
+                if any(contains_ascii_letter(str(s.get("expected", ""))) for s in (p.get("sentences") or []))
+            )
+            dataset_coverage.append(
+                {
+                    "dataset": args.paragraphs_dataset.stem,
+                    "dimension": "Dim 8 (Paragraphs)",
+                    "cases": len(para_cases),
+                    "volume": f"{total_para_sents:,} sentences",
+                    "mixed_count": mixed_paras,
+                    "pure_cn_count": len(para_cases) - mixed_paras,
+                }
+            )
+            sum_p = work_dir / "v2_paragraph_summary.json"
+            _, paragraph_summary = run_mixed_bench(
+                args.v2_bin,
+                v2_flags,
+                "paragraph",
+                args.paragraphs_dataset,
+                lexicon_bin_path,
+                args.scheme,
+                hotwords_path,
+                gram_path,
+                noise_path,
+                args.noise_mode,
+                ["--sealed"],
+                None,
+                sum_p,
+                use_neural_lm=use_neural_lm,
+            )
+
     heldout_v2 = static_results.get("benchmark_heldout", {}).get("MixedInput V2 (Full)")
     all_no_fuzzy = static_results.get("benchmark_all", {}).get("MixedInput V2 (No-Fuzzy)")
     all_full = static_results.get("benchmark_all", {}).get("MixedInput V2 (Full)")
@@ -1656,6 +2039,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         wild_streaming_limit=args.streaming_wild_limit,
         fluency_cases=fl_cases,
         streaming_dataset_name=streaming_dataset_name,
+        sealed_ood_summary=sealed_ood_summary,
+        wild_noisy_summary=wild_noisy_summary,
+        paragraph_summary=paragraph_summary,
     )
 
     if args.output:
@@ -1672,7 +2058,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 sys_name: {
                     "total": m.total,
                     "top1": m.top1,
+                    "case_insensitive_top1": m.case_insensitive_top1,
                     "top5": m.top5,
+                    "cer": m.cer,
+                    "cer_edits": m.cer_edits,
+                    "cer_ref_chars": m.cer_ref_chars,
                     "cn_target_total": m.cn_target_total,
                     "cn_hijack_fp": m.cn_hijack_fp,
                     "p50_ms": m.p50_ms,
@@ -1699,6 +2089,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "streaming_wild": wild_streaming_results,
             "session": session_summary,
             "formatting": formatting_summary,
+            "sealed_ood": sealed_ood_summary,
+            "wild_noisy": wild_noisy_summary,
+            "paragraph": paragraph_summary,
         }
         args.json_output.parent.mkdir(parents=True, exist_ok=True)
         args.json_output.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
