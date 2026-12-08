@@ -24,6 +24,8 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -807,6 +809,17 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--fluency-dataset", type=Path, default=DEFAULT_FLUENCY_DATASET)
     parser.add_argument("--sessions-dataset", type=Path, default=DEFAULT_SESSIONS_DATASET)
     parser.add_argument("--formatting-dataset", type=Path, default=DEFAULT_FORMATTING_DATASET)
+    parser.add_argument(
+        "--local-replay",
+        type=Path,
+        default=None,
+        help="Optional local-only replay JSONL (e.g. ~/.config/mixed-input/personal_replay.jsonl); evaluated cold-start with user_freq stripped unless --keep-user-memory",
+    )
+    parser.add_argument(
+        "--keep-user-memory",
+        action="store_true",
+        help="Keep user_freq/user_context_margin when evaluating --local-replay (default strips them to avoid memorization inflation)",
+    )
     parser.add_argument("--skip-rime", action="store_true", help="Skip Rime baselines")
     parser.add_argument("--skip-v1", action="store_true", help="Skip MixedInput V1 baseline")
     parser.add_argument("--v2-only", action="store_true", help="Run only MixedInput V2 (No-Fuzzy & Full)")
@@ -867,11 +880,39 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     with tempfile.TemporaryDirectory(prefix="mixed_eval_suite_") as tmp_str:
         work_dir = Path(tmp_str)
 
-        # Dimension 1: Static Decoding across benchmark_all, benchmark_heldout, benchmark_real_pain
+        # Dimension 1: Static Decoding across benchmark_all, benchmark_heldout, benchmark_real_pain (+ optional local_replay)
         static_results: Dict[str, Dict[str, StaticSystemMetrics]] = {}
         all_cases_cache: List[Dict[str, Any]] = []
 
-        for ds_name, ds_path in DEFAULT_STATIC_DATASETS:
+        static_datasets: List[Tuple[str, Path, Path]] = [
+            (ds_name, ds_path, args.db) for ds_name, ds_path in DEFAULT_STATIC_DATASETS
+        ]
+        if args.local_replay is not None:
+            if not args.local_replay.exists():
+                print(f"Error: --local-replay dataset not found at {args.local_replay}", file=sys.stderr)
+                return 2
+            replay_db = args.db
+            replay_label = "local_personal_replay (live-memory)"
+            if not args.keep_user_memory:
+                replay_db = work_dir / "cold_start_lexicon.sqlite"
+                shutil.copy2(args.db, replay_db)
+                conn = sqlite3.connect(str(replay_db))
+                try:
+                    cur = conn.cursor()
+                    tables = {
+                        r[0]
+                        for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                    }
+                    for tbl in ("user_freq", "user_context_margin"):
+                        if tbl in tables:
+                            cur.execute(f"DELETE FROM {tbl}")
+                    conn.commit()
+                finally:
+                    conn.close()
+                replay_label = "local_personal_replay (cold-start)"
+            static_datasets.append((replay_label, args.local_replay, replay_db))
+
+        for ds_name, ds_path, ds_db in static_datasets:
             if not ds_path.exists():
                 continue
             cases = load_jsonl(ds_path)
@@ -886,7 +927,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     args.rime_shared,
                     args.rime_user,
                     args.oracle_script,
-                    args.db,
+                    ds_db,
                     ds_name,
                     ds_path,
                     cases,
@@ -899,7 +940,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     args.rime_shared,
                     args.rime_user,
                     args.oracle_script,
-                    args.db,
+                    ds_db,
                     ds_name,
                     ds_path,
                     cases,
@@ -908,13 +949,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 )
 
             if v1_available:
-                v1_out = work_dir / f"v1_{ds_name}.jsonl"
+                v1_out = work_dir / f"v1_{re.sub(r'[^a-zA-Z0-9_]+', '_', ds_name)}.jsonl"
                 rows, _ = run_mixed_bench(
                     args.v1_bin,
                     v1_flags,
                     "static",
                     ds_path,
-                    args.db,
+                    ds_db,
                     args.scheme,
                     hotwords_path,
                     gram_path,
@@ -927,19 +968,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 preds = {str(r["id"]): r for r in (rows or [])}
                 ds_map["MixedInput V1"] = compute_static_from_predictions("MixedInput V1", ds_name, cases, preds)
 
+            safe_ds = re.sub(r"[^a-zA-Z0-9_]+", "_", ds_name)
             for sys_label, extra in [
                 ("MixedInput V2 (No-Fuzzy)", ["--no-fuzzy"]),
                 ("MixedInput V2 (Full)", []),
             ]:
                 tag = "nofuzzy" if extra else "full"
-                out_p = work_dir / f"v2_{tag}_{ds_name}.jsonl"
-                sum_p = work_dir / f"v2_{tag}_{ds_name}_summary.json"
+                out_p = work_dir / f"v2_{tag}_{safe_ds}.jsonl"
+                sum_p = work_dir / f"v2_{tag}_{safe_ds}_summary.json"
                 rows, sum_json = run_mixed_bench(
                     args.v2_bin,
                     v2_flags,
                     "static",
                     ds_path,
-                    args.db,
+                    ds_db,
                     args.scheme,
                     hotwords_path,
                     gram_path,

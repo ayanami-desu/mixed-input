@@ -9,6 +9,7 @@ import sqlite3
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
 
+from mixed_ml.rime_gram import RimeGramReader
 from mixed_ml.shuangpin import DEFAULT_XIAOHE_PATH, ShuangpinScheme
 
 DEFAULT_CN_TECH_SUPPLEMENT_PATH = (
@@ -315,10 +316,12 @@ def compile_lexicon(
     cn_dicts: Optional[List[Path]] = None,
     en_dicts: Optional[List[Path]] = None,
     hotwords_yaml: Optional[Path] = None,
+    gram_path: Optional[Path] = None,
     preserve_user_data: bool = True,
 ) -> Dict[str, int]:
     """Build the SQLite lexicon database consumed by Swift MixedCore."""
     scheme = ShuangpinScheme.from_json(scheme_path)
+    gram_reader = RimeGramReader(gram_path) if (gram_path is not None and gram_path.exists()) else None
     output_db.parent.mkdir(parents=True, exist_ok=True)
 
     saved_user_freq: List[Tuple[str, str, int, int]] = []
@@ -362,6 +365,8 @@ def compile_lexicon(
     conn: Optional[sqlite3.Connection] = sqlite3.connect(str(tmp_db))
     cn_count = 0
     cn_skipped = 0
+    cn_calibrated_curated = 0
+    cn_calibrated_unannotated = 0
     en_count = 0
     try:
         conn.executescript(SCHEMA_SQL)
@@ -376,11 +381,24 @@ def compile_lexicon(
                 ],
             )
 
-            # Deduplicate Chinese entries keeping max weight per (sp_code, text)
+            # Deduplicate Chinese entries keeping max weight per (sp_code, text), while
+            # protecting explicitly weighted entries (`8105`/`base`) from being overwritten
+            # by flat-default (`weight=100`) extension/unannotated dictionaries.
             cn_best: Dict[Tuple[str, str], Tuple[str, int]] = {}
+            cn_explicit: set[Tuple[str, str]] = set()
             char_pinyins: Dict[str, List[Tuple[str, int]]] = {}
+            gram_weight_cache_curated: Dict[str, int] = {}
+            gram_weight_cache_unannotated: Dict[str, int] = {}
+
             for dict_path in rime_dicts or []:
-                for text, syllables, weight in parse_rime_dict_yaml(dict_path):
+                parsed_rows = list(parse_rime_dict_yaml(dict_path))
+                # Detect flat-weight extension dicts (e.g. `ext.dict.yaml`, where every entry has default weight 100).
+                is_flat_curated = (
+                    gram_reader is not None
+                    and len(parsed_rows) >= 50
+                    and all(w == 100 for _, _, w in parsed_rows)
+                )
+                for text, syllables, weight in parsed_rows:
                     if len(text) == 1 and len(syllables) == 1:
                         char_pinyins.setdefault(text, []).append((syllables[0], weight))
                     sp_code = scheme.encode_syllables(syllables)
@@ -388,6 +406,17 @@ def compile_lexicon(
                         cn_skipped += 1
                         continue
                     key = (sp_code, text)
+                    if is_flat_curated and gram_reader is not None:
+                        if key in cn_explicit:
+                            continue
+                        cal_w = gram_weight_cache_curated.get(text)
+                        if cal_w is None:
+                            cal_w = gram_reader.calibrate_flat_weight(text, is_unannotated=False)
+                            gram_weight_cache_curated[text] = cal_w
+                        weight = cal_w
+                        cn_calibrated_curated += 1
+                    else:
+                        cn_explicit.add(key)
                     prev = cn_best.get(key)
                     if prev is None or weight > prev[1]:
                         cn_best[key] = (" ".join(syllables), weight)
@@ -399,6 +428,15 @@ def compile_lexicon(
                         cn_skipped += 1
                         continue
                     key = (sp_code, text)
+                    if key in cn_explicit:
+                        continue
+                    if gram_reader is not None and weight == 100:
+                        cal_w = gram_weight_cache_unannotated.get(text)
+                        if cal_w is None:
+                            cal_w = gram_reader.calibrate_flat_weight(text, is_unannotated=True)
+                            gram_weight_cache_unannotated[text] = cal_w
+                        weight = cal_w
+                        cn_calibrated_unannotated += 1
                     prev = cn_best.get(key)
                     if prev is None or weight > prev[1]:
                         cn_best[key] = (" ".join(syllables), weight)
@@ -528,6 +566,8 @@ def compile_lexicon(
     return {
         "cn_entries": cn_count,
         "cn_skipped": cn_skipped,
+        "cn_calibrated_curated": cn_calibrated_curated,
+        "cn_calibrated_unannotated": cn_calibrated_unannotated,
         "en_entries": en_count,
         "preserved_user_freq": len(saved_user_freq),
         "preserved_user_margin": len(saved_user_margin),
@@ -554,6 +594,12 @@ def main() -> None:
     parser.add_argument("--en-dict", type=Path, action="append", default=[])
     parser.add_argument("--hotwords", type=Path, default=None)
     parser.add_argument(
+        "--gram",
+        type=Path,
+        default=None,
+        help="Optional Rime Octagram .gram model used to calibrate flat-weight (100) ext/tencent entries.",
+    )
+    parser.add_argument(
         "--fresh",
         action="store_true",
         help="Do not preserve user_freq / user_context_margin from an existing DB",
@@ -570,6 +616,7 @@ def main() -> None:
         cn_dicts=args.cn_dict,
         en_dicts=args.en_dict,
         hotwords_yaml=args.hotwords,
+        gram_path=args.gram,
         preserve_user_data=not args.fresh,
     )
     print(f"Compiled lexicon -> {args.output}: {stats}")

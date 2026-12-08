@@ -32,6 +32,11 @@ if [ ! -d "${RIME_ICE_DIR}" ]; then
   git clone --depth 1 https://github.com/iDvel/rime-ice.git "${RIME_ICE_DIR}"
 fi
 
+GRAM_ARGS=()
+if [ -f "${APP_SUPPORT}/zh-hans-t-essay-bgw-compact.gram" ]; then
+  GRAM_ARGS=(--gram "${APP_SUPPORT}/zh-hans-t-essay-bgw-compact.gram")
+fi
+
 PYTHONPATH="${REPO_ROOT}/ml/src" python3 -m mixed_ml.lexicon_compiler \
   --output "${APP_SUPPORT}/lexicon.sqlite" \
   --scheme "${REPO_ROOT}/config/shuangpin/xiaohe.json" \
@@ -44,7 +49,8 @@ PYTHONPATH="${REPO_ROOT}/ml/src" python3 -m mixed_ml.lexicon_compiler \
   --cn-dict "${REPO_ROOT}/config/cn_dicts/tech_cn_supplement.txt" \
   --en-dict "${REPO_ROOT}/config/en_dicts/tech_supplement.txt" \
   --rime-mixed-table "${RIME_ICE_DIR}/en_dicts/cn_en_flypy.txt" \
-  --hotwords "${HOTWORDS_DST}"
+  --hotwords "${HOTWORDS_DST}" \
+  "${GRAM_ARGS[@]}"
 
 echo "=== [3/6] 生成 Xcode 工程 (XcodeGen) ==="
 cd "${REPO_ROOT}/macos"
