@@ -47,6 +47,7 @@ DEFAULT_V2_BIN = V2_ROOT / "macos" / ".build" / "release" / "mixed-bench"
 
 DEFAULT_APP_SUPPORT = Path.home() / "Library" / "Application Support" / "MixedInput"
 DEFAULT_DB = DEFAULT_APP_SUPPORT / "lexicon.sqlite"
+DEFAULT_LEXICON_BIN = DEFAULT_APP_SUPPORT / "lexicon.bin"
 DEFAULT_GRAM = DEFAULT_APP_SUPPORT / "zh-hans-t-essay-bgw-compact.gram"
 DEFAULT_CHAR_GRAM = DEFAULT_APP_SUPPORT / "zh-hans-t-essay-bgc-compact.gram"
 DEFAULT_NEURAL_LM = DEFAULT_APP_SUPPORT / "models" / "neural_lm.mlmodelc"
@@ -252,6 +253,8 @@ def run_mixed_bench(
     extra_args: Sequence[str],
     out_jsonl: Optional[Path],
     summary_json: Optional[Path],
+    lexicon_bin_path: Optional[Path] = None,
+    use_neural_lm: bool = True,
 ) -> Tuple[Optional[List[Dict[str, Any]]], Optional[Dict[str, Any]]]:
     cmd: List[str] = [str(binary)]
     if "--mode" in supported_flags:
@@ -259,8 +262,16 @@ def run_mixed_bench(
     elif mode != "static":
         raise RuntimeError(f"Binary {binary} does not support --mode {mode}")
 
-    if "--db" in supported_flags and mode != "formatting":
-        cmd.extend(["--db", str(db_path)])
+    if mode != "formatting":
+        if (
+            lexicon_bin_path
+            and lexicon_bin_path.exists()
+            and "--lexicon-bin" in supported_flags
+            and "--lexicon-bin" not in extra_args
+        ):
+            cmd.extend(["--lexicon-bin", str(lexicon_bin_path)])
+        if "--db" in supported_flags and db_path.exists():
+            cmd.extend(["--db", str(db_path)])
     if "--scheme" in supported_flags and mode != "formatting":
         cmd.extend(["--scheme", str(scheme_path)])
     cmd.extend(["--dataset", str(dataset_path)])
@@ -279,7 +290,8 @@ def run_mixed_bench(
             ):
                 cmd.extend(["--char-gram", str(char_gram_candidate)])
         if (
-            DEFAULT_NEURAL_LM.exists()
+            use_neural_lm
+            and DEFAULT_NEURAL_LM.exists()
             and "--neural-lm" in supported_flags
             and "--neural-lm" not in extra_args
             and "--no-neural-lm" not in extra_args
@@ -479,11 +491,44 @@ def try_run_rime_streaming(
     return json.loads(sum_json_p.read_text(encoding="utf-8"))
 
 
+def resolve_lexicon_bin_path(
+    lexicon_bin_arg: Optional[Path],
+    db_path: Path,
+    db_only: bool,
+) -> Optional[Path]:
+    if db_only:
+        return None
+    if lexicon_bin_arg is not None:
+        return lexicon_bin_arg
+    candidate = db_path.parent / "lexicon.bin"
+    return candidate if candidate.exists() else None
+
+
+def _streaming_latency_ms(summary: Dict[str, Any]) -> Tuple[float, float, float]:
+    p50 = (
+        float(summary["keystroke_p50_us"]) / 1000.0
+        if "keystroke_p50_us" in summary
+        else float(summary.get("keystroke_p50_ms", 0.0))
+    )
+    p95 = (
+        float(summary["keystroke_p95_us"]) / 1000.0
+        if "keystroke_p95_us" in summary
+        else float(summary.get("keystroke_p95_ms", 0.0))
+    )
+    p99 = (
+        float(summary["keystroke_p99_us"]) / 1000.0
+        if "keystroke_p99_us" in summary
+        else float(summary.get("keystroke_p99_ms", 0.0))
+    )
+    return p50, p95, p99
+
+
 def evaluate_gates(
     heldout_v2: Optional[StaticSystemMetrics],
     streaming_v2: Optional[Dict[str, Any]],
     session_v2: Optional[Dict[str, Any]],
     formatting_v2: Optional[Dict[str, Any]],
+    enforce_statistical_latency_gate: bool = False,
 ) -> List[GateResult]:
     gates: List[GateResult] = []
 
@@ -509,21 +554,43 @@ def evaluate_gates(
                 passed=(tot_ks > 0 and mono_hits == tot_ks),
             )
         )
-        ks_p95 = float(streaming_v2.get("keystroke_p95_ms", 999.0))
+        ks_p50, ks_p95, ks_p99 = _streaming_latency_ms(streaming_v2)
         gates.append(
             GateResult(
                 name="Per-Keystroke Latency P95",
                 rule="<= 8.00 ms",
-                actual=f"{ks_p95:.2f} ms",
+                actual=f"{ks_p95:.3f} ms ({ks_p95 * 1000.0:.1f} us)",
                 passed=(ks_p95 <= 8.0),
             )
         )
+        if enforce_statistical_latency_gate:
+            gates.append(
+                GateResult(
+                    name="Streaming Latency (Statistical lexicon.bin)",
+                    rule="P50 <= 0.10 ms (100 us) & P95 <= 0.25 ms (250 us)",
+                    actual=(
+                        f"P50={ks_p50:.3f} ms ({ks_p50 * 1000.0:.1f} us), "
+                        f"P95={ks_p95:.3f} ms ({ks_p95 * 1000.0:.1f} us), "
+                        f"P99={ks_p99:.3f} ms ({ks_p99 * 1000.0:.1f} us)"
+                    ),
+                    passed=(ks_p50 <= 0.10 + 1e-9 and ks_p95 <= 0.25 + 1e-9),
+                )
+            )
     else:
         gates.extend([
             GateResult("Preedit Fidelity", "== 100.0%", "N/A (not run)", False),
             GateResult("Candidate Monotonicity", "== 100.0%", "N/A (not run)", False),
             GateResult("Per-Keystroke Latency P95", "<= 8.00 ms", "N/A (not run)", False),
         ])
+        if enforce_statistical_latency_gate:
+            gates.append(
+                GateResult(
+                    name="Streaming Latency (Statistical lexicon.bin)",
+                    rule="P50 <= 0.10 ms (100 us) & P95 <= 0.25 ms (250 us)",
+                    actual="N/A (not run)",
+                    passed=False,
+                )
+            )
 
     if heldout_v2 is not None and heldout_v2.skipped_reason is None:
         fpr_pct = heldout_v2.fpr_pct
@@ -585,6 +652,8 @@ def build_scorecard_markdown(
     session_summary: Optional[Dict[str, Any]],
     formatting_summary: Optional[Dict[str, Any]],
     noise_mode: str,
+    lexicon_source: str = "SQLite",
+    neural_lm_enabled: bool = False,
 ) -> str:
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     passed_count = sum(1 for g in gates if g.passed)
@@ -594,6 +663,8 @@ def build_scorecard_markdown(
         "# MixedInput V2 — 5-Dimension Hard-Standard Scorecard",
         "",
         f"- Generated: `{now_str}`",
+        f"- Lexicon mode: `{lexicon_source}`",
+        f"- Neural LM: `{'enabled' if neural_lm_enabled else 'disabled'}`",
         f"- Noise mode: `{noise_mode}`",
         f"- Hard-Standard Gate Status: **{overall_badge}** (`{passed_count}/{len(gates)}` red-line gates passed)",
         "",
@@ -642,7 +713,7 @@ def build_scorecard_markdown(
             fpr_s = pct_str(m.cn_hijack_fp, m.cn_target_total) if m.cn_target_total else "N/A"
             lines.append(
                 f"| `{sys_name}` | {pct_str(m.top1, m.total)} | {pct_str(m.top5, m.total)} "
-                f"| {kspc_s} | {pr_s} | {fpr_s} | {m.p50_ms:.2f} / {m.p95_ms:.2f} ms |"
+                f"| {kspc_s} | {pr_s} | {fpr_s} | {m.p50_ms:.3f} / {m.p95_ms:.3f} ms |"
             )
         lines.append("")
 
@@ -657,13 +728,14 @@ def build_scorecard_markdown(
             s = streaming_results.get(sys_name)
             if not s:
                 continue
+            p50, p95, p99 = _streaming_latency_ms(s)
             lines.append(
                 f"| `{sys_name}` | {s.get('total_cases', 0)} | {s.get('total_keystrokes', 0)} "
                 f"| {pct_val(s.get('preedit_fidelity'))} "
                 f"| {pct_val(s.get('prefix_stability'))} "
                 f"| {pct_val(s.get('even_to_odd_stability'))} "
                 f"| {pct_val(s.get('candidate_monotonicity'))} "
-                f"| {s.get('keystroke_p50_ms', 0.0):.2f} / {s.get('keystroke_p95_ms', 0.0):.2f} / {s.get('keystroke_p99_ms', 0.0):.2f} ms |"
+                f"| {p50:.3f} / {p95:.3f} / {p99:.3f} ms ({p50 * 1000.0:.0f} / {p95 * 1000.0:.0f} / {p99 * 1000.0:.0f} us) |"
             )
         full_stream = streaming_results.get("MixedInput V2 (Full)")
         if full_stream and full_stream.get("worst_flickers"):
@@ -816,6 +888,22 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--rime-user", type=Path, default=DEFAULT_RIME_USER, help="Rime user data dir")
     parser.add_argument("--oracle-script", type=Path, default=DEFAULT_ORACLE_SCRIPT, help="Path to make_oracle.py")
     parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="Path to lexicon.sqlite")
+    parser.add_argument(
+        "--lexicon-bin",
+        type=Path,
+        default=None,
+        help="Optional path to Spec A lexicon.bin (auto-detected alongside --db if present unless --db-only)",
+    )
+    parser.add_argument(
+        "--db-only",
+        action="store_true",
+        help="Force SQLite --db mode and skip auto-detecting lexicon.bin alongside --db",
+    )
+    parser.add_argument(
+        "--no-neural-lm",
+        action="store_true",
+        help="Disable CoreML Neural LM even if present in Application Support",
+    )
     parser.add_argument("--scheme", type=Path, default=DEFAULT_SCHEME, help="Path to xiaohe.json")
     parser.add_argument("--hotwords", type=Path, default=DEFAULT_HOTWORDS, help="Path to hotwords YAML")
     parser.add_argument("--gram", type=Path, default=DEFAULT_GRAM, help="Path to Rime .gram")
@@ -852,7 +940,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if not args.v2_bin.exists():
         print(f"Error: V2 mixed-bench binary not found at {args.v2_bin}", file=sys.stderr)
         return 2
-    if not args.db.exists():
+    if not args.db_only and args.lexicon_bin is not None and not args.lexicon_bin.exists():
+        print(f"Error: lexicon binary not found at {args.lexicon_bin}", file=sys.stderr)
+        return 2
+    lexicon_bin_path = resolve_lexicon_bin_path(args.lexicon_bin, args.db, args.db_only)
+    if lexicon_bin_path is None and not args.db.exists():
         print(f"Error: lexicon SQLite not found at {args.db}", file=sys.stderr)
         return 2
     if not args.scheme.exists():
@@ -864,6 +956,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     noise_path: Optional[Path] = args.workspace_noise if args.workspace_noise.exists() else None
 
     v2_flags = inspect_supported_flags(args.v2_bin)
+    use_neural_lm = not args.no_neural_lm
+    neural_lm_active = use_neural_lm and DEFAULT_NEURAL_LM.exists() and ("--neural-lm" in v2_flags)
+    lexicon_bin_active = lexicon_bin_path is not None and ("--lexicon-bin" in v2_flags)
+    enforce_statistical_latency_gate = lexicon_bin_active and (not neural_lm_active)
     v1_available = (not args.v2_only) and (not args.skip_v1) and args.v1_bin.exists()
     v1_flags = inspect_supported_flags(args.v1_bin) if v1_available else set()
 
@@ -910,7 +1006,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 return 2
             replay_db = args.db
             replay_label = "local_personal_replay (live-memory)"
-            if not args.keep_user_memory:
+            if not args.keep_user_memory and args.db.exists():
                 replay_db = work_dir / "cold_start_lexicon.sqlite"
                 shutil.copy2(args.db, replay_db)
                 conn = sqlite3.connect(str(replay_db))
@@ -1007,6 +1103,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     extra,
                     out_p,
                     sum_p,
+                    lexicon_bin_path=lexicon_bin_path,
+                    use_neural_lm=use_neural_lm,
                 )
                 preds = {str(r["id"]): r for r in (rows or [])}
                 ds_map[sys_label] = compute_static_from_predictions(sys_label, ds_name, cases, preds, sum_json)
@@ -1047,6 +1145,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         extra,
                         None,
                         sum_p,
+                        lexicon_bin_path=lexicon_bin_path,
+                        use_neural_lm=use_neural_lm,
                     )
                     if sum_json:
                         streaming_results[sys_label] = sum_json
@@ -1077,6 +1177,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     extra,
                     out_p,
                     sum_p,
+                    lexicon_bin_path=lexicon_bin_path,
+                    use_neural_lm=use_neural_lm,
                 )
                 preds = {str(r["id"]): r for r in (rows or [])}
                 m = compute_static_from_predictions(sys_label, "benchmark_fluency_v2", fl_cases, preds, sum_json)
@@ -1103,6 +1205,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 [],
                 None,
                 sum_p,
+                lexicon_bin_path=lexicon_bin_path,
+                use_neural_lm=use_neural_lm,
             )
 
         # Dimension 5: Deterministic Formatting/Punctuation
@@ -1123,6 +1227,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 [],
                 None,
                 sum_p,
+                lexicon_bin_path=lexicon_bin_path,
+                use_neural_lm=use_neural_lm,
             )
 
     heldout_v2 = static_results.get("benchmark_heldout", {}).get("MixedInput V2 (Full)")
@@ -1130,7 +1236,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     all_full = static_results.get("benchmark_all", {}).get("MixedInput V2 (Full)")
     streaming_v2 = streaming_results.get("MixedInput V2 (Full)")
 
-    gates = evaluate_gates(heldout_v2, streaming_v2, session_summary, formatting_summary)
+    gates = evaluate_gates(
+        heldout_v2,
+        streaming_v2,
+        session_summary,
+        formatting_summary,
+        enforce_statistical_latency_gate=enforce_statistical_latency_gate,
+    )
+    lexicon_source_label = (
+        f"lexicon.bin ({lexicon_bin_path})"
+        if lexicon_bin_active and lexicon_bin_path is not None
+        else f"SQLite ({args.db})"
+    )
     report_md = build_scorecard_markdown(
         gates=gates,
         system_order=system_order,
@@ -1145,6 +1262,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         session_summary=session_summary,
         formatting_summary=formatting_summary,
         noise_mode=args.noise_mode,
+        lexicon_source=lexicon_source_label,
+        neural_lm_enabled=neural_lm_active,
     )
 
     if args.output:
@@ -1156,6 +1275,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if args.json_output:
         payload = {
+            "lexicon_bin": str(lexicon_bin_path) if lexicon_bin_active and lexicon_bin_path is not None else None,
+            "neural_lm_enabled": neural_lm_active,
             "gates": [
                 {"name": g.name, "rule": g.rule, "actual": g.actual, "passed": g.passed}
                 for g in gates

@@ -21,7 +21,7 @@ for cmd in git python3 xcodebuild xcodegen; do
   fi
 done
 
-echo "=== [2/6] 准备雾凇拼音词库并编译 SQLite 词库 ==="
+echo "=== [2/6] 准备雾凇拼音词库并编译零拷贝 lexicon.bin 词库 ==="
 mkdir -p "${APP_SUPPORT}" "$(dirname "${HOTWORDS_DST}")" "${IME_INSTALL_DIR}"
 if [ ! -f "${HOTWORDS_DST}" ]; then
   cp "${REPO_ROOT}/config/user_hotwords.example.yaml" "${HOTWORDS_DST}"
@@ -37,8 +37,26 @@ if [ -f "${APP_SUPPORT}/zh-hans-t-essay-bgw-compact.gram" ]; then
   GRAM_ARGS=(--gram "${APP_SUPPORT}/zh-hans-t-essay-bgw-compact.gram")
 fi
 
+CLASS_LM_ARGS=()
+if [ -f "${REPO_ROOT}/config/class_lm.json" ]; then
+  CLASS_LM_ARGS=(--class-lm "${REPO_ROOT}/config/class_lm.json")
+fi
+
+# Note: lexicon_compiler.py with --binary-output leaves any existing lexicon.sqlite intact
+# so UserMemory.migrateFromLegacySQLite can automatically migrate user_freq and
+# user_context_margin into user.sqlite on first launch.
+SQLITE_FALLBACK_ARGS=()
+if [ "${MIXEDINPUT_COMPILE_SQLITE:-0}" = "1" ] || [ "${1:-}" = "--with-sqlite" ]; then
+  SQLITE_FALLBACK_ARGS=(--output "${APP_SUPPORT}/lexicon.sqlite" --clean)
+fi
+
+if [ -f "${APP_SUPPORT}/lexicon.sqlite" ] && [ ! -f "${APP_SUPPORT}/user.sqlite" ]; then
+  echo "检测到旧版 lexicon.sqlite，将保留其中的 user_freq / user_context_margin 供首次启动自动迁移至 user.sqlite。"
+fi
+
 PYTHONPATH="${REPO_ROOT}/ml/src" python3 -m mixed_ml.lexicon_compiler \
-  --output "${APP_SUPPORT}/lexicon.sqlite" \
+  --binary-output "${APP_SUPPORT}/lexicon.bin" \
+  ${SQLITE_FALLBACK_ARGS[@]+"${SQLITE_FALLBACK_ARGS[@]}"} \
   --scheme "${REPO_ROOT}/config/shuangpin/xiaohe.json" \
   --rime-dict "${RIME_ICE_DIR}/cn_dicts/8105.dict.yaml" \
   --rime-dict "${RIME_ICE_DIR}/cn_dicts/base.dict.yaml" \
@@ -50,7 +68,8 @@ PYTHONPATH="${REPO_ROOT}/ml/src" python3 -m mixed_ml.lexicon_compiler \
   --en-dict "${REPO_ROOT}/config/en_dicts/tech_supplement.txt" \
   --rime-mixed-table "${RIME_ICE_DIR}/en_dicts/cn_en_flypy.txt" \
   --hotwords "${HOTWORDS_DST}" \
-  "${GRAM_ARGS[@]}"
+  ${CLASS_LM_ARGS[@]+"${CLASS_LM_ARGS[@]}"} \
+  ${GRAM_ARGS[@]+"${GRAM_ARGS[@]}"}
 
 echo "=== [3/6] 生成 Xcode 工程 (XcodeGen) ==="
 cd "${REPO_ROOT}/macos"
@@ -97,5 +116,6 @@ echo "✅ 安装完成！"
 echo "1. 打开【系统设置 → 键盘 → 输入法】添加 MixedInput；如列表未刷新，重新打开系统设置即可。"
 echo "2. 仍不可见时注销并重新登录 macOS（或重启）作为兜底。"
 echo "3. 如需深度前文上下文，请点击输入法菜单栏中的【授权辅助功能权限】。"
-echo "4. 词库路径: ${APP_SUPPORT}/lexicon.sqlite"
-echo "5. 用户热词路径: ${HOTWORDS_DST}"
+echo "4. 只读二进制词库: ${APP_SUPPORT}/lexicon.bin"
+echo "5. 个人记忆库: ${APP_SUPPORT}/user.sqlite（首次启动自动迁移旧 lexicon.sqlite）"
+echo "6. 用户热词路径: ${HOTWORDS_DST}"
