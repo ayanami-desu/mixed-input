@@ -406,4 +406,142 @@ final class MixedCoreTests: XCTestCase {
         XCTAssertTrue(lexicon.lookupEnglish(key: "alphatool", limit: 1).isEmpty)
         XCTAssertEqual(lexicon.lookupEnglish(key: "betatool", limit: 1).first?.text, "BetaTool")
     }
+
+    func testLatticeFeatureVectorExactScoreIdentity() throws {
+        let scheme = try loadXiaoheScheme()
+        let lexicon = LexiconStore()
+        lexicon.addChineseEntry(spCode: "wo", text: "我", weight: 5_000_000)
+        lexicon.addChineseEntry(spCode: "ys", text: "用", weight: 4_000_000)
+        lexicon.addChineseEntry(spCode: "xp", text: "写", weight: 3_000_000)
+        lexicon.addChineseEntry(spCode: "ddma", text: "代码", weight: 4_500_000)
+        lexicon.addChineseEntry(spCode: "keyi", text: "可以", weight: 500_000)
+        lexicon.addChineseEntry(spCode: "ke", text: "可", weight: 5_000_000)
+        lexicon.addChineseEntry(spCode: "yi", text: "一", weight: 8_000_000)
+        lexicon.addChineseEntry(spCode: "upj", text: "U盘", weight: 50_000)
+        lexicon.addEnglishEntry(key: "python", canonical: "Python", weight: 30_000, isProperNoun: true)
+        lexicon.addEnglishEntry(key: "ui", canonical: "UI", weight: 30_000, isProperNoun: true)
+
+        let memory = AdaptiveUserMemory(sqliteURL: nil)
+        memory.observeTopicText("Python 代码")
+        memory.recordSelectionWithFeedback(
+            rawCode: "ui",
+            chosenText: "UI",
+            skippedTopTexts: ["是"],
+            precedingText: "前端",
+            appPrior: .englishHeavy
+        )
+
+        let weights = LogLinearLatticeWeights(
+            segmentPenalty: -2.1,
+            multiCharLengthBonus: 1.5,
+            singleCharCnPenalty: -2.8,
+            rimeGramWeight: 0.9,
+            classLMWeight: 1.1,
+            cacheLMWeight: 0.8,
+            userMarginWeight: 0.9
+        )
+        let gramLM = SettingsStore.gramModelURL.flatMap { RimeGramLM(url: $0) }
+        let decoder = MixedLatticeDecoder(
+            scheme: scheme,
+            lexicon: lexicon,
+            gramLM: gramLM,
+            latticeWeights: weights,
+            classLM: .default,
+            adaptiveMemory: memory,
+            enableFuzzyTyping: true
+        )
+
+        let cases: [(String, TypingContext)] = [
+            ("woyspythonxpddma", TypingContext(precedingText: "今天", appPrior: .balanced)),
+            ("woyspytohnxpddma", TypingContext(precedingText: "今天", appPrior: .balanced)),
+            ("keiy", TypingContext(precedingText: "", appPrior: .balanced)),
+            ("upj", TypingContext(precedingText: "", appPrior: .balanced)),
+            ("ui", TypingContext(precedingText: "前端", appPrior: .englishHeavy)),
+            ("key", TypingContext(precedingText: "", appPrior: .balanced)),
+            ("wo5python", TypingContext(precedingText: "", appPrior: .balanced)),
+        ]
+
+        for (code, ctx) in cases {
+            let plain = decoder.decode(rawCode: code, context: ctx, topK: 8)
+            let withFeats = decoder.decodeWithFeatures(rawCode: code, context: ctx, topK: 8)
+            XCTAssertEqual(plain.map(\.text), withFeats.map(\.candidate.text), "Rank mismatch for \(code)")
+            for item in withFeats {
+                let recomputed = weights.score(item.features) + item.fixedOffset
+                XCTAssertEqual(
+                    recomputed,
+                    item.candidate.score,
+                    accuracy: 1e-9,
+                    "Feature decomposition drift for rawCode=\(code) cand=\(item.candidate.text)"
+                )
+            }
+        }
+    }
+
+    func testGhostPreviewGeneratorCoversAllKindsAndCapsLongChinese() {
+        // 1. English prefix completion: seamless suffix without separator
+        let enPrefix = Candidate(
+            text: "Python",
+            rawCode: "pyth",
+            score: -1.0,
+            source: .l1Lexicon,
+            segments: [DecodedSegment(rawSlice: "pyth", text: "Python", isEnglish: true, isProperNoun: true)]
+        )
+        let g1 = GhostPreviewGenerator.generate(remainingRawCode: "pyth", topCandidate: enPrefix)
+        XCTAssertEqual(g1?.kind, .englishPrefixCompletion)
+        XCTAssertEqual(g1?.ghostSuffix, "on")
+        XCTAssertEqual(g1?.displaySuffix, "on")
+
+        // 2. Fuzzy English correction preview
+        let enFuzzy = Candidate(
+            text: "Python",
+            rawCode: "pytohn",
+            score: -2.0,
+            source: .l1Lexicon,
+            segments: [DecodedSegment(rawSlice: "pytohn", text: "Python", isEnglish: true, isProperNoun: true)],
+            fuzzyPenalty: 3.4
+        )
+        let g2 = GhostPreviewGenerator.generate(remainingRawCode: "pytohn", topCandidate: enFuzzy)
+        XCTAssertEqual(g2?.kind, .fuzzyCorrectionPreview)
+        XCTAssertEqual(g2?.ghostSuffix, "Python")
+        XCTAssertEqual(g2?.displaySuffix, " ▸ Python")
+
+        // 3. Short trailing incomplete Chinese syllable completion
+        let cnIncomplete = Candidate(
+            text: "可以",
+            rawCode: "key",
+            score: -2.0,
+            source: .l1Lexicon,
+            segments: [DecodedSegment(rawSlice: "key", text: "可以", isEnglish: false)]
+        )
+        let g3 = GhostPreviewGenerator.generate(remainingRawCode: "key", topCandidate: cnIncomplete)
+        XCTAssertEqual(g3?.kind, .incompleteSyllableCompletion)
+        XCTAssertEqual(g3?.ghostSuffix, "可以")
+        XCTAssertEqual(g3?.displaySuffix, " ▸ 可以")
+
+        // 4. Long Chinese sentence must NOT echo the entire sentence behind preedit syllables
+        let longCN = Candidate(
+            text: "我们今天晚上去吃火锅吧",
+            rawCode: "womfjmtxwjuhqucihogo",
+            score: -5.0,
+            source: .l1Lexicon,
+            segments: [DecodedSegment(rawSlice: "womfjmtxwjuhqucihogo", text: "我们今天晚上去吃火锅吧", isEnglish: false)]
+        )
+        XCTAssertNil(GhostPreviewGenerator.generate(remainingRawCode: "womfjmtxwjuhqucihogo", topCandidate: longCN))
+    }
+
+    func testPhoneticGuardBlocksTypoContaminationInUserPhrases() {
+        let lexicon = LexiconStore()
+        lexicon.addChineseEntry(spCode: "ke", text: "可", weight: 5_000_000)
+        lexicon.addChineseEntry(spCode: "yi", text: "以", weight: 5_000_000)
+        lexicon.addChineseEntry(spCode: "rj", text: "软", weight: 1_000_000)
+        lexicon.addChineseEntry(spCode: "jm", text: "件", weight: 1_000_000)
+
+        // Exact phonetic user phrase must be learned cleanly
+        lexicon.recordSelection(rawCode: "rjjm", selectedText: "软件")
+        XCTAssertTrue(lexicon.lookupChinese(spCode: "rjjm", limit: 3).contains(where: { $0.text == "软件" }))
+
+        // Transposed typo (`keiy` -> `可以`) must NOT pollute exact lookup for `keiy`
+        lexicon.recordSelection(rawCode: "keiy", selectedText: "可以")
+        XCTAssertFalse(lexicon.lookupChinese(spCode: "keiy", limit: 3).contains(where: { $0.text == "可以" }))
+    }
 }

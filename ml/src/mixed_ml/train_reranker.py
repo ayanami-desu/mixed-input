@@ -342,7 +342,7 @@ def main() -> None:
     parser.add_argument("--features", type=Path, action="append", required=True, help="Dumped candidate feature JSONL")
     parser.add_argument("--output", type=Path, required=True, help="Output reranker_weights.json path")
     parser.add_argument("--input-dim", type=int, default=20)
-    parser.add_argument("--hidden-dim", type=int, default=16)
+    parser.add_argument("--hidden-dim", type=int, default=0, help="Hidden MLP units (default 0: pure linear skip)")
     parser.add_argument("--epochs", type=int, default=120)
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--lr", type=float, default=0.02)

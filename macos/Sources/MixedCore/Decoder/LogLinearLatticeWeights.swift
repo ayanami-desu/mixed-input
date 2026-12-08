@@ -1,20 +1,5 @@
 import Foundation
 
-/// Semantic edge types produced during mixed Chinese-English lattice decoding.
-public enum LatticeEdgeKind: String, Sendable, Codable, CaseIterable, Equatable {
-    case chineseExact
-    case chineseIncompleteInitial
-    case chineseIncompletePhrase
-    case chineseFuzzySub
-    case chineseFuzzyTranspose
-    case mixedCnEn
-    case englishExact
-    case englishFuzzy
-    case atomicTech
-    case digit
-    case oovEscape
-}
-
 /// Unified edge + transition feature vector for log-linear lattice path scoring and offline weight training.
 public struct LatticeFeatureVector: Sendable, Codable, Equatable {
     public static let featureNames: [String] = [
@@ -167,6 +152,34 @@ public struct LatticeFeatureVector: Sendable, Codable, Equatable {
             cacheLMDelta,
             userMarginDelta,
         ]
+    }
+
+    public mutating func add(_ other: LatticeFeatureVector) {
+        lexiconLogProb += other.lexiconLogProb
+        segmentPenalty += other.segmentPenalty
+        multiCharLengthBonus += other.multiCharLengthBonus
+        singleCharCnPenalty += other.singleCharCnPenalty
+        incompleteInitialPenalty += other.incompleteInitialPenalty
+        incompletePhrasePenalty += other.incompletePhrasePenalty
+        incompletePrefixFreqCurve += other.incompletePrefixFreqCurve
+        mixedCnEnBonus += other.mixedCnEnBonus
+        fuzzySpatialPenalty += other.fuzzySpatialPenalty
+        fuzzyChineseSubBias += other.fuzzyChineseSubBias
+        fuzzyChineseTransposeBias += other.fuzzyChineseTransposeBias
+        fuzzyEnglishBias += other.fuzzyEnglishBias
+        englishUppercaseBonus += other.englishUppercaseBonus
+        englishTechCharBonus += other.englishTechCharBonus
+        englishProperNounBonus += other.englishProperNounBonus
+        shortEnContextDelta += other.shortEnContextDelta
+        crossLangSwitchPenalty += other.crossLangSwitchPenalty
+        crossLangSwitchEnHeavyPenalty += other.crossLangSwitchEnHeavyPenalty
+        englishContinuityBonus += other.englishContinuityBonus
+        shortEnInLongEnPathBonus += other.shortEnInLongEnPathBonus
+        particleAfterEnglishRelief += other.particleAfterEnglishRelief
+        rimeGramDelta += other.rimeGramDelta
+        classLMDelta += other.classLMDelta
+        cacheLMDelta += other.cacheLMDelta
+        userMarginDelta += other.userMarginDelta
     }
 
     public func adding(_ other: LatticeFeatureVector) -> LatticeFeatureVector {

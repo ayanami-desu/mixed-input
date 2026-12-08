@@ -9,7 +9,7 @@ private func printUsage() {
             + "[--beam-width <int>] [--no-beam-dedup] [--top-k <int>] [--weights <weights.json>] [--no-disambiguator] "
             + "[--class-lm <class_lm.json>] [--reranker <reranker_weights.json>] [--lattice-weights <lattice_weights.json>] "
             + "[--no-fuzzy] [--hotwords <hotwords.yaml>] [--workspace-noise <identifiers.txt>] "
-            + "[--noise-mode <tiered|naive>] [--dump-features <features.jsonl>] [--dump-v2-features <features.jsonl>] "
+            + "[--noise-mode <tiered|naive>] [--dump-features <features.jsonl>] [--dump-v2-features <features.jsonl>] [--dump-lattice-features <features.jsonl>] "
             + "[--verbose-fp] [--output <predictions.jsonl>] [--summary-json <summary.json>]\n",
         stderr
     )
@@ -71,6 +71,7 @@ func run() throws {
         enableFuzzyTyping: !args.contains("--no-fuzzy"),
         dumpFeaturesPath: argValue("--dump-features"),
         dumpV2FeaturesPath: argValue("--dump-v2-features"),
+        dumpLatticeFeaturesPath: argValue("--dump-lattice-features"),
         verboseFP: args.contains("--verbose-fp"),
         outputPath: argValue("--output"),
         summaryJSONPath: argValue("--summary-json")

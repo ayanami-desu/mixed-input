@@ -60,6 +60,21 @@ struct BenchFeatureCandidate: Codable {
     let is_gold: Bool
     let is_cn_hijack: Bool
     let features: [Double]
+    let fixed_offset: Double?
+
+    init(
+        text: String,
+        is_gold: Bool,
+        is_cn_hijack: Bool,
+        features: [Double],
+        fixed_offset: Double? = nil
+    ) {
+        self.text = text
+        self.is_gold = is_gold
+        self.is_cn_hijack = is_cn_hijack
+        self.features = features
+        self.fixed_offset = fixed_offset
+    }
 }
 
 struct BenchFeatureRow: Codable {
@@ -96,6 +111,7 @@ struct BenchCLIOptions {
     let enableFuzzyTyping: Bool
     let dumpFeaturesPath: String?
     let dumpV2FeaturesPath: String?
+    let dumpLatticeFeaturesPath: String?
     let verboseFP: Bool
     let outputPath: String?
     let summaryJSONPath: String?
@@ -505,6 +521,7 @@ func runStaticMode(opts: BenchCLIOptions, dbPath: String, schemePath: String) th
     )
     var featureRows: [String] = []
     var v2FeatureRows: [String] = []
+    var latticeFeatureRows: [String] = []
 
     let rawText = try String(contentsOfFile: opts.datasetPath, encoding: .utf8)
     let jsonDecoder = JSONDecoder()
@@ -547,6 +564,31 @@ func runStaticMode(opts: BenchCLIOptions, dbPath: String, schemePath: String) th
             appPrior: appPrior,
             workspaceTier2Tokens: config.workspaceTier2Tokens
         )
+
+        if opts.dumpLatticeFeaturesPath != nil {
+            let decodedWithFeats = engine.decoder.decodeWithFeatures(rawCode: testCase.raw_code, context: ctx, topK: 12)
+            let isPureCN = !containsASCIILetter(testCase.expected)
+            let latCands = decodedWithFeats.map { item in
+                BenchFeatureCandidate(
+                    text: item.candidate.text,
+                    is_gold: item.candidate.text == testCase.expected,
+                    is_cn_hijack: isPureCN && containsASCIILetter(item.candidate.text),
+                    features: item.features.toArray(),
+                    fixed_offset: item.fixedOffset
+                )
+            }
+            let row = BenchFeatureRow(
+                id: testCase.id,
+                category: category,
+                expected: testCase.expected,
+                is_pure_cn_target: isPureCN,
+                candidates: latCands
+            )
+            if let encodedRow = try? jsonEncoder.encode(row),
+               let rowStr = String(data: encodedRow, encoding: .utf8) {
+                latticeFeatureRows.append(rowStr)
+            }
+        }
 
         if opts.dumpFeaturesPath != nil || opts.dumpV2FeaturesPath != nil {
             let rawLattice = engine.decoder.decode(rawCode: testCase.raw_code, context: ctx, topK: 12)
@@ -687,6 +729,9 @@ func runStaticMode(opts: BenchCLIOptions, dbPath: String, schemePath: String) th
     }
     if let dumpV2FeaturesPath = opts.dumpV2FeaturesPath {
         try (v2FeatureRows.joined(separator: "\n") + "\n").write(toFile: dumpV2FeaturesPath, atomically: true, encoding: .utf8)
+    }
+    if let dumpLatticeFeaturesPath = opts.dumpLatticeFeaturesPath {
+        try (latticeFeatureRows.joined(separator: "\n") + "\n").write(toFile: dumpLatticeFeaturesPath, atomically: true, encoding: .utf8)
     }
 
     if let outPath = opts.outputPath {

@@ -6,8 +6,7 @@ import Foundation
 public enum WorkspaceTokenTier: String, Sendable, Equatable {
     /// Safe to boost directly in the lattice lexicon:
     /// - length >= 5, OR
-    /// - contains explicit non-lowercase signals (uppercase, digit, `_`, `-`, `.`), OR
-    /// - cannot be fully segmented into valid Xiaohe Shuangpin syllable pairs.
+    /// - length >= 3 with explicit non-lowercase signals (uppercase, digit, `_`, `-`, `.`).
     case tier1Safe
 
     /// Short (2–4 lowercase ASCII letters, e.g. `ui`, `ts`, `go`, `db`, `api`, `log`, `code`, `http`).
@@ -53,20 +52,6 @@ public enum WorkspaceIdentifierClassifier {
             return .tier2Colliding
         }
         return .tier1Safe
-    }
-
-    public static func isFullValidShuangpin(_ token: String, scheme: ShuangpinScheme) -> Bool {
-        let chars = Array(token.lowercased())
-        guard chars.count >= 2, chars.count % 2 == 0 else { return false }
-        var idx = 0
-        while idx < chars.count {
-            let pair = String(chars[idx..<(idx + 2)])
-            if scheme.decodeCode(pair) == nil {
-                return false
-            }
-            idx += 2
-        }
-        return true
     }
 
     /// Reject common high-entropy secrets/hashes (hex hashes >= 16 chars, JWT-like or `sk-`/`ghp_` tokens).

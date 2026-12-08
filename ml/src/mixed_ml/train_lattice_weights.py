@@ -55,6 +55,7 @@ class LatticeCandidate:
     features: List[float]
     is_gold: bool
     is_cn_hijack: bool
+    fixed_offset: float = 0.0
 
 
 @dataclass
@@ -95,6 +96,7 @@ def load_lattice_queries(paths: Sequence[Path]) -> List[LatticeQuery]:
                             features=vec,
                             is_gold=bool(c.get("is_gold", False)),
                             is_cn_hijack=bool(c.get("is_cn_hijack", False)),
+                            fixed_offset=float(c.get("fixed_offset", 0.0)),
                         )
                     )
                 if any(c.is_gold for c in cands) and any(not c.is_gold for c in cands):
@@ -135,6 +137,10 @@ def clamp_invariants(w: List[float]) -> None:
     w[idx["user_margin_weight"]] = max(w[idx["user_margin_weight"]], 0.1)
 
 
+def candidate_score(w: Sequence[float], cand: LatticeCandidate) -> float:
+    return dot(w, cand.features) + cand.fixed_offset
+
+
 def evaluate(queries: Sequence[LatticeQuery], w: Sequence[float]) -> Tuple[float, int]:
     """Return (top1_accuracy, cn_hijack_count)."""
     if not queries:
@@ -142,7 +148,7 @@ def evaluate(queries: Sequence[LatticeQuery], w: Sequence[float]) -> Tuple[float
     correct = 0
     cn_hijacks = 0
     for q in queries:
-        best_cand = max(q.candidates, key=lambda c: dot(w, c.features))
+        best_cand = max(q.candidates, key=lambda c: candidate_score(w, c))
         if best_cand.is_gold:
             correct += 1
         elif best_cand.is_cn_hijack:
@@ -158,18 +164,21 @@ def train_structured_perceptron(
     margin: float = 1.0,
     l2_prior: float = 0.02,
     cn_hijack_penalty: float = 3.5,
+    val_queries: Optional[Sequence[LatticeQuery]] = None,
 ) -> List[float]:
-    """Averaged margin-infused Structured Perceptron with L2 shrinkage & CN-hijack cost."""
+    """Averaged margin-infused Structured Perceptron with L2 shrinkage, fixed_offset & CN-hijack cost."""
     dim = len(prior)
     w = list(prior)
     w_sum = [0.0] * dim
     steps = 0
+    best_val_key: Tuple[float, int] = (-1.0, -10**9)
+    best_w: Optional[List[float]] = None
 
     for epoch in range(epochs):
         step_lr = lr / (1.0 + 0.05 * epoch)
         for q in queries:
-            gold = max((c for c in q.candidates if c.is_gold), key=lambda c: dot(w, c.features))
-            gold_score = dot(w, gold.features)
+            gold = max((c for c in q.candidates if c.is_gold), key=lambda c: candidate_score(w, c))
+            gold_score = candidate_score(w, gold)
 
             # Cost-augmented most-violating negative candidate
             worst_neg = None
@@ -179,7 +188,7 @@ def train_structured_perceptron(
                 if neg.is_gold:
                     continue
                 cost = cn_hijack_penalty if neg.is_cn_hijack else 1.0
-                aug = dot(w, neg.features) + margin * cost - gold_score
+                aug = candidate_score(w, neg) + margin * cost - gold_score
                 if aug > worst_aug_score:
                     worst_aug_score = aug
                     worst_neg = neg
@@ -199,11 +208,20 @@ def train_structured_perceptron(
             for j in range(dim):
                 w_sum[j] += w[j]
 
+        if val_queries and steps > 0:
+            avg_now = [s / steps for s in w_sum]
+            clamp_invariants(avg_now)
+            val_acc, val_fp = evaluate(val_queries, avg_now)
+            key = (val_acc, -val_fp)
+            if key > best_val_key:
+                best_val_key = key
+                best_w = list(avg_now)
+
     if steps == 0:
         return [round(x, 4) for x in prior]
-    averaged = [s / steps for s in w_sum]
-    clamp_invariants(averaged)
-    return [round(x, 4) for x in averaged]
+    final_w = best_w if best_w is not None else [s / steps for s in w_sum]
+    clamp_invariants(final_w)
+    return [round(x, 4) for x in final_w]
 
 
 def sigmoid(x: float) -> float:
@@ -220,17 +238,19 @@ def train_pairwise_margin(
     lr: float = 0.03,
     l2_prior: float = 0.08,
     cn_hijack_penalty: float = 4.0,
+    val_queries: Optional[Sequence[LatticeQuery]] = None,
 ) -> List[float]:
-    """L2-regularized pairwise logistic margin trainer with Adam."""
-    pairs: List[Tuple[List[float], float]] = []
+    """L2-regularized pairwise logistic margin trainer with Adam (respecting fixed_offset)."""
+    pairs: List[Tuple[List[float], float, float]] = []
     for q in queries:
-        gold = next(c for c in q.candidates if c.is_gold)
+        gold = max((c for c in q.candidates if c.is_gold), key=lambda c: candidate_score(prior, c))
         for neg in q.candidates:
             if neg.is_gold:
                 continue
             diff = [g - n for g, n in zip(gold.features, neg.features)]
+            offset_diff = gold.fixed_offset - neg.fixed_offset
             pw = cn_hijack_penalty if neg.is_cn_hijack else 1.0
-            pairs.append((diff, pw))
+            pairs.append((diff, offset_diff, pw))
 
     if not pairs:
         return [round(x, 4) for x in prior]
@@ -241,11 +261,13 @@ def train_pairwise_margin(
     v = [0.0] * dim
     beta1, beta2, eps = 0.9, 0.999, 1e-8
     n_pairs = len(pairs)
+    best_val_key: Tuple[float, int] = (-1.0, -10**9)
+    best_w: Optional[List[float]] = None
 
     for t in range(1, epochs + 1):
         grad = [l2_prior * (w[j] - prior[j]) for j in range(dim)]
-        for diff, pw in pairs:
-            margin_val = dot(w, diff)
+        for diff, offset_diff, pw in pairs:
+            margin_val = dot(w, diff) + offset_diff
             coeff = -pw * (1.0 - sigmoid(margin_val)) / n_pairs
             for j in range(1, dim):
                 grad[j] += coeff * diff[j]
@@ -258,8 +280,15 @@ def train_pairwise_margin(
             w[j] -= lr * m_hat / (math.sqrt(v_hat) + eps)
 
         clamp_invariants(w)
+        if val_queries and (t % 5 == 0 or t == epochs):
+            val_acc, val_fp = evaluate(val_queries, w)
+            key = (val_acc, -val_fp)
+            if key > best_val_key:
+                best_val_key = key
+                best_w = list(w)
 
-    return [round(x, 4) for x in w]
+    final_w = best_w if best_w is not None else w
+    return [round(x, 4) for x in final_w]
 
 
 def build_json_payload(weights: Sequence[float], version: int = 1) -> Dict[str, Union[int, float]]:
@@ -272,6 +301,7 @@ def build_json_payload(weights: Sequence[float], version: int = 1) -> Dict[str, 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train LogLinearLatticeWeights offline.")
     parser.add_argument("--features", type=Path, action="append", required=True, help="Exported lattice feature JSONL.")
+    parser.add_argument("--val-features", type=Path, action="append", default=None, help="Optional validation lattice feature JSONL for early stopping.")
     parser.add_argument("--output", type=Path, required=True, help="Output config/lattice_weights.json path.")
     parser.add_argument("--init-weights", type=Path, default=None, help="Optional initial weights JSON.")
     parser.add_argument("--mode", choices=["perceptron", "pairwise"], default="perceptron")
@@ -283,6 +313,7 @@ def main() -> None:
     args = parser.parse_args()
 
     queries = load_lattice_queries(args.features)
+    val_queries = load_lattice_queries(args.val_features) if args.val_features else None
     prior = load_prior_weights(args.init_weights)
 
     acc_before, hijacks_before = evaluate(queries, prior)
@@ -295,6 +326,7 @@ def main() -> None:
             margin=args.margin,
             l2_prior=args.l2,
             cn_hijack_penalty=args.cn_hijack_penalty,
+            val_queries=val_queries,
         )
     else:
         trained = train_pairwise_margin(
@@ -304,6 +336,7 @@ def main() -> None:
             lr=args.lr,
             l2_prior=args.l2,
             cn_hijack_penalty=args.cn_hijack_penalty,
+            val_queries=val_queries,
         )
     acc_after, hijacks_after = evaluate(queries, trained)
 
@@ -316,6 +349,13 @@ def main() -> None:
         f"Top1: {acc_before:.3%} -> {acc_after:.3%} | "
         f"CN-Hijacks: {hijacks_before} -> {hijacks_after} | -> {args.output}"
     )
+    if val_queries:
+        val_before, val_fp_before = evaluate(val_queries, prior)
+        val_after, val_fp_after = evaluate(val_queries, trained)
+        print(
+            f"  Val({len(val_queries)}): Top1 {val_before:.3%} -> {val_after:.3%} | "
+            f"CN-Hijacks: {val_fp_before} -> {val_fp_after}"
+        )
     for key, before, after in zip(WEIGHT_JSON_KEYS, prior, trained):
         print(f"  {key:36s}: {before:+8.4f} -> {after:+8.4f}")
 
