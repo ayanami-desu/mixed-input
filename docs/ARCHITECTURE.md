@@ -5,7 +5,7 @@ MixedInput 是一款面向 macOS（Apple Silicon）的**纯 Swift、零第三方
 核心工程原则：
 - **运行时零外部进程 / 零异步幽灵跳变**：所有按键解码、统计语言模型与可选 Apple Neural Engine（ANE）神经重排都在单进程内同步完成，保证流式击键全链路 `P95 <= 8 ms`、`Candidate Monotonicity == 100%`；纯统计 `lexicon.bin` 路径进入微秒级响应（目标 `P50 <= 0.10 ms` / `P95 <= 0.25 ms`）。
 - **离线重算、在线极简**：词库清洗与 Spec A 二进制编译、`.gram` 词频校准、小模型知识蒸馏、CoreML 导出与 5 维自动化评测全部在 Python 离线管线完成；输入法日常运行完全不依赖 Python。
-- **4 层可插拔、逐级优雅降级**：删掉任意可选模型文件（`.gram` 或 `.mlmodelc`），引擎自动无损回退到下一层；未编译 `lexicon.bin` 时也可平滑回退至旧版 `lexicon.sqlite`。
+- **4 层可插拔、逐级优雅降级**：删掉任意可选模型文件（`.gram` 或 `.mlmodelc`），引擎自动无损回退到下一层；静态词库统一采用零拷贝 `lexicon.bin`，个人记忆统一落盘 `user.sqlite`（首次启动自动从旧版 `lexicon.sqlite` 一次性迁移历史个人数据）。
 
 ---
 
@@ -79,16 +79,16 @@ MixedInput 是一款面向 macOS（Apple Silicon）的**纯 Swift、零第三方
 |---|---|---|
 | **解码核心** `MixedCore/Decoder` | [MixedLatticeDecoder.swift](../macos/Sources/MixedCore/Decoder/MixedLatticeDecoder.swift)、[KeyboardGeometry.swift](../macos/Sources/MixedCore/Decoder/KeyboardGeometry.swift)、[LogLinearLatticeWeights.swift](../macos/Sources/MixedCore/Decoder/LogLinearLatticeWeights.swift) | `[UInt8]` 热路径、扁平 `LatticeNode`/`LatticeEdge` Arena、`IncrementalLatticeCache`、滚动哈希去重、惰性 Fuzzy、无递归 `interleavePrefixCandidates`、`Bridged-EN` |
 | **精排与神经模型** `MixedCore/Decoder` | [CandidateReranker.swift](../macos/Sources/MixedCore/Decoder/CandidateReranker.swift)、[ByteLevelBPETokenizer.swift](../macos/Sources/MixedCore/Decoder/ByteLevelBPETokenizer.swift)、[CoreMLNeuralLM.swift](../macos/Sources/MixedCore/Decoder/CoreMLNeuralLM.swift) | 统一 20 维线性精排（零重查 `.gram`）+ `ContextCache`、ID-based `UInt32`/`UInt64` ByteLevel BPE、CoreML ANE 同步语义打分 |
-| **词库与记忆** `MixedCore/Lexicon` | [MmapLexicon.swift](../macos/Sources/MixedCore/Lexicon/MmapLexicon.swift)、[UserMemory.swift](../macos/Sources/MixedCore/Lexicon/UserMemory.swift)、[RimeGramLM.swift](../macos/Sources/MixedCore/Lexicon/RimeGramLM.swift)、[CrossLingualClassLM.swift](../macos/Sources/MixedCore/Lexicon/CrossLingualClassLM.swift)、[WorkspaceIdentifierClassifier.swift](../macos/Sources/MixedCore/Lexicon/WorkspaceIdentifierClassifier.swift)、[LexiconStore.swift](../macos/Sources/MixedCore/Lexicon/LexiconStore.swift) | Spec A 零拷贝只读词库、统一 `UserMemory`（`user.sqlite` + 不可变 `UserMemorySnapshot` + `category` 列 + 遗忘表 `user_forgotten` + 旧库迁移）、`UInt64` 上下文 `.gram` 读取、跨语种类别表、工作区标识符隔离、兼容回退 `LexiconStore` |
+| **词库与记忆** `MixedCore/Lexicon` | [MmapLexicon.swift](../macos/Sources/MixedCore/Lexicon/MmapLexicon.swift)、[UserMemory.swift](../macos/Sources/MixedCore/Lexicon/UserMemory.swift)、[RimeGramLM.swift](../macos/Sources/MixedCore/Lexicon/RimeGramLM.swift)、[CrossLingualClassLM.swift](../macos/Sources/MixedCore/Lexicon/CrossLingualClassLM.swift)、[WorkspaceIdentifierClassifier.swift](../macos/Sources/MixedCore/Lexicon/WorkspaceIdentifierClassifier.swift)、[LexiconStore.swift](../macos/Sources/MixedCore/Lexicon/LexiconStore.swift) | Spec A 零拷贝只读词库、统一 `UserMemory`（`user.sqlite` + 不可变 `UserMemorySnapshot` + `category` 列 + 遗忘表 `user_forgotten` + 旧库一次性迁移）、`UInt64` 上下文 `.gram` 读取、跨语种类别表、工作区标识符隔离、纯内存动态热词/工作区叠加层 `LexiconStore` |
 | **配置与引擎状态** `MixedCore/Config` & `Engine` & `Formatter` & `Context` | [SettingsStore.swift](../macos/Sources/MixedCore/Config/SettingsStore.swift)、[ShuangpinScheme.swift](../macos/Sources/MixedCore/Config/ShuangpinScheme.swift)、[InputEngine.swift](../macos/Sources/MixedCore/Engine/InputEngine.swift)、[CompositionSession.swift](../macos/Sources/MixedCore/Engine/CompositionSession.swift)、[InlineRevisionSession.swift](../macos/Sources/MixedCore/Engine/InlineRevisionSession.swift)、[CompositionKeyRouter.swift](../macos/Sources/MixedCore/Engine/CompositionKeyRouter.swift)、[MixedTextFormatter.swift](../macos/Sources/MixedCore/Formatter/MixedTextFormatter.swift)、[ContextProvider.swift](../macos/Sources/MixedCore/Context/ContextProvider.swift)、[FrictionLogger.swift](../macos/Sources/MixedCore/Context/FrictionLogger.swift) | 原子 `AppSettingsSnapshot`、88B 双拼位图、确定性神经门控 `MixedEngine`、渐进上屏与鬼影预览、盘古空格与标点状态机、系统上下文读取、本地翻车日志 |
 | **IMK 输入法宿主** `MixedInputApp` | [AppDelegate.swift](../macos/Sources/MixedInputApp/AppDelegate.swift)、[MixedInputController.swift](../macos/Sources/MixedInputApp/MixedInputController.swift)、[CandidateWindowController.swift](../macos/Sources/MixedInputApp/CandidateWindowController.swift)、[ModeIndicatorWindowController.swift](../macos/Sources/MixedInputApp/ModeIndicatorWindowController.swift) | macOS 输入法服务主进程、模型/词库探测与热重载、统一候选交互状态、持久化 `CandidateCanvasView` 自绘候选窗、中英切换 HUD |
 | **个人词库管理端** `MixedInputManager` | [ManagerApp.swift](../macos/Sources/MixedInputManager/ManagerApp.swift)、[ManagerRootView.swift](../macos/Sources/MixedInputManager/ManagerRootView.swift)、[PersonalLexiconStore.swift](../macos/Sources/MixedInputManager/PersonalLexiconStore.swift) | 内嵌 SwiftUI Helper App：按 `category` 列直接分页查询/管理熟词与自定义热词，通过分布式通知触发输入法热重载 |
-| **离线评测 CLI** `MixedBenchCLI` | [main.swift](../macos/Sources/MixedBenchCLI/main.swift)、[EvaluationModes.swift](../macos/Sources/MixedBenchCLI/EvaluationModes.swift) | 支持 `--lexicon-bin` 与 `--db` 的 `static / streaming / session / formatting` 4 模式评测、KSPC 模拟与 25 维晶格特征导出 |
+| **离线评测 CLI** `MixedBenchCLI` | [main.swift](../macos/Sources/MixedBenchCLI/main.swift)、[EvaluationModes.swift](../macos/Sources/MixedBenchCLI/EvaluationModes.swift) | 基于 `--lexicon-bin` 的 `static / streaming / session / formatting` 4 模式评测、KSPC 模拟与 25 维晶格/20 维精排特征导出 |
 
 ### 3. 配置与词表资源（`config/`，打包进 `.app` Resources）
 
 - [config/shuangpin/xiaohe.json](../config/shuangpin/xiaohe.json)：小鹤双拼声母/韵母/零声母键位映射表。
-- [config/lattice_weights.json](../config/lattice_weights.json)、[config/disambiguator_weights.json](../config/disambiguator_weights.json)、[config/reranker_weights.json](../config/reranker_weights.json)、[config/class_lm.json](../config/class_lm.json)：晶格权重、20 维精排参数与跨语种技术类别表（含 `classID` 编码）。
+- [config/lattice_weights.json](../config/lattice_weights.json)、[config/reranker_weights.json](../config/reranker_weights.json)、[config/class_lm.json](../config/class_lm.json)：晶格权重、20 维线性精排参数与跨语种技术类别表（含 `classID` 编码）。
 - [config/en_dicts/tech_supplement.txt](../config/en_dicts/tech_supplement.txt) 与 [config/cn_dicts/tech_cn_supplement.txt](../config/cn_dicts/tech_cn_supplement.txt)：中英技术专名大小写与缺失工程词补丁。
 - [config/user_hotwords.example.yaml](../config/user_hotwords.example.yaml)：用户自定义热词模板。
 
@@ -114,7 +114,7 @@ MixedInput 是一款面向 macOS（Apple Silicon）的**纯 Swift、零第三方
 |---|---:|---|
 | `~/Library/Application Support/MixedInput/lexicon.bin` | ~69.7 MB | Spec A 零拷贝只读二进制词库（主词库，含 140 万清洗后中文词条 + 2.4 万英文/混排词条） |
 | `~/Library/Application Support/MixedInput/user.sqlite` | ~1 MB | 统一动态个人记忆库（`user_freq` 含 `category` 列、`user_context_margin`、`user_forgotten`），WAL + 后台批量写盘 |
-| `~/Library/Application Support/MixedInput/lexicon.sqlite` | ~144 MB | 旧版 SQLite 词库（升级安装时保留，供 `UserMemory.migrateFromLegacySQLite` 首次启动迁移或 `--db-only` 回退） |
+| `~/Library/Application Support/MixedInput/lexicon.sqlite` | ~144 MB | 旧版升级迁移源（不再作为运行期词库读取；若存在，首次启动时由 `UserMemory.migrateFromLegacySQLite` 一次性迁移历史 `user_freq` / `user_context_margin` 至 `user.sqlite`） |
 | `~/Library/Application Support/MixedInput/zh-hans-t-essay-bgw-compact.gram` | ~39 MB | 词级 Octagram 语言模型（主统计 LM） |
 | `~/Library/Application Support/MixedInput/zh-hans-t-essay-bgc-compact.gram` | ~10 MB | 字级双字语言模型（句内兜底 LM） |
 | `~/Library/Application Support/MixedInput/models/neural_lm.mlmodelc` | ~25 MB | 蒸馏 INT8 CoreML 语义重排模型（可选） |
@@ -129,7 +129,7 @@ MixedInput 是一款面向 macOS（Apple Silicon）的**纯 Swift、零第三方
 
 整个解码栈分为 4 层，每一层向上叠加能力、向下无损兼容：
 
-1. **L1 词图底座（必需）**：`xiaohe.json` + `lexicon.bin`（或旧版 `lexicon.sqlite`）+ `MixedLatticeDecoder` — 无任何外部模型也能完成基本中英混输。
+1. **L1 词图底座（必需）**：`xiaohe.json` + `lexicon.bin` + `MixedLatticeDecoder` — 无任何外部模型也能完成基本中英混输。
 2. **统计 LM 层（可选）**：放置 `bgw` / `bgc` `.gram` 文件 — 自动启用零拷贝 `mmap` 句法搭配与字级兜底。
 3. **跨语种精排与个人记忆层（内置）**：`Bridged-EN` + `CrossLingualClassLM` + `CandidateReranker` + `UserMemory` — 负责短英文消歧、跨英文语境桥接、App 场景倾向与单次纠错即时学习/遗忘。
 4. **CoreML ANE 语义层（可选）**：放置 `models/neural_lm.mlmodelc` + `neural_lm_tokenizer.json` — 按确定性门控触发 Apple Neural Engine 同步整句语义重排；移除或传入 `--no-neural-lm` 后自动退回前 3 层。
@@ -152,7 +152,7 @@ python3 scripts/eval_suite.py --v2-only --strict \
 python3 scripts/eval_suite.py --v2-only --no-neural-lm --strict \
   --lexicon-bin "$HOME/Library/Application Support/MixedInput/lexicon.bin"
 
-# 4. 刷新本地纠错日志回放集并对比冷启动 vs 带记忆表现
+# 4. 刷新本地纠错日志回放集并执行 lexicon.bin 冷启动评测
 python3 scripts/export_local_replay.py --eval
 
 # 5. 一键安装/升级（编译 lexicon.bin + XcodeGen + Release 构建 + 安装注册）

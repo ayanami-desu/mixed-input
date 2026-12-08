@@ -6,15 +6,13 @@ to feed the Rime baseline (`ml/tools/rime_eval.c`).
 
 Polyphone resolution strategy (zero external dependencies):
 1. If the input row has `raw_code`, align `expected` against `raw_code` using all
-   candidate Xiaohe codes from `lexicon.sqlite` (`cn_entries`) so polyphones
-   match `raw_code` 100% accurately.
+   candidate Xiaohe codes from `lexicon.bin` so polyphones match `raw_code` 100% accurately.
 2. Otherwise (or when `raw_code` has intentional typos, e.g. fuzzy benchmarks),
-   use `pypinyin` if installed, or fall back to DP phrase/character lookup from
-   `lexicon.sqlite` (`SELECT text, sp_code, weight FROM cn_entries`).
+   use `pypinyin` if installed, or fall back to DP phrase/character lookup from `lexicon.bin`.
 
 Usage:
-  python3 ml/tools/make_oracle.py [input.jsonl] [output.jsonl] [--db PATH]
-  python3 ml/tools/make_oracle.py --input IN.jsonl --output OUT.jsonl --db PATH
+  python3 ml/tools/make_oracle.py [input.jsonl] [output.jsonl] [--lexicon-bin PATH]
+  python3 ml/tools/make_oracle.py --input IN.jsonl --output OUT.jsonl --lexicon-bin PATH
 """
 
 from __future__ import annotations
@@ -23,12 +21,11 @@ import argparse
 import json
 import math
 import re
-import sqlite3
 import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-DEFAULT_DB = Path.home() / "Library" / "Application Support" / "MixedInput" / "lexicon.sqlite"
+DEFAULT_LEXICON_BIN = Path.home() / "Library" / "Application Support" / "MixedInput" / "lexicon.bin"
 DEFAULT_INPUT = Path(__file__).resolve().parents[1] / "data" / "benchmark_v1.jsonl"
 DEFAULT_OUTPUT = Path("/tmp/bench_oracle.jsonl")
 
@@ -43,8 +40,10 @@ except ImportError:
     _HAS_PYPINYIN = False
     _PYPINYIN_PHRASES_LOADED = False
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from mixed_ml.lexicon_binary import LOG_NORM, SCORE_Q_SCALE, LexiconBinaryReader
+
 try:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
     from mixed_ml.shuangpin import load_xiaohe
 
     _SCHEME = load_xiaohe()
@@ -57,37 +56,33 @@ def is_cjk(ch: str) -> bool:
 
 
 class OracleLexicon:
-    """Zero-dependency Hanzi/phrase -> Xiaohe code lookup backed by lexicon.sqlite."""
+    """Zero-dependency Hanzi/phrase -> Xiaohe code lookup backed by lexicon.bin."""
 
-    def __init__(self, db_path: Optional[Path]) -> None:
+    def __init__(self, lexicon_bin_path: Optional[Path]) -> None:
         self.char_codes: Dict[str, List[str]] = {}
         self.phrase_codes: Dict[str, Tuple[str, int]] = {}
-        if not db_path or not db_path.exists():
+        if not lexicon_bin_path or not lexicon_bin_path.exists():
             return
 
-        conn = sqlite3.connect(str(db_path))
-        try:
-            # Load single-Hanzi 2-key codes ordered by descending frequency weight.
-            for text, sp_code, _weight in conn.execute(
-                "SELECT text, sp_code, weight FROM cn_entries "
-                "WHERE length(sp_code) = 2 ORDER BY weight DESC"
-            ):
-                if len(text) == 1 and is_cjk(text):
-                    lst = self.char_codes.setdefault(text, [])
-                    if sp_code not in lst:
-                        lst.append(sp_code)
+        reader = LexiconBinaryReader(lexicon_bin_path, verify_crc=False)
+        char_scores: Dict[str, Dict[str, int]] = {}
+        phrase_best_q: Dict[str, Tuple[str, int]] = {}
+        for sp_code, rec in reader.iter_cn_entries():
+            text = rec.text
+            if len(sp_code) == 2 and len(text) == 1 and is_cjk(text):
+                prev_q = char_scores.setdefault(text, {}).get(sp_code)
+                if prev_q is None or rec.score_q > prev_q:
+                    char_scores[text][sp_code] = rec.score_q
+            elif 2 <= len(text) <= 6 and len(sp_code) == 2 * len(text) and all(is_cjk(c) for c in text):
+                prev = phrase_best_q.get(text)
+                if prev is None or rec.score_q > prev[1]:
+                    phrase_best_q[text] = (sp_code, rec.score_q)
 
-            # Load multi-Hanzi phrases (2..6 chars) for polyphone disambiguation on fallback.
-            for text, sp_code, weight in conn.execute(
-                "SELECT text, sp_code, weight FROM cn_entries "
-                "WHERE length(text) BETWEEN 2 AND 6 "
-                "AND length(sp_code) = 2 * length(text) "
-                "ORDER BY weight DESC"
-            ):
-                if all(is_cjk(c) for c in text) and text not in self.phrase_codes:
-                    self.phrase_codes[text] = (sp_code, int(weight))
-        finally:
-            conn.close()
+        for ch, code_map in char_scores.items():
+            self.char_codes[ch] = [c for c, _ in sorted(code_map.items(), key=lambda kv: -kv[1])]
+        for text, (sp_code, score_q) in phrase_best_q.items():
+            weight = max(1, int(round(math.exp(score_q / SCORE_Q_SCALE + LOG_NORM) - 1.0)))
+            self.phrase_codes[text] = (sp_code, weight)
 
     def codes_for_char(self, ch: str) -> List[str]:
         codes = list(self.char_codes.get(ch, ()))
@@ -278,10 +273,10 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("-i", "--input", dest="input_flag", help="Input dataset JSONL path")
     parser.add_argument("-o", "--output", dest="output_flag", help="Output oracle JSONL path")
     parser.add_argument(
-        "--db",
+        "--lexicon-bin",
         type=Path,
-        default=DEFAULT_DB,
-        help=f"Path to lexicon.sqlite (default: {DEFAULT_DB})",
+        default=DEFAULT_LEXICON_BIN,
+        help=f"Path to lexicon.bin (default: {DEFAULT_LEXICON_BIN})",
     )
     return parser.parse_args(argv)
 
@@ -291,14 +286,14 @@ def main() -> int:
     src = Path(args.input_flag or args.input_pos or DEFAULT_INPUT)
     dst = Path(args.output_flag or args.output_pos or DEFAULT_OUTPUT)
 
-    if not args.db.exists() and not _HAS_PYPINYIN:
+    if not args.lexicon_bin.exists() and not _HAS_PYPINYIN:
         print(
-            f"error: neither lexicon DB ({args.db}) nor pypinyin is available",
+            f"error: neither lexicon.bin ({args.lexicon_bin}) nor pypinyin is available",
             file=sys.stderr,
         )
         return 1
 
-    lex = OracleLexicon(args.db)
+    lex = OracleLexicon(args.lexicon_bin)
     rows = [json.loads(line) for line in src.open("r", encoding="utf-8") if line.strip()]
     out: List[dict] = []
     skipped = 0

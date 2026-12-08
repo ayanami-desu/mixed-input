@@ -44,8 +44,6 @@ targets:
         buildPhase: resources
       - path: ../config/user_hotwords.example.yaml
         buildPhase: resources
-      - path: ../config/disambiguator_weights.json
-        buildPhase: resources
       - path: ../config/class_lm.json
         buildPhase: resources
       - path: ../config/reranker_weights.json

@@ -3,13 +3,13 @@ import MixedCore
 
 private func printUsage() {
     fputs(
-        "Usage: mixed-bench [--mode <static|streaming|session|formatting>] (--db <lexicon.sqlite> | --lexicon-bin <lexicon.bin>) --scheme <xiaohe.json> --dataset <benchmark.jsonl> "
+        "Usage: mixed-bench [--mode <static|streaming|session|formatting>] --lexicon-bin <lexicon.bin> --scheme <xiaohe.json> --dataset <benchmark.jsonl> "
             + "[--gram <model.gram>] [--gram-weight <double>] [--char-gram <bgc.gram>] [--char-gram-weight <double>] "
             + "[--neural-lm <neural_lm.mlmodelc>] [--neural-lm-tokenizer <tokenizer.json>] [--neural-lm-weight <double>] "
-            + "[--beam-width <int>] [--no-beam-dedup] [--top-k <int>] [--weights <weights.json>] [--no-disambiguator] "
+            + "[--beam-width <int>] [--no-beam-dedup] [--top-k <int>] [--no-disambiguator] "
             + "[--class-lm <class_lm.json>] [--reranker <reranker_weights.json>] [--lattice-weights <lattice_weights.json>] "
             + "[--no-fuzzy] [--hotwords <hotwords.yaml>] [--workspace-noise <identifiers.txt>] "
-            + "[--noise-mode <tiered|naive>] [--dump-features <features.jsonl>] [--dump-v2-features <features.jsonl>] [--dump-lattice-features <features.jsonl>] "
+            + "[--noise-mode <tiered|naive>] [--dump-v2-features <features.jsonl>] [--dump-lattice-features <features.jsonl>] "
             + "[--verbose-fp] [--output <predictions.jsonl>] [--summary-json <summary.json>]\n",
         stderr
     )
@@ -38,17 +38,15 @@ func run() throws {
         exit(2)
     }
 
-    let dbPath = argValue("--db")
     let lexiconBinPath = argValue("--lexicon-bin")
     let schemePath = argValue("--scheme")
-    if mode != .formatting && ((dbPath == nil && lexiconBinPath == nil) || schemePath == nil) {
+    if mode != .formatting && (lexiconBinPath == nil || schemePath == nil) {
         printUsage()
         exit(2)
     }
 
     let opts = BenchCLIOptions(
         mode: mode,
-        dbPath: dbPath,
         lexiconBinPath: lexiconBinPath,
         schemePath: schemePath,
         datasetPath: datasetPath,
@@ -62,7 +60,6 @@ func run() throws {
         beamWidthOverride: argValue("--beam-width").flatMap(Int.init),
         enableBeamDeduplication: !args.contains("--no-beam-dedup"),
         topK: argValue("--top-k").flatMap(Int.init) ?? 5,
-        weightsPath: argValue("--weights"),
         classLMPath: argValue("--class-lm"),
         latticeWeightsPath: argValue("--lattice-weights"),
         rerankerPath: argValue("--reranker"),
@@ -71,7 +68,6 @@ func run() throws {
         noiseMode: (argValue("--noise-mode") ?? "tiered").lowercased(),
         disableDisambiguator: args.contains("--no-disambiguator"),
         enableFuzzyTyping: !args.contains("--no-fuzzy"),
-        dumpFeaturesPath: argValue("--dump-features"),
         dumpV2FeaturesPath: argValue("--dump-v2-features"),
         dumpLatticeFeaturesPath: argValue("--dump-lattice-features"),
         verboseFP: args.contains("--verbose-fp"),
@@ -81,11 +77,11 @@ func run() throws {
 
     switch mode {
     case .static:
-        try runStaticMode(opts: opts, dbPath: dbPath, lexiconBinPath: lexiconBinPath, schemePath: schemePath!)
+        try runStaticMode(opts: opts, lexiconBinPath: lexiconBinPath!, schemePath: schemePath!)
     case .streaming:
-        try runStreamingMode(opts: opts, dbPath: dbPath, lexiconBinPath: lexiconBinPath, schemePath: schemePath!)
+        try runStreamingMode(opts: opts, lexiconBinPath: lexiconBinPath!, schemePath: schemePath!)
     case .session:
-        try runSessionMode(opts: opts, dbPath: dbPath, lexiconBinPath: lexiconBinPath, schemePath: schemePath!)
+        try runSessionMode(opts: opts, lexiconBinPath: lexiconBinPath!, schemePath: schemePath!)
     case .formatting:
         try runFormattingMode(opts: opts)
     }

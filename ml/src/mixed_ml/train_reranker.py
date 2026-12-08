@@ -1,10 +1,8 @@
-"""Train L2-regularized pairwise logistic-loss 2-layer MLP + linear skip reranker.
+"""Train L2-regularized pairwise logistic-loss linear reranker (`config/reranker_weights.json`).
 
-Pure Python stdlib (no external ML dependencies). Trains on dumped candidate feature
-JSONL (`mixed-bench --dump-features`, supporting both 14-dim v1 dumps zero-padded to 20
-and 20-dim v2 dumps) with mini-batch Adam, L2 regularization toward linear priors, and
-an asymmetric CN-hijack margin hinge penalty. Outputs `config/reranker_weights.json`
-matching Swift `RerankerModel`.
+Pure Python stdlib (no external ML dependencies). Trains on dumped 20-dim candidate feature
+JSONL (`mixed-bench --dump-v2-features`) with mini-batch Adam, L2 regularization toward
+linear priors, and an asymmetric CN-hijack margin hinge penalty.
 """
 
 from __future__ import annotations
@@ -132,43 +130,15 @@ def load_dataset(
     return pairs, groups
 
 
-class MLPResidualModel:
-    def __init__(self, input_dim: int, hidden_dim: int, linear_prior: Sequence[float], seed: int = 42) -> None:
+class LinearRerankerModel:
+    def __init__(self, input_dim: int, linear_prior: Sequence[float]) -> None:
         self.input_dim = input_dim
-        self.hidden_dim = hidden_dim
         self.linear_prior = pad_features(linear_prior, input_dim)
         self.w_linear = list(self.linear_prior)
-
-        rng = random.Random(seed)
-        scale1 = math.sqrt(2.0 / max(1, input_dim)) * 0.05
-        scale2 = math.sqrt(1.0 / max(1, hidden_dim)) * 0.05
-        self.w1: List[List[float]] = [
-            [rng.gauss(0.0, scale1) for _ in range(input_dim)]
-            for _ in range(hidden_dim)
-        ]
-        self.b1: List[float] = [0.0] * hidden_dim
-        # Alternating tiny weights break ReLU symmetry while starting near zero MLP contribution.
-        self.w2: List[float] = [
-            (scale2 if h % 2 == 0 else -scale2) for h in range(hidden_dim)
-        ]
         self.b2: float = 0.0
 
-    def forward_with_cache(self, x: Sequence[float]) -> Tuple[float, List[float]]:
-        score = sum(self.w_linear[i] * x[i] for i in range(self.input_dim)) + self.b2
-        hidden_acts: List[float] = [0.0] * self.hidden_dim
-        for h in range(self.hidden_dim):
-            pre = self.b1[h]
-            row = self.w1[h]
-            for i in range(self.input_dim):
-                pre += row[i] * x[i]
-            if pre > 0.0:
-                hidden_acts[h] = pre
-                score += self.w2[h] * pre
-        return score, hidden_acts
-
     def score(self, x: Sequence[float]) -> float:
-        s, _ = self.forward_with_cache(x)
-        return s
+        return sum(self.w_linear[i] * x[i] for i in range(self.input_dim)) + self.b2
 
     def clamp_domain_invariants(self) -> None:
         if self.input_dim > 0:
@@ -195,17 +165,13 @@ class MLPResidualModel:
         return {
             "version": 2,
             "inputDim": self.input_dim,
-            "hiddenDim": self.hidden_dim,
             "featureNames": names,
             "wLinear": [round(v, 6) for v in self.w_linear],
-            "w1": [[round(v, 6) for v in row] for row in self.w1],
-            "b1": [round(v, 6) for v in self.b1],
-            "w2": [round(v, 6) for v in self.w2],
             "b2": round(self.b2, 6),
         }
 
 
-def evaluate_groups(model: MLPResidualModel, groups: Sequence[QueryGroup]) -> Tuple[int, int, int, int]:
+def evaluate_groups(model: LinearRerankerModel, groups: Sequence[QueryGroup]) -> Tuple[int, int, int, int]:
     top1 = 0
     hijacks = 0
     pure_cn = 0
@@ -229,12 +195,11 @@ def evaluate_groups(model: MLPResidualModel, groups: Sequence[QueryGroup]) -> Tu
 
 def train_reranker(
     pairs: List[PairExample],
-    model: MLPResidualModel,
+    model: LinearRerankerModel,
     epochs: int = 120,
     batch_size: int = 64,
     lr: float = 0.02,
     l2_linear: float = 0.05,
-    l2_mlp: float = 0.02,
     hijack_margin_target: float = 1.5,
     hijack_margin_weight: float = 1.5,
     seed: int = 42,
@@ -243,17 +208,8 @@ def train_reranker(
         return
 
     d = model.input_dim
-    h_dim = model.hidden_dim
     rng = random.Random(seed)
-
-    # Adam moments
     m_lin, v_lin = [0.0] * d, [0.0] * d
-    m_w1 = [[0.0] * d for _ in range(h_dim)]
-    v_w1 = [[0.0] * d for _ in range(h_dim)]
-    m_b1, v_b1 = [0.0] * h_dim, [0.0] * h_dim
-    m_w2, v_w2 = [0.0] * h_dim, [0.0] * h_dim
-    m_b2, v_b2 = 0.0, 0.0
-
     beta1, beta2, eps = 0.9, 0.999, 1e-8
     step = 0
 
@@ -266,88 +222,36 @@ def train_reranker(
             step += 1
 
             g_lin = [l2_linear * (model.w_linear[i] - model.linear_prior[i]) for i in range(d)]
-            g_w1 = [[l2_mlp * model.w1[h][i] for i in range(d)] for h in range(h_dim)]
-            g_b1 = [l2_mlp * model.b1[h] for h in range(h_dim)]
-            g_w2 = [l2_mlp * model.w2[h] for h in range(h_dim)]
-            g_b2 = 0.0  # b2 cancels in score(pos) - score(neg), keep anchored at 0
 
             for idx in batch_idx:
                 ex = pairs[idx]
-                s_pos, h_pos = model.forward_with_cache(ex.pos)
-                s_neg, h_neg = model.forward_with_cache(ex.neg)
-                margin = s_pos - s_neg
-
-                # Pairwise logistic loss gradient wrt (s_pos - s_neg)
+                margin = model.score(ex.pos) - model.score(ex.neg)
                 d_margin = -ex.weight * (1.0 - sigmoid(margin)) * inv_bs
-
-                # Asymmetric CN-hijack margin hinge penalty
                 if ex.is_hijack_pair and margin < hijack_margin_target:
                     d_margin -= hijack_margin_weight * inv_bs
-
                 for i in range(d):
                     g_lin[i] += d_margin * (ex.pos[i] - ex.neg[i])
 
-                for h in range(h_dim):
-                    act_pos = h_pos[h]
-                    act_neg = h_neg[h]
-                    g_w2[h] += d_margin * (act_pos - act_neg)
-
-                    w2h = model.w2[h]
-                    if act_pos > 0.0:
-                        c_pos = d_margin * w2h
-                        g_b1[h] += c_pos
-                        for i in range(d):
-                            g_w1[h][i] += c_pos * ex.pos[i]
-                    if act_neg > 0.0:
-                        c_neg = -d_margin * w2h
-                        g_b1[h] += c_neg
-                        for i in range(d):
-                            g_w1[h][i] += c_neg * ex.neg[i]
-
-            # Anchor lattice_margin scale
             g_lin[0] = 0.0
             b1_corr = 1.0 - beta1**step
             b2_corr = 1.0 - beta2**step
-
             for i in range(1, d):
                 m_lin[i] = beta1 * m_lin[i] + (1.0 - beta1) * g_lin[i]
                 v_lin[i] = beta2 * v_lin[i] + (1.0 - beta2) * (g_lin[i] * g_lin[i])
                 model.w_linear[i] -= lr * (m_lin[i] / b1_corr) / (math.sqrt(v_lin[i] / b2_corr) + eps)
 
-            for h in range(h_dim):
-                m_w2[h] = beta1 * m_w2[h] + (1.0 - beta1) * g_w2[h]
-                v_w2[h] = beta2 * v_w2[h] + (1.0 - beta2) * (g_w2[h] * g_w2[h])
-                model.w2[h] -= lr * (m_w2[h] / b1_corr) / (math.sqrt(v_w2[h] / b2_corr) + eps)
-
-                m_b1[h] = beta1 * m_b1[h] + (1.0 - beta1) * g_b1[h]
-                v_b1[h] = beta2 * v_b1[h] + (1.0 - beta2) * (g_b1[h] * g_b1[h])
-                model.b1[h] -= lr * (m_b1[h] / b1_corr) / (math.sqrt(v_b1[h] / b2_corr) + eps)
-
-                for i in range(d):
-                    g = g_w1[h][i]
-                    m_w1[h][i] = beta1 * m_w1[h][i] + (1.0 - beta1) * g
-                    v_w1[h][i] = beta2 * v_w1[h][i] + (1.0 - beta2) * (g * g)
-                    model.w1[h][i] -= lr * (m_w1[h][i] / b1_corr) / (math.sqrt(v_w1[h][i] / b2_corr) + eps)
-
-            if g_b2 != 0.0:
-                m_b2 = beta1 * m_b2 + (1.0 - beta1) * g_b2
-                v_b2 = beta2 * v_b2 + (1.0 - beta2) * (g_b2 * g_b2)
-                model.b2 -= lr * (m_b2 / b1_corr) / (math.sqrt(v_b2 / b2_corr) + eps)
-
             model.clamp_domain_invariants()
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Train NeuralPairwiseReranker MLP + linear skip weights.")
+    parser = argparse.ArgumentParser(description="Train linear CandidateReranker weights.")
     parser.add_argument("--features", type=Path, action="append", required=True, help="Dumped candidate feature JSONL")
     parser.add_argument("--output", type=Path, required=True, help="Output reranker_weights.json path")
     parser.add_argument("--input-dim", type=int, default=20)
-    parser.add_argument("--hidden-dim", type=int, default=0, help="Hidden MLP units (default 0: pure linear skip)")
     parser.add_argument("--epochs", type=int, default=120)
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--lr", type=float, default=0.02)
     parser.add_argument("--l2-linear", type=float, default=0.05)
-    parser.add_argument("--l2-mlp", type=float, default=0.02)
     parser.add_argument("--fp-weight", type=float, default=4.0)
     parser.add_argument("--hijack-margin", type=float, default=1.5)
     parser.add_argument("--hijack-weight", type=float, default=1.5)
@@ -355,12 +259,7 @@ def main() -> None:
     args = parser.parse_args()
 
     pairs, groups = load_dataset(args.features, target_dim=args.input_dim, fp_weight=args.fp_weight)
-    model = MLPResidualModel(
-        input_dim=args.input_dim,
-        hidden_dim=args.hidden_dim,
-        linear_prior=DEFAULT_LINEAR_PRIOR,
-        seed=args.seed,
-    )
+    model = LinearRerankerModel(input_dim=args.input_dim, linear_prior=DEFAULT_LINEAR_PRIOR)
 
     before_top1, total_q, before_fp, total_cn = evaluate_groups(model, groups)
     train_reranker(
@@ -370,7 +269,6 @@ def main() -> None:
         batch_size=args.batch_size,
         lr=args.lr,
         l2_linear=args.l2_linear,
-        l2_mlp=args.l2_mlp,
         hijack_margin_target=args.hijack_margin,
         hijack_margin_weight=args.hijack_weight,
         seed=args.seed,
@@ -378,8 +276,7 @@ def main() -> None:
     after_top1, _, after_fp, _ = evaluate_groups(model, groups)
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    payload = model.to_payload()
-    args.output.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    args.output.write_text(json.dumps(model.to_payload(), indent=2) + "\n", encoding="utf-8")
 
     print(
         f"Trained on {total_q} queries ({len(pairs)} pairs) -> {args.output} "

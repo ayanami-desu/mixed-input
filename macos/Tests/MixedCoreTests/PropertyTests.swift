@@ -337,7 +337,7 @@ final class PropertyTests: XCTestCase {
         lexicon.addChineseEntry(spCode: "vilq", text: "之流", weight: 25_355)
         lexicon.addChineseEntry(spCode: "vilq", text: "只留", weight: 23_855)
 
-        let engine = MixedEngine(scheme: scheme, lexicon: lexicon, disambiguatorWeights: .default)
+        let engine = MixedEngine(scheme: scheme, lexicon: lexicon)
 
         // Property 6a: Requesting limit 45 returns 45 distinct candidates (never capped at 10!).
         for requestedLimit in [15, 30, 45] {
@@ -638,11 +638,11 @@ final class PropertyTests: XCTestCase {
         }
     }
 
-    // MARK: - Prop 9: PostLatticeDisambiguator Determinism & Context Monotonicity
+    // MARK: - Prop 9: CandidateReranker Determinism & Context Monotonicity
     // Guards against: hash-order tie nondeterminism and broken bidirectional / workspace Tier-2 reranking.
 
     func testProp09_DisambiguatorDeterminismAndContextMonotonicity() {
-        let disambiguator = PostLatticeDisambiguator(weights: .default, gramLM: nil)
+        let disambiguator = CandidateReranker(model: .default, gramLM: nil)
 
         let cnCand = Candidate(
             text: "这个是组件太卡了",
@@ -899,66 +899,57 @@ final class PropertyTests: XCTestCase {
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let dbURL = tempDir.appendingPathComponent("lexicon.sqlite")
-        var db: OpaquePointer?
-        XCTAssertEqual(sqlite3_open(dbURL.path, &db), SQLITE_OK)
-        let schemaSQL = """
-        CREATE TABLE cn_entries (sp_code TEXT NOT NULL, pinyin TEXT NOT NULL, text TEXT NOT NULL, weight INTEGER NOT NULL DEFAULT 100);
-        CREATE INDEX idx_cn_sp_code ON cn_entries (sp_code, weight DESC);
-        CREATE TABLE en_entries (lower_key TEXT NOT NULL, canonical TEXT NOT NULL, weight INTEGER NOT NULL DEFAULT 100, is_proper_noun INTEGER NOT NULL DEFAULT 0);
-        CREATE INDEX idx_en_lower_key ON en_entries (lower_key, weight DESC);
-        CREATE TABLE user_freq (raw_code TEXT NOT NULL, selected_text TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 1, last_used_ts INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (raw_code, selected_text));
-        INSERT INTO cn_entries VALUES ('ld', 'lai', '来', 14837007);
-        INSERT INTO cn_entries VALUES ('le', 'le', '了', 3481243);
-        INSERT INTO cn_entries VALUES ('zd', 'zai', '在', 5000000);
-        INSERT INTO cn_entries VALUES ('uu', 'shu', '数', 1000000);
-        INSERT INTO cn_entries VALUES ('ru', 'ru', '入', 1000000);
-        INSERT INTO cn_entries VALUES ('ih', 'chang', '长', 3100060);
-        INSERT INTO cn_entries VALUES ('ci', 'ci', '词', 900000);
-        INSERT INTO cn_entries VALUES ('zu', 'zu', '组', 900000);
-        INSERT INTO cn_entries VALUES ('zduu', 'zaishu', '在数', 26460);
-        INSERT INTO cn_entries VALUES ('ruih', 'ruchang', '入场', 49120);
-        INSERT INTO cn_entries VALUES ('uuru', 'shuru', '输入', 500844);
-        INSERT INTO cn_entries VALUES ('cizu', 'cizu', '词组', 49350);
-        """
-        XCTAssertEqual(sqlite3_exec(db, schemaSQL, nil, nil, nil), SQLITE_OK)
-        sqlite3_close(db)
+        let userDBURL = tempDir.appendingPathComponent("user.sqlite")
+        func makeTestLexicon() -> LexiconStore {
+            let lex = LexiconStore()
+            let entries: [(String, String, Int)] = [
+                ("ld", "来", 14_837_007), ("le", "了", 3_481_243), ("zd", "在", 5_000_000),
+                ("uu", "数", 1_000_000), ("ru", "入", 1_000_000), ("ih", "长", 3_100_060),
+                ("ci", "词", 900_000), ("zu", "组", 900_000), ("zduu", "在数", 26_460),
+                ("ruih", "入场", 49_120), ("uuru", "输入", 500_844), ("cizu", "词组", 49_350),
+            ]
+            for (code, text, weight) in entries { lex.addChineseEntry(spCode: code, text: text, weight: weight) }
+            return lex
+        }
 
         // Session 1: verify baseline (`了` beats `来` on `l`), then apply user corrections & custom phrase.
         do {
-            let lexicon = LexiconStore(sqliteURL: dbURL)
-            let engine = MixedEngine(scheme: scheme, lexicon: lexicon)
+            let lexicon = makeTestLexicon()
+            let memory = UserMemory(sqliteURL: userDBURL, hanziToCodes: lexicon.phoneticMap())
+            let engine = MixedEngine(scheme: scheme, lexicon: lexicon, userMemory: memory)
 
             XCTAssertEqual(engine.decode(rawCode: "l", context: TypingContext(), limit: 5).first?.text, "了")
 
             // Correcting to `来` (ts=100) then back to `了` (ts=200) must take effect IMMEDIATELY.
-            lexicon.recordSelection(rawCode: "l", selectedText: "来", timestamp: 100)
+            memory.recordSelection(rawCode: "l", selectedText: "来", timestamp: 100)
             XCTAssertEqual(
                 engine.decode(rawCode: "l", context: TypingContext(), limit: 5).first?.text,
                 "来",
                 "Correcting `l` to `来` must immediately promote `来` to Top-1"
             )
-            lexicon.recordSelection(rawCode: "l", selectedText: "了", timestamp: 200)
+            memory.recordSelection(rawCode: "l", selectedText: "了", timestamp: 200)
             XCTAssertEqual(
                 engine.decode(rawCode: "l", context: TypingContext(), limit: 5).first?.text,
                 "了",
                 "Correcting `l` from `来` to `了` must immediately promote `了` to Top-1"
             )
 
-            // User-coined multi-character phrase not present in `cn_entries` must immediately rank Top-1.
+            // User-coined multi-character phrase not present in static lexicon must immediately rank Top-1.
             XCTAssertEqual(engine.decode(rawCode: "zduuruihcizu", context: TypingContext(), limit: 5).first?.text, "在数入场词组")
-            lexicon.recordSelection(rawCode: "zduuruihcizu", selectedText: "在输入长词组", timestamp: 300)
+            memory.recordSelection(rawCode: "zduuruihcizu", selectedText: "在输入长词组", timestamp: 300)
             XCTAssertEqual(
                 engine.decode(rawCode: "zduuruihcizu", context: TypingContext(), limit: 5).first?.text,
                 "在输入长词组",
                 "User-coined phrase `在输入长词组` must immediately promote to Top-1"
             )
+            memory.flushSync()
         }
 
-        // Session 2 (fresh LexiconStore simulating app restart / reboot): both corrections MUST persist!
+        // Session 2 (fresh UserMemory simulating app restart / reboot): both corrections MUST persist!
         do {
-            let restartedLexicon = LexiconStore(sqliteURL: dbURL)
-            let restartedEngine = MixedEngine(scheme: scheme, lexicon: restartedLexicon)
+            let restartedLexicon = makeTestLexicon()
+            let restartedMemory = UserMemory(sqliteURL: userDBURL, hanziToCodes: restartedLexicon.phoneticMap())
+            let restartedEngine = MixedEngine(scheme: scheme, lexicon: restartedLexicon, userMemory: restartedMemory)
 
             XCTAssertEqual(
                 restartedEngine.decode(rawCode: "l", context: TypingContext(), limit: 5).first?.text,
@@ -1418,7 +1409,7 @@ final class PropertyTests: XCTestCase {
         try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tmpDir) }
 
-        let dbURL = tmpDir.appendingPathComponent("lexicon.sqlite")
+        let dbURL = tmpDir.appendingPathComponent("user.sqlite")
         var handle: OpaquePointer?
         XCTAssertEqual(sqlite3_open(dbURL.path, &handle), SQLITE_OK)
         guard let db = handle else {
@@ -1432,6 +1423,7 @@ final class PropertyTests: XCTestCase {
             selected_text TEXT NOT NULL,
             count INTEGER NOT NULL,
             last_used_ts INTEGER NOT NULL,
+            category INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (raw_code, selected_text)
         );
         CREATE TABLE user_context_margin (
@@ -1449,7 +1441,7 @@ final class PropertyTests: XCTestCase {
         var allRecords: [UserWordRecord] = []
         let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
         var insStmt: OpaquePointer?
-        XCTAssertEqual(sqlite3_prepare_v2(db, "INSERT INTO user_freq (raw_code, selected_text, count, last_used_ts) VALUES (?, ?, ?, ?);", -1, &insStmt, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_prepare_v2(db, "INSERT INTO user_freq (raw_code, selected_text, count, last_used_ts, category) VALUES (?, ?, ?, ?, ?);", -1, &insStmt, nil), SQLITE_OK)
         for i in 0..<145 {
             let mod = i % 5
             let rawCode: String
@@ -1485,6 +1477,7 @@ final class PropertyTests: XCTestCase {
             _ = text.withCString { sqlite3_bind_text(insStmt, 2, $0, -1, transient) }
             sqlite3_bind_int64(insStmt, 3, Int64(count))
             sqlite3_bind_int64(insStmt, 4, ts)
+            sqlite3_bind_int(insStmt, 5, UserMemoryCategory.classify(text).rawValue)
             XCTAssertEqual(sqlite3_step(insStmt), SQLITE_DONE)
         }
         sqlite3_finalize(insStmt)

@@ -16,7 +16,8 @@ from mixed_ml.eval_benchmark import (
     evaluate_predictions,
     load_benchmark,
 )
-from mixed_ml.lexicon_compiler import compile_lexicon, parse_simple_hotwords_yaml
+from mixed_ml.lexicon_binary import LexiconBinaryReader
+from mixed_ml.lexicon_compiler import compile_binary_lexicon, parse_simple_hotwords_yaml
 from mixed_ml.shuangpin import encode_annotated_segments, load_xiaohe
 
 
@@ -72,10 +73,12 @@ class TestXiaoheShuangpin(unittest.TestCase):
         self.assertIn("k8s", keys)
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = Path(tmpdir) / "lexicon.sqlite"
-            stats = compile_lexicon(output_db=db_path, hotwords_yaml=hotwords_path)
-            self.assertTrue(db_path.exists())
+            bin_path = Path(tmpdir) / "lexicon.bin"
+            stats = compile_binary_lexicon(output_bin=bin_path, hotwords_yaml=hotwords_path)
+            self.assertTrue(bin_path.exists())
             self.assertGreater(stats["en_entries"], 10)
+            reader = LexiconBinaryReader(bin_path)
+            self.assertEqual(reader.lookup_english("pytorch", limit=1)[0].text, "PyTorch")
 
     def test_eval_metrics_and_seed_benchmark(self) -> None:
         self.assertEqual(compute_english_f1("我用 PyTorch 写代码", "我用 PyTorch 写代码"), 1.0)

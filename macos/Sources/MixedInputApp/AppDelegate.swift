@@ -35,7 +35,7 @@ final class SharedRuntime: @unchecked Sendable {
 
     private(set) var lexicon: LexiconStore!
     private(set) var mmapLexicon: MmapLexicon?
-    private(set) var userMemory: UserMemory?
+    private(set) var userMemory: UserMemory!
     private(set) var gramLM: RimeGramLM?
     private(set) var charGramLM: RimeGramLM?
     private(set) var neuralLM: CoreMLNeuralLM?
@@ -43,11 +43,9 @@ final class SharedRuntime: @unchecked Sendable {
     private(set) var workspaceService: WorkspaceHotwordService!
     private var hotwordsWatcher: HotwordsFileWatcher?
     private var userMemoryObserver: NSObjectProtocol?
-    private(set) var disambiguatorWeights: DisambiguatorWeights = .default
     private(set) var latticeWeights: LogLinearLatticeWeights = .default
     private(set) var classLM: CrossLingualClassLM = .default
     private(set) var rerankerModel: RerankerModel = .default
-    private(set) var adaptiveMemory: AdaptiveUserMemory!
     private(set) var engine: (any InputEngine)!
     private let workspaceQueue = DispatchQueue(label: "io.mixedinput.workspace", qos: .utility)
     private var lastObservedWorkspaceTokens: Set<String> = []
@@ -75,26 +73,20 @@ final class SharedRuntime: @unchecked Sendable {
             fatalError("Missing bundled xiaohe.json configuration")
         }
 
-        let binURL = SettingsStore.lexiconBinaryURL
-        let dbURL = SettingsStore.lexiconDatabaseURL
-        let userDBURL = SettingsStore.userDatabaseURL
-        if let mapped = MmapLexicon(url: binURL) {
+        lexicon = LexiconStore()
+        let mem = UserMemory(sqliteURL: SettingsStore.userDatabaseURL)
+        let legacyDBURL = SettingsStore.lexiconDatabaseURL
+        if FileManager.default.fileExists(atPath: legacyDBURL.path) {
+            _ = mem.migrateFromLegacySQLite(legacyURL: legacyDBURL)
+        }
+        userMemory = mem
+        if let mapped = MmapLexicon(url: SettingsStore.lexiconBinaryURL) {
             mmapLexicon = mapped
-            lexicon = LexiconStore(sqliteURL: nil)
-            let mem = UserMemory(sqliteURL: userDBURL)
-            if FileManager.default.fileExists(atPath: dbURL.path) {
-                _ = mem.migrateFromLegacySQLite(legacyURL: dbURL)
-            }
-            userMemory = mem
-            adaptiveMemory = nil
             workspaceQueue.async {
                 mem.setPhoneticMap(mapped.buildSingleCharPhoneticMap())
             }
         } else {
             mmapLexicon = nil
-            userMemory = nil
-            lexicon = LexiconStore(sqliteURL: FileManager.default.fileExists(atPath: dbURL.path) ? dbURL : nil)
-            adaptiveMemory = AdaptiveUserMemory(sqliteURL: dbURL)
         }
         if let gramURL = SettingsStore.gramModelURL {
             gramLM = RimeGramLM(url: gramURL)
@@ -105,10 +97,6 @@ final class SharedRuntime: @unchecked Sendable {
         if let neuralURL = SettingsStore.neuralLMModelURL,
            let neuralTokURL = SettingsStore.neuralLMTokenizerURL {
             neuralLM = CoreMLNeuralLM(modelURL: neuralURL, tokenizerURL: neuralTokURL)
-        }
-        if let weightsURL = Bundle.main.url(forResource: "disambiguator_weights", withExtension: "json"),
-           let loadedWeights = try? DisambiguatorWeights.load(from: weightsURL) {
-            disambiguatorWeights = loadedWeights
         }
         if let latticeURL = Bundle.main.url(forResource: "lattice_weights", withExtension: "json"),
            let loadedLattice = try? LogLinearLatticeWeights.load(from: latticeURL) {
@@ -140,8 +128,6 @@ final class SharedRuntime: @unchecked Sendable {
 
     func reloadUserMemoryFromDisk() {
         userMemory?.reloadFromDB()
-        lexicon?.reloadUserFrequencyFromDB()
-        adaptiveMemory?.reloadFromDB()
         (engine as? MixedEngine)?.decoder.invalidateCache()
     }
 
@@ -155,11 +141,9 @@ final class SharedRuntime: @unchecked Sendable {
             gramLM: gramLM,
             charGramLM: charGramLM,
             charGramWeight: charGramLM != nil ? 0.30 : 0.0,
-            disambiguatorWeights: disambiguatorWeights,
             latticeWeights: latticeWeights,
             classLM: classLM,
             rerankerModel: rerankerModel,
-            adaptiveMemory: adaptiveMemory,
             neuralLM: neuralLM,
             neuralLMWeight: neuralLM != nil ? 1.00 : 0.0,
             enableFuzzyTyping: settings.enableFuzzyTyping

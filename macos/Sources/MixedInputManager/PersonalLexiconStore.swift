@@ -83,15 +83,7 @@ final class PersonalLexiconStore: ObservableObject {
     @Published var statusBanner: String?
 
     private var activeUserDatabaseURL: URL {
-        let userURL = SettingsStore.userDatabaseURL
-        if FileManager.default.fileExists(atPath: userURL.path) {
-            return userURL
-        }
-        let legacyURL = SettingsStore.lexiconDatabaseURL
-        if FileManager.default.fileExists(atPath: legacyURL.path) {
-            return legacyURL
-        }
-        return userURL
+        SettingsStore.userDatabaseURL
     }
 
     var languageDistribution: [LanguageShareItem] {

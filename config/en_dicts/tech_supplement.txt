@@ -221,7 +221,7 @@ toml	3400
 jsonl	3400
 cpp	3600
 
-# --- 高频短技术缩写（受短码先验与 PostLatticeDisambiguator 双向语境约束，不会劫持纯中文）---
+# --- 高频短技术缩写（受短码先验与 CandidateReranker 双向语境约束，不会劫持纯中文）---
 DB	5000
 ML	5000
 PM	5000

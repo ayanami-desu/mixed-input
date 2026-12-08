@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Collect real human Chinese + Chinese-English mixed typing clauses from public GitHub issues/comments.
 
-Zero external Python dependencies: uses `gh api` + local `lexicon.sqlite` (phrase-first MaxMatch
+Zero external Python dependencies: uses `gh api` + local `lexicon.bin` (phrase-first MaxMatch
 Xiaohe Shuangpin encoder) to build clean, deduplicated, stratified train & heldout corpora.
 
 Usage:
   PYTHONPATH=ml/src python3 -m mixed_ml.collect_github_corpus \
-    --db "$HOME/Library/Application Support/MixedInput/lexicon.sqlite" \
+    --lexicon-bin "$HOME/Library/Application Support/MixedInput/lexicon.bin" \
     --train-out ml/data/real_corpus_train.jsonl \
     --heldout-out ml/data/real_corpus_heldout.jsonl \
     --target-total 3000 --heldout-size 500
@@ -20,13 +20,14 @@ import hashlib
 import json
 import random
 import re
-import sqlite3
 import subprocess
 import sys
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
-DEFAULT_DB = Path.home() / "Library" / "Application Support" / "MixedInput" / "lexicon.sqlite"
+from mixed_ml.lexicon_binary import FLAG_IS_ENGLISH, FLAG_IS_MIXED_CN_EN, LexiconBinaryReader
+
+DEFAULT_LEXICON_BIN = Path.home() / "Library" / "Application Support" / "MixedInput" / "lexicon.bin"
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_TRAIN_OUT = REPO_ROOT / "ml" / "data" / "real_corpus_train.jsonl"
 DEFAULT_HELDOUT_OUT = REPO_ROOT / "ml" / "data" / "real_corpus_heldout.jsonl"
@@ -118,51 +119,39 @@ def normalize_pangu(text: str) -> str:
 
 
 class PhraseFirstXiaoheEncoder:
-    """Zero-dependency phrase-first MaxMatch Xiaohe Shuangpin encoder backed by lexicon.sqlite."""
+    """Zero-dependency phrase-first MaxMatch Xiaohe Shuangpin encoder backed by lexicon.bin."""
 
-    def __init__(self, db_path: Path) -> None:
+    def __init__(self, lexicon_bin_path: Path) -> None:
         self.phrase_to_code: Dict[str, str] = {}
         self.char_to_code: Dict[str, str] = {}
         self.mixed_to_code: Dict[str, str] = {}
         self.en_known: Set[str] = set()
         self.max_phrase_len = 6
 
-        conn = sqlite3.connect(str(db_path))
-        try:
-            # Load top-weight single-char codes
-            best_char_w: Dict[str, int] = {}
-            for text, sp_code, weight in conn.execute(
-                "SELECT text, sp_code, weight FROM cn_entries WHERE length(sp_code) = 2"
-            ):
-                if len(text) == 1 and is_cjk(text):
-                    if weight > best_char_w.get(text, -1):
-                        best_char_w[text] = weight
-                        self.char_to_code[text] = sp_code.lower()
+        reader = LexiconBinaryReader(lexicon_bin_path, verify_crc=False)
+        best_char_q: Dict[str, int] = {}
+        best_phrase_q: Dict[str, int] = {}
+        for sp_code, rec in reader.iter_cn_entries():
+            text = rec.text
+            if len(sp_code) == 2 and len(text) == 1 and is_cjk(text):
+                if rec.score_q > best_char_q.get(text, -32769):
+                    best_char_q[text] = rec.score_q
+                    self.char_to_code[text] = sp_code
+            elif 2 <= len(text) <= self.max_phrase_len and len(sp_code) == len(text) * 2:
+                if rec.score_q > best_phrase_q.get(text, -32769):
+                    best_phrase_q[text] = rec.score_q
+                    self.phrase_to_code[text] = sp_code
 
-            # Load top-weight 2..6 char Chinese phrase codes (resolves polyphones accurately!)
-            best_phrase_w: Dict[str, int] = {}
-            for text, sp_code, weight in conn.execute(
-                "SELECT text, sp_code, weight FROM cn_entries WHERE length(sp_code) BETWEEN 4 AND 12 AND length(sp_code) % 2 = 0"
-            ):
-                if 2 <= len(text) <= self.max_phrase_len and len(sp_code) == len(text) * 2:
-                    if weight > best_phrase_w.get(text, -1):
-                        best_phrase_w[text] = weight
-                        self.phrase_to_code[text] = sp_code.lower()
-
-            # Load mixed CN-EN compounds (e.g. U盘 -> upj, B站 -> bvj)
-            best_mix_w: Dict[str, int] = {}
-            for text, sp_code, weight in conn.execute(
-                "SELECT text, sp_code, weight FROM cn_entries WHERE pinyin = sp_code AND (length(sp_code) % 2 = 1 OR text GLOB '*[A-Za-z0-9]*')"
-            ):
+        best_mix_q: Dict[str, int] = {}
+        for lower_key, rec in reader.iter_en_entries():
+            if rec.flags & FLAG_IS_MIXED_CN_EN:
+                text = rec.text
                 if any(ch.isascii() and ch.isalnum() for ch in text) and any(is_cjk(ch) for ch in text):
-                    if weight > best_mix_w.get(text, -1):
-                        best_mix_w[text] = weight
-                        self.mixed_to_code[text] = sp_code.lower()
-
-            for (lower_key,) in conn.execute("SELECT lower_key FROM en_entries"):
+                    if rec.score_q > best_mix_q.get(text, -32769):
+                        best_mix_q[text] = rec.score_q
+                        self.mixed_to_code[text] = lower_key
+            elif rec.flags & FLAG_IS_ENGLISH:
                 self.en_known.add(lower_key)
-        finally:
-            conn.close()
 
         # Override high-frequency tech polyphones to be 100% accurate
         overrides = {
@@ -372,7 +361,7 @@ def fetch_repo_texts(repo: str, pages: int = 2) -> List[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Collect real Chinese-English mixed corpus from GitHub via gh CLI.")
-    parser.add_argument("--db", type=Path, default=DEFAULT_DB)
+    parser.add_argument("--lexicon-bin", type=Path, default=DEFAULT_LEXICON_BIN)
     parser.add_argument("--train-out", type=Path, default=DEFAULT_TRAIN_OUT)
     parser.add_argument("--heldout-out", type=Path, default=DEFAULT_HELDOUT_OUT)
     parser.add_argument("--pages", type=int, default=2, help="API pages per repo (100 items/page)")
@@ -381,11 +370,11 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
-    if not args.db.exists():
-        print(f"Error: lexicon DB not found at {args.db}", file=sys.stderr)
+    if not args.lexicon_bin.exists():
+        print(f"Error: lexicon.bin not found at {args.lexicon_bin}", file=sys.stderr)
         return 2
 
-    encoder = PhraseFirstXiaoheEncoder(args.db)
+    encoder = PhraseFirstXiaoheEncoder(args.lexicon_bin)
     print(
         f"Loaded encoder: {len(encoder.char_to_code)} chars, "
         f"{len(encoder.phrase_to_code)} phrases, {len(encoder.mixed_to_code)} mixed compounds",

@@ -69,7 +69,7 @@ final class FrictionUXImprovementsTests: XCTestCase {
     // MARK: - P1-3: Tech-Domain Chinese Disambiguator Vocabulary
 
     func testDisambiguatorRecognizesExpandedTechDomainTerms() {
-        let disambiguator = PostLatticeDisambiguator(weights: .default, gramLM: nil)
+        let disambiguator = CandidateReranker(model: .default, gramLM: nil)
         let newTerms = [
             "移除", "入站", "出站", "对端", "流控", "运维", "延时", "重试",
             "私钥", "合入", "带宽", "并发", "触发", "重载", "子代理", "灰测",
@@ -95,7 +95,7 @@ final class FrictionUXImprovementsTests: XCTestCase {
     }
 
     func testDisambiguatorReranksTechDomainTermsInBalancedTechContext() {
-        let disambiguator = PostLatticeDisambiguator(weights: .default, gramLM: nil)
+        let disambiguator = CandidateReranker(model: .default, gramLM: nil)
 
         // Two tech terms in a balanced-app sentence (`入站` + `流控`) trigger `sentTech >= 2` -> `isTechCtx == true`,
         // allowing `techCnInTechCtx` (f12) to beat an everyday homophone candidate.

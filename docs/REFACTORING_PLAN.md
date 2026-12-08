@@ -21,7 +21,8 @@
 | Phase | 状态 | 范围与关键交付 |
 |---|---|---|
 | **Phase 3C + 4A** | `85f1109`（已合并 `main`） | 将 `MmapLexicon` + `UserMemory` 全链路接入 `MixedCore` / `MixedInputApp` / `MixedInputManager` / `MixedBenchCLI`（`--lexicon-bin`）；实现 `Bridged-EN` 跨英文衰减中文上下文桥接、`NSData` 固定基址无闭包指针查表、单步 `pureDpRanges[n]` + `pureEndWasEmpty` 增量缓存、无锁 `EnglishOverlaySnapshot` Trie/Fuzzy 索引、4 槽 word/char `.gram` 寄存器缓存与紧凑 `LatticeEdge`。 |
-| **Phase 5** | `dd6e08f`（已合并 `main`） | [eval_suite.py](../scripts/eval_suite.py) 新增 `--lexicon-bin` / `--db-only` / `--no-neural-lm` 与统计路径微秒级流式延迟红线门禁（`P50 <= 0.10 ms`, `P95 <= 0.25 ms`）；[install_macos.sh](../scripts/install_macos.sh) 升级为编译 Spec A `lexicon.bin` 并保留旧 `lexicon.sqlite` 供首次启动迁移；同步更新 [ARCHITECTURE.md](./ARCHITECTURE.md) 与本文档。 |
+| **Phase 5** | `dd6e08f` + `9159bbb`（已合并 `main`） | [eval_suite.py](../scripts/eval_suite.py) 新增 `--lexicon-bin` / `--no-neural-lm` 与统计路径微秒级流式延迟红线门禁（`P50 <= 0.10 ms`, `P95 <= 0.25 ms`）；[install_macos.sh](../scripts/install_macos.sh) 升级为编译 Spec A `lexicon.bin` 并保留旧 `lexicon.sqlite` 供首次启动迁移；同步更新 [ARCHITECTURE.md](./ARCHITECTURE.md) 与本文档。 |
+| **Cleanup** | 本轮清理 | 彻底移除全部运行期旧路径与兼容壳：删除 `AdaptiveUserMemory.swift`、`disambiguator_weights.json`、`train_disambiguator.py`、`compare_v1_v2.py`、`PostLatticeDisambiguator`、`DisambiguatorWeights`、`EnglishFuzzyIndex`、死 MLP 分支、`LexiconStore` 的 SQLite 静态词库/双句柄路径，以及 `MixedBenchCLI` / `eval_suite.py` / `lexicon_compiler.py` / 语料与痛点脚本中的 SQLite/V1 旧分支（仅保留 `UserMemory.migrateFromLegacySQLite` 一次性用户数据迁移钩子）。全仓净删 `3,513` 行（`MixedCore` `15,004 -> 13,037` 行），5 维评测、7/7 红线门禁与 999 题多源集全部零回退。 |
 
 ### 最终验收实测对比（Apple Silicon Release，无 Neural LM，Spec A `lexicon.bin`）
 
@@ -37,7 +38,7 @@
 | `benchmark_sessions` (24) / `benchmark_formatting` (99) | — | **`95.8% (23/24)` / `100.0% (99/99)`** | 门禁 `>= 95%` / `>= 98%`（**PASS**；仅 `sess_22` 因 `Bridged-EN` 第 0 步即答对而触发旧冷启动反向断言） |
 | `eval_suite.py --v2-only --no-neural-lm --strict` | 6 项门禁 | **`7/7` 红线门禁全通过** | Preedit `100%`、Monotonicity `100%`、统计微秒延迟门禁全绿 |
 | 单元与客户端构建 | Swift `58/58`、Python `12/12` | **Swift `76/76`、Python `16/16`、`MixedInputApp` & `MixedInputManager` 构建通过** | 全绿 |
-| `MixedCore` 代码行数 | `11,803 行` | **`15,004 行`**（诚实说明：保留了 `LexiconStore` SQLite 回退与 `AdaptiveUserMemory` 兼容壳，尚未彻底移除旧路径，与 RFC 远期 `~3,500 行` 目标存在差距；后续退役 SQLite 回退后可继续大幅瘦身） | 零破坏性兼容优先 |
+| `MixedCore` 代码行数 | `11,803 行` | **`13,037 行`**（较重构中峰值 `15,004 行` 净减 `1,967 行`，全仓净删 `3,513 行`；所有运行期旧路径已清空，仅保留 1 次性旧库用户数据迁移钩子） | 单路径收敛，零兼容负担 |
 
 ---
 
