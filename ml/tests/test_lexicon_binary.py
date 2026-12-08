@@ -1,0 +1,237 @@
+"""Unit tests for Spec A binary lexicon compiler (`lexicon_binary.py`), cleaning rules, and CLI."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = ROOT.parent
+sys.path.insert(0, str(ROOT / "src"))
+
+from mixed_ml.lexicon_binary import (
+    CLASS_NAME_TO_ID,
+    FLAG_IS_AMBIGUOUS_TECH_3,
+    FLAG_IS_ENGLISH,
+    FLAG_IS_FUZZY_ELIGIBLE,
+    FLAG_IS_HIGH_CONFLICT_2,
+    FLAG_IS_KNOWN_TECH_3,
+    FLAG_IS_LOW_FREQ_TITLE_CASE_4,
+    FLAG_IS_MIXED_CN_EN,
+    FLAG_IS_PARTICLE,
+    FLAG_IS_PROPER,
+    FLAG_IS_TECH,
+    DartsCloneBuilder,
+    LexiconBinaryReader,
+    dat_exact_lookup,
+    score_q_to_score,
+    score_to_score_q,
+)
+from mixed_ml.lexicon_compiler import compile_binary_lexicon
+
+
+class TestLexiconBinaryAndCleaning(unittest.TestCase):
+    def test_darts_clone_builder_roundtrip_and_large_keys(self) -> None:
+        items = sorted(
+            [
+                (b"a", 1),
+                (b"ab", 2),
+                (b"abc", 3),
+                (b"abcd", 4),
+                (b"b", 5),
+                (b"ba", 6),
+                (b"ke", 7),
+                (b"key", 8),
+                (b"keyi", 9),
+                (b"ziddli", 10),
+            ]
+            + [(f"w{i:05d}".encode("ascii"), 100 + i) for i in range(1500)]
+        )
+        units = DartsCloneBuilder().build(items)
+        for k, v in items:
+            self.assertEqual(dat_exact_lookup(units, k), v)
+        self.assertIsNone(dat_exact_lookup(units, b"missing"))
+        self.assertIsNone(dat_exact_lookup(units, b"abx"))
+
+    def test_cleaning_rules_flags_and_binary_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            dict_8105 = tmp / "8105.dict.yaml"
+            dict_8105.write_text(
+                "---\nname: 8105\n...\n"
+                "了\tle\t3480000\n"
+                "来\tlai\t14800000\n"
+                "把\tba\t5000000\n"
+                "吧\tba\t3000000\n"
+                "可\tke\t6000000\n"
+                "以\tyi\t6000000\n"
+                "尝\tchang\t100000\n"
+                "自\tzi\t4000000\n"
+                "动\tdong\t4000000\n"
+                "关\tguan\t4000000\n"
+                "还\thai\t5000000\n"
+                "是\tshi\t8000000\n"
+                "对\tdui\t5000000\n"
+                "端\tduan\t2000000\n"
+                "什\tshen\t3000000\n"
+                "么\tme\t3000000\n"
+                "样\tyang\t3000000\n"
+                "子\tzi\t3000000\n",
+                encoding="utf-8",
+            )
+            dict_base = tmp / "base.dict.yaml"
+            dict_base.write_text(
+                "---\nname: base\n...\n"
+                "可以\tke yi\t500000\n"
+                "还是\thai shi\t400000\n"
+                "什么样子\tshen me yang zi\t80000\n"
+                "九八七六五四三二一\tjiu ba qi liu wu si san er yi\t99999\n"  # > 16 code len -> dropped
+                "安东尼·戴维斯\tan dong ni dai wei si\t5000\n"  # middle dot -> dropped
+                "𠀀𠀁\tke yi\t5000\n"  # non-BMP -> dropped
+                "阿巴敦重甲\ta ba dun zhong jia\t10\n",  # weight <= 100 4+ char spam -> dropped
+                encoding="utf-8",
+            )
+            dict_ext = tmp / "ext.dict.yaml"
+            dict_ext.write_text(
+                "---\nname: ext\n...\n"
+                "可以的\tke yi de\t100\n"  # dangling tail -> dropped
+                "还是把\thai shi ba\t100\n"  # dangling tail -> dropped
+                "自动关\tzi dong guan\t100\n",  # kept when no .gram, or dropped if dangling
+                encoding="utf-8",
+            )
+            dict_tencent = tmp / "tencent.dict.yaml"
+            dict_tencent.write_text(
+                "---\nname: tencent\n...\n"
+                "可以尝\t100\n"  # unannotated without .gram -> dropped
+                "还是把\t100\n",
+                encoding="utf-8",
+            )
+            mixed_tbl = tmp / "cn_en_flypy.txt"
+            mixed_tbl.write_text("U盘\tupj\t12000\nB站\tbvj\t12000\n", encoding="utf-8")
+
+            en_dict = tmp / "en.dict.yaml"
+            en_dict.write_text(
+                "---\nname: en\n...\n"
+                "UI\tui\t5000\n"
+                "key\tkey\t5000\n"
+                "api\tapi\t5000\n"
+                "Mark\tmark\t3000\n"
+                "Claude\tclaude\t12000\n"
+                "PyTorch\tpytorch\t12000\n",
+                encoding="utf-8",
+            )
+
+            out_bin = tmp / "lexicon.bin"
+            stats = compile_binary_lexicon(
+                output_bin=out_bin,
+                rime_dicts=[dict_8105, dict_base, dict_ext],
+                rime_unannotated_dicts=[dict_tencent],
+                rime_en_dicts=[en_dict],
+                rime_mixed_tables=[mixed_tbl],
+                hotwords_yaml=REPO_ROOT / "config" / "user_hotwords.example.yaml",
+                gram_path=None,
+                clean_noise=True,
+            )
+            self.assertTrue(out_bin.exists())
+            self.assertEqual(stats["file_size_bytes"], out_bin.stat().st_size)
+
+            reader = LexiconBinaryReader(out_bin, verify_crc=True)
+            # Bitmap checks
+            self.assertTrue(reader.is_valid_pair("ke"))
+            self.assertTrue(reader.is_valid_pair("yi"))
+            self.assertTrue(reader.is_valid_initial("l"))
+
+            # Cleaned junk must be absent (`还是把` dropped while curated `tech_cn_supplement` `还是吧` preserved)
+            self.assertEqual([r.text for r in reader.lookup_chinese("abadvsjxx")], [])
+            self.assertEqual([r.text for r in reader.lookup_chinese("keyide")], [])
+            hduiba_texts = [r.text for r in reader.lookup_chinese("hduiba")]
+            self.assertNotIn("还是把", hduiba_texts)
+            self.assertIn("还是吧", hduiba_texts)
+            self.assertEqual([r.text for r in reader.lookup_chinese("keyiih")], [])
+            self.assertNotIn("𠀀𠀁", [r.text for r in reader.lookup_chinese("keyi")])
+
+            # Preserved clean entries + tech_cn_supplement
+            self.assertEqual(reader.lookup_chinese("keyi")[0].text, "可以")
+            self.assertEqual(reader.lookup_chinese("dvdr")[0].text, "对端")
+            self.assertTrue(reader.lookup_chinese("dvdr")[0].flags & FLAG_IS_TECH)
+            self.assertTrue(reader.lookup_chinese("ba")[0].flags & FLAG_IS_PARTICLE)
+
+            # Initial l -> 了 priority
+            init_l = reader.lookup_chinese_initial("l", limit=5)
+            self.assertEqual(init_l[0].text, "了")
+
+            # Odd prefix precomputation (7-code ufmeyhz -> 什么样子)
+            odd_hits = reader.lookup_chinese_odd_prefix("ufmeyhz", limit=3)
+            self.assertEqual([r.text for r in odd_hits], ["什么样子"])
+
+            # Mixed CN-EN
+            upj = reader.lookup_mixed_cn_en("upj")
+            self.assertEqual(len(upj), 1)
+            self.assertEqual(upj[0].text, "U盘")
+            self.assertTrue(upj[0].flags & FLAG_IS_MIXED_CN_EN)
+
+            # English EntryFlags + classID + SymSpell
+            ui_rec = reader.lookup_english("ui")[0]
+            self.assertTrue(ui_rec.flags & FLAG_IS_ENGLISH)
+            self.assertTrue(ui_rec.flags & FLAG_IS_HIGH_CONFLICT_2)
+            self.assertEqual((ui_rec.flags >> 12) & 0xF, CLASS_NAME_TO_ID["frameworkUI"])
+
+            key_rec = reader.lookup_english("key")[0]
+            self.assertTrue(key_rec.flags & FLAG_IS_KNOWN_TECH_3)
+            self.assertTrue(key_rec.flags & FLAG_IS_AMBIGUOUS_TECH_3)
+
+            mark_rec = reader.lookup_english("mark")[0]
+            self.assertTrue(mark_rec.flags & FLAG_IS_LOW_FREQ_TITLE_CASE_4)
+            self.assertTrue(mark_rec.flags & FLAG_IS_PROPER)
+
+            claude_rec = reader.lookup_english("claude")[0]
+            self.assertTrue(claude_rec.flags & FLAG_IS_FUZZY_ELIGIBLE)
+            self.assertEqual((claude_rec.flags >> 12) & 0xF, CLASS_NAME_TO_ID["llm"])
+
+            sym_hits = reader.lookup_symspell_delete1("claud")
+            self.assertIn("Claude", [r.text for r in sym_hits])
+
+            # Score quantization precision check (< 0.001 log-prob)
+            sq = score_to_score_q(500000)
+            import math
+            expected_score = math.log(500001.0) - math.log(1_000_000_000.0)
+            self.assertAlmostEqual(score_q_to_score(sq), expected_score, delta=0.001)
+
+            # Corrupt CRC detection
+            raw = bytearray(out_bin.read_bytes())
+            raw[-1] ^= 0xFF
+            bad_bin = tmp / "bad.bin"
+            bad_bin.write_bytes(raw)
+            with self.assertRaises(ValueError):
+                LexiconBinaryReader(bad_bin, verify_crc=True)
+
+    def test_cli_binary_output_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            out_bin = tmp / "cli.bin"
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "mixed_ml.lexicon_compiler",
+                    "--binary-output",
+                    str(out_bin),
+                    "--en-dict",
+                    str(REPO_ROOT / "config" / "en_dicts" / "tech_supplement.txt"),
+                ],
+                cwd=str(REPO_ROOT),
+                env={"PYTHONPATH": str(ROOT / "src")},
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("Compiled binary lexicon", res.stdout)
+            reader = LexiconBinaryReader(out_bin, verify_crc=True)
+            self.assertEqual(reader.lookup_english("pytorch")[0].text, "PyTorch")
+
+
+if __name__ == "__main__":
+    unittest.main()
