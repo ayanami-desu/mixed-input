@@ -18,11 +18,26 @@ from mixed_ml.lexicon_compiler import (
     DEFAULT_CN_TECH_SUPPLEMENT_PATH,
     compile_binary_lexicon,
     parse_chinese_tsv,
+    parse_rime_dict_yaml,
     parse_rime_en_dict_yaml,
+    strip_pinyin_tones,
 )
 
 
 class TestLexiconCompilerAndHygiene(unittest.TestCase):
+    def test_strip_pinyin_tones_and_tone_marked_dict_parsing(self) -> None:
+        self.assertEqual(strip_pinyin_tones("ā"), "a")
+        self.assertEqual(strip_pinyin_tones("zhǎng"), "zhang")
+        self.assertEqual(strip_pinyin_tones("lǜ"), "lv")
+        self.assertEqual(strip_pinyin_tones("nǚ"), "nv")
+        self.assertEqual(strip_pinyin_tones("jūn"), "jun")
+        self.assertEqual(strip_pinyin_tones("ni"), "ni")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            p = Path(tmpdir) / "jichu.dict.yaml"
+            p.write_text("---\nname: jichu\n...\n绿色\tlǜ sè\t1200\n长大\tzhǎng dà\t800\n", encoding="utf-8")
+            rows = list(parse_rime_dict_yaml(p))
+            self.assertEqual(rows, [("绿色", ["lv", "se"], 1200), ("长大", ["zhang", "da"], 800)])
+
     def test_filters_verbose_multiword_acronym_expansions(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)

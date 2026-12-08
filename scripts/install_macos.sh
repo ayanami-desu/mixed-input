@@ -9,9 +9,10 @@ APP_SUPPORT="${HOME}/Library/Application Support/MixedInput"
 HOTWORDS_DST="${HOME}/.config/mixed-input/hotwords.yaml"
 IME_INSTALL_DIR="${HOME}/Library/Input Methods"
 RIME_ICE_DIR="${REPO_ROOT}/ml/build/rime-ice"
+RIME_WANXIANG_DIR="${REPO_ROOT}/ml/build/rime-wanxiang"
 
 echo "=== [1/6] 检查前置依赖 ==="
-for cmd in git python3 xcodebuild xcodegen; do
+for cmd in git python3 xcodebuild xcodegen curl unzip; do
   if ! command -v "${cmd}" >/dev/null 2>&1; then
     echo "缺少依赖: ${cmd}"
     if [ "${cmd}" = "xcodegen" ]; then
@@ -21,7 +22,7 @@ for cmd in git python3 xcodebuild xcodegen; do
   fi
 done
 
-echo "=== [2/6] 准备雾凇拼音词库并编译零拷贝 lexicon.bin 词库 ==="
+echo "=== [2/6] 准备万象中文多字词库 + 雾凇单字/英文词库并编译 lexicon.bin ==="
 mkdir -p "${APP_SUPPORT}" "$(dirname "${HOTWORDS_DST}")" "${IME_INSTALL_DIR}"
 if [ ! -f "${HOTWORDS_DST}" ]; then
   cp "${REPO_ROOT}/config/user_hotwords.example.yaml" "${HOTWORDS_DST}"
@@ -30,6 +31,20 @@ fi
 
 if [ ! -d "${RIME_ICE_DIR}" ]; then
   git clone --depth 1 https://github.com/iDvel/rime-ice.git "${RIME_ICE_DIR}"
+fi
+
+if [ ! -f "${RIME_WANXIANG_DIR}/dicts/jichu.dict.yaml" ]; then
+  mkdir -p "${RIME_WANXIANG_DIR}"
+  WX_ZIP="$(mktemp /tmp/rime-wanxiang-base.XXXXXX.zip)"
+  echo "正在下载万象拼音 Base 词库 (CC BY 4.0)..."
+  curl -fsSL "https://github.com/amzxyz/rime_wanxiang/releases/latest/download/rime-wanxiang-base.zip" -o "${WX_ZIP}"
+  unzip -qo "${WX_ZIP}" "dicts/*" -d "${RIME_WANXIANG_DIR}"
+  rm -f "${WX_ZIP}"
+fi
+
+if [ ! -f "${APP_SUPPORT}/wanxiang-lts-zh-hans.gram" ]; then
+  echo "正在下载万象语法模型 wanxiang-lts-zh-hans.gram (~366 MiB)..."
+  curl -fsSL "https://github.com/amzxyz/RIME-LMDG/releases/download/LTS/wanxiang-lts-zh-hans.gram" -o "${APP_SUPPORT}/wanxiang-lts-zh-hans.gram"
 fi
 
 GRAM_ARGS=()
@@ -50,9 +65,11 @@ PYTHONPATH="${REPO_ROOT}/ml/src" python3 -m mixed_ml.lexicon_compiler \
   --binary-output "${APP_SUPPORT}/lexicon.bin" \
   --scheme "${REPO_ROOT}/config/shuangpin/xiaohe.json" \
   --rime-dict "${RIME_ICE_DIR}/cn_dicts/8105.dict.yaml" \
-  --rime-dict "${RIME_ICE_DIR}/cn_dicts/base.dict.yaml" \
-  --rime-dict "${RIME_ICE_DIR}/cn_dicts/ext.dict.yaml" \
-  --rime-unannotated-dict "${RIME_ICE_DIR}/cn_dicts/tencent.dict.yaml" \
+  --rime-dict "${RIME_WANXIANG_DIR}/dicts/jichu.dict.yaml" \
+  --rime-dict "${RIME_WANXIANG_DIR}/dicts/duoyin.dict.yaml" \
+  --rime-dict "${RIME_WANXIANG_DIR}/dicts/diming.dict.yaml" \
+  --rime-dict "${RIME_WANXIANG_DIR}/dicts/mingren.dict.yaml" \
+  --rime-dict "${RIME_WANXIANG_DIR}/dicts/yiren.dict.yaml" \
   --rime-en-dict "${RIME_ICE_DIR}/en_dicts/en.dict.yaml" \
   --rime-en-dict "${RIME_ICE_DIR}/en_dicts/en_ext.dict.yaml" \
   --cn-dict "${REPO_ROOT}/config/cn_dicts/tech_cn_supplement.txt" \

@@ -54,7 +54,7 @@ swift build -c release --product mixed-bench
 前置依赖：macOS 14+ (Apple Silicon)、Xcode 16+、[XcodeGen](https://github.com/yonaskolb/XcodeGen)（`brew install xcodegen`）。
 
 ```bash
-# 一键拉取雾凇拼音、清洗并编译零拷贝 lexicon.bin、构建 Release 版 MixedInput.app 并就地安装到 ~/Library/Input Methods/
+# 一键拉取万象/雾凇词库与万象语法模型、编译零拷贝 lexicon.bin、构建 Release 版 MixedInput.app 并就地安装到 ~/Library/Input Methods/
 bash scripts/install_macos.sh
 ```
 
@@ -62,4 +62,4 @@ bash scripts/install_macos.sh
 
 ## 开源协议
 
-本仓库规划以 **GPL-3.0** 协议开源（便于直接集成 [rime-ice（雾凇拼音）](https://github.com/iDvel/rime-ice) 等开源词库）。
+本仓库规划以 **GPL-3.0** 协议开源，词库与语法模型构建脚本集成 [rime-wanxiang（万象拼音，CC BY 4.0）](https://github.com/amzxyz/rime_wanxiang)、[RIME-LMDG（万象语言模型）](https://github.com/amzxyz/RIME-LMDG) 与 [rime-ice（雾凇拼音）](https://github.com/iDvel/rime-ice)。
