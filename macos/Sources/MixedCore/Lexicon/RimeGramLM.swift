@@ -1,7 +1,7 @@
 import Foundation
 
 /// Pure-Swift, zero-copy `mmap` reader for standard Rime Octagram `.gram` binary language models
-/// (e.g., `wanxiang-lts-zh-hans.gram`, `zh-hans-t-essay-bgc-compact.gram`).
+/// (e.g., `wanxiang-lts-zh-hans.gram`).
 ///
 /// Binary layout (`librime-octagram` / `Rime::Grammar/1.0`):
 /// - `[0..<32]`  : format ASCII C-string starting with `"Rime::Grammar/"`
@@ -50,14 +50,6 @@ public final class RimeGramLM: @unchecked Sendable {
             bonusScale: 0.35,
             maxBonus: 3.2
         )
-
-        public static let charGramDefault = Config(
-            collocationMaxLength: 4,
-            collocationMinLength: 2,
-            recommendedCenter: 11.5,
-            bonusScale: 1.0,
-            maxBonus: 1.8
-        )
     }
 
     private static let kMaxEncodedUnicode = 8
@@ -99,13 +91,7 @@ public final class RimeGramLM: @unchecked Sendable {
         self.unitsPtr = base.advanced(by: start).assumingMemoryBound(to: UInt32.self)
         self.arrayOffset = start
         self.unitCount = daSize
-        if let config {
-            self.config = config
-        } else {
-            let name = url.lastPathComponent.lowercased()
-            let isCharOnly = name.contains("bgc") || daSize < 4_000_000
-            self.config = isCharOnly ? .charGramDefault : .wordGramDefault
-        }
+        self.config = config ?? .wordGramDefault
     }
 
     /// Raw Octagram query matching `rime::Octagram::Query(context, word, is_rear)`.

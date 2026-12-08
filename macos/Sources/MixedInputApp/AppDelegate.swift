@@ -37,7 +37,6 @@ final class SharedRuntime: @unchecked Sendable {
     private(set) var mmapLexicon: MmapLexicon?
     private(set) var userMemory: UserMemory!
     private(set) var gramLM: RimeGramLM?
-    private(set) var charGramLM: RimeGramLM?
     private(set) var neuralLM: CoreMLNeuralLM?
     private(set) var scheme: ShuangpinScheme!
     private(set) var workspaceService: WorkspaceHotwordService!
@@ -91,9 +90,6 @@ final class SharedRuntime: @unchecked Sendable {
         if let gramURL = SettingsStore.gramModelURL {
             gramLM = RimeGramLM(url: gramURL)
         }
-        if let charGramURL = SettingsStore.charGramModelURL {
-            charGramLM = RimeGramLM(url: charGramURL)
-        }
         if let neuralURL = SettingsStore.neuralLMModelURL,
            let neuralTokURL = SettingsStore.neuralLMTokenizerURL {
             neuralLM = CoreMLNeuralLM(modelURL: neuralURL, tokenizerURL: neuralTokURL)
@@ -139,8 +135,6 @@ final class SharedRuntime: @unchecked Sendable {
             userMemory: userMemory,
             formatter: formatter,
             gramLM: gramLM,
-            charGramLM: charGramLM,
-            charGramWeight: charGramLM != nil ? 0.30 : 0.0,
             latticeWeights: latticeWeights,
             classLM: classLM,
             rerankerModel: rerankerModel,

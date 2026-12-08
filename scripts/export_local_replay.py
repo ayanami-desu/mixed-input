@@ -212,9 +212,6 @@ def run_bench_summary(
     ]
     if gram_path and gram_path.exists():
         cmd.extend(["--gram", str(gram_path)])
-        char_gram = gram_path.parent / "zh-hans-t-essay-bgc-compact.gram"
-        if "bgc" not in gram_path.name.lower() and char_gram.exists():
-            cmd.extend(["--char-gram", str(char_gram)])
     neural_lm = lexicon_bin_path.parent / "models" / "neural_lm.mlmodelc"
     if not neural_lm.exists():
         neural_lm = DEFAULT_LEXICON_BIN.parent / "models" / "neural_lm.mlmodelc"

@@ -272,8 +272,6 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
     private let formatter: MixedTextFormatter
     private let gramLM: RimeGramLM?
     private let gramWeight: Double
-    private let charGramLM: RimeGramLM?
-    private let charGramWeight: Double
     private let beamWidthOverride: Int?
     private let enableBeamDeduplication: Bool
     private let latticeWeights: LogLinearLatticeWeights
@@ -309,8 +307,6 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
         formatter: MixedTextFormatter = MixedTextFormatter(),
         gramLM: RimeGramLM? = nil,
         gramWeight: Double = 0.8,
-        charGramLM: RimeGramLM? = nil,
-        charGramWeight: Double = 0.0,
         beamWidthOverride: Int? = nil,
         enableBeamDeduplication: Bool = true,
         latticeWeights: LogLinearLatticeWeights = .default,
@@ -324,8 +320,6 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
         self.formatter = formatter
         self.gramLM = gramLM
         self.gramWeight = gramWeight
-        self.charGramLM = charGramLM
-        self.charGramWeight = charGramWeight
         self.beamWidthOverride = beamWidthOverride
         self.enableBeamDeduplication = enableBeamDeduplication
         self.latticeWeights = latticeWeights
@@ -1869,10 +1863,6 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                                 oldLmDelta = (rawNoRear > 0) ? max(0.0, min(1.5, (rawNoRear - lmCenter) * lmScale * 0.5)) : 0.0
                             } else if rawNoRear > 0 {
                                 oldLmDelta = max(lmMinPenalty, min(lmMaxBonus, (rawNoRear - lmCenter) * lmScale))
-                            } else if let charGramLM, charGramWeight > 0 {
-                                let encChar = (encWord.fullScalarCount <= 3) ? encWord : charGramLM.preencodeWord(edge.text)
-                                let charRaw = charGramLM.collocationBonus(context: RimeGramLM.EncodedContext(packed: prevLmCtx), word: encChar, isRear: false)
-                                oldLmDelta = (charRaw > 0) ? min(-1.5, lmMinPenalty + max(0.0, min(3.0, (charRaw - 6.0) * charGramWeight))) : lmMinPenalty
                             } else {
                                 oldLmDelta = lmMinPenalty
                             }
@@ -2524,9 +2514,7 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
         if isRawLenGe3 { newFlags |= LatticeNode.flagLastRawGe3 }
         if edgeFuzzyPenalty > 0.0 { newFlags |= LatticeNode.flagLastFuzzy }
 
-        var lazyEncodedCharWord: RimeGramLM.EncodedWord? = nil
-        var computedCharWord = false
-        // 4-slot register-only cache for `prev.lmCtx` -> `(rawBonus, lmDelta)` deduplicating both word & char `.gram` queries
+        // 4-slot register-only cache for `prev.lmCtx` -> `(rawBonus, lmDelta)` deduplicating `.gram` queries
         var ctxK0: UInt64 = 0, ctxR0: Double = 0.0, ctxD0: Double = 0.0
         var ctxK1: UInt64 = 0, ctxR1: Double = 0.0, ctxD1: Double = 0.0
         var ctxK2: UInt64 = 0, ctxR2: Double = 0.0, ctxD2: Double = 0.0
@@ -2649,28 +2637,6 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                                     : 0.0
                             } else if rawBonus > 0 {
                                 lmDelta = max(lmMinPenalty, min(lmMaxBonus, (rawBonus - lmCenter) * lmScale))
-                            } else if let charGramLM, charGramWeight > 0 {
-                                let encChar: RimeGramLM.EncodedWord
-                                if encodedWord.fullScalarCount <= 3 {
-                                    encChar = encodedWord
-                                } else {
-                                    if !computedCharWord {
-                                        lazyEncodedCharWord = charGramLM.preencodeWord(text)
-                                        computedCharWord = true
-                                    }
-                                    encChar = lazyEncodedCharWord!
-                                }
-                                let charRaw = charGramLM.collocationBonus(
-                                    context: RimeGramLM.EncodedContext(packed: pCtx),
-                                    word: encChar,
-                                    isRear: false
-                                )
-                                if charRaw > 0 {
-                                    let relief = max(0.0, min(3.0, (charRaw - 6.0) * charGramWeight))
-                                    lmDelta = min(-1.5, lmMinPenalty + relief)
-                                } else {
-                                    lmDelta = lmMinPenalty
-                                }
                             } else {
                                 lmDelta = lmMinPenalty
                             }
