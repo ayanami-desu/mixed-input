@@ -55,33 +55,38 @@ public final class RimeGramLM: @unchecked Sendable {
     private static let kValueScale = 10_000.0
     private static let dollarBytes: [UInt8] = [0x24] // "$"
 
-    private let mappedData: Data
+    private let mappedStorage: NSData
+    private let unitsPtr: UnsafePointer<UInt32>
     private let arrayOffset: Int
     private let unitCount: Int
     public let config: Config
 
     public init?(url: URL, config: Config? = nil) {
-        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe),
-              data.count >= 44 else {
+        guard let nsData = try? NSData(contentsOf: url, options: .mappedIfSafe),
+              nsData.length >= 44 else {
             return nil
         }
+        let base = nsData.bytes
+        let bytes = base.assumingMemoryBound(to: UInt8.self)
 
         // Validate format prefix "Rime::Grammar/"
-        let formatPrefix = Array("Rime::Grammar/".utf8)
-        for i in 0..<formatPrefix.count {
-            if data[i] != formatPrefix[i] {
-                return nil
-            }
+        let formatPrefix: (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8) =
+            (0x52, 0x69, 0x6D, 0x65, 0x3A, 0x3A, 0x47, 0x72, 0x61, 0x6D, 0x6D, 0x61, 0x72, 0x2F)
+        let prefixOk = withUnsafeBytes(of: formatPrefix) { p in
+            for i in 0..<14 where bytes[i] != p[i] { return false }
+            return true
         }
+        guard prefixOk else { return nil }
 
-        let daSize = Int(Self.readUInt32LE(data, at: 36))
-        let relOffset = Int(Self.readInt32LE(data, at: 40))
+        let daSize = Int(UInt32(littleEndian: base.loadUnaligned(fromByteOffset: 36, as: UInt32.self)))
+        let relOffset = Int(Int32(littleEndian: base.loadUnaligned(fromByteOffset: 40, as: Int32.self)))
         let start = 40 + relOffset
-        guard daSize > 0, start >= 44, start + daSize * 4 <= data.count else {
+        guard daSize > 0, start >= 44, start + daSize * 4 <= nsData.length else {
             return nil
         }
 
-        self.mappedData = data
+        self.mappedStorage = nsData
+        self.unitsPtr = base.advanced(by: start).assumingMemoryBound(to: UInt32.self)
         self.arrayOffset = start
         self.unitCount = daSize
         if let config {
@@ -280,97 +285,91 @@ public final class RimeGramLM: @unchecked Sendable {
         }
         let initialPacked = ctxPacked
         let wordByteCount = Int(word.byteCount)
+        let units = unitsPtr
+        var result = config.nonCollocationPenalty
 
-        return mappedData.withUnsafeBytes { rawBuf -> Double in
-            guard let basePtr = rawBuf.baseAddress else { return config.nonCollocationPenalty }
-            let units = basePtr.advanced(by: arrayOffset).assumingMemoryBound(to: UInt32.self)
-            var result = config.nonCollocationPenalty
+        while remainingCtxLen > 0 && ctxPacked != 0 {
+            var nodePos: UInt32 = 0
+            var unit = UInt32(littleEndian: units[0])
+            var ctxOk = true
 
-            while remainingCtxLen > 0 && ctxPacked != 0 {
-                var nodePos: UInt32 = 0
-                var unit = UInt32(littleEndian: units[0])
-                var ctxOk = true
-
-                var c = ctxPacked
-                while c != 0 {
-                    let b = UInt32(c & 0xFF)
-                    let nextPos = nodePos ^ Self.daOffset(unit) ^ b
-                    guard Int(nextPos) < unitCount else {
-                        ctxOk = false
-                        break
-                    }
-                    unit = UInt32(littleEndian: units[Int(nextPos)])
-                    guard Self.daLabel(unit) == b else {
-                        ctxOk = false
-                        break
-                    }
-                    nodePos = nextPos
-                    c &>>= 8
+            var c = ctxPacked
+            while c != 0 {
+                let b = UInt32(c & 0xFF)
+                let nextPos = nodePos ^ Self.daOffset(unit) ^ b
+                guard Int(nextPos) < unitCount else {
+                    ctxOk = false
+                    break
                 }
+                unit = UInt32(littleEndian: units[Int(nextPos)])
+                guard Self.daLabel(unit) == b else {
+                    ctxOk = false
+                    break
+                }
+                nodePos = nextPos
+                c &>>= 8
+            }
 
-                if ctxOk {
-                    var matchCount = 0
-                    var pos = nodePos ^ Self.daOffset(unit)
-                    var curScalarEnd = Self.advanceEncodedByteCount(word.byte(at: 0))
-                    var matchUnicodeLen = 0
-                    for i in 0..<wordByteCount {
-                        let b = word.byte(at: i)
-                        let b32 = UInt32(b)
-                        pos ^= b32
+            if ctxOk {
+                var matchCount = 0
+                var pos = nodePos ^ Self.daOffset(unit)
+                var curScalarEnd = Self.advanceEncodedByteCount(word.byte(at: 0))
+                var matchUnicodeLen = 0
+                for i in 0..<wordByteCount {
+                    let b = word.byte(at: i)
+                    let b32 = UInt32(b)
+                    pos ^= b32
+                    guard Int(pos) < unitCount else { break }
+                    unit = UInt32(littleEndian: units[Int(pos)])
+                    guard Self.daLabel(unit) == b32 else { break }
+                    pos ^= Self.daOffset(unit)
+
+                    if i + 1 == curScalarEnd {
+                        matchUnicodeLen += 1
+                        if i + 1 < wordByteCount {
+                            curScalarEnd += Self.advanceEncodedByteCount(word.byte(at: i + 1))
+                        }
+                    }
+
+                    if Self.daHasLeaf(unit) {
                         guard Int(pos) < unitCount else { break }
-                        unit = UInt32(littleEndian: units[Int(pos)])
-                        guard Self.daLabel(unit) == b32 else { break }
-                        pos ^= Self.daOffset(unit)
-
-                        if i + 1 == curScalarEnd {
-                            matchUnicodeLen += 1
-                            if i + 1 < wordByteCount {
-                                curScalarEnd += Self.advanceEncodedByteCount(word.byte(at: i + 1))
-                            }
+                        let leafUnit = UInt32(littleEndian: units[Int(pos)])
+                        let value = Self.daValue(leafUnit)
+                        let collocationLen = remainingCtxLen + matchUnicodeLen
+                        let matchesWhole = (ctxPacked == initialPacked && (i + 1) == wordByteCount)
+                        let penalty = (collocationLen >= config.collocationMinLength || matchesWhole)
+                            ? config.collocationPenalty
+                            : config.weakCollocationPenalty
+                        let score = Self.scaleValue(value) + penalty
+                        if score > result {
+                            result = score
                         }
-
-                        if Self.daHasLeaf(unit) {
-                            guard Int(pos) < unitCount else { break }
-                            let leafUnit = UInt32(littleEndian: units[Int(pos)])
-                            let value = Self.daValue(leafUnit)
-                            let collocationLen = remainingCtxLen + matchUnicodeLen
-                            let matchesWhole = (ctxPacked == initialPacked && (i + 1) == wordByteCount)
-                            let penalty = (collocationLen >= config.collocationMinLength || matchesWhole)
-                                ? config.collocationPenalty
-                                : config.weakCollocationPenalty
-                            let score = Self.scaleValue(value) + penalty
-                            if score > result {
-                                result = score
-                            }
-                            matchCount += 1
-                            if matchCount >= Self.kMaxResults { break }
-                        }
-                    }
-                }
-
-                let step = Self.advanceEncodedByteCount(UInt8(ctxPacked & 0xFF))
-                ctxPacked &>>= UInt64(step &<< 3)
-                remainingCtxLen -= 1
-            }
-
-            if isRear && word.queryScalarCount == word.fullScalarCount {
-                if let value = firstDollarMatchValueInUnits(units, word: word) {
-                    let score = Self.scaleValue(value) + config.rearPenalty
-                    if score > result {
-                        result = score
+                        matchCount += 1
+                        if matchCount >= Self.kMaxResults { break }
                     }
                 }
             }
 
-            return result
+            let step = Self.advanceEncodedByteCount(UInt8(ctxPacked & 0xFF))
+            ctxPacked &>>= UInt64(step &<< 3)
+            remainingCtxLen -= 1
         }
+
+        if isRear && word.queryScalarCount == word.fullScalarCount {
+            if let value = firstDollarMatchValueInUnits(units, word: word) {
+                let score = Self.scaleValue(value) + config.rearPenalty
+                if score > result {
+                    result = score
+                }
+            }
+        }
+
+        return withExtendedLifetime(mappedStorage) { result }
     }
 
     private func firstDollarMatchValue(word: EncodedWord) -> Int32? {
-        mappedData.withUnsafeBytes { rawBuf -> Int32? in
-            guard let basePtr = rawBuf.baseAddress else { return nil }
-            let units = basePtr.advanced(by: arrayOffset).assumingMemoryBound(to: UInt32.self)
-            return firstDollarMatchValueInUnits(units, word: word)
+        withExtendedLifetime(mappedStorage) {
+            firstDollarMatchValueInUnits(unitsPtr, word: word)
         }
     }
 

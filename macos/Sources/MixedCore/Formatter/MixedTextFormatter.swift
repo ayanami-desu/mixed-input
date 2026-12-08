@@ -74,7 +74,14 @@ public struct MixedTextFormatter: Sendable {
     /// Insert Pangu spaces between adjacent CJK and ASCII alphanumeric boundaries inside a string.
     /// Preserves single-letter Chinese-English compounds (`U盘`, `B站`, `T恤`, `X光`, `A股`, `大V`) without splitting them.
     public func applyPanguSpacing(_ text: String) -> String {
-        guard settings.enablePanguSpacing, text.count >= 2 else { return text }
+        guard settings.enablePanguSpacing, text.utf8.count >= 2 else { return text }
+        // Fast zero-alloc bypass for pure-Chinese or pure-ASCII strings (Pangu only acts on CJK <-> ASCII boundaries).
+        var hasASCII = false, hasNonASCII = false
+        for b in text.utf8 {
+            if b < 0x80 { hasASCII = true } else { hasNonASCII = true }
+            if hasASCII && hasNonASCII { break }
+        }
+        guard hasASCII && hasNonASCII else { return text }
         let chars = Array(text)
         var out = ""
         out.reserveCapacity(chars.count + 4)

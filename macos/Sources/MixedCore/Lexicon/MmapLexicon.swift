@@ -32,46 +32,40 @@ public struct PackedLexiconHit: Sendable, Equatable {
 public final class MmapLexicon: @unchecked Sendable {
     private static let magic: UInt64 = 0x00_31_30_58_45_4C_58_4D, headerSize = 64, entrySize = 12, emptyIndex: UInt32 = 0xFFFF_FFFF
 
-    private let mappedData: Data
+    private let mappedStorage: NSData
+    private let basePtr: UnsafeRawPointer
     public let fileSize: Int, crc32: UInt32, cnEntryCount: Int, enEntryCount: Int
     private let spOff, cnDatOff, cnDatN, cnPoolOff, cnInitOff, cnOddKeysOff, cnOddTriplesOff, cnOddN: Int
     private let enDatOff, enDatN, enPoolOff, symDatOff, symDatN, symBktOff, symBktN, blobOff, blobLen: Int
 
     public init?(url: URL, verifyChecksum: Bool = false) {
-        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), data.count >= Self.headerSize else { return nil }
-        let parsed = data.withUnsafeBytes { raw -> (UInt32, Int, Int, [Int], [Int])? in
-            guard let b = raw.baseAddress else { return nil }
-            let u32 = { (o: Int) in Int(Self.u32(b, o)) }
-            guard UInt64(littleEndian: b.loadUnaligned(fromByteOffset: 0, as: UInt64.self)) == Self.magic,
-                  u32(8) == 1, u32(16) == data.count else { return nil }
-            let o = (0..<9).map { u32(28 + $0 * 4) }
-            guard o.allSatisfy({ $0 >= Self.headerSize && $0 <= data.count && ($0 & 7) == 0 }) else { return nil }
-            let cnCnt = u32(20), enCnt = u32(24), c = [u32(o[1]), u32(o[4]), u32(o[5]), u32(o[7]), u32(o[7] + 4)]
-            guard o[0] + 88 <= o[1], o[1] + 8 + c[0] * 4 <= o[2],
-                  o[2] + cnCnt * Self.entrySize <= o[3], o[3] + 26 * (8 + 20 * Self.entrySize) <= o[4],
-                  o[4] + 8 + c[1] * 20 <= o[5], o[5] + 8 + c[2] * 4 <= o[6],
-                  o[6] + enCnt * Self.entrySize <= o[7], o[7] + 8 + c[3] * 4 + c[4] * 4 <= o[8] else { return nil }
-            return (Self.u32(b, 12), cnCnt, enCnt, o, c)
-        }
-        guard let h = parsed else { return nil }
-        mappedData = data; crc32 = h.0; fileSize = data.count; cnEntryCount = h.1; enEntryCount = h.2
-        let o = h.3, c = h.4
+        guard let nsData = try? NSData(contentsOf: url, options: .mappedIfSafe), nsData.length >= Self.headerSize else { return nil }
+        let b = nsData.bytes
+        let u32 = { (o: Int) in Int(Self.u32(b, o)) }
+        guard UInt64(littleEndian: b.loadUnaligned(fromByteOffset: 0, as: UInt64.self)) == Self.magic,
+              u32(8) == 1, u32(16) == nsData.length else { return nil }
+        let o = (0..<9).map { u32(28 + $0 * 4) }
+        guard o.allSatisfy({ $0 >= Self.headerSize && $0 <= nsData.length && ($0 & 7) == 0 }) else { return nil }
+        let cnCnt = u32(20), enCnt = u32(24), c = [u32(o[1]), u32(o[4]), u32(o[5]), u32(o[7]), u32(o[7] + 4)]
+        guard o[0] + 88 <= o[1], o[1] + 8 + c[0] * 4 <= o[2],
+              o[2] + cnCnt * Self.entrySize <= o[3], o[3] + 26 * (8 + 20 * Self.entrySize) <= o[4],
+              o[4] + 8 + c[1] * 20 <= o[5], o[5] + 8 + c[2] * 4 <= o[6],
+              o[6] + enCnt * Self.entrySize <= o[7], o[7] + 8 + c[3] * 4 + c[4] * 4 <= o[8] else { return nil }
+        mappedStorage = nsData; basePtr = b; crc32 = Self.u32(b, 12); fileSize = nsData.length; cnEntryCount = cnCnt; enEntryCount = enCnt
         spOff = o[0]; cnDatOff = o[1] + 8; cnDatN = c[0]; cnPoolOff = o[2]; cnInitOff = o[3]
         cnOddKeysOff = o[4] + 8; cnOddTriplesOff = o[4] + 8 + c[1] * 8; cnOddN = c[1]
         enDatOff = o[5] + 8; enDatN = c[2]; enPoolOff = o[6]
         symDatOff = o[7] + 8; symDatN = c[3]; symBktOff = o[7] + 8 + c[3] * 4; symBktN = c[4]
-        blobOff = o[8]; blobLen = data.count - o[8]
+        blobOff = o[8]; blobLen = nsData.length - o[8]
         if verifyChecksum && !self.verifyChecksum() { return nil }
     }
 
     public func verifyChecksum() -> Bool {
-        mappedData.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress, fileSize >= Self.headerSize else { return false }
-            let ptr = base.assumingMemoryBound(to: UInt8.self).advanced(by: Self.headerSize)
-            var crc: UInt32 = 0xFFFF_FFFF
-            for i in 0..<(fileSize - Self.headerSize) { crc = (crc >> 8) ^ Self.crc32Table[Int((crc ^ UInt32(ptr[i])) & 0xFF)] }
-            return (crc ^ 0xFFFF_FFFF) == crc32
-        }
+        guard fileSize >= Self.headerSize else { return false }
+        let ptr = basePtr.assumingMemoryBound(to: UInt8.self).advanced(by: Self.headerSize)
+        var crc: UInt32 = 0xFFFF_FFFF
+        for i in 0..<(fileSize - Self.headerSize) { crc = (crc >> 8) ^ Self.crc32Table[Int((crc ^ UInt32(ptr[i])) & 0xFF)] }
+        return withExtendedLifetime(mappedStorage) { (crc ^ 0xFFFF_FFFF) == crc32 }
     }
 
     @inline(__always) public func isValidShuangpinPair(_ c0: UInt8, _ c1: UInt8) -> Bool {
@@ -82,18 +76,17 @@ public final class MmapLexicon: @unchecked Sendable {
         let a = Self.lowerASCII(c0); return a >= 97 && a <= 122 && bitmapBit(676 + Int(a - 97))
     }
     @inline(__always) private func bitmapBit(_ bit: Int) -> Bool {
-        mappedData.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return false }
-            return (UInt64(littleEndian: base.loadUnaligned(fromByteOffset: spOff + (bit >> 6) * 8, as: UInt64.self)) & (UInt64(1) << (bit & 63))) != 0
+        withExtendedLifetime(mappedStorage) {
+            (UInt64(littleEndian: basePtr.loadUnaligned(fromByteOffset: spOff + (bit >> 6) * 8, as: UInt64.self)) & (UInt64(1) << (bit & 63))) != 0
         }
     }
 
+    @inline(__always)
     public func decodeString(offset: UInt32, length: UInt16) -> String {
         let off = Int(offset), len = Int(length)
         guard len > 0, off >= 0, off + len <= blobLen else { return "" }
-        return mappedData.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return "" }
-            return String(decoding: UnsafeBufferPointer(start: base.assumingMemoryBound(to: UInt8.self).advanced(by: blobOff + off), count: len), as: UTF8.self)
+        return withExtendedLifetime(mappedStorage) {
+            String(decoding: UnsafeBufferPointer(start: basePtr.assumingMemoryBound(to: UInt8.self).advanced(by: blobOff + off), count: len), as: UTF8.self)
         }
     }
 
@@ -105,13 +98,44 @@ public final class MmapLexicon: @unchecked Sendable {
     // MARK: - Chinese Lookups
 
     public func forEachChinese(bytes: UnsafeBufferPointer<UInt8>, limit: Int = 6, _ body: (PackedLexiconHit) -> Void) {
-        guard limit > 0, !bytes.isEmpty, let val = datExactLookup(unitsOffset: cnDatOff, unitCount: cnDatN, bytes: bytes) else { return }
+        guard limit > 0, !bytes.isEmpty,
+              let val = Self.datExactLookupInUnits(basePtr.advanced(by: cnDatOff), unitCount: cnDatN, bytes: bytes) else { return }
         let poolOff = Int(val & 0x3F_FFFF), take = min(limit, min(Int((val >> 22) & 0x1FF), cnEntryCount - poolOff))
         guard take > 0 else { return }
-        mappedData.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return }
-            for i in 0..<take { body(Self.readEntry(base: base, poolOffset: cnPoolOff, index: poolOff + i)) }
+        withExtendedLifetime(mappedStorage) {
+            for i in 0..<take { body(Self.readEntry(base: basePtr, poolOffset: cnPoolOff, index: poolOff + i)) }
         }
+    }
+
+    @inline(__always)
+    public func forEachChinese(lowerBytes: UnsafeBufferPointer<UInt8>, start: Int, end: Int, limit: Int = 6, _ body: (PackedLexiconHit) -> Void) {
+        guard start >= 0, end > start, end <= lowerBytes.count else { return }
+        forEachChinese(bytes: UnsafeBufferPointer(rebasing: lowerBytes[start..<end]), limit: limit, body)
+    }
+
+    /// Build a `[Character: Set<String>]` map of single-character Hanzi -> valid 2-byte Xiaohe codes
+    /// from the 88-byte `ShuangpinBitmap` + `CnDAT` (~410 valid pairs, <1 ms).
+    public func buildSingleCharPhoneticMap() -> [Character: Set<String>] {
+        var map: [Character: Set<String>] = [:]
+        map.reserveCapacity(6_500)
+        var pair: [UInt8] = [0, 0]
+        for c0 in UInt8(97)...UInt8(122) {
+            pair[0] = c0
+            for c1 in UInt8(97)...UInt8(122) {
+                guard isValidShuangpinPair(c0, c1) else { continue }
+                pair[1] = c1
+                let code = String(bytes: pair, encoding: .ascii)!
+                pair.withUnsafeBufferPointer { buf in
+                    forEachChinese(bytes: buf, limit: 128) { hit in
+                        let text = decodeString(offset: hit.textOffset, length: hit.textLen)
+                        if text.count == 1, let ch = text.first {
+                            map[ch, default: []].insert(code)
+                        }
+                    }
+                }
+            }
+        }
+        return map
     }
 
     public func lookupChinese(bytes: [UInt8], limit: Int = 6) -> [LexiconEntry] { bytes.withUnsafeBufferPointer { b in collect(limit) { forEachChinese(bytes: b, limit: limit, $0) } } }
@@ -120,10 +144,9 @@ public final class MmapLexicon: @unchecked Sendable {
     public func forEachChineseInitial(byte: UInt8, limit: Int = 6, _ body: (PackedLexiconHit) -> Void) {
         let lower = Self.lowerASCII(byte); guard limit > 0, lower >= 97 && lower <= 122 else { return }
         let bucketOff = cnInitOff + Int(lower - 97) * (8 + 20 * Self.entrySize)
-        mappedData.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return }
-            let count = Int(Self.u32(base, bucketOff))
-            for i in 0..<min(limit, min(count, 20)) { body(Self.readEntry(base: base, poolOffset: bucketOff + 8, index: i)) }
+        withExtendedLifetime(mappedStorage) {
+            let count = Int(Self.u32(basePtr, bucketOff))
+            for i in 0..<min(limit, min(count, 20)) { body(Self.readEntry(base: basePtr, poolOffset: bucketOff + 8, index: i)) }
         }
     }
 
@@ -137,17 +160,16 @@ public final class MmapLexicon: @unchecked Sendable {
         var acc: UInt64 = 0
         for rawB in bytes { let b = Self.lowerASCII(rawB); guard b >= 97 && b <= 122 else { return }; acc = (acc << 5) | UInt64(b - 96) }
         let target = (acc << 3) | UInt64(bytes.count)
-        mappedData.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return }
+        withExtendedLifetime(mappedStorage) {
             var lo = 0, hi = cnOddN - 1
             while lo <= hi {
                 let mid = (lo + hi) >> 1
-                let k = UInt64(littleEndian: base.loadUnaligned(fromByteOffset: cnOddKeysOff + mid * 8, as: UInt64.self))
+                let k = UInt64(littleEndian: basePtr.loadUnaligned(fromByteOffset: cnOddKeysOff + mid * 8, as: UInt64.self))
                 if k == target {
                     for j in 0..<min(limit, 3) {
-                        let idx = Self.u32(base, cnOddTriplesOff + mid * 12 + j * 4)
+                        let idx = Self.u32(basePtr, cnOddTriplesOff + mid * 12 + j * 4)
                         if idx == Self.emptyIndex || Int(idx) >= cnEntryCount { break }
-                        body(Self.readEntry(base: base, poolOffset: cnPoolOff, index: Int(idx)))
+                        body(Self.readEntry(base: basePtr, poolOffset: cnPoolOff, index: Int(idx)))
                     }; return
                 }
                 if k < target { lo = mid + 1 } else { hi = mid - 1 }
@@ -163,22 +185,22 @@ public final class MmapLexicon: @unchecked Sendable {
 
     // MARK: - English & Mixed CN-EN Trie Stepping
 
-    public func stepEnglishTrie(bytes: UnsafeBufferPointer<UInt8>, startingAt start: Int = 0, maxLength: Int = 24, _ body: (_ length: Int, _ hit: PackedLexiconHit) -> Void) {
+    public func stepEnglishTrie(bytes: UnsafeBufferPointer<UInt8>, startingAt start: Int = 0, maxLength: Int = 24, minLength: Int = 1, _ body: (_ length: Int, _ hit: PackedLexiconHit) -> Void) {
         let end = min(bytes.count, start + maxLength); guard start < end, enDatN > 0 else { return }
-        mappedData.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return }
-            let units = base.advanced(by: enDatOff)
+        let minIdx = start + max(minLength, 1) - 1
+        withExtendedLifetime(mappedStorage) {
+            let units = basePtr.advanced(by: enDatOff)
             var unit = Self.u32(units, 0), pos = Self.daOffset(unit)
             for idx in start..<end {
                 let b = Self.lowerASCII(bytes[idx]); guard b != 0 else { break }
                 pos ^= UInt32(b); guard Int(pos) < enDatN else { break }
                 unit = Self.u32(units, Int(pos) * 4); guard (unit & 0x8000_00FF) == UInt32(b) else { break }
                 pos ^= Self.daOffset(unit)
-                if ((unit >> 8) & 1) == 1, Int(pos) < enDatN {
+                if idx >= minIdx && ((unit >> 8) & 1) == 1 && Int(pos) < enDatN {
                     let leaf = Self.u32(units, Int(pos) * 4)
                     if (leaf & 0x8000_0000) != 0 {
                         let val = leaf & 0x7FFF_FFFF, poolOff = Int(val & 0x3F_FFFF), cnt = min(Int((val >> 22) & 0x1FF), enEntryCount - poolOff)
-                        for k in 0..<max(0, cnt) { body(idx - start + 1, Self.readEntry(base: base, poolOffset: enPoolOff, index: poolOff + k)) }
+                        for k in 0..<max(0, cnt) { body(idx - start + 1, Self.readEntry(base: basePtr, poolOffset: enPoolOff, index: poolOff + k)) }
                     }
                 }
             }
@@ -187,6 +209,43 @@ public final class MmapLexicon: @unchecked Sendable {
 
     public func stepEnglishTrie(bytes: [UInt8], startingAt start: Int = 0, maxLength: Int = 24, _ body: (_ length: Int, _ hit: PackedLexiconHit) -> Void) {
         bytes.withUnsafeBufferPointer { stepEnglishTrie(bytes: $0, startingAt: start, maxLength: maxLength, body) }
+    }
+
+    @inline(__always)
+    public func hasEnglishExact(lowerBytes: UnsafeBufferPointer<UInt8>, start: Int, end: Int) -> Bool {
+        guard start >= 0, end > start, end <= lowerBytes.count,
+              let val = datExactLookup(unitsOffset: enDatOff, unitCount: enDatN, bytes: UnsafeBufferPointer(rebasing: lowerBytes[start..<end])) else {
+            return false
+        }
+        let poolOff = Int(val & 0x3F_FFFF), cnt = min(Int((val >> 22) & 0x1FF), enEntryCount - poolOff)
+        guard cnt > 0 else { return false }
+        return withExtendedLifetime(mappedStorage) {
+            for i in 0..<cnt {
+                let hit = Self.readEntry(base: basePtr, poolOffset: enPoolOff, index: poolOff + i)
+                if hit.flags.contains(.isEnglish) && !hit.flags.contains(.isMixedCnEn) { return true }
+            }
+            return false
+        }
+    }
+
+    public func forEachEnglishExact(lowerBytes: UnsafeBufferPointer<UInt8>, start: Int, end: Int, limit: Int = 4, _ body: (PackedLexiconHit) -> Void) {
+        guard limit > 0, start >= 0, end > start, end <= lowerBytes.count,
+              let val = datExactLookup(unitsOffset: enDatOff, unitCount: enDatN, bytes: UnsafeBufferPointer(rebasing: lowerBytes[start..<end])) else {
+            return
+        }
+        let poolOff = Int(val & 0x3F_FFFF), cnt = min(Int((val >> 22) & 0x1FF), enEntryCount - poolOff)
+        guard cnt > 0 else { return }
+        withExtendedLifetime(mappedStorage) {
+            var emitted = 0
+            for i in 0..<cnt {
+                let hit = Self.readEntry(base: basePtr, poolOffset: enPoolOff, index: poolOff + i)
+                if hit.flags.contains(.isEnglish) && !hit.flags.contains(.isMixedCnEn) {
+                    body(hit)
+                    emitted += 1
+                    if emitted >= limit { break }
+                }
+            }
+        }
     }
     public func lookupEnglish(bytes: UnsafeBufferPointer<UInt8>, limit: Int = 4) -> [LexiconEntry] {
         guard limit > 0, !bytes.isEmpty, let val = datExactLookup(unitsOffset: enDatOff, unitCount: enDatN, bytes: bytes) else { return [] }
@@ -220,24 +279,54 @@ public final class MmapLexicon: @unchecked Sendable {
         guard limit > 0, key.count >= 4, !key.allSatisfy({ $0.isUppercase }),
               key.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" || $0 == ".") }) else { return [] }
         return withLowerASCII(key) { queryBuf in
-            guard lookupEnglish(bytes: queryBuf, limit: 1).isEmpty else { return [] }
-            var candidates: [UInt32] = []
-            let addIdx = { (idx: UInt32) in if !candidates.contains(idx) { candidates.append(idx) } }
-            let probeSym = { (delBuf: UnsafeBufferPointer<UInt8>) in
-                guard let val = self.datExactLookup(unitsOffset: self.symDatOff, unitCount: self.symDatN, bytes: delBuf) else { return }
-                let bOff = Int(val & 0xFF_FFFF), cnt = min(Int((val >> 24) & 0x7F), self.symBktN - bOff)
-                self.mappedData.withUnsafeBytes { raw in
-                    guard let base = raw.baseAddress else { return }
-                    for i in 0..<max(0, cnt) { addIdx(Self.u32(base, self.symBktOff + (bOff + i) * 4)) }
+            lookupEnglishFuzzyNormalized(lowerBuf: queryBuf, limit: limit)
+        }
+    }
+
+    public func lookupEnglishFuzzy(rawBytes: UnsafeBufferPointer<UInt8>, lowerBytes: UnsafeBufferPointer<UInt8>, start: Int, end: Int, limit: Int = 3) -> [(entry: LexiconEntry, penalty: Double)] {
+        let len = end - start
+        guard limit > 0, len >= 4, start >= 0, end <= rawBytes.count, end <= lowerBytes.count else { return [] }
+        var allUpper = true
+        for k in start..<end {
+            let b = rawBytes[k]
+            if b < 65 || b > 90 { allUpper = false }
+            let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95 || b == 46
+            if !ok { return [] }
+        }
+        guard !allUpper else { return [] }
+        return lookupEnglishFuzzyNormalized(lowerBuf: UnsafeBufferPointer(rebasing: lowerBytes[start..<end]), limit: limit)
+    }
+
+    private func lookupEnglishFuzzyNormalized(lowerBuf queryBuf: UnsafeBufferPointer<UInt8>, limit: Int) -> [(entry: LexiconEntry, penalty: Double)] {
+        let qLen = queryBuf.count
+        guard qLen >= 4 else { return [] }
+        return withExtendedLifetime(mappedStorage) {
+            let base = basePtr
+            let enUnits = base.advanced(by: enDatOff)
+            if let exVal = Self.datExactLookupInUnits(enUnits, unitCount: enDatN, bytes: queryBuf) {
+                let poolOff = Int(exVal & 0x3F_FFFF), cnt = min(Int((exVal >> 22) & 0x1FF), enEntryCount - poolOff)
+                for i in 0..<max(0, cnt) {
+                    let hit = Self.readEntry(base: base, poolOffset: enPoolOff, index: poolOff + i)
+                    if hit.flags.contains(.isEnglish) && !hit.flags.contains(.isMixedCnEn) { return [] }
                 }
             }
+            let symUnits = base.advanced(by: symDatOff)
+            var candidates: [UInt32] = []
+            @inline(__always) func addIdx(_ idx: UInt32) {
+                if !candidates.contains(idx) { candidates.append(idx) }
+            }
+            @inline(__always) func probeSym(_ delBuf: UnsafeBufferPointer<UInt8>) {
+                guard let val = Self.datExactLookupInUnits(symUnits, unitCount: symDatN, bytes: delBuf) else { return }
+                let bOff = Int(val & 0xFF_FFFF), cnt = min(Int((val >> 24) & 0x7F), symBktN - bOff)
+                for i in 0..<max(0, cnt) { addIdx(Self.u32(base, symBktOff + (bOff + i) * 4)) }
+            }
             probeSym(queryBuf)
-            let qLen = queryBuf.count
             withUnsafeTemporaryAllocation(of: UInt8.self, capacity: qLen - 1) { sub in
                 for delPos in 0..<qLen {
-                    var outIdx = 0; for k in 0..<qLen where k != delPos { sub[outIdx] = queryBuf[k]; outIdx += 1 }
+                    var outIdx = 0
+                    for k in 0..<qLen where k != delPos { sub[outIdx] = queryBuf[k]; outIdx += 1 }
                     let subBuf = UnsafeBufferPointer(sub)
-                    if let ex = datExactLookup(unitsOffset: enDatOff, unitCount: enDatN, bytes: subBuf) {
+                    if let ex = Self.datExactLookupInUnits(enUnits, unitCount: enDatN, bytes: subBuf) {
                         let poolOff = Int(ex & 0x3F_FFFF), cnt = min(Int((ex >> 22) & 0x1FF), enEntryCount - poolOff)
                         for i in 0..<max(0, cnt) { addIdx(UInt32(poolOff + i)) }
                     }
@@ -245,21 +334,23 @@ public final class MmapLexicon: @unchecked Sendable {
                 }
             }
             guard !candidates.isEmpty else { return [] }
-            var scored: [(entry: LexiconEntry, penalty: Double, total: Double)] = []
-            mappedData.withUnsafeBytes { raw in
-                guard let base = raw.baseAddress else { return }
-                let blobBase = base.assumingMemoryBound(to: UInt8.self).advanced(by: blobOff)
-                for idx in candidates {
-                    let hit = Self.readEntry(base: base, poolOffset: enPoolOff, index: Int(idx))
-                    guard hit.flags.contains(.isEnglish), !hit.flags.contains(.isMixedCnEn) else { continue }
-                    let tOff = Int(hit.textOffset), tLen = Int(hit.textLen)
-                    guard tLen > 0, tOff + tLen <= blobLen, abs(qLen - tLen) <= 1,
-                          let pen = Self.classifySingleEditPenalty(typed: queryBuf, intended: UnsafeBufferPointer(start: blobBase.advanced(by: tOff), count: tLen)) else { continue }
-                    let le = entry(from: hit); scored.append((le, pen, le.score + pen))
-                }
+            var scored: [(hit: PackedLexiconHit, penalty: Double, total: Double)] = []
+            scored.reserveCapacity(min(candidates.count, 8))
+            let blobBase = base.assumingMemoryBound(to: UInt8.self).advanced(by: blobOff)
+            for idx in candidates {
+                let hit = Self.readEntry(base: base, poolOffset: enPoolOff, index: Int(idx))
+                guard hit.flags.contains(.isEnglish), !hit.flags.contains(.isMixedCnEn) else { continue }
+                let tOff = Int(hit.textOffset), tLen = Int(hit.textLen)
+                guard tLen > 0, tOff + tLen <= blobLen, abs(qLen - tLen) <= 1,
+                      let pen = Self.classifySingleEditPenalty(typed: queryBuf, intended: UnsafeBufferPointer(start: blobBase.advanced(by: tOff), count: tLen)) else { continue }
+                scored.append((hit, pen, hit.score + pen))
             }
-            scored.sort { abs($0.total - $1.total) > 1e-9 ? ($0.total > $1.total) : ($0.entry.text < $1.entry.text) }
-            return scored.prefix(limit).map { ($0.entry, $0.penalty) }
+            guard !scored.isEmpty else { return [] }
+            scored.sort {
+                if abs($0.total - $1.total) > 1e-9 { return $0.total > $1.total }
+                return decodeString(offset: $0.hit.textOffset, length: $0.hit.textLen) < decodeString(offset: $1.hit.textOffset, length: $1.hit.textLen)
+            }
+            return scored.prefix(limit).map { (entry(from: $0.hit), $0.penalty) }
         }
     }
 
@@ -272,36 +363,40 @@ public final class MmapLexicon: @unchecked Sendable {
     private func filterEnSlice(val: UInt32, limit: Int, _ pred: (EntryFlags) -> Bool) -> [LexiconEntry] {
         let poolOff = Int(val & 0x3F_FFFF), cnt = min(Int((val >> 22) & 0x1FF), enEntryCount - poolOff)
         var out: [LexiconEntry] = []; out.reserveCapacity(min(limit, max(0, cnt)))
-        mappedData.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return }
+        withExtendedLifetime(mappedStorage) {
             for i in 0..<max(0, cnt) {
-                let hit = Self.readEntry(base: base, poolOffset: enPoolOff, index: poolOff + i)
+                let hit = Self.readEntry(base: basePtr, poolOffset: enPoolOff, index: poolOff + i)
                 if pred(hit.flags) { out.append(entry(from: hit)); if out.count >= limit { break } }
             }
         }
         return out
     }
 
+    @inline(__always)
+    private static func datExactLookupInUnits(_ units: UnsafeRawPointer, unitCount: Int, bytes: UnsafeBufferPointer<UInt8>) -> UInt32? {
+        guard unitCount > 0, !bytes.isEmpty else { return nil }
+        var pos: UInt32 = 0, unit = u32(units, 0)
+        for rawB in bytes {
+            let b = lowerASCII(rawB); guard b != 0 else { return nil }
+            let nextPos = pos ^ daOffset(unit) ^ UInt32(b); guard Int(nextPos) < unitCount else { return nil }
+            unit = u32(units, Int(nextPos) * 4); guard (unit & 0x8000_00FF) == UInt32(b) else { return nil }
+            pos = nextPos
+        }
+        guard ((unit >> 8) & 1) == 1 else { return nil }
+        let leafPos = pos ^ daOffset(unit); guard Int(leafPos) < unitCount else { return nil }
+        let leaf = u32(units, Int(leafPos) * 4)
+        return (leaf & 0x8000_0000) != 0 ? (leaf & 0x7FFF_FFFF) : nil
+    }
+
+    @inline(__always)
     private func datExactLookup(unitsOffset: Int, unitCount: Int, bytes: UnsafeBufferPointer<UInt8>) -> UInt32? {
         guard unitCount > 0, !bytes.isEmpty else { return nil }
-        return mappedData.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return nil }
-            let units = base.advanced(by: unitsOffset)
-            var pos: UInt32 = 0, unit = Self.u32(units, 0)
-            for rawB in bytes {
-                let b = Self.lowerASCII(rawB); guard b != 0 else { return nil }
-                let nextPos = pos ^ Self.daOffset(unit) ^ UInt32(b); guard Int(nextPos) < unitCount else { return nil }
-                unit = Self.u32(units, Int(nextPos) * 4); guard (unit & 0x8000_00FF) == UInt32(b) else { return nil }
-                pos = nextPos
-            }
-            guard ((unit >> 8) & 1) == 1 else { return nil }
-            let leafPos = pos ^ Self.daOffset(unit); guard Int(leafPos) < unitCount else { return nil }
-            let leaf = Self.u32(units, Int(leafPos) * 4)
-            return (leaf & 0x8000_0000) != 0 ? (leaf & 0x7FFF_FFFF) : nil
+        return withExtendedLifetime(mappedStorage) {
+            Self.datExactLookupInUnits(basePtr.advanced(by: unitsOffset), unitCount: unitCount, bytes: bytes)
         }
     }
 
-    private static func classifySingleEditPenalty(typed a: UnsafeBufferPointer<UInt8>, intended b: UnsafeBufferPointer<UInt8>) -> Double? {
+    static func classifySingleEditPenalty(typed a: UnsafeBufferPointer<UInt8>, intended b: UnsafeBufferPointer<UInt8>) -> Double? {
         let n = a.count, m = b.count
         if n == m {
             var i = 0; while i < n && a[i] == lowerASCII(b[i]) { i += 1 }; if i == n { return nil }

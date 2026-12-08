@@ -56,6 +56,34 @@ class TestLexiconBinaryAndCleaning(unittest.TestCase):
         self.assertIsNone(dat_exact_lookup(units, b"missing"))
         self.assertIsNone(dat_exact_lookup(units, b"abx"))
 
+    def test_darts_clone_no_base_aliasing_false_positives(self) -> None:
+        # Regression test: sibling/descendant nodes must never share `node_pos ^ offset`
+        # (which previously caused `gghcdu` to alias `gghcdebchu`).
+        keys = sorted(
+            {
+                b"gghc",
+                b"gghcdebchu",
+                b"gghcdebcdi",
+                b"gghcdefu",
+                b"gghcdi",
+            }
+            | {f"aa{c0}{c1}de{c2}u".encode("ascii") for c0 in "abcd" for c1 in "efgh" for c2 in "ijkl"}
+            | {f"aa{c0}{c1}".encode("ascii") for c0 in "abcd" for c1 in "efgh"}
+        )
+        key_set = set(keys)
+        units = DartsCloneBuilder().build([(k, idx + 1) for idx, k in enumerate(keys)])
+        for idx, k in enumerate(keys):
+            self.assertEqual(dat_exact_lookup(units, k), idx + 1)
+        # Exhaustively verify single-char suffix probes that are NOT in key_set return None
+        self.assertIsNone(dat_exact_lookup(units, b"gghcdu"))
+        for k in keys:
+            for prefix_len in range(1, len(k)):
+                pref = k[:prefix_len]
+                for b in b"abcdefghijklmnopqrstuvwxyz":
+                    probe = pref + bytes([b])
+                    if probe not in key_set:
+                        self.assertIsNone(dat_exact_lookup(units, probe), f"False positive DAT hit for {probe!r}")
+
     def test_cleaning_rules_flags_and_binary_roundtrip(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)

@@ -88,6 +88,7 @@ struct BenchFeatureRow: Codable {
 struct BenchCLIOptions {
     let mode: BenchMode
     let dbPath: String?
+    let lexiconBinPath: String?
     let schemePath: String?
     let datasetPath: String
     let gramPath: String?
@@ -314,7 +315,7 @@ struct BenchEngineConfig {
         )
     }
 
-    func makeLexicon(sqliteURL: URL, logNoiseStats: Bool = false) -> LexiconStore {
+    func makeLexicon(sqliteURL: URL?, logNoiseStats: Bool = false) -> LexiconStore {
         let lexicon = LexiconStore(sqliteURL: sqliteURL)
         if !hotwords.isEmpty {
             lexicon.loadHotwords(hotwords)
@@ -335,10 +336,34 @@ struct BenchEngineConfig {
         return lexicon
     }
 
-    func makeEngine(lexicon: LexiconStore, adaptiveMemory: AdaptiveUserMemory) -> MixedEngine {
+    func loadMmapLexicon(from path: String) -> MmapLexicon {
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        guard let mapped = MmapLexicon(url: URL(fileURLWithPath: path)) else {
+            fputs("Error: failed to load lexicon.bin at \(path)\n", stderr)
+            exit(1)
+        }
+        let loadMs = Double(DispatchTime.now().uptimeNanoseconds &- t0) / 1_000_000.0
+        fputs(
+            String(
+                format: "[MixedBenchCLI] MmapLexicon coldLoad=%.3f ms (cnEntries=%d, enEntries=%d, size=%.2f MB)\n",
+                loadMs, mapped.cnEntryCount, mapped.enEntryCount, Double(mapped.fileSize) / (1024.0 * 1024.0)
+            ),
+            stderr
+        )
+        return mapped
+    }
+
+    func makeEngine(
+        lexicon: LexiconStore?,
+        mmapLexicon: MmapLexicon? = nil,
+        userMemory: UserMemory? = nil,
+        adaptiveMemory: AdaptiveUserMemory? = nil
+    ) -> MixedEngine {
         MixedEngine(
             scheme: scheme,
             lexicon: lexicon,
+            mmapLexicon: mmapLexicon,
+            userMemory: userMemory,
             gramLM: gramLM,
             gramWeight: gramWeight,
             charGramLM: charGramLM,
@@ -361,25 +386,35 @@ private func applyCaseMemorySetup(
     testCase: BenchInputCase,
     preceding: String,
     appPrior: AppLanguagePrior,
-    adaptiveMemory: AdaptiveUserMemory,
+    userMemory: UserMemory? = nil,
+    adaptiveMemory: AdaptiveUserMemory? = nil,
     decoder: MixedLatticeDecoder? = nil,
     memoryDirty: inout Bool
 ) {
     var mutated = false
     if memoryDirty {
-        adaptiveMemory.clearAll()
+        userMemory?.clearAll()
+        adaptiveMemory?.clearAll()
         memoryDirty = false
         mutated = true
     }
     if let topics = testCase.topic_history, !topics.isEmpty {
         for topic in topics {
-            adaptiveMemory.observeTopicText(topic)
+            userMemory?.observeTopicText(topic)
+            adaptiveMemory?.observeTopicText(topic)
         }
         memoryDirty = true
         mutated = true
     }
     if let priorSel = testCase.prior_user_selection {
-        adaptiveMemory.recordSelectionWithFeedback(
+        userMemory?.recordSelectionWithFeedback(
+            rawCode: priorSel.raw_code,
+            chosenText: priorSel.chosen,
+            skippedTopTexts: priorSel.skipped ?? [],
+            precedingText: preceding,
+            appPrior: appPrior
+        )
+        adaptiveMemory?.recordSelectionWithFeedback(
             rawCode: priorSel.raw_code,
             chosenText: priorSel.chosen,
             skippedTopTexts: priorSel.skipped ?? [],
@@ -417,6 +452,11 @@ private struct StaticModeSummary: Codable {
     let p50_ms: Double
     let p95_ms: Double
     let p99_ms: Double
+    let p50_us: Double
+    let p95_us: Double
+    let p99_us: Double
+    let stage_dp_p50_us: Double
+    let stage_rerank_p50_us: Double
     let kspc: Double
     let prefix_reach_hits: Int
     let prefix_reach_total: Int
@@ -515,11 +555,16 @@ private func simulateKSPCAndPrefixReach(
     return (keystrokes, prefixReach7)
 }
 
-func runStaticMode(opts: BenchCLIOptions, dbPath: String, schemePath: String) throws {
+func runStaticMode(opts: BenchCLIOptions, dbPath: String?, lexiconBinPath: String?, schemePath: String) throws {
     let config = try BenchEngineConfig.load(from: opts, schemePath: schemePath)
-    let lexicon = config.makeLexicon(sqliteURL: URL(fileURLWithPath: dbPath), logNoiseStats: true)
-    let adaptiveMemory = AdaptiveUserMemory(sqliteURL: nil)
-    let engine = config.makeEngine(lexicon: lexicon, adaptiveMemory: adaptiveMemory)
+    let mmapLexicon = lexiconBinPath.map { config.loadMmapLexicon(from: $0) }
+    let lexicon = config.makeLexicon(sqliteURL: (mmapLexicon == nil) ? dbPath.map(URL.init(fileURLWithPath:)) : nil, logNoiseStats: true)
+    let userMemory: UserMemory? = (mmapLexicon != nil) ? UserMemory(sqliteURL: nil) : nil
+    if let mmapLexicon, let userMemory {
+        userMemory.setPhoneticMap(mmapLexicon.buildSingleCharPhoneticMap())
+    }
+    let adaptiveMemory: AdaptiveUserMemory? = (mmapLexicon == nil) ? AdaptiveUserMemory(sqliteURL: nil) : nil
+    let engine = config.makeEngine(lexicon: lexicon, mmapLexicon: mmapLexicon, userMemory: userMemory, adaptiveMemory: adaptiveMemory)
 
     let featureExtractor = PostLatticeDisambiguator(weights: config.disambiguatorWeights ?? .default, gramLM: config.gramLM)
     let v2Reranker = CandidateReranker(
@@ -538,6 +583,8 @@ func runStaticMode(opts: BenchCLIOptions, dbPath: String, schemePath: String) th
 
     var outputs: [String] = []
     var latencies: [Double] = []
+    var dpUsSamples: [Double] = []
+    var rerankUsSamples: [Double] = []
     var exactHits = 0
     var top5Hits = 0
     var total = 0
@@ -563,6 +610,7 @@ func runStaticMode(opts: BenchCLIOptions, dbPath: String, schemePath: String) th
             testCase: testCase,
             preceding: preceding,
             appPrior: appPrior,
+            userMemory: userMemory,
             adaptiveMemory: adaptiveMemory,
             decoder: engine.decoder,
             memoryDirty: &memoryDirty
@@ -628,14 +676,15 @@ func runStaticMode(opts: BenchCLIOptions, dbPath: String, schemePath: String) th
 
             if opts.dumpV2FeaturesPath != nil {
                 let v2FeatCands = rawLattice.map { cand in
+                    let memSnap = userMemory?.snapshot() ?? adaptiveMemory?.backing.snapshot()
                     let sig = RerankerSignals(
-                        cacheLMScore: adaptiveMemory.cacheBonus(forCandidateText: cand.text, segments: cand.segments),
-                        userContextMargin: adaptiveMemory.contextMarginBonus(
+                        cacheLMScore: memSnap?.cacheBonus(forCandidateText: cand.text, segments: cand.segments) ?? 0.0,
+                        userContextMargin: memSnap?.contextMarginBonus(
                             rawCode: testCase.raw_code,
                             text: cand.text,
                             precedingText: preceding,
                             appPrior: appPrior
-                        ),
+                        ) ?? 0.0,
                         fuzzyPenalty: cand.fuzzyPenalty
                     )
                     return BenchFeatureCandidate(
@@ -664,10 +713,13 @@ func runStaticMode(opts: BenchCLIOptions, dbPath: String, schemePath: String) th
             }
         }
 
-        let start = Date()
-        let cands = engine.decode(rawCode: testCase.raw_code, context: ctx, limit: max(5, opts.topK))
-        let elapsedMs = Date().timeIntervalSince(start) * 1000.0
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        let (cands, stageTimings) = engine.decodeWithTimings(rawCode: testCase.raw_code, context: ctx, limit: max(5, opts.topK))
+        let t1 = DispatchTime.now().uptimeNanoseconds
+        let elapsedMs = Double(t1 &- t0) / 1_000_000.0
         latencies.append(elapsedMs)
+        dpUsSamples.append(Double(stageTimings.dpNs) / 1_000.0)
+        rerankUsSamples.append(Double(stageTimings.rerankNs) / 1_000.0)
 
         let topText = cands.first?.text ?? ""
         let topTexts = cands.map(\.text)
@@ -753,6 +805,11 @@ func runStaticMode(opts: BenchCLIOptions, dbPath: String, schemePath: String) th
     let p50 = percentile(sortedLat, 0.50)
     let p95 = percentile(sortedLat, 0.95)
     let p99 = percentile(sortedLat, 0.99)
+    let p50Us = p50 * 1_000.0
+    let p95Us = p95 * 1_000.0
+    let p99Us = p99 * 1_000.0
+    let dpP50Us = percentile(dpUsSamples.sorted(), 0.50)
+    let rerankP50Us = percentile(rerankUsSamples.sorted(), 0.50)
     let top1Pct = total > 0 ? (Double(exactHits) * 100.0 / Double(total)) : 0.0
     let top5Pct = total > 0 ? (Double(top5Hits) * 100.0 / Double(total)) : 0.0
     let fpPct = cnTargetTotal > 0 ? (Double(cnHijackFP) * 100.0 / Double(cnTargetTotal)) : 0.0
@@ -761,11 +818,11 @@ func runStaticMode(opts: BenchCLIOptions, dbPath: String, schemePath: String) th
 
     fputs(
         String(
-            format: "[MixedBenchCLI] Top1: %d/%d (%.1f%%) | Top5: %d/%d (%.1f%%) | CN-Hijack FPR: %d/%d (%.1f%%) | P50: %.2f ms | P95: %.2f ms\n",
+            format: "[MixedBenchCLI] Top1: %d/%d (%.1f%%) | Top5: %d/%d (%.1f%%) | CN-Hijack FPR: %d/%d (%.1f%%) | P50: %.3f ms (%.1f us) | P95: %.3f ms (%.1f us) | P99: %.3f ms (%.1f us) | Stages P50: dp=%.1f us, rerank=%.1f us\n",
             exactHits, total, top1Pct,
             top5Hits, total, top5Pct,
             cnHijackFP, cnTargetTotal, fpPct,
-            p50, p95
+            p50, p50Us, p95, p95Us, p99, p99Us, dpP50Us, rerankP50Us
         ),
         stderr
     )
@@ -813,9 +870,14 @@ func runStaticMode(opts: BenchCLIOptions, dbPath: String, schemePath: String) th
             top5: top5Hits,
             cn_target_total: cnTargetTotal,
             cn_hijack_fp: cnHijackFP,
-            p50_ms: roundTo(p50, decimals: 3),
-            p95_ms: roundTo(p95, decimals: 3),
-            p99_ms: roundTo(p99, decimals: 3),
+            p50_ms: roundTo(p50, decimals: 4),
+            p95_ms: roundTo(p95, decimals: 4),
+            p99_ms: roundTo(p99, decimals: 4),
+            p50_us: roundTo(p50Us, decimals: 2),
+            p95_us: roundTo(p95Us, decimals: 2),
+            p99_us: roundTo(p99Us, decimals: 2),
+            stage_dp_p50_us: roundTo(dpP50Us, decimals: 2),
+            stage_rerank_p50_us: roundTo(rerankP50Us, decimals: 2),
             kspc: roundTo(kspc, decimals: 4),
             prefix_reach_hits: prefixReachHits,
             prefix_reach_total: prefixReachTotal,
@@ -872,14 +934,25 @@ private struct StreamingSummary: Codable {
     let keystroke_p50_ms: Double
     let keystroke_p95_ms: Double
     let keystroke_p99_ms: Double
+    let keystroke_p50_us: Double
+    let keystroke_p95_us: Double
+    let keystroke_p99_us: Double
+    let stage_dp_p50_us: Double
+    let stage_rerank_p50_us: Double
+    let stage_prefix_p50_us: Double
     let worst_flickers: [StreamingFlickerEvent]
 }
 
-func runStreamingMode(opts: BenchCLIOptions, dbPath: String, schemePath: String) throws {
+func runStreamingMode(opts: BenchCLIOptions, dbPath: String?, lexiconBinPath: String?, schemePath: String) throws {
     let config = try BenchEngineConfig.load(from: opts, schemePath: schemePath)
-    let lexicon = config.makeLexicon(sqliteURL: URL(fileURLWithPath: dbPath), logNoiseStats: true)
-    let adaptiveMemory = AdaptiveUserMemory(sqliteURL: nil)
-    let engine = config.makeEngine(lexicon: lexicon, adaptiveMemory: adaptiveMemory)
+    let mmapLexicon = lexiconBinPath.map { config.loadMmapLexicon(from: $0) }
+    let lexicon = config.makeLexicon(sqliteURL: (mmapLexicon == nil) ? dbPath.map(URL.init(fileURLWithPath:)) : nil, logNoiseStats: true)
+    let userMemory: UserMemory? = (mmapLexicon != nil) ? UserMemory(sqliteURL: nil) : nil
+    if let mmapLexicon, let userMemory {
+        userMemory.setPhoneticMap(mmapLexicon.buildSingleCharPhoneticMap())
+    }
+    let adaptiveMemory: AdaptiveUserMemory? = (mmapLexicon == nil) ? AdaptiveUserMemory(sqliteURL: nil) : nil
+    let engine = config.makeEngine(lexicon: lexicon, mmapLexicon: mmapLexicon, userMemory: userMemory, adaptiveMemory: adaptiveMemory)
 
     let rawText = try String(contentsOfFile: opts.datasetPath, encoding: .utf8)
     let jsonDecoder = JSONDecoder()
@@ -894,6 +967,9 @@ func runStreamingMode(opts: BenchCLIOptions, dbPath: String, schemePath: String)
     var evenToOddTotal = 0
     var monotonicHits = 0
     var allLatencies: [Double] = []
+    var dpUsSamples: [Double] = []
+    var rerankUsSamples: [Double] = []
+    var prefixUsSamples: [Double] = []
     var caseOutputs: [String] = []
     var caseFlickers: [(flickers: Int, transitions: Int, firstEvent: StreamingFlickerEvent)] = []
     var memoryDirty = false
@@ -910,6 +986,7 @@ func runStreamingMode(opts: BenchCLIOptions, dbPath: String, schemePath: String)
             testCase: testCase,
             preceding: preceding,
             appPrior: appPrior,
+            userMemory: userMemory,
             adaptiveMemory: adaptiveMemory,
             decoder: engine.decoder,
             memoryDirty: &memoryDirty
@@ -938,10 +1015,13 @@ func runStreamingMode(opts: BenchCLIOptions, dbPath: String, schemePath: String)
             guard k <= chars.count else { break }
             let prefix = String(chars[0..<k])
             let t0 = DispatchTime.now().uptimeNanoseconds
-            let cands = engine.decode(rawCode: prefix, context: ctx, limit: 63, includePrefixes: true)
+            let (cands, stageTimings) = engine.decodeWithTimings(rawCode: prefix, context: ctx, limit: 63, includePrefixes: true)
             let t1 = DispatchTime.now().uptimeNanoseconds
             let elapsedMs = Double(t1 &- t0) / 1_000_000.0
             allLatencies.append(elapsedMs)
+            dpUsSamples.append(Double(stageTimings.dpNs) / 1_000.0)
+            rerankUsSamples.append(Double(stageTimings.rerankNs) / 1_000.0)
+            prefixUsSamples.append(Double(stageTimings.prefixNs) / 1_000.0)
             if elapsedMs > caseMaxLat { caseMaxLat = elapsedMs }
 
             let top1 = cands.first
@@ -1064,6 +1144,12 @@ func runStreamingMode(opts: BenchCLIOptions, dbPath: String, schemePath: String)
     let p50 = percentile(sortedLat, 0.50)
     let p95 = percentile(sortedLat, 0.95)
     let p99 = percentile(sortedLat, 0.99)
+    let p50Us = p50 * 1_000.0
+    let p95Us = p95 * 1_000.0
+    let p99Us = p99 * 1_000.0
+    let dpP50Us = percentile(dpUsSamples.sorted(), 0.50)
+    let rerankP50Us = percentile(rerankUsSamples.sorted(), 0.50)
+    let prefixP50Us = percentile(prefixUsSamples.sorted(), 0.50)
 
     let fidelity = totalKeystrokes > 0 ? Double(preeditFidelityHits) / Double(totalKeystrokes) : 1.0
     let stability = stabilityTotal > 0 ? Double(stabilityHits) / Double(stabilityTotal) : 1.0
@@ -1081,12 +1167,12 @@ func runStreamingMode(opts: BenchCLIOptions, dbPath: String, schemePath: String)
 
     fputs(
         String(
-            format: "[MixedBenchCLI] Streaming: cases=%d keystrokes=%d | PreeditFidelity: %.2f%% (%d/%d) | PrefixStability: %.2f%% (Even->Odd: %.2f%%) | Monotonicity: %.2f%% | P50: %.2f ms | P95: %.2f ms | P99: %.2f ms\n",
+            format: "[MixedBenchCLI] Streaming: cases=%d keystrokes=%d | PreeditFidelity: %.2f%% (%d/%d) | PrefixStability: %.2f%% (Even->Odd: %.2f%%) | Monotonicity: %.2f%% | P50: %.3f ms (%.1f us) | P95: %.3f ms (%.1f us) | P99: %.3f ms (%.1f us) | Stages P50: dp=%.1f us, rerank=%.1f us, prefix=%.1f us\n",
             totalCases, totalKeystrokes,
             fidelity * 100.0, preeditFidelityHits, totalKeystrokes,
             stability * 100.0, evenOddStability * 100.0,
             monotonicity * 100.0,
-            p50, p95, p99
+            p50, p50Us, p95, p95Us, p99, p99Us, dpP50Us, rerankP50Us, prefixP50Us
         ),
         stderr
     )
@@ -1117,9 +1203,15 @@ func runStreamingMode(opts: BenchCLIOptions, dbPath: String, schemePath: String)
             even_to_odd_total: evenToOddTotal,
             candidate_monotonicity: roundTo(monotonicity, decimals: 6),
             monotonic_hits: monotonicHits,
-            keystroke_p50_ms: roundTo(p50, decimals: 3),
-            keystroke_p95_ms: roundTo(p95, decimals: 3),
-            keystroke_p99_ms: roundTo(p99, decimals: 3),
+            keystroke_p50_ms: roundTo(p50, decimals: 4),
+            keystroke_p95_ms: roundTo(p95, decimals: 4),
+            keystroke_p99_ms: roundTo(p99, decimals: 4),
+            keystroke_p50_us: roundTo(p50Us, decimals: 2),
+            keystroke_p95_us: roundTo(p95Us, decimals: 2),
+            keystroke_p99_us: roundTo(p99Us, decimals: 2),
+            stage_dp_p50_us: roundTo(dpP50Us, decimals: 2),
+            stage_rerank_p50_us: roundTo(rerankP50Us, decimals: 2),
+            stage_prefix_p50_us: roundTo(prefixP50Us, decimals: 2),
             worst_flickers: Array(worst8)
         )
         try writeJSONSummary(summary, to: summaryPath)
@@ -1233,7 +1325,7 @@ private func snapshotCleanBaseSQLite(from sourceURL: URL, to destURL: URL) throw
     }
 }
 
-func runSessionMode(opts: BenchCLIOptions, dbPath: String, schemePath: String) throws {
+func runSessionMode(opts: BenchCLIOptions, dbPath: String?, lexiconBinPath: String?, schemePath: String) throws {
     let config = try BenchEngineConfig.load(from: opts, schemePath: schemePath)
     let rawText = try String(contentsOfFile: opts.datasetPath, encoding: .utf8)
     let jsonDecoder = JSONDecoder()
@@ -1243,8 +1335,12 @@ func runSessionMode(opts: BenchCLIOptions, dbPath: String, schemePath: String) t
     try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: tempDir) }
 
+    let sharedMmap = lexiconBinPath.map { config.loadMmapLexicon(from: $0) }
+    let sharedPhoneticMap = sharedMmap?.buildSingleCharPhoneticMap() ?? [:]
     let cleanBaseURL = tempDir.appendingPathComponent("clean_base.sqlite")
-    try snapshotCleanBaseSQLite(from: URL(fileURLWithPath: dbPath), to: cleanBaseURL)
+    if sharedMmap == nil, let dbPath {
+        try snapshotCleanBaseSQLite(from: URL(fileURLWithPath: dbPath), to: cleanBaseURL)
+    }
 
     var totalScenarios = 0
     var passedScenarios = 0
@@ -1264,18 +1360,33 @@ func runSessionMode(opts: BenchCLIOptions, dbPath: String, schemePath: String) t
 
         let scenarioDBURL = tempDir.appendingPathComponent("scen_\(totalScenarios).sqlite")
         try? FileManager.default.removeItem(at: scenarioDBURL)
-        try FileManager.default.copyItem(at: cleanBaseURL, to: scenarioDBURL)
+        try? FileManager.default.removeItem(atPath: scenarioDBURL.path + "-wal")
+        try? FileManager.default.removeItem(atPath: scenarioDBURL.path + "-shm")
+        if sharedMmap == nil {
+            try FileManager.default.copyItem(at: cleanBaseURL, to: scenarioDBURL)
+        }
 
         let clock = SimulatedClock()
         var memory: AdaptiveUserMemory?
+        var userMem: UserMemory?
         var engine: MixedEngine?
 
         func bootEngine(logNoise: Bool) {
-            let lex = config.makeLexicon(sqliteURL: scenarioDBURL, logNoiseStats: logNoise)
-            let mem = AdaptiveUserMemory(sqliteURL: scenarioDBURL, nowProvider: { clock.now })
-            let eng = config.makeEngine(lexicon: lex, adaptiveMemory: mem)
-            memory = mem
-            engine = eng
+            if let sharedMmap {
+                let lex = config.makeLexicon(sqliteURL: nil, logNoiseStats: logNoise)
+                let um = UserMemory(sqliteURL: scenarioDBURL, hanziToCodes: sharedPhoneticMap, nowProvider: { clock.now })
+                let eng = config.makeEngine(lexicon: lex, mmapLexicon: sharedMmap, userMemory: um)
+                userMem = um
+                memory = nil
+                engine = eng
+            } else {
+                let lex = config.makeLexicon(sqliteURL: scenarioDBURL, logNoiseStats: logNoise)
+                let mem = AdaptiveUserMemory(sqliteURL: scenarioDBURL, nowProvider: { clock.now })
+                let eng = config.makeEngine(lexicon: lex, adaptiveMemory: mem)
+                memory = mem
+                userMem = nil
+                engine = eng
+            }
         }
 
         bootEngine(logNoise: totalScenarios == 1)
@@ -1365,16 +1476,21 @@ func runSessionMode(opts: BenchCLIOptions, dbPath: String, schemePath: String) t
                 eng.forgetSelection(rawCode: rawCode, selectedText: targetText)
 
             case "observe_topic":
-                guard let mem = memory else { continue }
                 let text = step.text ?? ""
                 let ts = clock.now.addingTimeInterval(step.delta_seconds ?? 0.0)
-                mem.observeTopicText(text, now: ts)
+                if let userMem {
+                    userMem.observeTopicText(text, now: ts)
+                } else if let mem = memory {
+                    mem.observeTopicText(text, now: ts)
+                }
 
             case "advance_time":
                 clock.advance(by: step.seconds ?? 0.0)
 
             case "restart":
+                userMem?.flushSync()
                 engine = nil
+                userMem = nil
                 memory = nil
                 bootEngine(logNoise: false)
 
@@ -1392,7 +1508,9 @@ func runSessionMode(opts: BenchCLIOptions, dbPath: String, schemePath: String) t
         }
 
         // Release SQLite handles before cleaning up scenario file.
+        userMem?.flushSync()
         engine = nil
+        userMem = nil
         memory = nil
         try? FileManager.default.removeItem(at: scenarioDBURL)
         try? FileManager.default.removeItem(atPath: scenarioDBURL.path + "-wal")

@@ -233,6 +233,7 @@ final class UserMemoryTests: XCTestCase {
             snap = mem.snapshot()
             XCTAssertTrue(snap.userPhrases(for: "zduuruihcizu").isEmpty)
             XCTAssertEqual(snap.contextMarginBonus(rawCode: "zduuruihcizu", text: "在输入长词组", now: t0), 0.0, accuracy: 1e-9)
+            XCTAssertEqual(snap.contextMarginBonus(rawCode: "zduuruihcizu", text: "在数入场词组", now: t0), 0.0, accuracy: 1e-9)
             XCTAssertTrue(snap.isForgotten(rawCode: "zduuruihcizu", text: "在输入长词组"))
             XCTAssertEqual(snap.forgottenPenalty(rawCode: "zduuruihcizu", text: "在输入长词组"), -18.0, accuracy: 1e-9)
 

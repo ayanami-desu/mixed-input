@@ -169,6 +169,14 @@ public final class SettingsStore: @unchecked Sendable {
         appSupportDirectory.appendingPathComponent("lexicon.sqlite")
     }
 
+    public static var lexiconBinaryURL: URL {
+        appSupportDirectory.appendingPathComponent("lexicon.bin")
+    }
+
+    public static var userDatabaseURL: URL {
+        appSupportDirectory.appendingPathComponent("user.sqlite")
+    }
+
     /// Preferred compact Rime `.gram` binary language model path (word-level preferred, char-level fallback).
     public static var gramModelURL: URL? {
         let candidates = [

@@ -125,11 +125,30 @@ public final class UserMemorySnapshot: @unchecked Sendable {
 
     public static let forgottenScorePenalty: Double = -18.0
 
+    public let version: UInt64
     public let config: UserMemory.Config
     public let marginRawCodes: Set<String>
     public let hasUserMargins: Bool
     public let hasActiveTopics: Bool
     public let activeTopicCount: Int
+    public let hasForgotten: Bool
+    public let hasUserFreqOrPhrases: Bool
+    public let userCodeLengthMask: UInt32
+    public let marginCodeLengthMask: UInt32
+
+    public var isEmpty: Bool {
+        !hasUserFreqOrPhrases && !hasUserMargins && !hasForgotten && !hasActiveTopics
+    }
+
+    @inline(__always)
+    public func mayHaveUserCode(length: Int) -> Bool {
+        (hasUserFreqOrPhrases || hasForgotten) && (userCodeLengthMask & (1 &<< UInt32(min(max(length, 0), 31)))) != 0
+    }
+
+    @inline(__always)
+    public func mayHaveMarginCode(length: Int) -> Bool {
+        hasUserMargins && (marginCodeLengthMask & (1 &<< UInt32(min(max(length, 0), 31)))) != 0
+    }
 
     fileprivate let userFreqByCode: [String: [String: UserFreqRecord]]
     fileprivate let userPhrasesByCode: [String: [LexiconEntry]]
@@ -140,6 +159,7 @@ public final class UserMemorySnapshot: @unchecked Sendable {
     fileprivate let nowProvider: @Sendable () -> Date
 
     fileprivate init(
+        version: UInt64,
         config: UserMemory.Config,
         userFreqByCode: [String: [String: UserFreqRecord]],
         userPhrasesByCode: [String: [LexiconEntry]],
@@ -151,6 +171,7 @@ public final class UserMemorySnapshot: @unchecked Sendable {
         phoneticValidator: UserMemory.PhoneticValidator,
         nowProvider: @escaping @Sendable () -> Date
     ) {
+        self.version = version
         self.config = config
         self.userFreqByCode = userFreqByCode
         self.userPhrasesByCode = userPhrasesByCode
@@ -158,6 +179,16 @@ public final class UserMemorySnapshot: @unchecked Sendable {
         self.marginRawCodes = marginRawCodes
         self.hasUserMargins = !margins.isEmpty
         self.forgottenTimestamps = forgottenTimestamps
+        self.hasForgotten = !forgottenTimestamps.isEmpty
+        self.hasUserFreqOrPhrases = !userFreqByCode.isEmpty || !userPhrasesByCode.isEmpty
+        var uMask: UInt32 = 0
+        for code in userFreqByCode.keys { uMask |= (1 &<< UInt32(min(code.utf8.count, 31))) }
+        for code in userPhrasesByCode.keys { uMask |= (1 &<< UInt32(min(code.utf8.count, 31))) }
+        for k in forgottenTimestamps.keys { uMask |= (1 &<< UInt32(min(k.rawCode.utf8.count, 31))) }
+        self.userCodeLengthMask = uMask
+        var mMask: UInt32 = 0
+        for code in marginRawCodes { mMask |= (1 &<< UInt32(min(code.utf8.count, 31))) }
+        self.marginCodeLengthMask = mMask
         self.topicIndex = topicIndex
         self.activeTopicCount = activeTopicCount
         self.hasActiveTopics = activeTopicCount > 0 && !topicIndex.isEmpty
@@ -303,7 +334,7 @@ public final class UserMemorySnapshot: @unchecked Sendable {
         includeUserChinesePhrases: Bool = true
     ) -> [LexiconEntry] {
         guard limit > 0 else { return [] }
-        if !includeUserChinesePhrases && baseEntries.isEmpty { return [] }
+        if !includeUserChinesePhrases && !isSingleInitialKey && baseEntries.isEmpty { return [] }
 
         let key = rawCode.lowercased()
         let boosts = userFreqByCode[key] ?? [:]
@@ -399,6 +430,21 @@ public final class UserMemorySnapshot: @unchecked Sendable {
             if lhs.entry.score != rhs.entry.score { return lhs.entry.score > rhs.entry.score }
             return lhs.entry.text < rhs.entry.text
         }.prefix(limit).map(\.entry)
+    }
+
+    public static func deduplicateOverlayEntries(_ entries: [LexiconEntry], limit: Int) -> [LexiconEntry] {
+        guard limit > 0, !entries.isEmpty else { return [] }
+        var bestByKey: [String: LexiconEntry] = [:]
+        bestByKey.reserveCapacity(entries.count)
+        for entry in entries {
+            let key = entry.isEnglish ? entry.text.lowercased() : entry.text
+            if let existing = bestByKey[key], existing.score >= entry.score { continue }
+            bestByKey[key] = entry
+        }
+        return bestByKey.values.sorted {
+            if $0.score != $1.score { return $0.score > $1.score }
+            return $0.text < $1.text
+        }.prefix(limit).map { $0 }
     }
 
     // MARK: Inspection Helpers
@@ -569,6 +615,7 @@ public final class UserMemory: @unchecked Sendable {
     private var topicQueueHead: Int = 0
     private var activeTopicCount: Int = 0
     private var nextTopicSeq: UInt64 = 1
+    private var snapshotVersion: UInt64 = 1
     private var phoneticValidator: PhoneticValidator
     private var _nowProvider: @Sendable () -> Date
     private let persistence: SQLitePersistenceEngine?
@@ -607,6 +654,7 @@ public final class UserMemory: @unchecked Sendable {
         self.userPhrasesByCode = Self.buildUserPhrases(from: loaded.freq, forgotten: loaded.forgotten, validator: validator)
 
         let snap = UserMemorySnapshot(
+            version: 1,
             config: config,
             userFreqByCode: userFreqByCode,
             userPhrasesByCode: userPhrasesByCode,
@@ -697,6 +745,45 @@ public final class UserMemory: @unchecked Sendable {
         appPrior: AppLanguagePrior = .balanced,
         now: Date? = nil
     ) {
+        recordSelectionWithFeedbackInternal(
+            rawCode: rawCode,
+            chosenText: chosenText,
+            skippedTopTexts: skippedTopTexts,
+            precedingText: precedingText,
+            appPrior: appPrior,
+            now: now,
+            updateUserFreq: true
+        )
+    }
+
+    func recordMarginAndTopicFeedback(
+        rawCode: String,
+        chosenText: String,
+        skippedTopTexts: [String] = [],
+        precedingText: String = "",
+        appPrior: AppLanguagePrior = .balanced,
+        now: Date? = nil
+    ) {
+        recordSelectionWithFeedbackInternal(
+            rawCode: rawCode,
+            chosenText: chosenText,
+            skippedTopTexts: skippedTopTexts,
+            precedingText: precedingText,
+            appPrior: appPrior,
+            now: now,
+            updateUserFreq: false
+        )
+    }
+
+    private func recordSelectionWithFeedbackInternal(
+        rawCode: String,
+        chosenText: String,
+        skippedTopTexts: [String],
+        precedingText: String,
+        appPrior: AppLanguagePrior,
+        now: Date?,
+        updateUserFreq: Bool
+    ) {
         guard let (key, chosen) = Self.normalizedPair(rawCode, chosenText) else { return }
         let appScope = Self.scopeKey(for: appPrior)
         let prevToken = Self.extractPrevToken(from: precedingText)
@@ -713,7 +800,7 @@ public final class UserMemory: @unchecked Sendable {
             let nowTs = Int64(effectiveNow.timeIntervalSince1970)
             let topicTs = effectiveNow.timeIntervalSince1970
 
-            if !isScopedShortEnAcronym {
+            if updateUserFreq && !isScopedShortEnAcronym {
                 applyUserFreqSelectionLocked(rawCode: key, text: chosen, timestamp: nowTs, ops: &ops)
             }
 
@@ -767,6 +854,41 @@ public final class UserMemory: @unchecked Sendable {
         precedingText: String = "",
         appPrior: AppLanguagePrior = .balanced
     ) {
+        revertSelectionWithFeedbackInternal(
+            rawCode: rawCode,
+            chosenText: chosenText,
+            skippedTopTexts: skippedTopTexts,
+            precedingText: precedingText,
+            appPrior: appPrior,
+            updateUserFreq: true
+        )
+    }
+
+    func revertMarginAndTopicFeedback(
+        rawCode: String,
+        chosenText: String,
+        skippedTopTexts: [String] = [],
+        precedingText: String = "",
+        appPrior: AppLanguagePrior = .balanced
+    ) {
+        revertSelectionWithFeedbackInternal(
+            rawCode: rawCode,
+            chosenText: chosenText,
+            skippedTopTexts: skippedTopTexts,
+            precedingText: precedingText,
+            appPrior: appPrior,
+            updateUserFreq: false
+        )
+    }
+
+    private func revertSelectionWithFeedbackInternal(
+        rawCode: String,
+        chosenText: String,
+        skippedTopTexts: [String],
+        precedingText: String,
+        appPrior: AppLanguagePrior,
+        updateUserFreq: Bool
+    ) {
         guard let (key, chosen) = Self.normalizedPair(rawCode, chosenText) else { return }
         let appScope = Self.scopeKey(for: appPrior)
         let prevToken = Self.extractPrevToken(from: precedingText)
@@ -779,7 +901,7 @@ public final class UserMemory: @unchecked Sendable {
 
         var ops: [SQLitePersistenceEngine.WriteOp] = []
         mutationLock.withLock {
-            if !isScopedShortEnAcronym { revertUserFreqSelectionLocked(rawCode: key, text: chosen, ops: &ops) }
+            if updateUserFreq && !isScopedShortEnAcronym { revertUserFreqSelectionLocked(rawCode: key, text: chosen, ops: &ops) }
             if shouldRevertUnconditioned {
                 let appStep = isTwoCharSingleCn ? min(config.positiveStepEta, 0.25) : config.positiveStepEta
                 revertMarginLocked(for: UserMemorySnapshot.MarginKey(appScope: appScope, prevToken: "", rawCode: key, text: chosen), delta: -appStep, countDelta: -1, ops: &ops)
@@ -814,31 +936,58 @@ public final class UserMemory: @unchecked Sendable {
         appPrior: AppLanguagePrior? = nil,
         timestamp: Int64? = nil
     ) {
+        forgetSelectionInternal(rawCode: rawCode, selectedText: selectedText, isBuiltIn: isBuiltIn, appPrior: appPrior, timestamp: timestamp, updateUserFreqAndForgotten: true)
+    }
+
+    func forgetMarginsOnly(rawCode: String, text: String, appPrior: AppLanguagePrior? = nil) {
+        forgetSelectionInternal(rawCode: rawCode, selectedText: text, isBuiltIn: false, appPrior: appPrior, timestamp: nil, updateUserFreqAndForgotten: false)
+    }
+
+    private func forgetSelectionInternal(
+        rawCode: String,
+        selectedText: String,
+        isBuiltIn: Bool,
+        appPrior: AppLanguagePrior?,
+        timestamp: Int64?,
+        updateUserFreqAndForgotten: Bool
+    ) {
         guard let (key, text) = Self.normalizedPair(rawCode, selectedText) else { return }
         let targetScope = appPrior.map { Self.scopeKey(for: $0) }
         var ops: [SQLitePersistenceEngine.WriteOp] = []
 
         mutationLock.withLock {
             let nowTs = timestamp ?? Int64(_nowProvider().timeIntervalSince1970)
-            removeUserPhraseInMemoryLocked(rawCode: key, text: text)
+            if updateUserFreqAndForgotten {
+                removeUserPhraseInMemoryLocked(rawCode: key, text: text)
 
-            if targetScope == nil {
-                if isBuiltIn {
-                    let demoted = UserFreqRecord(count: -1, lastUsedTs: nowTs, category: UserMemoryCategory.classify(text))
-                    userFreqByCode[key, default: [:]][text] = demoted
-                    ops.append(.upsertUserFreq(rawCode: key, text: text, record: demoted))
-                } else if userFreqByCode[key]?.removeValue(forKey: text) != nil {
-                    if userFreqByCode[key]?.isEmpty == true { userFreqByCode.removeValue(forKey: key) }
-                    ops.append(.deleteUserFreq(rawCode: key, text: text))
+                if targetScope == nil {
+                    if isBuiltIn {
+                        let demoted = UserFreqRecord(count: -1, lastUsedTs: nowTs, category: UserMemoryCategory.classify(text))
+                        userFreqByCode[key, default: [:]][text] = demoted
+                        ops.append(.upsertUserFreq(rawCode: key, text: text, record: demoted))
+                    } else if userFreqByCode[key]?.removeValue(forKey: text) != nil {
+                        if userFreqByCode[key]?.isEmpty == true { userFreqByCode.removeValue(forKey: key) }
+                        ops.append(.deleteUserFreq(rawCode: key, text: text))
+                    }
+                    forgottenTimestamps[UserMemorySnapshot.ForgottenKey(rawCode: key, text: text)] = nowTs
+                    ops.append(.upsertForgotten(rawCode: key, text: text, forgottenTs: nowTs))
                 }
-                forgottenTimestamps[UserMemorySnapshot.ForgottenKey(rawCode: key, text: text)] = nowTs
-                ops.append(.upsertForgotten(rawCode: key, text: text, forgottenTs: nowTs))
             }
 
             let beforeCount = margins.count
-            margins = margins.filter { entryKey, _ in
-                guard entryKey.rawCode == key && entryKey.text == text else { return true }
-                return targetScope.map { entryKey.appScope != $0 } ?? false
+            var clearedNegativeKeys: [UserMemorySnapshot.MarginKey] = []
+            margins = margins.filter { entryKey, rec in
+                guard entryKey.rawCode == key else { return true }
+                let scopeMatches = targetScope.map { entryKey.appScope == $0 } ?? true
+                guard scopeMatches else { return true }
+                if entryKey.text == text { return false }
+                // Also clear negative suppression margins on competing candidates for the same `rawCode`
+                // (e.g. `sess_17`: forgetting a wrongly selected phrase restores the skipped default).
+                if rec.margin < 0.0 {
+                    clearedNegativeKeys.append(entryKey)
+                    return false
+                }
+                return true
             }
             if margins.count != beforeCount { marginRawCodes = Set(margins.keys.map(\.rawCode)) }
 
@@ -851,6 +1000,9 @@ public final class UserMemory: @unchecked Sendable {
                         activeTopicCount = max(0, activeTopicCount - removed.count)
                     }
                 }
+            }
+            for negKey in clearedNegativeKeys {
+                ops.append(.deleteMargin(negKey))
             }
             publishSnapshotLocked()
         }
@@ -919,6 +1071,26 @@ public final class UserMemory: @unchecked Sendable {
 
     public func flushSync() { persistence?.flushSync() }
 
+    /// Replace in-memory `user_freq` rows directly (used by legacy `LexiconStore` delegation without altering `lexicon.sqlite`).
+    func replaceUserFreqRows(_ rows: [(rawCode: String, text: String, count: Int, lastUsedTs: Int64)]) {
+        mutationLock.withLock {
+            var fresh: [String: [String: UserFreqRecord]] = [:]
+            var freshForgotten: [UserMemorySnapshot.ForgottenKey: Int64] = [:]
+            for row in rows {
+                let code = row.rawCode.lowercased()
+                let rec = UserFreqRecord(count: row.count, lastUsedTs: row.lastUsedTs, category: UserMemoryCategory.classify(row.text))
+                fresh[code, default: [:]][row.text] = rec
+                if row.count < 0 {
+                    freshForgotten[UserMemorySnapshot.ForgottenKey(rawCode: code, text: row.text)] = row.lastUsedTs
+                }
+            }
+            userFreqByCode = fresh
+            forgottenTimestamps = freshForgotten
+            userPhrasesByCode = Self.buildUserPhrases(from: fresh, forgotten: freshForgotten, validator: phoneticValidator)
+            publishSnapshotLocked()
+        }
+    }
+
     public func reloadFromDB() {
         guard let persistence else { return }
         persistence.flushSync()
@@ -954,7 +1126,9 @@ public final class UserMemory: @unchecked Sendable {
     }
 
     private func publishSnapshotLocked() {
+        snapshotVersion &+= 1
         let next = UserMemorySnapshot(
+            version: snapshotVersion,
             config: config,
             userFreqByCode: userFreqByCode,
             userPhrasesByCode: userPhrasesByCode,
@@ -1576,10 +1750,25 @@ public enum PersonalLexiconQuery {
     private static let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
     public static func fetchSummary(from snapshot: UserMemorySnapshot, topLimit: Int = 10) -> UserLexiconSummary {
+        summarize(records: snapshot.allUserWordRecords(), marginCount: snapshot.allMarginEntries().count, topLimit: topLimit)
+    }
+
+    public static func fetchPage(
+        from snapshot: UserMemorySnapshot,
+        query: String = "",
+        filter: UserWordFilterScope = .all,
+        sort: UserWordSortMode = .frequency,
+        pageIndex: Int = 0,
+        pageSize: Int = 50
+    ) -> PageResult<UserWordRecord> {
+        paginate(records: snapshot.allUserWordRecords(), query: query, filter: filter, sort: sort, pageIndex: pageIndex, pageSize: pageSize)
+    }
+
+    private static func summarize(records: [UserWordRecord], marginCount: Int, topLimit: Int) -> UserLexiconSummary {
         var total = 0, active = 0, demoted = 0, selections = 0, maxCount = 1
         var languageCounts: [UserWordLanguageCategory: Int] = [:]
         var activeRecords: [UserWordRecord] = []
-        for record in snapshot.allUserWordRecords() {
+        for record in records {
             total += 1
             if record.isDemoted { demoted += 1; continue }
             active += 1; selections += record.count; maxCount = max(maxCount, record.count)
@@ -1592,22 +1781,22 @@ public enum PersonalLexiconQuery {
             demotedWordCount: demoted,
             totalSelections: selections,
             maxWordCount: maxCount,
-            contextMemoryCount: snapshot.allMarginEntries().count,
+            contextMemoryCount: marginCount,
             languageCounts: languageCounts,
             topWords: TopWordBarLayout.buildEntries(from: activeRecords, limit: topLimit)
         )
     }
 
-    public static func fetchPage(
-        from snapshot: UserMemorySnapshot,
-        query: String = "",
-        filter: UserWordFilterScope = .all,
-        sort: UserWordSortMode = .frequency,
-        pageIndex: Int = 0,
-        pageSize: Int = 50
+    private static func paginate(
+        records: [UserWordRecord],
+        query: String,
+        filter: UserWordFilterScope,
+        sort: UserWordSortMode,
+        pageIndex: Int,
+        pageSize: Int
     ) -> PageResult<UserWordRecord> {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let filtered = snapshot.allUserWordRecords().filter { item in
+        let filtered = records.filter { item in
             switch filter {
             case .all: break
             case .chinese: if item.isDemoted || item.category != .chinese { return false }
@@ -1640,6 +1829,9 @@ public enum PersonalLexiconQuery {
     }
 
     public static func fetchSummary(handle: OpaquePointer, topLimit: Int = 10) -> UserLexiconSummary {
+        guard hasCategoryColumn(handle: handle) else {
+            return fetchLegacySummary(handle: handle, topLimit: topLimit)
+        }
         var total = 0, active = 0, demoted = 0, selections = 0, maxCount = 1
         var languageCounts: [UserWordLanguageCategory: Int] = [:]
         var aggStmt: OpaquePointer?
@@ -1716,6 +1908,9 @@ public enum PersonalLexiconQuery {
         pageIndex: Int,
         pageSize: Int
     ) -> PageResult<UserWordRecord> {
+        guard hasCategoryColumn(handle: handle) else {
+            return fetchLegacyPage(handle: handle, query: query, filter: filter, sort: sort, pageIndex: pageIndex, pageSize: pageSize)
+        }
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let whereClause = buildWhereClause(filter: filter, hasQuery: !q.isEmpty)
 
@@ -1790,5 +1985,42 @@ public enum PersonalLexiconQuery {
         case .recent: return "last_used_ts DESC, count DESC, selected_text ASC, LOWER(raw_code) ASC"
         case .code: return "LOWER(raw_code) ASC, count DESC, selected_text ASC"
         }
+    }
+
+    private static func hasCategoryColumn(handle: OpaquePointer) -> Bool {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, "PRAGMA table_info(user_freq);", -1, &stmt, nil) == SQLITE_OK else { return false }
+        defer { sqlite3_finalize(stmt) }
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let cName = sqlite3_column_text(stmt, 1), String(cString: cName) == "category" { return true }
+        }
+        return false
+    }
+
+    private static func fetchLegacySummary(handle: OpaquePointer, topLimit: Int) -> UserLexiconSummary {
+        var marginCount = 0
+        var countStmt: OpaquePointer?
+        if sqlite3_prepare_v2(handle, "SELECT COUNT(*) FROM user_context_margin;", -1, &countStmt, nil) == SQLITE_OK {
+            defer { sqlite3_finalize(countStmt) }
+            if sqlite3_step(countStmt) == SQLITE_ROW { marginCount = Int(sqlite3_column_int64(countStmt, 0)) }
+        }
+        return summarize(records: readLegacyRecords(handle: handle), marginCount: marginCount, topLimit: topLimit)
+    }
+
+    private static func fetchLegacyPage(handle: OpaquePointer, query: String, filter: UserWordFilterScope, sort: UserWordSortMode, pageIndex: Int, pageSize: Int) -> PageResult<UserWordRecord> {
+        paginate(records: readLegacyRecords(handle: handle), query: query, filter: filter, sort: sort, pageIndex: pageIndex, pageSize: pageSize)
+    }
+
+    private static func readLegacyRecords(handle: OpaquePointer) -> [UserWordRecord] {
+        var records: [UserWordRecord] = []
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(handle, "SELECT raw_code, selected_text, count, last_used_ts FROM user_freq;", -1, &stmt, nil) == SQLITE_OK {
+            defer { sqlite3_finalize(stmt) }
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                guard let c0 = sqlite3_column_text(stmt, 0), let c1 = sqlite3_column_text(stmt, 1) else { continue }
+                records.append(UserWordRecord(rawCode: String(cString: c0).lowercased(), text: String(cString: c1), count: Int(sqlite3_column_int64(stmt, 2)), lastUsedTs: sqlite3_column_int64(stmt, 3)))
+            }
+        }
+        return records
     }
 }

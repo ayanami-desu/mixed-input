@@ -56,11 +56,21 @@ public extension InputEngine {
     func observeTopicText(_ text: String) {}
 }
 
+public struct DecodeStageTimings: Sendable {
+    public var dpNs: UInt64 = 0
+    public var rerankNs: UInt64 = 0
+    public var prefixNs: UInt64 = 0
+    public var totalNs: UInt64 { dpNs &+ rerankNs &+ prefixNs }
+    public init() {}
+}
+
 /// Default single-process mixed Chinese/English input engine backed by `MixedLatticeDecoder`,
-/// optional zero-copy `RimeGramLM`, unified `CandidateReranker`, `CrossLingualClassLM`,
-/// `AdaptiveUserMemory`, and `LexiconStore`.
+/// zero-copy `MmapLexicon` / `RimeGramLM`, unified `UserMemory`, `CandidateReranker`,
+/// `CrossLingualClassLM`, and optional `LexiconStore` fallback/overlay.
 public final class MixedEngine: InputEngine, @unchecked Sendable {
-    public let lexicon: LexiconStore
+    public let lexicon: LexiconStore?
+    public let mmapLexicon: MmapLexicon?
+    public let userMemory: UserMemory?
     public let gramLM: RimeGramLM?
     public let decoder: MixedLatticeDecoder
     public let reranker: CandidateReranker?
@@ -69,10 +79,13 @@ public final class MixedEngine: InputEngine, @unchecked Sendable {
     public let neuralLM: CoreMLNeuralLM?
     public let neuralLMWeight: Double
     private let needsFallbackAdaptiveSignals: Bool
+    private let resolvedUserMemory: UserMemory?
 
     public init(
         scheme: ShuangpinScheme,
-        lexicon: LexiconStore,
+        lexicon: LexiconStore? = nil,
+        mmapLexicon: MmapLexicon? = nil,
+        userMemory: UserMemory? = nil,
         formatter: MixedTextFormatter = MixedTextFormatter(),
         gramLM: RimeGramLM? = nil,
         gramWeight: Double = 0.8,
@@ -90,16 +103,22 @@ public final class MixedEngine: InputEngine, @unchecked Sendable {
         enableFuzzyTyping: Bool = true
     ) {
         self.lexicon = lexicon
+        self.mmapLexicon = mmapLexicon
+        self.userMemory = userMemory
         self.gramLM = gramLM
         self.classLM = classLM
         self.adaptiveMemory = adaptiveMemory
+        let resolvedMem = userMemory ?? adaptiveMemory?.backing
+        self.resolvedUserMemory = resolvedMem
         self.neuralLM = neuralLM
         self.neuralLMWeight = neuralLMWeight
-        self.needsFallbackAdaptiveSignals = adaptiveMemory != nil
+        self.needsFallbackAdaptiveSignals = resolvedMem != nil
             && (latticeWeights.cacheLMWeight == 0.0 || latticeWeights.userMarginWeight == 0.0)
         self.decoder = MixedLatticeDecoder(
             scheme: scheme,
             lexicon: lexicon,
+            mmapLexicon: mmapLexicon,
+            userMemory: resolvedMem,
             formatter: formatter,
             gramLM: gramLM,
             gramWeight: gramWeight,
@@ -139,35 +158,55 @@ public final class MixedEngine: InputEngine, @unchecked Sendable {
         limit: Int = 15,
         includePrefixes: Bool
     ) -> [Candidate] {
+        decodeCore(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes, timings: nil)
+    }
+
+    public func decodeWithTimings(
+        rawCode: String,
+        context: TypingContext,
+        limit: Int = 15,
+        includePrefixes: Bool = false
+    ) -> (candidates: [Candidate], timings: DecodeStageTimings) {
+        var timings = DecodeStageTimings()
+        let cands = decodeCore(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes, timings: &timings)
+        return (cands, timings)
+    }
+
+    private func decodeCore(
+        rawCode: String,
+        context: TypingContext,
+        limit: Int,
+        includePrefixes: Bool,
+        timings: UnsafeMutablePointer<DecodeStageTimings>?
+    ) -> [Candidate] {
         let fullSpan: [Candidate]
         if let reranker {
-            // When interleaving prefixes for multi-key streams (n >= 3), `interleavePrefixCandidates` keeps
-            // at most Top-8 full-span phrases (n == 3..4) or Top-2 sentences (n >= 5), so cap latticeTopK at 12
-            // (keeping beamWidth <= 16 instead of 50) while leaving n <= 2 at full limit for single-syllable pages.
             let latticeTopK = (includePrefixes && rawCode.count >= 3)
                 ? min(max(limit, 10), 12)
                 : max(limit, 10)
+            let t0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
             let latticeCands = decoder.decode(rawCode: rawCode, context: context, topK: latticeTopK)
-            // Rerank the top 10 lattice candidates directly from L1 pre-accumulated stats
-            // while preserving remaining candidates (`11...limit`) for rich multi-page pagination.
+            let t1 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
+            if let timings { timings.pointee.dpNs = t1 &- t0 }
+
             let rerankCount = min(latticeCands.count, 10)
             let headSlice = Array(latticeCands.prefix(rerankCount))
             var rerankedHead: [Candidate]
-            if needsFallbackAdaptiveSignals, let adaptiveMemory {
-                let hasTopics = adaptiveMemory.topicTokenCount() > 0
-                let hasMargins = adaptiveMemory.hasUserMargins
+            if needsFallbackAdaptiveSignals, let memSnap = resolvedUserMemory?.snapshot() {
+                let hasTopics = memSnap.hasActiveTopics
+                let hasMargins = memSnap.hasUserMargins
                 rerankedHead = reranker.rerank(
                     candidates: headSlice,
                     context: context,
                     signalsProvider: { cand in
                         let cacheScore = cand.latticeStats?.cacheBonus ?? (
                             hasTopics
-                                ? adaptiveMemory.cacheBonus(forCandidateText: cand.text, segments: cand.segments)
+                                ? memSnap.cacheBonus(forCandidateText: cand.text, segments: cand.segments)
                                 : 0.0
                         )
                         let marginScore = cand.latticeStats?.userContextMargin ?? (
                             hasMargins
-                                ? self.userContextMargin(rawCode: rawCode, candidate: cand, context: context)
+                                ? self.userContextMargin(rawCode: rawCode, candidate: cand, context: context, snapshot: memSnap)
                                 : 0.0
                         )
                         return RerankerSignals(
@@ -257,32 +296,59 @@ public final class MixedEngine: InputEngine, @unchecked Sendable {
                 }
                 fullSpan = combined
             }
+            if let timings {
+                let t2 = DispatchTime.now().uptimeNanoseconds
+                timings.pointee.rerankNs = t2 &- t1
+            }
         } else {
+            let t0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
             fullSpan = decoder.decode(rawCode: rawCode, context: context, topK: limit)
+            if let timings {
+                let t1 = DispatchTime.now().uptimeNanoseconds
+                timings.pointee.dpNs = t1 &- t0
+            }
         }
 
         guard includePrefixes else { return fullSpan }
-        return decoder.interleavePrefixCandidates(
+        let tp0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
+        let out = decoder.interleavePrefixCandidates(
             rawCode: rawCode,
             context: context,
             fullSpanCandidates: fullSpan,
             limit: limit
         )
+        if let timings {
+            let tp1 = DispatchTime.now().uptimeNanoseconds
+            timings.pointee.prefixNs = tp1 &- tp0
+        }
+        return out
     }
 
     public func recordSelection(rawCode: String, selectedText: String) {
-        lexicon.recordSelection(rawCode: rawCode, selectedText: selectedText)
+        if let userMemory {
+            userMemory.recordSelection(rawCode: rawCode, selectedText: selectedText)
+        } else {
+            lexicon?.recordSelection(rawCode: rawCode, selectedText: selectedText)
+        }
         decoder.invalidateCache()
     }
 
     public func revertSelection(rawCode: String, selectedText: String) {
-        lexicon.revertSelection(rawCode: rawCode, selectedText: selectedText)
+        if let userMemory {
+            userMemory.revertSelection(rawCode: rawCode, selectedText: selectedText)
+        } else {
+            lexicon?.revertSelection(rawCode: rawCode, selectedText: selectedText)
+        }
         decoder.invalidateCache()
     }
 
     public func forgetSelection(rawCode: String, selectedText: String) {
-        lexicon.forgetSelection(rawCode: rawCode, selectedText: selectedText)
-        adaptiveMemory?.forget(rawCode: rawCode, text: selectedText)
+        if let userMemory {
+            userMemory.forgetSelection(rawCode: rawCode, selectedText: selectedText)
+        } else {
+            lexicon?.forgetSelection(rawCode: rawCode, selectedText: selectedText)
+            adaptiveMemory?.forget(rawCode: rawCode, text: selectedText)
+        }
         decoder.invalidateCache()
     }
 
@@ -293,12 +359,23 @@ public final class MixedEngine: InputEngine, @unchecked Sendable {
         precedingText: String = "",
         appPrior: AppLanguagePrior = .balanced
     ) {
+        if let userMemory {
+            userMemory.recordSelectionWithFeedback(
+                rawCode: rawCode,
+                chosenText: chosenText,
+                skippedTopTexts: skippedTopTexts,
+                precedingText: precedingText,
+                appPrior: appPrior
+            )
+            decoder.invalidateCache()
+            return
+        }
         let isScopedShortEnAcronym = adaptiveMemory != nil
             && appPrior != .balanced
             && CandidateReranker.highConflictShortAcronyms.contains(rawCode.lowercased())
             && !chosenText.contains(where: MixedTextFormatter.isCJK)
         if !isScopedShortEnAcronym {
-            lexicon.recordSelection(rawCode: rawCode, selectedText: chosenText)
+            lexicon?.recordSelection(rawCode: rawCode, selectedText: chosenText)
         }
         adaptiveMemory?.recordSelectionWithFeedback(
             rawCode: rawCode,
@@ -317,12 +394,23 @@ public final class MixedEngine: InputEngine, @unchecked Sendable {
         precedingText: String = "",
         appPrior: AppLanguagePrior = .balanced
     ) {
+        if let userMemory {
+            userMemory.revertSelectionWithFeedback(
+                rawCode: rawCode,
+                chosenText: chosenText,
+                skippedTopTexts: skippedTopTexts,
+                precedingText: precedingText,
+                appPrior: appPrior
+            )
+            decoder.invalidateCache()
+            return
+        }
         let isScopedShortEnAcronym = adaptiveMemory != nil
             && appPrior != .balanced
             && CandidateReranker.highConflictShortAcronyms.contains(rawCode.lowercased())
             && !chosenText.contains(where: MixedTextFormatter.isCJK)
         if !isScopedShortEnAcronym {
-            lexicon.revertSelection(rawCode: rawCode, selectedText: chosenText)
+            lexicon?.revertSelection(rawCode: rawCode, selectedText: chosenText)
         }
         adaptiveMemory?.revertSelectionFeedback(
             rawCode: rawCode,
@@ -335,17 +423,21 @@ public final class MixedEngine: InputEngine, @unchecked Sendable {
     }
 
     public func observeTopicText(_ text: String) {
-        adaptiveMemory?.observeTopicText(text)
+        if let userMemory {
+            userMemory.observeTopicText(text)
+        } else {
+            adaptiveMemory?.observeTopicText(text)
+        }
         decoder.invalidateCache()
     }
 
     private func userContextMargin(
         rawCode: String,
         candidate: Candidate,
-        context: TypingContext
+        context: TypingContext,
+        snapshot: UserMemorySnapshot
     ) -> Double {
-        guard let adaptiveMemory else { return 0.0 }
-        let fullMargin = adaptiveMemory.contextMarginBonus(
+        let fullMargin = snapshot.contextMarginBonus(
             rawCode: rawCode,
             text: candidate.text,
             precedingText: context.precedingText,
@@ -359,7 +451,7 @@ public final class MixedEngine: InputEngine, @unchecked Sendable {
         let isMultiSyllable = rawCode.count > 2
         for seg in candidate.segments {
             let requireBigramOnly = isMultiSyllable && !seg.isEnglish && seg.rawSlice.count <= 2
-            segMargin += adaptiveMemory.contextMarginBonus(
+            segMargin += snapshot.contextMarginBonus(
                 rawCode: seg.rawSlice,
                 text: seg.text,
                 precedingText: prefix,
