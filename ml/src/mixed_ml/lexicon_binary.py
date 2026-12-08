@@ -942,3 +942,43 @@ class LexiconBinaryReader:
             self._read_entry(self.en_pool_offset, self._sym_buckets[b_off + i])
             for i in range(count)
         ]
+
+    @staticmethod
+    def _iter_dat_items(units: Sequence[int], alphabet: Sequence[int]) -> Iterable[Tuple[str, int]]:
+        n = len(units)
+        if n == 0:
+            return
+        stack: List[Tuple[int, bytearray]] = [(0, bytearray())]
+        while stack:
+            pos, prefix = stack.pop()
+            unit = units[pos]
+            offset = (unit >> 10) << ((unit & (1 << 9)) >> 6)
+            if (unit >> 8) & 1:
+                leaf_pos = pos ^ offset
+                if leaf_pos < n:
+                    leaf = units[leaf_pos]
+                    if leaf & 0x8000_0000:
+                        yield prefix.decode("ascii"), leaf & 0x7FFF_FFFF
+            base = pos ^ offset
+            for b in alphabet:
+                nxt = base ^ b
+                if nxt < n and (units[nxt] & 0x8000_00FF) == b:
+                    child = bytearray(prefix)
+                    child.append(b)
+                    stack.append((nxt, child))
+
+    def iter_cn_entries(self) -> Iterable[Tuple[str, BinaryEntryRecord]]:
+        """Yield `(sp_code, BinaryEntryRecord)` for every Chinese entry in `CnDAT`."""
+        for sp_code, val in self._iter_dat_items(self._cn_dat, range(97, 123)):
+            pool_off = val & 0x3F_FFFF
+            count = (val >> 22) & 0x1FF
+            for i in range(count):
+                yield sp_code, self._read_entry(self.cn_pool_offset, pool_off + i)
+
+    def iter_en_entries(self) -> Iterable[Tuple[str, BinaryEntryRecord]]:
+        """Yield `(lower_key, BinaryEntryRecord)` for every English / mixed CN-EN entry in `EnDAT`."""
+        for lower_key, val in self._iter_dat_items(self._en_dat, range(33, 127)):
+            pool_off = val & 0x3F_FFFF
+            count = (val >> 22) & 0x1FF
+            for i in range(count):
+                yield lower_key, self._read_entry(self.en_pool_offset, pool_off + i)

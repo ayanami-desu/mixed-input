@@ -15,14 +15,6 @@ public enum UserWordLanguageCategory: String, CaseIterable, Identifiable, Sendab
         }
     }
 
-    var sqliteCode: Int32 {
-        switch self {
-        case .chinese: return 0
-        case .english: return 1
-        case .mixed: return 2
-        }
-    }
-
     public static func classify(_ text: String) -> UserWordLanguageCategory {
         var hasCJK = false
         var hasASCII = false

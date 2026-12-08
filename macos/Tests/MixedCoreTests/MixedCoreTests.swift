@@ -198,8 +198,8 @@ final class MixedCoreTests: XCTestCase {
         XCTAssertTrue(expiredSnap.tier2Tokens.isEmpty)
     }
 
-    func testPostLatticeDisambiguatorBidirectionalContext() {
-        let disambiguator = PostLatticeDisambiguator()
+    func testCandidateRerankerBidirectionalContext() {
+        let reranker = CandidateReranker(model: .default, gramLM: nil)
         let cnCand = Candidate(
             text: "这个是组件太卡了",
             rawCode: "vegeuizujmtdkale",
@@ -225,7 +225,7 @@ final class MixedCoreTests: XCTestCase {
             ]
         )
         let techCtx = TypingContext(precedingText: "帮我优化一下前端，")
-        let reranked = disambiguator.rerank(candidates: [cnCand, enCand], context: techCtx, limit: 2)
+        let reranked = reranker.rerank(candidates: [cnCand, enCand], context: techCtx, limit: 2)
         XCTAssertEqual(reranked.first?.text, "这个 UI 组件太卡了")
     }
 
@@ -421,7 +421,7 @@ final class MixedCoreTests: XCTestCase {
         lexicon.addEnglishEntry(key: "python", canonical: "Python", weight: 30_000, isProperNoun: true)
         lexicon.addEnglishEntry(key: "ui", canonical: "UI", weight: 30_000, isProperNoun: true)
 
-        let memory = AdaptiveUserMemory(sqliteURL: nil)
+        let memory = UserMemory(sqliteURL: nil, hanziToCodes: lexicon.phoneticMap())
         memory.observeTopicText("Python 代码")
         memory.recordSelectionWithFeedback(
             rawCode: "ui",
@@ -444,10 +444,10 @@ final class MixedCoreTests: XCTestCase {
         let decoder = MixedLatticeDecoder(
             scheme: scheme,
             lexicon: lexicon,
+            userMemory: memory,
             gramLM: gramLM,
             latticeWeights: weights,
             classLM: .default,
-            adaptiveMemory: memory,
             enableFuzzyTyping: true
         )
 
@@ -535,14 +535,15 @@ final class MixedCoreTests: XCTestCase {
         lexicon.addChineseEntry(spCode: "yi", text: "以", weight: 5_000_000)
         lexicon.addChineseEntry(spCode: "rj", text: "软", weight: 1_000_000)
         lexicon.addChineseEntry(spCode: "jm", text: "件", weight: 1_000_000)
+        let memory = UserMemory(sqliteURL: nil, hanziToCodes: lexicon.phoneticMap())
 
         // Exact phonetic user phrase must be learned cleanly
-        lexicon.recordSelection(rawCode: "rjjm", selectedText: "软件")
-        XCTAssertTrue(lexicon.lookupChinese(spCode: "rjjm", limit: 3).contains(where: { $0.text == "软件" }))
+        memory.recordSelection(rawCode: "rjjm", selectedText: "软件")
+        XCTAssertTrue(memory.snapshot().applyUserFreqBoosts([], rawCode: "rjjm", limit: 3).contains(where: { $0.text == "软件" }))
 
         // Transposed typo (`keiy` -> `可以`) must NOT pollute exact lookup for `keiy`
-        lexicon.recordSelection(rawCode: "keiy", selectedText: "可以")
-        XCTAssertFalse(lexicon.lookupChinese(spCode: "keiy", limit: 3).contains(where: { $0.text == "可以" }))
+        memory.recordSelection(rawCode: "keiy", selectedText: "可以")
+        XCTAssertFalse(memory.snapshot().applyUserFreqBoosts([], rawCode: "keiy", limit: 3).contains(where: { $0.text == "可以" }))
     }
 
     func testCandidateRerankerLatticeStatsParityAndSettingsSnapshot() throws {
@@ -558,7 +559,7 @@ final class MixedCoreTests: XCTestCase {
         ])
 
         let fixedNow = Date(timeIntervalSince1970: 1_700_000_000)
-        let memory = AdaptiveUserMemory(nowProvider: { fixedNow })
+        let memory = UserMemory(hanziToCodes: lexicon.phoneticMap(), nowProvider: { fixedNow })
         memory.observeTopicText("Rust AI compiler")
         memory.recordSelectionWithFeedback(
             rawCode: "ai",
@@ -573,10 +574,10 @@ final class MixedCoreTests: XCTestCase {
         let decoder = MixedLatticeDecoder(
             scheme: scheme,
             lexicon: lexicon,
+            userMemory: memory,
             gramLM: gramLM,
             latticeWeights: weights,
             classLM: .default,
-            adaptiveMemory: memory,
             enableFuzzyTyping: true
         )
 
@@ -587,6 +588,7 @@ final class MixedCoreTests: XCTestCase {
         let reranker = CandidateReranker(model: .default, gramLM: gramLM, classLM: .default)
         let ctxCache = reranker.makeContextCache(for: context)
         let bestScore = decoded[0].score
+        let memSnap = memory.snapshot()
 
         for cand in decoded where cand.latticeStats != nil {
             let featsFromStats = reranker.extractFeatures(
@@ -605,9 +607,9 @@ final class MixedCoreTests: XCTestCase {
                 fuzzyPenalty: cand.fuzzyPenalty,
                 latticeStats: nil
             )
-            let fallbackCache = memory.cacheBonus(forCandidateText: stripped.text, segments: stripped.segments)
+            let fallbackCache = memSnap.cacheBonus(forCandidateText: stripped.text, segments: stripped.segments)
             let fallbackMargin: Double = {
-                let full = memory.contextMarginBonus(
+                let full = memSnap.contextMarginBonus(
                     rawCode: stripped.rawCode,
                     text: stripped.text,
                     precedingText: context.precedingText,
@@ -618,7 +620,7 @@ final class MixedCoreTests: XCTestCase {
                 var prefix = context.precedingText
                 for seg in stripped.segments {
                     let bigramOnly = !seg.isEnglish && seg.rawSlice.count <= 2
-                    sum += memory.contextMarginBonus(
+                    sum += memSnap.contextMarginBonus(
                         rawCode: seg.rawSlice,
                         text: seg.text,
                         precedingText: prefix,

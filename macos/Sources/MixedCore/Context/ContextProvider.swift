@@ -21,7 +21,7 @@ public struct TypingContext: Sendable, Equatable {
     public let appPrior: AppLanguagePrior
     public let isSecureField: Bool
     /// Collision-prone 2–4 char lowercase tokens recently seen in workspace (clipboard/session/window title).
-    /// Used ONLY as a weak disambiguation feature in `PostLatticeDisambiguator`, never as an unconditional lexicon boost.
+    /// Used ONLY as a weak disambiguation feature in `CandidateReranker`, never as an unconditional lexicon boost.
     public let workspaceTier2Tokens: Set<String>
 
     public init(

@@ -2,7 +2,7 @@
 """Zero-dependency CLI to record daily typing pain cases into benchmark_real_pain.jsonl.
 
 Automatically verifies Xiaohe Shuangpin codes against config/shuangpin/xiaohe.json
-and lexicon.sqlite, checks for duplicates, and assigns the next `pain_NNN` id.
+and lexicon.bin, checks for duplicates, and assigns the next `pain_NNN` id.
 """
 
 from __future__ import annotations
@@ -10,24 +10,26 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import sqlite3
 import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT / "ml" / "src"))
+from mixed_ml.lexicon_binary import LexiconBinaryReader
+
 DEFAULT_DATASET = REPO_ROOT / "ml" / "data" / "benchmark_real_pain.jsonl"
 DEFAULT_SCHEME = REPO_ROOT / "config" / "shuangpin" / "xiaohe.json"
-DEFAULT_DB = Path.home() / "Library" / "Application Support" / "MixedInput" / "lexicon.sqlite"
+DEFAULT_LEXICON_BIN = Path.home() / "Library" / "Application Support" / "MixedInput" / "lexicon.bin"
 
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 PAIN_ID_RE = re.compile(r"^pain_(\d+)$")
 
 
 class XiaoheVerifier:
-    """Minimal stdlib-only Xiaohe Shuangpin + SQLite verifier."""
+    """Minimal stdlib-only Xiaohe Shuangpin + lexicon.bin verifier."""
 
-    def __init__(self, scheme_path: Path, db_path: Path) -> None:
+    def __init__(self, scheme_path: Path, lexicon_bin_path: Path) -> None:
         raw = json.loads(scheme_path.read_text(encoding="utf-8"))
         self.initials: Dict[str, str] = dict(raw["initials"])
         self.zero_initials: Dict[str, str] = dict(raw["zero_initials"])
@@ -48,30 +50,32 @@ class XiaoheVerifier:
                         self.code_to_syllable[code] = cand
                         break
 
-        if not db_path.exists():
-            raise FileNotFoundError(f"Lexicon SQLite not found: {db_path}")
-        self.conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        if not lexicon_bin_path.exists():
+            raise FileNotFoundError(f"Lexicon binary not found: {lexicon_bin_path}")
+        self.reader = LexiconBinaryReader(lexicon_bin_path, verify_crc=False)
 
     def close(self) -> None:
-        self.conn.close()
+        return None
 
     def is_valid_initial(self, ch: str) -> bool:
         k = ch.lower()
         return k in self.initials or k in {"a", "e", "o"}
 
     def has_cn_exact(self, sp_code: str, text: str) -> bool:
-        row = self.conn.execute(
-            "SELECT 1 FROM cn_entries WHERE sp_code = ? AND text = ? LIMIT 1",
-            (sp_code.lower(), text),
-        ).fetchone()
-        return row is not None
+        code = sp_code.lower()
+        if any(r.text == text for r in self.reader.lookup_chinese(code, limit=512)):
+            return True
+        return any(r.text == text for r in self.reader.lookup_mixed_cn_en(code, limit=32))
 
     def has_cn_prefix_char(self, initial: str, ch: str) -> bool:
-        row = self.conn.execute(
-            "SELECT 1 FROM cn_entries WHERE sp_code LIKE ? AND text = ? LIMIT 1",
-            (f"{initial.lower()}_", ch),
-        ).fetchone()
-        return row is not None
+        init = initial.lower()
+        for fk in "abcdefghijklmnopqrstuvwxyz":
+            pair = init + fk
+            if self.reader.is_valid_pair(pair) and any(
+                r.text == ch for r in self.reader.lookup_chinese(pair, limit=512)
+            ):
+                return True
+        return False
 
     def verify(
         self,
@@ -263,7 +267,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     )
     parser.add_argument("--notes", default="", help="Optional description of the failure/friction")
     parser.add_argument("--dataset", type=Path, default=DEFAULT_DATASET, help="Target JSONL path")
-    parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="Path to lexicon.sqlite")
+    parser.add_argument("--lexicon-bin", type=Path, default=DEFAULT_LEXICON_BIN, help="Path to lexicon.bin")
     parser.add_argument("--scheme", type=Path, default=DEFAULT_SCHEME, help="Path to xiaohe.json")
     parser.add_argument(
         "--allow-incomplete",
@@ -297,7 +301,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             )
             return 1
 
-    verifier = XiaoheVerifier(args.scheme, args.db)
+    verifier = XiaoheVerifier(args.scheme, args.lexicon_bin)
     try:
         ok, detail = verifier.verify(
             args.raw_code,

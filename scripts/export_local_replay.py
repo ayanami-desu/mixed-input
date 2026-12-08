@@ -12,7 +12,7 @@ Usage:
   # Export with chronological dev / blind-heldout split (latest 20% held out)
   python3 scripts/export_local_replay.py --heldout-ratio 0.2
 
-  # Export and immediately evaluate Cold-Start vs Live-Memory accuracy
+  # Export and immediately evaluate Cold-Start accuracy on lexicon.bin
   python3 scripts/export_local_replay.py --eval
 """
 
@@ -22,8 +22,6 @@ import argparse
 import collections
 import json
 import re
-import shutil
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -34,7 +32,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_LOG = Path.home() / ".config" / "mixed-input" / "friction_log.jsonl"
 DEFAULT_OUT = Path.home() / ".config" / "mixed-input" / "personal_replay.jsonl"
 DEFAULT_HELDOUT_OUT = Path.home() / ".config" / "mixed-input" / "personal_heldout.jsonl"
-DEFAULT_DB = Path.home() / "Library" / "Application Support" / "MixedInput" / "lexicon.sqlite"
+DEFAULT_LEXICON_BIN = Path.home() / "Library" / "Application Support" / "MixedInput" / "lexicon.bin"
 DEFAULT_GRAM = Path.home() / "Library" / "Application Support" / "MixedInput" / "zh-hans-t-essay-bgw-compact.gram"
 DEFAULT_SCHEME = REPO_ROOT / "config" / "shuangpin" / "xiaohe.json"
 DEFAULT_HOTWORDS = Path.home() / ".config" / "mixed-input" / "hotwords.yaml"
@@ -188,30 +186,10 @@ def write_jsonl(path: Path, rows: Sequence[Dict[str, Any]]) -> None:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
-def make_cold_start_db(src_db: Path, dst_db: Path) -> Path:
-    """Copy lexicon.sqlite and wipe user personalization tables for unbiased cold-start evaluation."""
-    dst_db.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(src_db, dst_db)
-    conn = sqlite3.connect(str(dst_db))
-    try:
-        cur = conn.cursor()
-        tables = {
-            row[0]
-            for row in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
-        }
-        for tbl in ("user_freq", "user_context_margin"):
-            if tbl in tables:
-                cur.execute(f"DELETE FROM {tbl}")
-        conn.commit()
-    finally:
-        conn.close()
-    return dst_db
-
-
 def run_bench_summary(
     bench_bin: Path,
     dataset_path: Path,
-    db_path: Path,
+    lexicon_bin_path: Path,
     scheme_path: Path,
     gram_path: Optional[Path],
     hotwords_path: Optional[Path],
@@ -223,8 +201,8 @@ def run_bench_summary(
         str(bench_bin),
         "--mode",
         "static",
-        "--db",
-        str(db_path),
+        "--lexicon-bin",
+        str(lexicon_bin_path),
         "--scheme",
         str(scheme_path),
         "--dataset",
@@ -237,9 +215,9 @@ def run_bench_summary(
         char_gram = gram_path.parent / "zh-hans-t-essay-bgc-compact.gram"
         if "bgc" not in gram_path.name.lower() and char_gram.exists():
             cmd.extend(["--char-gram", str(char_gram)])
-    neural_lm = db_path.parent / "models" / "neural_lm.mlmodelc"
+    neural_lm = lexicon_bin_path.parent / "models" / "neural_lm.mlmodelc"
     if not neural_lm.exists():
-        neural_lm = DEFAULT_DB.parent / "models" / "neural_lm.mlmodelc"
+        neural_lm = DEFAULT_LEXICON_BIN.parent / "models" / "neural_lm.mlmodelc"
     if neural_lm.exists():
         cmd.extend(["--neural-lm", str(neural_lm)])
     if hotwords_path and hotwords_path.exists():
@@ -292,9 +270,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--since-ts", type=float, default=None, help="Include only events with timestamp >= since-ts")
     parser.add_argument("--until-ts", type=float, default=None, help="Include only events with timestamp <= until-ts")
     parser.add_argument("--no-dedupe", action="store_true", help="Keep duplicate (raw_code, context, chosen) events")
-    parser.add_argument("--eval", action="store_true", help="Immediately evaluate with mixed-bench (cold-start & live)")
+    parser.add_argument("--eval", action="store_true", help="Immediately evaluate cold-start accuracy with mixed-bench")
     parser.add_argument("--bench-bin", type=Path, default=DEFAULT_BENCH_BIN)
-    parser.add_argument("--db", type=Path, default=DEFAULT_DB)
+    parser.add_argument("--lexicon-bin", type=Path, default=DEFAULT_LEXICON_BIN)
     parser.add_argument("--scheme", type=Path, default=DEFAULT_SCHEME)
     parser.add_argument("--gram", type=Path, default=DEFAULT_GRAM)
     parser.add_argument("--hotwords", type=Path, default=DEFAULT_HOTWORDS)
@@ -343,18 +321,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if not args.bench_bin.exists():
             print(f"Error: mixed-bench not found at {args.bench_bin}", file=sys.stderr)
             return 2
+        if not args.lexicon_bin.exists():
+            print(f"Error: lexicon.bin not found at {args.lexicon_bin}", file=sys.stderr)
+            return 2
         eval_target = args.heldout_out if args.heldout_ratio > 0.0 else args.out
         with tempfile.TemporaryDirectory(prefix="mixed_local_replay_") as tmp_str:
             work_dir = Path(tmp_str)
-            cold_db = make_cold_start_db(args.db, work_dir / "cold_lexicon.sqlite")
             cold_sum = run_bench_summary(
-                args.bench_bin, eval_target, cold_db, args.scheme, args.gram, args.hotwords, work_dir, "cold"
+                args.bench_bin, eval_target, args.lexicon_bin, args.scheme, args.gram, args.hotwords, work_dir, "cold"
             )
-            live_sum = run_bench_summary(
-                args.bench_bin, eval_target, args.db, args.scheme, args.gram, args.hotwords, work_dir, "live"
-            )
-        print("\n" + format_eval_summary(f"Cold-Start (zero user_freq) on {eval_target.name}", cold_sum))
-        print("\n" + format_eval_summary(f"Live-Memory (current DB)   on {eval_target.name}", live_sum))
+        print("\n" + format_eval_summary(f"Cold-Start (lexicon.bin) on {eval_target.name}", cold_sum))
 
     return 0
 

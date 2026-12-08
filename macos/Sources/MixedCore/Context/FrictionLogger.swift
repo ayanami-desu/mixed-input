@@ -81,7 +81,7 @@ public final class FrictionLogger: @unchecked Sendable {
         let event = FrictionEvent(
             timestamp: Int64(Date().timeIntervalSince1970),
             type: type,
-            appPrior: AdaptiveUserMemory.scopeKey(for: context.appPrior),
+            appPrior: UserMemory.scopeKey(for: context.appPrior),
             rawCode: rawCode,
             topCandidates: Array(topCandidates.prefix(5)),
             chosenText: chosenText,

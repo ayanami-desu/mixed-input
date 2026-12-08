@@ -3,7 +3,7 @@
 SegmentFault (via public V2EX JSON API and HuggingFace m-a-p/COIG-CQIA), and merge with
 GitHub corpus into a unified stratified multi-source train + heldout benchmark.
 
-Zero external Python dependencies (stdlib + lexicon.sqlite).
+Zero external Python dependencies (stdlib + lexicon.bin).
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from mixed_ml.collect_github_corpus import (
-    DEFAULT_DB,
+    DEFAULT_LEXICON_BIN,
     REPO_ROOT,
     PhraseFirstXiaoheEncoder,
     classify_clause,
@@ -217,7 +217,7 @@ def load_existing_github_rows(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Collect multi-source real Chinese/mixed corpora.")
-    parser.add_argument("--db", type=Path, default=DEFAULT_DB)
+    parser.add_argument("--lexicon-bin", type=Path, default=DEFAULT_LEXICON_BIN)
     parser.add_argument("--train-out", type=Path, default=REPO_ROOT / "ml" / "data" / "real_multisource_train.jsonl")
     parser.add_argument("--heldout-out", type=Path, default=REPO_ROOT / "ml" / "data" / "real_multisource_heldout.jsonl")
     parser.add_argument("--heldout-per-source", type=int, default=200)
@@ -225,7 +225,7 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
-    encoder = PhraseFirstXiaoheEncoder(args.db)
+    encoder = PhraseFirstXiaoheEncoder(args.lexicon_bin)
     seen_expected: Set[str] = set()
     seen_raw: Set[str] = set()
     by_source: Dict[str, List[Dict[str, object]]] = {}

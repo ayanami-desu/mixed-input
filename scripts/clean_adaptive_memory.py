@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Safely inspect and clean polluted rows in AdaptiveUserMemory (`user_context_margin`).
+"""Safely inspect and clean polluted rows in UserMemory (`user_context_margin`).
 
 Default mode is `--dry-run` (read-only inspection). Pass `--apply` to create a
 WAL-safe timestamped SQLite backup first and delete:
@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Tuple
 
-DEFAULT_DB = Path.home() / "Library" / "Application Support" / "MixedInput" / "lexicon.sqlite"
+DEFAULT_DB = Path.home() / "Library" / "Application Support" / "MixedInput" / "user.sqlite"
 DEFAULT_MAX_SHORT_MARGIN = 1.2
 
 
@@ -164,7 +164,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Safely inspect and clean polluted rows in user_context_margin."
     )
-    parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="SQLite lexicon path")
+    parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="UserMemory SQLite path (user.sqlite)")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--dry-run",

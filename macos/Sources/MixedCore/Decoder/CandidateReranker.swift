@@ -3,53 +3,6 @@ import Foundation
 import os
 #endif
 
-/// 14-dimensional v1 linear disambiguator weights (retained for config/test compatibility;
-/// folded directly into `CandidateReranker` as a 20-dimensional model with zeroed v2 tail).
-public struct DisambiguatorWeights: Sendable, Codable, Equatable {
-    public static let featureCount = 14
-
-    public let weights: [Double]
-    public let version: Int
-
-    public init(weights: [Double], version: Int = 1) {
-        self.weights = weights
-        self.version = version
-    }
-
-    public static let `default` = DisambiguatorWeights(
-        weights: [
-            1.00,  // f0: latticeMargin (<= 0.0, primary anchor)
-            -1.40, // f1: cnUnmatchedRatio (penalizes broken Chinese collocations)
-            0.35,  // f2: cnAvgBonus (rewards strong Chinese collocations)
-            -2.40, // f3: hasShortTechEn (conservative base penalty preventing pure-CN hijack)
-            2.80,  // f4: shortEn_x_sentTech (bidirectional in-sentence engineering context)
-            2.20,  // f5: shortEn_x_prevTech (preceding engineering context)
-            -2.20, // f6: shortEn_x_sentProse (in-sentence everyday prose suppresses short EN)
-            -1.60, // f7: shortEn_x_prevProse (preceding everyday prose suppresses short EN)
-            1.20,  // f8: shortEn_x_otherEn (co-occurring unambiguous English token)
-            1.60,  // f9: shortEn_x_workspaceTier2 (Route 1 Tier-2 workspace presence)
-            0.90,  // f10: shortEn_x_appEnHeavy
-            -1.00, // f11: shortEn_x_appCnHeavy
-            0.95,  // f12: techCnInTechCtx (engineering CN terms inside tech sentences)
-            -0.55, // f13: singleCharCnRatio (discourages fragmented single-char Chinese paths)
-        ],
-        version: 1
-    )
-
-    public static func load(from url: URL) throws -> DisambiguatorWeights {
-        let data = try Data(contentsOf: url)
-        let decoded = try JSONDecoder().decode(DisambiguatorWeights.self, from: data)
-        guard decoded.weights.count == featureCount else {
-            throw NSError(
-                domain: "DisambiguatorWeights",
-                code: -1,
-                userInfo: [NSLocalizedDescriptionKey: "Expected \(featureCount) weights, got \(decoded.weights.count)"]
-            )
-        }
-        return decoded
-    }
-}
-
 /// Optional explicit candidate-level signal overrides supplied to `CandidateReranker`
 /// (e.g. offline feature dumping or synthetic unit-test candidates without `latticeStats`).
 public struct RerankerSignals: Sendable, Equatable {
@@ -77,8 +30,7 @@ public struct RerankerSignals: Sendable, Equatable {
     }
 }
 
-/// Lightweight (<4 KB JSON) linear reranker model with optional MLP layers retained for JSON compatibility:
-/// `score(x) = wLinear · x + (hiddenDim > 0 ? w2 · ReLU(W1 · x + b1) : 0) + b2`.
+/// Lightweight (<4 KB JSON) 20-dimensional linear reranker model: `score(x) = wLinear · x + b2`.
 public struct RerankerModel: Sendable, Codable, Equatable {
     public static let featureCount = 20
 
@@ -93,58 +45,28 @@ public struct RerankerModel: Sendable, Codable, Equatable {
 
     public let version: Int
     public let inputDim: Int
-    public let hiddenDim: Int
     public let wLinear: [Double]
-    public let w1: [[Double]]
-    public let b1: [Double]
-    public let w2: [Double]
     public let b2: Double
     public let featureNames: [String]?
 
     public init(
         version: Int = 2,
         inputDim: Int = RerankerModel.featureCount,
-        hiddenDim: Int = 0,
         wLinear: [Double],
-        w1: [[Double]] = [],
-        b1: [Double] = [],
-        w2: [Double] = [],
         b2: Double = 0.0,
         featureNames: [String]? = RerankerModel.defaultFeatureNames
     ) {
         self.version = version
         self.inputDim = inputDim
-        self.hiddenDim = hiddenDim
         self.wLinear = wLinear
-        self.w1 = w1
-        self.b1 = b1
-        self.w2 = w2
         self.b2 = b2
         self.featureNames = featureNames
     }
 
-    public init(disambiguatorWeights: DisambiguatorWeights) {
-        var padded = disambiguatorWeights.weights
-        if padded.count < Self.featureCount {
-            padded.append(contentsOf: repeatElement(0.0, count: Self.featureCount - padded.count))
-        } else if padded.count > Self.featureCount {
-            padded = Array(padded.prefix(Self.featureCount))
-        }
-        self.init(
-            version: disambiguatorWeights.version,
-            inputDim: Self.featureCount,
-            hiddenDim: 0,
-            wLinear: padded,
-            w1: [],
-            b1: [],
-            w2: [],
-            b2: 0.0,
-            featureNames: Self.defaultFeatureNames
-        )
-    }
-
-    public static let `default`: RerankerModel = {
-        let linear: [Double] = [
+    public static let `default`: RerankerModel = RerankerModel(
+        version: 2,
+        inputDim: featureCount,
+        wLinear: [
             1.0,     // f0: lattice_margin
             -1.3434, // f1: cn_unmatched_ratio
             0.3717,  // f2: cn_avg_bonus
@@ -165,35 +87,20 @@ public struct RerankerModel: Sendable, Codable, Equatable {
             -1.00,   // f17: fuzzy_penalty
             0.55,    // f18: prev_english_proper_noun
             0.70,    // f19: clause_consistency
-        ]
-        return RerankerModel(
-            version: 2,
-            inputDim: featureCount,
-            hiddenDim: 0,
-            wLinear: linear,
-            w1: [],
-            b1: [],
-            w2: [],
-            b2: 0.0,
-            featureNames: defaultFeatureNames
-        )
-    }()
+        ],
+        b2: 0.0,
+        featureNames: defaultFeatureNames
+    )
 
     public static func load(from url: URL) throws -> RerankerModel {
         let data = try Data(contentsOf: url)
         let model = try JSONDecoder().decode(RerankerModel.self, from: data)
-        guard model.inputDim > 0,
-              model.hiddenDim >= 0,
-              model.wLinear.count == model.inputDim,
-              model.w1.count == model.hiddenDim,
-              model.b1.count == model.hiddenDim,
-              model.w2.count == model.hiddenDim,
-              model.w1.allSatisfy({ $0.count == model.inputDim }) else {
+        guard model.inputDim > 0, model.wLinear.count == model.inputDim else {
             throw NSError(
                 domain: "RerankerModel",
                 code: -1,
                 userInfo: [
-                    NSLocalizedDescriptionKey: "Invalid RerankerModel dimensions (inputDim=\(model.inputDim), hiddenDim=\(model.hiddenDim))",
+                    NSLocalizedDescriptionKey: "Invalid RerankerModel dimensions (inputDim=\(model.inputDim), weights=\(model.wLinear.count))",
                 ]
             )
         }
@@ -203,79 +110,22 @@ public struct RerankerModel: Sendable, Codable, Equatable {
     public func save(to url: URL) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(self)
-        try data.write(to: url, options: .atomic)
+        try encoder.encode(self).write(to: url, options: .atomic)
     }
 
-    /// Evaluate `wLinear · x + (w2 · ReLU(W1 · x + b1) + b2)` in pure Swift.
+    /// Evaluate `wLinear · x + b2` in pure Swift.
     public func score(features: [Double]) -> Double {
-        features.withUnsafeBufferPointer { buf in
-            scoreBuffer(buf)
-        }
+        features.withUnsafeBufferPointer { scoreBuffer($0) }
     }
 
     @inline(__always)
     func scoreBuffer(_ features: UnsafeBufferPointer<Double>) -> Double {
         let n = min(features.count, min(inputDim, wLinear.count))
-        var linear = 0.0
+        var linear = b2
         for i in 0..<n {
             linear += wLinear[i] * features[i]
         }
-
-        let hCount = min(hiddenDim, min(w1.count, min(b1.count, w2.count)))
-        if hCount == 0 {
-            return linear + b2
-        }
-        var mlp = b2
-        for h in 0..<hCount {
-            let weight = w2[h]
-            if weight == 0.0 { continue }
-            var act = b1[h]
-            let row = w1[h]
-            let rowN = min(n, row.count)
-            for i in 0..<rowN {
-                act += row[i] * features[i]
-            }
-            if act > 0.0 {
-                mlp += weight * act
-            }
-        }
-        return linear + mlp
-    }
-
-    /// Rerank an existing candidate list using an arbitrary feature extractor (never invents or mutates text).
-    public func rerank(
-        candidates: [Candidate],
-        featureExtractor: (Candidate) -> [Double],
-        limit: Int
-    ) -> [Candidate] {
-        guard limit > 0, !candidates.isEmpty else { return [] }
-        guard candidates.count > 1 else { return Array(candidates.prefix(limit)) }
-
-        var scored: [(candidate: Candidate, score: Double)] = []
-        scored.reserveCapacity(candidates.count)
-
-        for cand in candidates {
-            let feats = featureExtractor(cand)
-            let s = score(features: feats)
-            let updated = Candidate(
-                text: cand.text,
-                rawCode: cand.rawCode,
-                score: s,
-                source: .disambiguator,
-                segments: cand.segments,
-                consumedCodeLength: cand.consumedCodeLength,
-                fuzzyPenalty: cand.fuzzyPenalty,
-                latticeStats: cand.latticeStats
-            )
-            scored.append((updated, s))
-        }
-
-        scored.sort {
-            if $0.score != $1.score { return $0.score > $1.score }
-            return $0.candidate.text < $1.candidate.text
-        }
-        return scored.prefix(limit).map(\.candidate)
+        return linear
     }
 }
 
@@ -450,13 +300,12 @@ private struct CJKTermWindowMatcher: Sendable {
     }
 }
 
-/// Unified single-pass L2A candidate reranker replacing the legacy two-layer
-/// `PostLatticeDisambiguator` + `NeuralPairwiseReranker` stack.
+/// Unified single-pass L2A linear candidate reranker.
 ///
 /// Key properties:
 /// - Precomputes all preceding-context features (`prevTech`, `prevProse`, `ClassLM` summary) ONCE per `rerank()` call.
 /// - Reads intra-sentence `.gram` collocation stats, `classBonus`, `cacheBonus`, and `userContextMargin`
-///   directly from `Candidate.latticeStats` (0 redundant `.gram` or `ClassLM`/`AdaptiveMemory` lookups on live paths).
+///   directly from `Candidate.latticeStats` (0 redundant `.gram` or `ClassLM`/`UserMemory` lookups on live paths).
 /// - Uses a zero-allocation scalar trie (`CJKTermWindowMatcher`) and stack-buffer linear scoring.
 public final class CandidateReranker: Sendable {
     public let model: RerankerModel
@@ -558,18 +407,6 @@ public final class CandidateReranker: Sendable {
         self.model = model
         self.gramLM = gramLM
         self.classLM = classLM
-    }
-
-    public convenience init(
-        disambiguatorWeights: DisambiguatorWeights,
-        gramLM: RimeGramLM? = nil,
-        classLM: CrossLingualClassLM = .default
-    ) {
-        self.init(
-            model: RerankerModel(disambiguatorWeights: disambiguatorWeights),
-            gramLM: gramLM,
-            classLM: classLM
-        )
     }
 
     public func makeContextCache(for context: TypingContext) -> ContextCache {
@@ -692,27 +529,6 @@ public final class CandidateReranker: Sendable {
                 context: context,
                 contextCache: cache,
                 signals: signals
-            )
-        }
-        return out
-    }
-
-    /// Extract the 14-dimensional base feature vector (used by `mixed-bench --dump-features` and v1 tests).
-    public func extractBaseFeatures(
-        candidate: Candidate,
-        bestLatticeScore: Double,
-        context: TypingContext,
-        contextCache: ContextCache? = nil
-    ) -> [Double] {
-        let cache = contextCache ?? makeContextCache(for: context)
-        var out = Array(repeating: 0.0, count: DisambiguatorWeights.featureCount)
-        out.withUnsafeMutableBufferPointer { buf in
-            _ = fillBaseFeatures(
-                into: buf,
-                candidate: candidate,
-                bestLatticeScore: bestLatticeScore,
-                context: context,
-                contextCache: cache
             )
         }
         return out
@@ -910,35 +726,5 @@ public final class CandidateReranker: Sendable {
             shortLowerEnCount: shortLowerEnCount,
             switches: switches
         )
-    }
-}
-
-/// Backward-compatible 14-feature facade delegating directly to `CandidateReranker`.
-public final class PostLatticeDisambiguator: Sendable {
-    public let weights: DisambiguatorWeights
-    private let reranker: CandidateReranker
-
-    public static let highConflictShortAcronyms = CandidateReranker.highConflictShortAcronyms
-    public static let featureNames = CandidateReranker.baseFeatureNames
-
-    public init(weights: DisambiguatorWeights = .default, gramLM: RimeGramLM? = nil) {
-        self.weights = weights
-        self.reranker = CandidateReranker(disambiguatorWeights: weights, gramLM: gramLM)
-    }
-
-    public func rerank(
-        candidates: [Candidate],
-        context: TypingContext,
-        limit: Int
-    ) -> [Candidate] {
-        reranker.rerank(candidates: candidates, context: context, limit: limit)
-    }
-
-    public func extractFeatures(
-        candidate: Candidate,
-        bestLatticeScore: Double,
-        context: TypingContext
-    ) -> [Double] {
-        reranker.extractBaseFeatures(candidate: candidate, bestLatticeScore: bestLatticeScore, context: context)
     }
 }

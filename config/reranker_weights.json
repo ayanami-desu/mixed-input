@@ -1,7 +1,6 @@
 {
   "version": 2,
   "inputDim": 20,
-  "hiddenDim": 0,
   "featureNames": [
     "lattice_margin",
     "cn_unmatched_ratio",
@@ -46,8 +45,5 @@
     0.55,
     0.7
   ],
-  "w1": [],
-  "b1": [],
-  "w2": [],
   "b2": 0.0
 }

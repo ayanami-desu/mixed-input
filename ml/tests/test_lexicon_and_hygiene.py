@@ -15,9 +15,10 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 import clean_adaptive_memory as hygiene
+from mixed_ml.lexicon_binary import LexiconBinaryReader
 from mixed_ml.lexicon_compiler import (
     DEFAULT_CN_TECH_SUPPLEMENT_PATH,
-    compile_lexicon,
+    compile_binary_lexicon,
     parse_chinese_tsv,
     parse_rime_en_dict_yaml,
 )
@@ -106,33 +107,20 @@ class TestLexiconCompilerAndHygiene(unittest.TestCase):
         self.assertLess(by_text["触发"][1], 500276)
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = Path(tmpdir) / "lexicon.sqlite"
-            stats = compile_lexicon(output_db=db_path)
+            bin_path = Path(tmpdir) / "lexicon.bin"
+            stats = compile_binary_lexicon(output_bin=bin_path)
             self.assertEqual(stats["cn_entries"], len(entries))
-            # Atomic swap must leave no stray temp files or WAL/SHM sidecars.
-            leftovers = [p.name for p in Path(tmpdir).iterdir() if p.name != "lexicon.sqlite"]
+            # Atomic swap must leave no stray temp files.
+            leftovers = [p.name for p in Path(tmpdir).iterdir() if p.name != "lexicon.bin"]
             self.assertEqual(leftovers, [])
-            conn = sqlite3.connect(str(db_path))
-            rows = dict(
-                conn.execute("SELECT text, sp_code FROM cn_entries").fetchall()
-            )
-            conn.close()
+            reader = LexiconBinaryReader(bin_path)
+            rows = {rec.text: sp_code for sp_code, rec in reader.iter_cn_entries()}
             self.assertEqual(rows["对端"], "dvdr")
             self.assertEqual(rows["流控"], "lqks")
             self.assertEqual(rows["子代理"], "ziddli")
             self.assertEqual(rows["灰测"], "hvce")
             self.assertEqual(rows["隧道池"], "svdcii")
             self.assertEqual(rows["工作树"], "gszouu")
-
-            # Recompiling over an existing DB preserves user_freq cleanly via temp file + atomic replace.
-            conn2 = sqlite3.connect(str(db_path))
-            conn2.execute("INSERT INTO user_freq VALUES ('dujnjk', '独角鲸', 3, 1700000000)")
-            conn2.commit()
-            conn2.close()
-            stats2 = compile_lexicon(output_db=db_path, preserve_user_data=True)
-            self.assertEqual(stats2["preserved_user_freq"], 1)
-            leftovers2 = [p.name for p in Path(tmpdir).iterdir() if p.name != "lexicon.sqlite"]
-            self.assertEqual(leftovers2, [])
 
     def test_clean_adaptive_memory_is_safe_and_idempotent(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -275,21 +263,39 @@ class TestLexiconCompilerAndHygiene(unittest.TestCase):
                 "设计稿\t100\n",
                 encoding="utf-8",
             )
-            db_path = tmp / "lexicon.sqlite"
-            stats = compile_lexicon(
-                output_db=db_path,
+            bin_path = tmp / "lexicon.bin"
+            stats = compile_binary_lexicon(
+                output_bin=bin_path,
                 rime_dicts=[char_dict, base_dict],
                 rime_unannotated_dicts=[unannotated],
                 cn_dicts=[],
                 gram_path=live_gram,
+                clean_noise=False,
             )
             self.assertGreaterEqual(stats["cn_calibrated_unannotated"], 2)
-            conn = sqlite3.connect(str(db_path))
-            weights = dict(conn.execute("SELECT text, weight FROM cn_entries").fetchall())
-            conn.close()
-            self.assertEqual(weights["稀有词"], 15, "Explicit base weight must not be overwritten by flat tencent entry")
-            self.assertEqual(weights["缩阴药"], 10, "Zero-evidence tencent entry must be demoted to 10")
-            self.assertGreater(weights["设计稿"], 100, "Gram-backed entry should be calibrated above default 100")
+            reader = LexiconBinaryReader(bin_path)
+            scores = {rec.text: rec.score_q for _, rec in reader.iter_cn_entries()}
+            from mixed_ml.lexicon_binary import score_to_score_q
+
+            self.assertEqual(scores["稀有词"], score_to_score_q(15), "Explicit base weight must not be overwritten by flat tencent entry")
+            self.assertEqual(scores["缩阴药"], score_to_score_q(10), "Zero-evidence tencent entry must be demoted to 10")
+            self.assertGreater(scores["设计稿"], score_to_score_q(100), "Gram-backed entry should be calibrated above default 100")
+
+            # With default clean_noise=True, uncalibrated zero-evidence tencent junk is filtered out completely.
+            clean_bin = tmp / "lexicon_clean.bin"
+            compile_binary_lexicon(
+                output_bin=clean_bin,
+                rime_dicts=[char_dict, base_dict],
+                rime_unannotated_dicts=[unannotated],
+                cn_dicts=[],
+                gram_path=live_gram,
+                clean_noise=True,
+            )
+            clean_reader = LexiconBinaryReader(clean_bin)
+            clean_texts = {rec.text for _, rec in clean_reader.iter_cn_entries()}
+            self.assertNotIn("缩阴药", clean_texts)
+            self.assertIn("设计稿", clean_texts)
+            self.assertIn("稀有词", clean_texts)
 
     def test_export_local_replay_cleaning_dedupe_and_cold_start(self) -> None:
         import importlib.util
@@ -312,26 +318,7 @@ class TestLexiconCompilerAndHygiene(unittest.TestCase):
         self.assertEqual(stats["deduped"], 1)
         self.assertEqual([r["category"] for r in rows], ["partial_initial", "mixed_cn_en", "backspace_retype"])
         self.assertEqual(rows[0]["occurrences"], 2)
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmp = Path(tmpdir)
-            src_db = tmp / "live.sqlite"
-            conn = sqlite3.connect(str(src_db))
-            conn.execute("CREATE TABLE cn_entries (text TEXT, weight INT)")
-            conn.execute("CREATE TABLE user_freq (text TEXT, count INT)")
-            conn.execute("CREATE TABLE user_context_margin (k TEXT, v REAL)")
-            conn.execute("INSERT INTO cn_entries VALUES ('界面', 5000)")
-            conn.execute("INSERT INTO user_freq VALUES ('界面', 99)")
-            conn.execute("INSERT INTO user_context_margin VALUES ('k', 1.5)")
-            conn.commit()
-            conn.close()
-
-            cold_db = mod.make_cold_start_db(src_db, tmp / "cold.sqlite")
-            conn = sqlite3.connect(str(cold_db))
-            self.assertEqual(conn.execute("SELECT COUNT(*) FROM cn_entries").fetchone()[0], 1)
-            self.assertEqual(conn.execute("SELECT COUNT(*) FROM user_freq").fetchone()[0], 0)
-            self.assertEqual(conn.execute("SELECT COUNT(*) FROM user_context_margin").fetchone()[0], 0)
-            conn.close()
+        self.assertEqual(mod.DEFAULT_LEXICON_BIN.name, "lexicon.bin")
 
     def test_train_lattice_weights_respects_fixed_offset_and_val_selection(self) -> None:
         from mixed_ml.train_lattice_weights import (

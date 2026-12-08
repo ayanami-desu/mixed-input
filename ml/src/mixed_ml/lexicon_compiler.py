@@ -1,18 +1,15 @@
-"""Compile rime-ice YAML dictionaries + English lexicons + hotwords into SQLite DB or binary lexicon.bin."""
+"""Compile rime-ice YAML dictionaries + English lexicons + hotwords into Spec A binary `lexicon.bin`."""
 
 from __future__ import annotations
 
 import argparse
-import os
 import re
-import sqlite3
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from mixed_ml.lexicon_binary import (
     DEFAULT_CLASS_LM_PATH,
-    FLAG_IS_TECH,
     compute_cn_flags,
     compute_en_flags,
     load_class_token_map,
@@ -33,43 +30,6 @@ MAX_CN_CODE_LEN = 16
 DANGLING_TAIL_CHARS = frozenset("把被的与及或而但")
 DANGLING_HEAD_CHARS = frozenset("的了着过地得吗呢吧啊嘛")
 CN_NUMERAL_CHARS = frozenset("〇零一二三四五六七八九十百千万亿两")
-
-
-SCHEMA_SQL = """
-PRAGMA journal_mode = WAL;
-PRAGMA synchronous = NORMAL;
-
-CREATE TABLE IF NOT EXISTS meta (
-    key TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS cn_entries (
-    sp_code TEXT NOT NULL,
-    pinyin TEXT NOT NULL,
-    text TEXT NOT NULL,
-    weight INTEGER NOT NULL DEFAULT 100
-);
-
-CREATE INDEX IF NOT EXISTS idx_cn_sp_code ON cn_entries (sp_code, weight DESC);
-
-CREATE TABLE IF NOT EXISTS en_entries (
-    lower_key TEXT NOT NULL,
-    canonical TEXT NOT NULL,
-    weight INTEGER NOT NULL DEFAULT 100,
-    is_proper_noun INTEGER NOT NULL DEFAULT 0
-);
-
-CREATE INDEX IF NOT EXISTS idx_en_lower_key ON en_entries (lower_key, weight DESC);
-
-CREATE TABLE IF NOT EXISTS user_freq (
-    raw_code TEXT NOT NULL,
-    selected_text TEXT NOT NULL,
-    count INTEGER NOT NULL DEFAULT 1,
-    last_used_ts INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (raw_code, selected_text)
-);
-"""
 
 
 def parse_rime_dict_yaml(path: Path) -> Iterable[Tuple[str, List[str], int]]:
@@ -625,186 +585,6 @@ def _collect_lexicon_entries(
     }
 
 
-def compile_lexicon(
-    output_db: Path,
-    scheme_path: Path = DEFAULT_XIAOHE_PATH,
-    rime_dicts: Optional[List[Path]] = None,
-    rime_unannotated_dicts: Optional[List[Path]] = None,
-    rime_en_dicts: Optional[List[Path]] = None,
-    rime_mixed_tables: Optional[List[Path]] = None,
-    cn_dicts: Optional[List[Path]] = None,
-    en_dicts: Optional[List[Path]] = None,
-    hotwords_yaml: Optional[Path] = None,
-    gram_path: Optional[Path] = None,
-    preserve_user_data: bool = True,
-    clean_noise: bool = False,
-) -> Dict[str, int]:
-    """Build the SQLite lexicon database consumed by Swift MixedCore."""
-    scheme = ShuangpinScheme.from_json(scheme_path)
-    gram_reader = RimeGramReader(gram_path) if (gram_path is not None and gram_path.exists()) else None
-    output_db.parent.mkdir(parents=True, exist_ok=True)
-
-    saved_user_freq: List[Tuple[str, str, int, int]] = []
-    saved_user_margin: List[Tuple[str, str, str, str, float, int, int]] = []
-    if preserve_user_data and output_db.exists():
-        try:
-            old_conn = sqlite3.connect(f"file:{output_db}?mode=ro", uri=True)
-            tables = {
-                r[0]
-                for r in old_conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table'"
-                ).fetchall()
-            }
-            if "user_freq" in tables:
-                saved_user_freq = old_conn.execute(
-                    "SELECT raw_code, selected_text, count, last_used_ts FROM user_freq"
-                ).fetchall()
-            if "user_context_margin" in tables:
-                saved_user_margin = old_conn.execute(
-                    "SELECT app_scope, prev_token, raw_code, text, margin, count, last_used_ts FROM user_context_margin"
-                ).fetchall()
-            old_conn.close()
-        except sqlite3.DatabaseError:
-            saved_user_freq = []
-            saved_user_margin = []
-
-    collected = _collect_lexicon_entries(
-        scheme=scheme,
-        rime_dicts=rime_dicts,
-        rime_unannotated_dicts=rime_unannotated_dicts,
-        rime_en_dicts=rime_en_dicts,
-        rime_mixed_tables=rime_mixed_tables,
-        cn_dicts=cn_dicts,
-        en_dicts=en_dicts,
-        hotwords_yaml=hotwords_yaml,
-        gram_reader=gram_reader,
-        clean_noise=clean_noise,
-    )
-
-    # Build into a sibling temp file first and atomically swap via os.replace so any
-    # running MixedInputApp never sees a missing or unlinked -wal/-shm during compilation.
-    tmp_db = output_db.with_name(f".{output_db.name}.tmp.{os.getpid()}")
-
-    def cleanup_sqlite_files(base: Path) -> None:
-        for suffix in ("", "-wal", "-shm"):
-            candidate = Path(str(base) + suffix)
-            if candidate.exists():
-                try:
-                    candidate.unlink()
-                except OSError:
-                    pass
-
-    cleanup_sqlite_files(tmp_db)
-    conn: Optional[sqlite3.Connection] = sqlite3.connect(str(tmp_db))
-    cn_count = 0
-    en_count = 0
-    try:
-        conn.executescript(SCHEMA_SQL)
-
-        with conn:
-            conn.executemany(
-                "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
-                [
-                    ("scheme_name", scheme.name),
-                    ("scheme_display_name", scheme.display_name),
-                    ("schema_version", "1"),
-                ],
-            )
-
-            cn_combined: Dict[Tuple[str, str], Tuple[str, int]] = {
-                key: (pinyin, weight)
-                for key, (pinyin, weight, _) in collected["cn_best"].items()
-            }
-            for key, (pinyin, weight) in collected["mixed_best"].items():
-                prev = cn_combined.get(key)
-                if prev is None or weight > prev[1]:
-                    cn_combined[key] = (pinyin, weight)
-
-            cn_rows = [
-                (sp_code, pinyin, text, weight)
-                for (sp_code, text), (pinyin, weight) in cn_combined.items()
-            ]
-            conn.executemany(
-                "INSERT INTO cn_entries (sp_code, pinyin, text, weight) VALUES (?, ?, ?, ?)",
-                cn_rows,
-            )
-            cn_count = len(cn_rows)
-
-            en_rows = [
-                (lk, can, w, prop)
-                for (lk, can), (w, prop, _) in collected["en_best"].items()
-            ]
-            conn.executemany(
-                "INSERT INTO en_entries (lower_key, canonical, weight, is_proper_noun) VALUES (?, ?, ?, ?)",
-                en_rows,
-            )
-            en_count = len(en_rows)
-
-            if saved_user_freq:
-                conn.executemany(
-                    "INSERT OR REPLACE INTO user_freq (raw_code, selected_text, count, last_used_ts) VALUES (?, ?, ?, ?)",
-                    saved_user_freq,
-                )
-            if saved_user_margin:
-                conn.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS user_context_margin (
-                        app_scope TEXT NOT NULL,
-                        prev_token TEXT NOT NULL,
-                        raw_code TEXT NOT NULL,
-                        text TEXT NOT NULL,
-                        margin REAL NOT NULL,
-                        count INTEGER NOT NULL,
-                        last_used_ts INTEGER NOT NULL,
-                        PRIMARY KEY (app_scope, prev_token, raw_code, text)
-                    )
-                    """
-                )
-                conn.executemany(
-                    "INSERT OR REPLACE INTO user_context_margin (app_scope, prev_token, raw_code, text, margin, count, last_used_ts) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    saved_user_margin,
-                )
-
-        conn.execute("ANALYZE;")
-        conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
-        conn.execute("PRAGMA journal_mode = DELETE;")
-        conn.close()
-        conn = None
-
-        for suffix in ("-wal", "-shm"):
-            tmp_sidecar = Path(str(tmp_db) + suffix)
-            if tmp_sidecar.exists():
-                tmp_sidecar.unlink()
-
-        os.replace(tmp_db, output_db)
-        # Clear any stale WAL/SHM sidecars left from the previous DB inode after atomic swap.
-        for suffix in ("-wal", "-shm"):
-            old_sidecar = Path(str(output_db) + suffix)
-            if old_sidecar.exists():
-                try:
-                    old_sidecar.unlink()
-                except OSError:
-                    pass
-    except BaseException:
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
-        cleanup_sqlite_files(tmp_db)
-        raise
-
-    return {
-        "cn_entries": cn_count,
-        "cn_skipped": collected["cn_skipped"],
-        "cn_calibrated_curated": collected["cn_calibrated_curated"],
-        "cn_calibrated_unannotated": collected["cn_calibrated_unannotated"],
-        "en_entries": en_count,
-        "preserved_user_freq": len(saved_user_freq),
-        "preserved_user_margin": len(saved_user_margin),
-    }
-
-
 def compile_binary_lexicon(
     output_bin: Path,
     scheme_path: Path = DEFAULT_XIAOHE_PATH,
@@ -910,13 +690,12 @@ def compile_binary_lexicon(
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Compile rime-ice YAML + English/Hotwords into MixedInput SQLite DB or lexicon.bin."
+        description="Compile rime-ice YAML + English/Hotwords into Spec A zero-copy lexicon.bin."
     )
-    parser.add_argument("--output", type=Path, default=None, help="Output SQLite DB path")
     parser.add_argument(
         "--binary-output",
+        required=True,
         type=Path,
-        default=None,
         help="Output Spec A zero-copy binary lexicon path (e.g. lexicon.bin)",
     )
     parser.add_argument("--scheme", type=Path, default=DEFAULT_XIAOHE_PATH)
@@ -945,54 +724,23 @@ def main() -> None:
         default=DEFAULT_CLASS_LM_PATH,
         help="Optional config/class_lm.json used to tag 4-bit classID in EntryFlags.",
     )
-    parser.add_argument(
-        "--clean",
-        action="store_true",
-        help="Apply data-cleaning rules to SQLite output as well (always enabled for --binary-output).",
-    )
-    parser.add_argument(
-        "--fresh",
-        action="store_true",
-        help="Do not preserve user_freq / user_context_margin from an existing DB",
-    )
     args = parser.parse_args()
 
-    if args.output is None and args.binary_output is None:
-        parser.error("At least one of --output or --binary-output must be specified.")
-
-    if args.output is not None:
-        stats = compile_lexicon(
-            output_db=args.output,
-            scheme_path=args.scheme,
-            rime_dicts=args.rime_dict,
-            rime_unannotated_dicts=args.rime_unannotated_dict,
-            rime_en_dicts=args.rime_en_dict,
-            rime_mixed_tables=args.rime_mixed_table,
-            cn_dicts=args.cn_dict,
-            en_dicts=args.en_dict,
-            hotwords_yaml=args.hotwords,
-            gram_path=args.gram,
-            preserve_user_data=not args.fresh,
-            clean_noise=args.clean,
-        )
-        print(f"Compiled SQLite lexicon -> {args.output}: {stats}")
-
-    if args.binary_output is not None:
-        bin_stats = compile_binary_lexicon(
-            output_bin=args.binary_output,
-            scheme_path=args.scheme,
-            rime_dicts=args.rime_dict,
-            rime_unannotated_dicts=args.rime_unannotated_dict,
-            rime_en_dicts=args.rime_en_dict,
-            rime_mixed_tables=args.rime_mixed_table,
-            cn_dicts=args.cn_dict,
-            en_dicts=args.en_dict,
-            hotwords_yaml=args.hotwords,
-            gram_path=args.gram,
-            class_lm_path=args.class_lm,
-            clean_noise=True,
-        )
-        print(f"Compiled binary lexicon -> {args.binary_output}: {bin_stats}")
+    bin_stats = compile_binary_lexicon(
+        output_bin=args.binary_output,
+        scheme_path=args.scheme,
+        rime_dicts=args.rime_dict,
+        rime_unannotated_dicts=args.rime_unannotated_dict,
+        rime_en_dicts=args.rime_en_dict,
+        rime_mixed_tables=args.rime_mixed_table,
+        cn_dicts=args.cn_dict,
+        en_dicts=args.en_dict,
+        hotwords_yaml=args.hotwords,
+        gram_path=args.gram,
+        class_lm_path=args.class_lm,
+        clean_noise=True,
+    )
+    print(f"Compiled binary lexicon -> {args.binary_output}: {bin_stats}")
 
 
 if __name__ == "__main__":

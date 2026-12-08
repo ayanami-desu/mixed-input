@@ -1,10 +1,5 @@
 import Foundation
 import MixedCore
-#if canImport(SQLite3)
-import SQLite3
-#elseif canImport(CSQLite3)
-import CSQLite3
-#endif
 
 // MARK: - Shared Bench Types & Helpers
 
@@ -87,7 +82,6 @@ struct BenchFeatureRow: Codable {
 
 struct BenchCLIOptions {
     let mode: BenchMode
-    let dbPath: String?
     let lexiconBinPath: String?
     let schemePath: String?
     let datasetPath: String
@@ -101,7 +95,6 @@ struct BenchCLIOptions {
     let beamWidthOverride: Int?
     let enableBeamDeduplication: Bool
     let topK: Int
-    let weightsPath: String?
     let classLMPath: String?
     let latticeWeightsPath: String?
     let rerankerPath: String?
@@ -110,7 +103,6 @@ struct BenchCLIOptions {
     let noiseMode: String
     let disableDisambiguator: Bool
     let enableFuzzyTyping: Bool
-    let dumpFeaturesPath: String?
     let dumpV2FeaturesPath: String?
     let dumpLatticeFeaturesPath: String?
     let verboseFP: Bool
@@ -194,7 +186,6 @@ struct BenchEngineConfig {
     let neuralLMWeight: Double
     let beamWidthOverride: Int?
     let enableBeamDeduplication: Bool
-    let disambiguatorWeights: DisambiguatorWeights?
     let classLM: CrossLingualClassLM
     let latticeWeights: LogLinearLatticeWeights
     let rerankerModel: RerankerModel?
@@ -265,11 +256,6 @@ struct BenchEngineConfig {
             neuralLM = loaded
         }
 
-        var weights: DisambiguatorWeights? = opts.disableDisambiguator ? nil : .default
-        if !opts.disableDisambiguator, let weightsPath = opts.weightsPath {
-            weights = try DisambiguatorWeights.load(from: URL(fileURLWithPath: weightsPath))
-        }
-
         let classLM: CrossLingualClassLM
         if let classLMURL = resolveOptionalConfigURL(explicitPath: opts.classLMPath, fileName: "class_lm.json", schemePath: schemePath) {
             classLM = try CrossLingualClassLM.load(from: classLMURL)
@@ -307,7 +293,6 @@ struct BenchEngineConfig {
             neuralLMWeight: opts.neuralLMWeight,
             beamWidthOverride: opts.beamWidthOverride,
             enableBeamDeduplication: opts.enableBeamDeduplication,
-            disambiguatorWeights: weights,
             classLM: classLM,
             latticeWeights: latticeWeights,
             rerankerModel: rerankerModel,
@@ -315,8 +300,8 @@ struct BenchEngineConfig {
         )
     }
 
-    func makeLexicon(sqliteURL: URL?, logNoiseStats: Bool = false) -> LexiconStore {
-        let lexicon = LexiconStore(sqliteURL: sqliteURL)
+    func makeLexicon(logNoiseStats: Bool = false) -> LexiconStore {
+        let lexicon = LexiconStore()
         if !hotwords.isEmpty {
             lexicon.loadHotwords(hotwords)
         }
@@ -354,10 +339,9 @@ struct BenchEngineConfig {
     }
 
     func makeEngine(
-        lexicon: LexiconStore?,
-        mmapLexicon: MmapLexicon? = nil,
-        userMemory: UserMemory? = nil,
-        adaptiveMemory: AdaptiveUserMemory? = nil
+        lexicon: LexiconStore,
+        mmapLexicon: MmapLexicon,
+        userMemory: UserMemory
     ) -> MixedEngine {
         MixedEngine(
             scheme: scheme,
@@ -370,11 +354,9 @@ struct BenchEngineConfig {
             charGramWeight: charGramWeight,
             beamWidthOverride: beamWidthOverride,
             enableBeamDeduplication: enableBeamDeduplication,
-            disambiguatorWeights: disambiguatorWeights,
             latticeWeights: latticeWeights,
             classLM: classLM,
             rerankerModel: rerankerModel,
-            adaptiveMemory: adaptiveMemory,
             neuralLM: neuralLM,
             neuralLMWeight: neuralLM != nil ? neuralLMWeight : 0.0,
             enableFuzzyTyping: enableFuzzyTyping
@@ -386,35 +368,25 @@ private func applyCaseMemorySetup(
     testCase: BenchInputCase,
     preceding: String,
     appPrior: AppLanguagePrior,
-    userMemory: UserMemory? = nil,
-    adaptiveMemory: AdaptiveUserMemory? = nil,
-    decoder: MixedLatticeDecoder? = nil,
+    userMemory: UserMemory,
+    decoder: MixedLatticeDecoder,
     memoryDirty: inout Bool
 ) {
     var mutated = false
     if memoryDirty {
-        userMemory?.clearAll()
-        adaptiveMemory?.clearAll()
+        userMemory.clearAll()
         memoryDirty = false
         mutated = true
     }
     if let topics = testCase.topic_history, !topics.isEmpty {
         for topic in topics {
-            userMemory?.observeTopicText(topic)
-            adaptiveMemory?.observeTopicText(topic)
+            userMemory.observeTopicText(topic)
         }
         memoryDirty = true
         mutated = true
     }
     if let priorSel = testCase.prior_user_selection {
-        userMemory?.recordSelectionWithFeedback(
-            rawCode: priorSel.raw_code,
-            chosenText: priorSel.chosen,
-            skippedTopTexts: priorSel.skipped ?? [],
-            precedingText: preceding,
-            appPrior: appPrior
-        )
-        adaptiveMemory?.recordSelectionWithFeedback(
+        userMemory.recordSelectionWithFeedback(
             rawCode: priorSel.raw_code,
             chosenText: priorSel.chosen,
             skippedTopTexts: priorSel.skipped ?? [],
@@ -425,7 +397,7 @@ private func applyCaseMemorySetup(
         mutated = true
     }
     if mutated {
-        decoder?.invalidateCache()
+        decoder.invalidateCache()
     }
 }
 
@@ -555,24 +527,18 @@ private func simulateKSPCAndPrefixReach(
     return (keystrokes, prefixReach7)
 }
 
-func runStaticMode(opts: BenchCLIOptions, dbPath: String?, lexiconBinPath: String?, schemePath: String) throws {
+func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: String) throws {
     let config = try BenchEngineConfig.load(from: opts, schemePath: schemePath)
-    let mmapLexicon = lexiconBinPath.map { config.loadMmapLexicon(from: $0) }
-    let lexicon = config.makeLexicon(sqliteURL: (mmapLexicon == nil) ? dbPath.map(URL.init(fileURLWithPath:)) : nil, logNoiseStats: true)
-    let userMemory: UserMemory? = (mmapLexicon != nil) ? UserMemory(sqliteURL: nil) : nil
-    if let mmapLexicon, let userMemory {
-        userMemory.setPhoneticMap(mmapLexicon.buildSingleCharPhoneticMap())
-    }
-    let adaptiveMemory: AdaptiveUserMemory? = (mmapLexicon == nil) ? AdaptiveUserMemory(sqliteURL: nil) : nil
-    let engine = config.makeEngine(lexicon: lexicon, mmapLexicon: mmapLexicon, userMemory: userMemory, adaptiveMemory: adaptiveMemory)
+    let mmapLexicon = config.loadMmapLexicon(from: lexiconBinPath)
+    let lexicon = config.makeLexicon(logNoiseStats: true)
+    let userMemory = UserMemory(sqliteURL: nil, hanziToCodes: mmapLexicon.buildSingleCharPhoneticMap())
+    let engine = config.makeEngine(lexicon: lexicon, mmapLexicon: mmapLexicon, userMemory: userMemory)
 
-    let featureExtractor = PostLatticeDisambiguator(weights: config.disambiguatorWeights ?? .default, gramLM: config.gramLM)
     let v2Reranker = CandidateReranker(
         model: config.rerankerModel ?? .default,
         gramLM: config.gramLM,
         classLM: config.classLM
     )
-    var featureRows: [String] = []
     var v2FeatureRows: [String] = []
     var latticeFeatureRows: [String] = []
 
@@ -611,7 +577,6 @@ func runStaticMode(opts: BenchCLIOptions, dbPath: String?, lexiconBinPath: Strin
             preceding: preceding,
             appPrior: appPrior,
             userMemory: userMemory,
-            adaptiveMemory: adaptiveMemory,
             decoder: engine.decoder,
             memoryDirty: &memoryDirty
         )
@@ -647,69 +612,44 @@ func runStaticMode(opts: BenchCLIOptions, dbPath: String?, lexiconBinPath: Strin
             }
         }
 
-        if opts.dumpFeaturesPath != nil || opts.dumpV2FeaturesPath != nil {
+        if opts.dumpV2FeaturesPath != nil {
             let rawLattice = engine.decoder.decode(rawCode: testCase.raw_code, context: ctx, topK: 12)
             let bestLattice = rawLattice.first?.score ?? 0.0
             let isPureCN = !containsASCIILetter(testCase.expected)
-
-            if opts.dumpFeaturesPath != nil {
-                let featCands = rawLattice.map { cand in
-                    BenchFeatureCandidate(
+            let memSnap = userMemory.snapshot()
+            let v2FeatCands = rawLattice.map { cand in
+                let sig = RerankerSignals(
+                    cacheLMScore: memSnap.cacheBonus(forCandidateText: cand.text, segments: cand.segments),
+                    userContextMargin: memSnap.contextMarginBonus(
+                        rawCode: testCase.raw_code,
                         text: cand.text,
-                        is_gold: cand.text == testCase.expected,
-                        is_cn_hijack: isPureCN && containsASCIILetter(cand.text),
-                        features: featureExtractor.extractFeatures(candidate: cand, bestLatticeScore: bestLattice, context: ctx)
-                    )
-                }
-                let row = BenchFeatureRow(
-                    id: testCase.id,
-                    category: category,
-                    expected: testCase.expected,
-                    is_pure_cn_target: isPureCN,
-                    candidates: featCands
+                        precedingText: preceding,
+                        appPrior: appPrior
+                    ),
+                    fuzzyPenalty: cand.fuzzyPenalty
                 )
-                if let encodedRow = try? jsonEncoder.encode(row),
-                   let rowStr = String(data: encodedRow, encoding: .utf8) {
-                    featureRows.append(rowStr)
-                }
+                return BenchFeatureCandidate(
+                    text: cand.text,
+                    is_gold: cand.text == testCase.expected,
+                    is_cn_hijack: isPureCN && containsASCIILetter(cand.text),
+                    features: v2Reranker.extractFeatures(
+                        candidate: cand,
+                        bestLatticeScore: bestLattice,
+                        context: ctx,
+                        signals: sig
+                    )
+                )
             }
-
-            if opts.dumpV2FeaturesPath != nil {
-                let v2FeatCands = rawLattice.map { cand in
-                    let memSnap = userMemory?.snapshot() ?? adaptiveMemory?.backing.snapshot()
-                    let sig = RerankerSignals(
-                        cacheLMScore: memSnap?.cacheBonus(forCandidateText: cand.text, segments: cand.segments) ?? 0.0,
-                        userContextMargin: memSnap?.contextMarginBonus(
-                            rawCode: testCase.raw_code,
-                            text: cand.text,
-                            precedingText: preceding,
-                            appPrior: appPrior
-                        ) ?? 0.0,
-                        fuzzyPenalty: cand.fuzzyPenalty
-                    )
-                    return BenchFeatureCandidate(
-                        text: cand.text,
-                        is_gold: cand.text == testCase.expected,
-                        is_cn_hijack: isPureCN && containsASCIILetter(cand.text),
-                        features: v2Reranker.extractFeatures(
-                            candidate: cand,
-                            bestLatticeScore: bestLattice,
-                            context: ctx,
-                            signals: sig
-                        )
-                    )
-                }
-                let row = BenchFeatureRow(
-                    id: testCase.id,
-                    category: category,
-                    expected: testCase.expected,
-                    is_pure_cn_target: isPureCN,
-                    candidates: v2FeatCands
-                )
-                if let encodedRow = try? jsonEncoder.encode(row),
-                   let rowStr = String(data: encodedRow, encoding: .utf8) {
-                    v2FeatureRows.append(rowStr)
-                }
+            let row = BenchFeatureRow(
+                id: testCase.id,
+                category: category,
+                expected: testCase.expected,
+                is_pure_cn_target: isPureCN,
+                candidates: v2FeatCands
+            )
+            if let encodedRow = try? jsonEncoder.encode(row),
+               let rowStr = String(data: encodedRow, encoding: .utf8) {
+                v2FeatureRows.append(rowStr)
             }
         }
 
@@ -785,9 +725,6 @@ func runStaticMode(opts: BenchCLIOptions, dbPath: String?, lexiconBinPath: Strin
         }
     }
 
-    if let dumpFeaturesPath = opts.dumpFeaturesPath {
-        try (featureRows.joined(separator: "\n") + "\n").write(toFile: dumpFeaturesPath, atomically: true, encoding: .utf8)
-    }
     if let dumpV2FeaturesPath = opts.dumpV2FeaturesPath {
         try (v2FeatureRows.joined(separator: "\n") + "\n").write(toFile: dumpV2FeaturesPath, atomically: true, encoding: .utf8)
     }
@@ -943,16 +880,12 @@ private struct StreamingSummary: Codable {
     let worst_flickers: [StreamingFlickerEvent]
 }
 
-func runStreamingMode(opts: BenchCLIOptions, dbPath: String?, lexiconBinPath: String?, schemePath: String) throws {
+func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: String) throws {
     let config = try BenchEngineConfig.load(from: opts, schemePath: schemePath)
-    let mmapLexicon = lexiconBinPath.map { config.loadMmapLexicon(from: $0) }
-    let lexicon = config.makeLexicon(sqliteURL: (mmapLexicon == nil) ? dbPath.map(URL.init(fileURLWithPath:)) : nil, logNoiseStats: true)
-    let userMemory: UserMemory? = (mmapLexicon != nil) ? UserMemory(sqliteURL: nil) : nil
-    if let mmapLexicon, let userMemory {
-        userMemory.setPhoneticMap(mmapLexicon.buildSingleCharPhoneticMap())
-    }
-    let adaptiveMemory: AdaptiveUserMemory? = (mmapLexicon == nil) ? AdaptiveUserMemory(sqliteURL: nil) : nil
-    let engine = config.makeEngine(lexicon: lexicon, mmapLexicon: mmapLexicon, userMemory: userMemory, adaptiveMemory: adaptiveMemory)
+    let mmapLexicon = config.loadMmapLexicon(from: lexiconBinPath)
+    let lexicon = config.makeLexicon(logNoiseStats: true)
+    let userMemory = UserMemory(sqliteURL: nil, hanziToCodes: mmapLexicon.buildSingleCharPhoneticMap())
+    let engine = config.makeEngine(lexicon: lexicon, mmapLexicon: mmapLexicon, userMemory: userMemory)
 
     let rawText = try String(contentsOfFile: opts.datasetPath, encoding: .utf8)
     let jsonDecoder = JSONDecoder()
@@ -987,7 +920,6 @@ func runStreamingMode(opts: BenchCLIOptions, dbPath: String?, lexiconBinPath: St
             preceding: preceding,
             appPrior: appPrior,
             userMemory: userMemory,
-            adaptiveMemory: adaptiveMemory,
             decoder: engine.decoder,
             memoryDirty: &memoryDirty
         )
@@ -1286,46 +1218,7 @@ private final class SimulatedClock: @unchecked Sendable {
     }
 }
 
-private func snapshotCleanBaseSQLite(from sourceURL: URL, to destURL: URL) throws {
-    try? FileManager.default.removeItem(at: destURL)
-    try? FileManager.default.removeItem(atPath: destURL.path + "-wal")
-    try? FileManager.default.removeItem(atPath: destURL.path + "-shm")
-
-    var srcDB: OpaquePointer?
-    var dstDB: OpaquePointer?
-    let srcOpen = sqlite3_open_v2(sourceURL.path, &srcDB, SQLITE_OPEN_READONLY, nil)
-    let dstOpen = sqlite3_open_v2(destURL.path, &dstDB, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil)
-
-    if srcOpen == SQLITE_OK, dstOpen == SQLITE_OK, let srcDB, let dstDB {
-        defer {
-            sqlite3_close(dstDB)
-            sqlite3_close(srcDB)
-        }
-        if let backup = sqlite3_backup_init(dstDB, "main", srcDB, "main") {
-            sqlite3_backup_step(backup, -1)
-            sqlite3_backup_finish(backup)
-        }
-        sqlite3_exec(dstDB, "PRAGMA journal_mode = DELETE;", nil, nil, nil)
-        sqlite3_exec(dstDB, "DELETE FROM user_freq;", nil, nil, nil)
-        sqlite3_exec(dstDB, "DROP TABLE IF EXISTS user_context_margin;", nil, nil, nil)
-        return
-    }
-
-    if let srcDB { sqlite3_close(srcDB) }
-    if let dstDB { sqlite3_close(dstDB) }
-
-    // Fallback copy if read-only open failed
-    try FileManager.default.copyItem(at: sourceURL, to: destURL)
-    var cleanDB: OpaquePointer?
-    if sqlite3_open_v2(destURL.path, &cleanDB, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK, let cleanDB {
-        defer { sqlite3_close(cleanDB) }
-        sqlite3_exec(cleanDB, "PRAGMA journal_mode = DELETE;", nil, nil, nil)
-        sqlite3_exec(cleanDB, "DELETE FROM user_freq;", nil, nil, nil)
-        sqlite3_exec(cleanDB, "DROP TABLE IF EXISTS user_context_margin;", nil, nil, nil)
-    }
-}
-
-func runSessionMode(opts: BenchCLIOptions, dbPath: String?, lexiconBinPath: String?, schemePath: String) throws {
+func runSessionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: String) throws {
     let config = try BenchEngineConfig.load(from: opts, schemePath: schemePath)
     let rawText = try String(contentsOfFile: opts.datasetPath, encoding: .utf8)
     let jsonDecoder = JSONDecoder()
@@ -1335,12 +1228,8 @@ func runSessionMode(opts: BenchCLIOptions, dbPath: String?, lexiconBinPath: Stri
     try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: tempDir) }
 
-    let sharedMmap = lexiconBinPath.map { config.loadMmapLexicon(from: $0) }
-    let sharedPhoneticMap = sharedMmap?.buildSingleCharPhoneticMap() ?? [:]
-    let cleanBaseURL = tempDir.appendingPathComponent("clean_base.sqlite")
-    if sharedMmap == nil, let dbPath {
-        try snapshotCleanBaseSQLite(from: URL(fileURLWithPath: dbPath), to: cleanBaseURL)
-    }
+    let sharedMmap = config.loadMmapLexicon(from: lexiconBinPath)
+    let sharedPhoneticMap = sharedMmap.buildSingleCharPhoneticMap()
 
     var totalScenarios = 0
     var passedScenarios = 0
@@ -1362,31 +1251,16 @@ func runSessionMode(opts: BenchCLIOptions, dbPath: String?, lexiconBinPath: Stri
         try? FileManager.default.removeItem(at: scenarioDBURL)
         try? FileManager.default.removeItem(atPath: scenarioDBURL.path + "-wal")
         try? FileManager.default.removeItem(atPath: scenarioDBURL.path + "-shm")
-        if sharedMmap == nil {
-            try FileManager.default.copyItem(at: cleanBaseURL, to: scenarioDBURL)
-        }
 
         let clock = SimulatedClock()
-        var memory: AdaptiveUserMemory?
         var userMem: UserMemory?
         var engine: MixedEngine?
 
         func bootEngine(logNoise: Bool) {
-            if let sharedMmap {
-                let lex = config.makeLexicon(sqliteURL: nil, logNoiseStats: logNoise)
-                let um = UserMemory(sqliteURL: scenarioDBURL, hanziToCodes: sharedPhoneticMap, nowProvider: { clock.now })
-                let eng = config.makeEngine(lexicon: lex, mmapLexicon: sharedMmap, userMemory: um)
-                userMem = um
-                memory = nil
-                engine = eng
-            } else {
-                let lex = config.makeLexicon(sqliteURL: scenarioDBURL, logNoiseStats: logNoise)
-                let mem = AdaptiveUserMemory(sqliteURL: scenarioDBURL, nowProvider: { clock.now })
-                let eng = config.makeEngine(lexicon: lex, adaptiveMemory: mem)
-                memory = mem
-                userMem = nil
-                engine = eng
-            }
+            let lex = config.makeLexicon(logNoiseStats: logNoise)
+            let um = UserMemory(sqliteURL: scenarioDBURL, hanziToCodes: sharedPhoneticMap, nowProvider: { clock.now })
+            userMem = um
+            engine = config.makeEngine(lexicon: lex, mmapLexicon: sharedMmap, userMemory: um)
         }
 
         bootEngine(logNoise: totalScenarios == 1)
@@ -1478,11 +1352,7 @@ func runSessionMode(opts: BenchCLIOptions, dbPath: String?, lexiconBinPath: Stri
             case "observe_topic":
                 let text = step.text ?? ""
                 let ts = clock.now.addingTimeInterval(step.delta_seconds ?? 0.0)
-                if let userMem {
-                    userMem.observeTopicText(text, now: ts)
-                } else if let mem = memory {
-                    mem.observeTopicText(text, now: ts)
-                }
+                userMem?.observeTopicText(text, now: ts)
 
             case "advance_time":
                 clock.advance(by: step.seconds ?? 0.0)
@@ -1491,7 +1361,6 @@ func runSessionMode(opts: BenchCLIOptions, dbPath: String?, lexiconBinPath: Stri
                 userMem?.flushSync()
                 engine = nil
                 userMem = nil
-                memory = nil
                 bootEngine(logNoise: false)
 
             default:
@@ -1511,7 +1380,6 @@ func runSessionMode(opts: BenchCLIOptions, dbPath: String?, lexiconBinPath: Stri
         userMem?.flushSync()
         engine = nil
         userMem = nil
-        memory = nil
         try? FileManager.default.removeItem(at: scenarioDBURL)
         try? FileManager.default.removeItem(atPath: scenarioDBURL.path + "-wal")
         try? FileManager.default.removeItem(atPath: scenarioDBURL.path + "-shm")

@@ -42,21 +42,12 @@ if [ -f "${REPO_ROOT}/config/class_lm.json" ]; then
   CLASS_LM_ARGS=(--class-lm "${REPO_ROOT}/config/class_lm.json")
 fi
 
-# Note: lexicon_compiler.py with --binary-output leaves any existing lexicon.sqlite intact
-# so UserMemory.migrateFromLegacySQLite can automatically migrate user_freq and
-# user_context_margin into user.sqlite on first launch.
-SQLITE_FALLBACK_ARGS=()
-if [ "${MIXEDINPUT_COMPILE_SQLITE:-0}" = "1" ] || [ "${1:-}" = "--with-sqlite" ]; then
-  SQLITE_FALLBACK_ARGS=(--output "${APP_SUPPORT}/lexicon.sqlite" --clean)
-fi
-
 if [ -f "${APP_SUPPORT}/lexicon.sqlite" ] && [ ! -f "${APP_SUPPORT}/user.sqlite" ]; then
   echo "检测到旧版 lexicon.sqlite，将保留其中的 user_freq / user_context_margin 供首次启动自动迁移至 user.sqlite。"
 fi
 
 PYTHONPATH="${REPO_ROOT}/ml/src" python3 -m mixed_ml.lexicon_compiler \
   --binary-output "${APP_SUPPORT}/lexicon.bin" \
-  ${SQLITE_FALLBACK_ARGS[@]+"${SQLITE_FALLBACK_ARGS[@]}"} \
   --scheme "${REPO_ROOT}/config/shuangpin/xiaohe.json" \
   --rime-dict "${RIME_ICE_DIR}/cn_dicts/8105.dict.yaml" \
   --rime-dict "${RIME_ICE_DIR}/cn_dicts/base.dict.yaml" \

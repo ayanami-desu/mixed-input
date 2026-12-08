@@ -23,7 +23,7 @@ public enum CandidateSource: String, Sendable, Equatable, Codable {
 }
 
 /// Pre-accumulated L1 lattice diagnostics carried onto `Candidate` so `CandidateReranker`
-/// consumes intra-sentence `.gram`, `ClassLM`, `CacheLM`, and `AdaptiveUserMemory` signals
+/// consumes intra-sentence `.gram`, `ClassLM`, `CacheLM`, and `UserMemory` signals
 /// directly without repeating any trie or dictionary lookups.
 public struct CandidateLatticeStats: Sendable {
     public let hasGramStats: Bool
@@ -185,7 +185,6 @@ private struct IncrementalLatticeCache {
     var rawCode: String = ""
     var rawBytes: [UInt8] = []
     var lowerBytes: [UInt8] = []
-    var lowerChars: [Character] = []
     var validLowerPairAt: [Bool] = []
     var weakSyllableCache: [Bool?] = []
     var exact4CharCache: [Bool?] = []
@@ -224,7 +223,6 @@ private struct IncrementalLatticeCache {
         rawCode = ""
         rawBytes.removeAll(keepingCapacity: true)
         lowerBytes.removeAll(keepingCapacity: true)
-        lowerChars.removeAll(keepingCapacity: true)
         validLowerPairAt.removeAll(keepingCapacity: true)
         weakSyllableCache.removeAll(keepingCapacity: true)
         exact4CharCache.removeAll(keepingCapacity: true)
@@ -343,13 +341,12 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
         enableBeamDeduplication: Bool = true,
         latticeWeights: LogLinearLatticeWeights = .default,
         classLM: CrossLingualClassLM? = .default,
-        adaptiveMemory: AdaptiveUserMemory? = nil,
         enableFuzzyTyping: Bool = true
     ) {
         self.scheme = scheme
         self.lexicon = lexicon
         self.mmapLexicon = mmapLexicon
-        self.userMemory = userMemory ?? adaptiveMemory?.backing
+        self.userMemory = userMemory
         self.formatter = formatter
         self.gramLM = gramLM
         self.gramWeight = gramWeight
@@ -362,15 +359,20 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
         self.enableFuzzyTyping = enableFuzzyTyping
     }
 
-    /// Invalidate incremental prefix cache (called on lexicon/user-memory mutations).
-    public func invalidateCache() {
+    @inline(__always)
+    private func withCacheLock<T>(_ body: (inout IncrementalLatticeCache) -> T) -> T {
         #if canImport(os)
-        cacheLock.withLock { $0.invalidate() }
+        return cacheLock.withLockUnchecked(body)
         #else
         cacheLock.lock()
-        _cache.invalidate()
-        cacheLock.unlock()
+        defer { cacheLock.unlock() }
+        return body(&_cache)
         #endif
+    }
+
+    /// Invalidate incremental prefix cache (called on lexicon/user-memory mutations).
+    public func invalidateCache() {
+        withCacheLock { $0.invalidate() }
     }
 
     public func decode(
@@ -437,8 +439,7 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
             )
         }
 
-        #if canImport(os)
-        return cacheLock.withLock { cache in
+        return withCacheLock { cache in
             runDecode(
                 rawCode: rawCode,
                 context: context,
@@ -447,17 +448,6 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                 cache: &cache
             )
         }
-        #else
-        cacheLock.lock()
-        defer { cacheLock.unlock() }
-        return runDecode(
-            rawCode: rawCode,
-            context: context,
-            topK: topK,
-            trackFeatures: false,
-            cache: &_cache
-        )
-        #endif
     }
 
     private func runDecode(
@@ -592,24 +582,6 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
         }
 
         let keepBytePrefix = (keepCount > 0) ? min(commonPrefixLen, keepCount) : 0
-        if mmapLexicon == nil {
-            let reuseChars = min(keepBytePrefix, cache.lowerChars.count)
-            if reuseChars > 0 {
-                if cache.lowerChars.count > reuseChars {
-                    cache.lowerChars.removeSubrange(reuseChars..<cache.lowerChars.count)
-                }
-                cache.lowerChars.reserveCapacity(n)
-                for idx in reuseChars..<n {
-                    cache.lowerChars.append(Character(UnicodeScalar(cache.lowerBytes[idx])))
-                }
-            } else {
-                cache.lowerChars.removeAll(keepingCapacity: true)
-                cache.lowerChars.reserveCapacity(n)
-                for idx in 0..<n {
-                    cache.lowerChars.append(Character(UnicodeScalar(cache.lowerBytes[idx])))
-                }
-            }
-        }
 
         if n >= 2 {
             let reusePairs = min(max(0, keepBytePrefix - 1), cache.validLowerPairAt.count)
@@ -643,7 +615,6 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
         while exact4CharCache.count < n { exact4CharCache.append(nil) }
 
         let lowerBytes = cache.lowerBytes
-        let lowerChars = cache.lowerChars
         let validLowerPairAt = cache.validLowerPairAt
 
         var featureArena: ContiguousArray<FeatureEntry> = []
@@ -732,9 +703,8 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
         }
 
         func forEachChineseHit(start: Int, end: Int, limit: Int, _ body: (_ text: String, _ weight: Double, _ score: Double) -> Void) {
-            let len = end - start
+            let checkUser = userSnap?.mayHaveUserCode(length: end - start) ?? false
             if let mmapLexicon {
-                let checkUser = userSnap?.mayHaveUserCode(length: len) ?? false
                 if checkUser, let userSnap {
                     let slice = lowerSliceString(start, end)
                     if !userSnap.userFreqBoosts(for: slice).isEmpty || !userSnap.userPhrases(for: slice).isEmpty || userSnap.hasForgotten {
@@ -742,9 +712,7 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                         let fetchLim = max(limit, 12)
                         base.reserveCapacity(fetchLim)
                         lowerBytes.withUnsafeBufferPointer { buf in
-                            mmapLexicon.forEachChinese(lowerBytes: buf, start: start, end: end, limit: fetchLim) { hit in
-                                base.append(mmapLexicon.entry(from: hit))
-                            }
+                            mmapLexicon.forEachChinese(lowerBytes: buf, start: start, end: end, limit: fetchLim) { base.append(mmapLexicon.entry(from: $0)) }
                         }
                         for entry in userSnap.applyUserFreqBoosts(base, rawCode: slice, limit: limit) {
                             body(entry.text, entry.weight, entry.score)
@@ -759,10 +727,10 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                 }
                 return
             }
-            guard let lexicon else { return }
-            for entry in lexicon.lookupChinese(spCode: lowerSliceString(start, end), limit: limit) {
-                body(entry.text, entry.weight, entry.score)
-            }
+            let slice = lowerSliceString(start, end)
+            let base = lexicon?.lookupChinese(spCode: slice, limit: checkUser ? max(limit, 12) : limit) ?? []
+            let final = (checkUser ? userSnap?.applyUserFreqBoosts(base, rawCode: slice, limit: limit) : nil) ?? base
+            for entry in final { body(entry.text, entry.weight, entry.score) }
         }
 
         func hasChineseEntry(start: Int, end: Int) -> Bool {
@@ -772,70 +740,60 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
         }
 
         func lookupChineseEntries(spCode: String, limit: Int) -> [LexiconEntry] {
+            let lower = spCode.lowercased()
+            let checkUser = userSnap?.mayHaveUserCode(length: lower.utf8.count) ?? false
+            let fetchLim = checkUser ? max(limit, 12) : limit
+            let base: [LexiconEntry]
             if let mmapLexicon {
-                var base: [LexiconEntry] = []
-                let checkUser = userSnap?.mayHaveUserCode(length: spCode.utf8.count) ?? false
-                let fetchLim = checkUser ? max(limit, 12) : limit
-                base.reserveCapacity(min(fetchLim, 12))
-                let lower = spCode.lowercased()
+                var arr: [LexiconEntry] = []
+                arr.reserveCapacity(min(fetchLim, 12))
                 Array(lower.utf8).withUnsafeBufferPointer { buf in
-                    mmapLexicon.forEachChinese(bytes: buf, limit: fetchLim) { hit in
-                        base.append(mmapLexicon.entry(from: hit))
-                    }
+                    mmapLexicon.forEachChinese(bytes: buf, limit: fetchLim) { arr.append(mmapLexicon.entry(from: $0)) }
                 }
-                if checkUser, let userSnap {
-                    return userSnap.applyUserFreqBoosts(base, rawCode: lower, limit: limit)
-                }
-                return base
+                base = arr
+            } else {
+                base = lexicon?.lookupChinese(spCode: lower, limit: fetchLim) ?? []
             }
-            return lexicon?.lookupChinese(spCode: spCode, limit: limit) ?? []
+            return (checkUser ? userSnap?.applyUserFreqBoosts(base, rawCode: lower, limit: limit) : nil) ?? base
         }
 
         func lookupEnglishEntries(start: Int, end: Int, limit: Int) -> [LexiconEntry] {
-            let len = end - start
+            let checkUser = userSnap?.mayHaveUserCode(length: end - start) ?? false
+            let overlayHits: [LexiconEntry] = (overlaySnap?.hasEntries == true)
+                ? lowerBytes.withUnsafeBufferPointer { overlaySnap!.lookupExact(lowerBytes: $0, start: start, end: end) }
+                : []
+            let hasOverlay = !overlayHits.isEmpty
+            var entries: [LexiconEntry] = []
             if let mmapLexicon {
-                var entries: [LexiconEntry] = []
-                let checkUser = userSnap?.mayHaveUserCode(length: len) ?? false
-                let overlayHits: [LexiconEntry] = (overlaySnap?.hasEntries == true)
-                    ? lowerBytes.withUnsafeBufferPointer { overlaySnap!.lookupExact(lowerBytes: $0, start: start, end: end) }
-                    : []
-                let hasOverlay = !overlayHits.isEmpty
                 lowerBytes.withUnsafeBufferPointer { buf in
-                    mmapLexicon.forEachEnglishExact(lowerBytes: buf, start: start, end: end, limit: (hasOverlay || checkUser) ? max(limit, 6) : limit) { hit in
-                        entries.append(mmapLexicon.entry(from: hit))
+                    mmapLexicon.forEachEnglishExact(lowerBytes: buf, start: start, end: end, limit: (hasOverlay || checkUser) ? max(limit, 6) : limit) {
+                        entries.append(mmapLexicon.entry(from: $0))
                     }
                 }
-                if hasOverlay { entries.append(contentsOf: overlayHits) }
-                if checkUser, let userSnap {
-                    return userSnap.applyUserFreqBoosts(entries, rawCode: lowerSliceString(start, end), limit: limit, includeUserChinesePhrases: false)
-                }
-                if hasOverlay && entries.count > 1 {
-                    return UserMemorySnapshot.deduplicateOverlayEntries(entries, limit: limit)
-                }
-                return Array(entries.prefix(limit))
             }
-            return lexicon?.lookupEnglish(key: asciiSliceString(start, end), limit: limit) ?? []
+            if hasOverlay { entries.append(contentsOf: overlayHits) }
+            if checkUser, let userSnap {
+                return userSnap.applyUserFreqBoosts(entries, rawCode: lowerSliceString(start, end), limit: limit, includeUserChinesePhrases: false)
+            }
+            if hasOverlay && entries.count > 1 && mmapLexicon != nil {
+                return UserMemorySnapshot.deduplicateOverlayEntries(entries, limit: limit)
+            }
+            return Array(entries.prefix(limit))
         }
 
         func hasEnglishEntry(start: Int, end: Int) -> Bool {
-            if let mmapLexicon {
-                return lowerBytes.withUnsafeBufferPointer { buf in
-                    mmapLexicon.hasEnglishExact(lowerBytes: buf, start: start, end: end)
-                        || (overlaySnap?.hasExact(lowerBytes: buf, start: start, end: end) ?? false)
-                }
+            lowerBytes.withUnsafeBufferPointer { buf in
+                (mmapLexicon?.hasEnglishExact(lowerBytes: buf, start: start, end: end) ?? false)
+                    || (overlaySnap?.hasExact(lowerBytes: buf, start: start, end: end) ?? false)
             }
-            return !(lexicon?.lookupEnglish(key: asciiSliceString(start, end), limit: 1).isEmpty ?? true)
         }
 
         func hasEnglishEntryKey(_ key: String) -> Bool {
-            if let mmapLexicon {
-                let bytes = Array(key.lowercased().utf8)
-                return bytes.withUnsafeBufferPointer { buf in
-                    mmapLexicon.hasEnglishExact(lowerBytes: buf, start: 0, end: bytes.count)
-                        || (overlaySnap?.hasExact(lowerBytes: buf, start: 0, end: bytes.count) ?? false)
-                }
+            let bytes = Array(key.lowercased().utf8)
+            return bytes.withUnsafeBufferPointer { buf in
+                (mmapLexicon?.hasEnglishExact(lowerBytes: buf, start: 0, end: bytes.count) ?? false)
+                    || (overlaySnap?.hasExact(lowerBytes: buf, start: 0, end: bytes.count) ?? false)
             }
-            return !(lexicon?.lookupEnglish(key: key, limit: 1).isEmpty ?? true)
         }
 
         func isSyllableWeakOrInvalid(at startIdx: Int) -> Bool {
@@ -879,10 +837,10 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
             let start: Int
             let entries: [LexiconEntry]
         }
-        let incrementalSingleStep = (mmapLexicon != nil && keepCount >= n - 1 && !trackFeatures)
+        let incrementalSingleStep = (keepCount >= n - 1 && !trackFeatures)
         var enMatchesByEnd: [[RawTrieMatch]] = (mmapLexicon != nil && !incrementalSingleStep) ? Array(repeating: [], count: n + 1) : []
         var mixedMatchesByEnd: [[RawTrieMatch]] = (mmapLexicon != nil && !incrementalSingleStep) ? Array(repeating: [], count: n + 1) : []
-        let hasOverlayTrie = (mmapLexicon != nil && overlaySnap?.hasEntries == true)
+        let hasOverlayTrie = (overlaySnap?.hasEntries == true)
         var overlayMatchesByEnd: [[RawOverlayMatch]] = (hasOverlayTrie && !incrementalSingleStep) ? Array(repeating: [], count: n + 1) : []
         var enMatchesAtPrev: [RawTrieMatch] = []
         var mixedMatchesAtPrev: [RawTrieMatch] = []
@@ -894,7 +852,7 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
         let maxCnCodeLen = 16
         let maxEnLen = 24
 
-        if let mmapLexicon, keepCount <= n {
+        if (mmapLexicon != nil || hasOverlayTrie), keepCount <= n {
             let needPrevMatches = incrementalSingleStep && keepCount < n
             let prevPos = n - 1
             lowerBytes.withUnsafeBufferPointer { buf in
@@ -903,27 +861,20 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                     let maxL = min(maxEnLen, n - s)
                     let minL = incrementalSingleStep ? (needPrevMatches ? max(1, prevPos - s) : (n - s)) : max(1, keepCount - s)
                     if minL <= maxL {
-                        mmapLexicon.stepEnglishTrie(bytes: buf, startingAt: s, maxLength: maxL, minLength: minL) { len, hit in
-                            let endPos = s + len
-                            if incrementalSingleStep {
-                                if endPos == n {
-                                    if hit.flags.contains(.isMixedCnEn) {
-                                        mixedMatchesAtN.append(RawTrieMatch(start: s, hit: hit))
-                                    } else if hit.flags.contains(.isEnglish) {
-                                        enMatchesAtN.append(RawTrieMatch(start: s, hit: hit))
+                        if let mmapLexicon {
+                            mmapLexicon.stepEnglishTrie(bytes: buf, startingAt: s, maxLength: maxL, minLength: minL) { len, hit in
+                                let endPos = s + len
+                                if incrementalSingleStep {
+                                    if endPos == n {
+                                        if hit.flags.contains(.isMixedCnEn) { mixedMatchesAtN.append(RawTrieMatch(start: s, hit: hit)) }
+                                        else if hit.flags.contains(.isEnglish) { enMatchesAtN.append(RawTrieMatch(start: s, hit: hit)) }
+                                    } else if needPrevMatches && endPos == prevPos {
+                                        if hit.flags.contains(.isMixedCnEn) { mixedMatchesAtPrev.append(RawTrieMatch(start: s, hit: hit)) }
+                                        else if hit.flags.contains(.isEnglish) { enMatchesAtPrev.append(RawTrieMatch(start: s, hit: hit)) }
                                     }
-                                } else if needPrevMatches && endPos == prevPos {
-                                    if hit.flags.contains(.isMixedCnEn) {
-                                        mixedMatchesAtPrev.append(RawTrieMatch(start: s, hit: hit))
-                                    } else if hit.flags.contains(.isEnglish) {
-                                        enMatchesAtPrev.append(RawTrieMatch(start: s, hit: hit))
-                                    }
-                                }
-                            } else {
-                                if hit.flags.contains(.isMixedCnEn) {
-                                    mixedMatchesByEnd[endPos].append(RawTrieMatch(start: s, hit: hit))
-                                } else if hit.flags.contains(.isEnglish) {
-                                    enMatchesByEnd[endPos].append(RawTrieMatch(start: s, hit: hit))
+                                } else {
+                                    if hit.flags.contains(.isMixedCnEn) { mixedMatchesByEnd[endPos].append(RawTrieMatch(start: s, hit: hit)) }
+                                    else if hit.flags.contains(.isEnglish) { enMatchesByEnd[endPos].append(RawTrieMatch(start: s, hit: hit)) }
                                 }
                             }
                         }
@@ -931,11 +882,8 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                             overlaySnap.stepTrie(bytes: buf, startingAt: s, maxLength: maxL, minLength: minL) { len, entries in
                                 let endPos = s + len
                                 if incrementalSingleStep {
-                                    if endPos == n {
-                                        overlayMatchesAtN.append(RawOverlayMatch(start: s, entries: entries))
-                                    } else if needPrevMatches && endPos == prevPos {
-                                        overlayMatchesAtPrev.append(RawOverlayMatch(start: s, entries: entries))
-                                    }
+                                    if endPos == n { overlayMatchesAtN.append(RawOverlayMatch(start: s, entries: entries)) }
+                                    else if needPrevMatches && endPos == prevPos { overlayMatchesAtPrev.append(RawOverlayMatch(start: s, entries: entries)) }
                                 } else {
                                     overlayMatchesByEnd[endPos].append(RawOverlayMatch(start: s, entries: entries))
                                 }
@@ -944,15 +892,6 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                     }
                 }
             }
-        }
-
-        // Precompute mixed CN-EN hits per start index lazily only when requested (legacy fallback path)
-        var mixedHitsByStart: [Int: [(length: Int, entries: [LexiconEntry])]] = [:]
-        func mixedHits(startingAt i: Int) -> [(length: Int, entries: [LexiconEntry])] {
-            if let cached = mixedHitsByStart[i] { return cached }
-            let hits = lexicon?.lookupMixedCnEnMatches(in: lowerChars, startingAt: i, maxLength: 12, limitPerLength: 3) ?? []
-            mixedHitsByStart[i] = hits
-            return hits
         }
 
         // Reused scratch bucket for building one target position `targetJ` (avoids per-keystroke heap alloc)
@@ -990,24 +929,24 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                             if !hasUpper {
                                 if remaining == 1 {
                                     let initLimit = (n == 1) ? min(max(topK, 10), 20) : 6
-                                    let entries: [LexiconEntry]
+                                    let checkUser1 = userSnap?.mayHaveUserCode(length: 1) ?? false
+                                    let fetchLim = checkUser1 ? max(initLimit, 12) : initLimit
+                                    var base: [LexiconEntry] = []
                                     if let mmapLexicon {
-                                        if let userSnap, userSnap.mayHaveUserCode(length: 1) {
-                                            let initStr = lowerSliceString(n - 1, n)
-                                            if !userSnap.userFreqBoosts(for: initStr).isEmpty || userSnap.hasForgotten {
-                                                var base: [LexiconEntry] = []
-                                                mmapLexicon.forEachChineseInitial(byte: lastByte, limit: max(initLimit, 12)) {
-                                                    base.append(mmapLexicon.entry(from: $0))
-                                                }
-                                                entries = userSnap.applyUserFreqBoosts(base, rawCode: initStr, limit: initLimit, isSingleInitialKey: true)
-                                            } else {
-                                                entries = mmapLexicon.lookupChineseInitial(initial: Character(UnicodeScalar(lastByte)), limit: initLimit)
-                                            }
-                                        } else {
-                                            entries = mmapLexicon.lookupChineseInitial(initial: Character(UnicodeScalar(lastByte)), limit: initLimit)
+                                        mmapLexicon.forEachChineseInitial(byte: lastByte, limit: fetchLim) {
+                                            base.append(mmapLexicon.entry(from: $0))
                                         }
                                     } else {
-                                        entries = lexicon?.lookupChineseInitial(initial: Character(UnicodeScalar(lastByte)), limit: initLimit) ?? []
+                                        base = lexicon?.lookupChineseInitial(initial: Character(UnicodeScalar(lastByte)), limit: fetchLim) ?? []
+                                    }
+                                    let entries: [LexiconEntry]
+                                    if checkUser1, let userSnap {
+                                        let initStr = lowerSliceString(n - 1, n)
+                                        entries = (!userSnap.userFreqBoosts(for: initStr).isEmpty || userSnap.hasForgotten)
+                                            ? userSnap.applyUserFreqBoosts(base, rawCode: initStr, limit: initLimit, isSingleInitialKey: true)
+                                            : Array(base.prefix(initLimit))
+                                    } else {
+                                        entries = base
                                     }
                                     for entry in entries {
                                         let curveVal = LatticeFeatureVector.incompletePrefixCurveValue(
@@ -1037,35 +976,28 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                                     }
                                 } else {
                                     let tailSlice = asciiSliceString(i, n)
-                                    var entries: [LexiconEntry]
-                                    let preferredUserCN: (text: String, count: Int, lastUsedTs: Int64)?
+                                    var base: [LexiconEntry] = []
                                     if let mmapLexicon {
-                                        var base: [LexiconEntry] = []
                                         lowerBytes.withUnsafeBufferPointer { buf in
                                             mmapLexicon.forEachChineseOddPrefix(bytes: UnsafeBufferPointer(rebasing: buf[i..<n]), limit: 3) {
                                                 base.append(mmapLexicon.entry(from: $0))
                                             }
                                         }
-                                        if let userSnap {
-                                            let userPrefixed = userSnap.userPhrases(matchingPrefix: tailSlice, exactCodeLength: remaining + 1)
-                                            if !userPrefixed.isEmpty { base.append(contentsOf: userPrefixed) }
-                                            entries = (userSnap.hasUserFreqOrPhrases || userSnap.hasForgotten)
-                                                ? userSnap.applyUserFreqBoosts(base, rawCode: tailSlice, limit: 3)
-                                                : Array(base.prefix(3))
-                                            preferredUserCN = !hasPrevTechSignal ? userSnap.preferredChineseUserSelection(for: tailSlice) : nil
-                                        } else {
-                                            entries = base
-                                            preferredUserCN = nil
-                                        }
                                     } else {
-                                        entries = lexicon?.lookupChinesePrefix(
-                                            spPrefix: tailSlice,
-                                            exactCodeLength: remaining + 1,
-                                            limit: 3
-                                        ) ?? []
-                                        preferredUserCN = !hasPrevTechSignal
-                                            ? lexicon?.preferredChineseUserSelection(for: tailSlice)
-                                            : nil
+                                        base = lexicon?.lookupChinesePrefix(spPrefix: tailSlice, exactCodeLength: remaining + 1, limit: 3) ?? []
+                                    }
+                                    var entries: [LexiconEntry]
+                                    let preferredUserCN: (text: String, count: Int, lastUsedTs: Int64)?
+                                    if let userSnap {
+                                        let userPrefixed = userSnap.userPhrases(matchingPrefix: tailSlice, exactCodeLength: remaining + 1)
+                                        if !userPrefixed.isEmpty { base.append(contentsOf: userPrefixed) }
+                                        entries = (userSnap.hasUserFreqOrPhrases || userSnap.hasForgotten)
+                                            ? userSnap.applyUserFreqBoosts(base, rawCode: tailSlice, limit: 3)
+                                            : Array(base.prefix(3))
+                                        preferredUserCN = !hasPrevTechSignal ? userSnap.preferredChineseUserSelection(for: tailSlice) : nil
+                                    } else {
+                                        entries = base
+                                        preferredUserCN = nil
                                     }
                                     if let pref = preferredUserCN, !entries.contains(where: { $0.text == pref.text }) {
                                         entries.insert(LexiconEntry(text: pref.text, weight: 2_000_000.0, isEnglish: false), at: 0)
@@ -1264,18 +1196,20 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                         idx = nextIdx
                     }
                 }
-            } else {
+            } else if let lexicon, targetJ >= 2 {
                 let minMixedI = max(0, targetJ - 12)
-                if targetJ - minMixedI >= 2 {
-                    for i in minMixedI...(targetJ - 2) {
-                        let prevRange = cache.pureDpRanges[i]
-                        guard !prevRange.isEmpty else { continue }
-                        let needLen = targetJ - i
-                        for hit in mixedHits(startingAt: i) where hit.length == needLen {
-                            for entry in hit.entries {
-                                emitMixedCnEn(prevRange: prevRange, rawStart: i, rawLen: needLen, text: entry.text, score: entry.score, isProper: entry.isProperNoun)
-                            }
-                        }
+                for i in minMixedI...(targetJ - 2) {
+                    let prevRange = cache.pureDpRanges[i]
+                    guard !prevRange.isEmpty else { continue }
+                    let needLen = targetJ - i
+                    let slice = lowerSliceString(i, targetJ)
+                    let base = lexicon.lookupMixedCnEn(code: slice, limit: 3)
+                    guard !base.isEmpty else { continue }
+                    let final = ((userSnap?.mayHaveUserCode(length: needLen) ?? false)
+                        ? userSnap?.applyUserFreqBoosts(base, rawCode: slice, limit: 3, includeUserChinesePhrases: false)
+                        : nil) ?? base
+                    for entry in final {
+                        emitMixedCnEn(prevRange: prevRange, rawStart: i, rawLen: needLen, text: entry.text, score: entry.score, isProper: entry.isProperNoun)
                     }
                 }
             }
@@ -1490,38 +1424,33 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                             }
                         }
                     } else {
+                        var combined: [LexiconEntry] = []
+                        if let mmapLexicon, hasMmapEnHits {
+                            let takeEnd = min(enHitEndIdx, enHitStartIdx + 5)
+                            for k in enHitStartIdx...takeEnd { combined.append(mmapLexicon.entry(from: enHitsForJ[k].hit)) }
+                        }
+                        if hasOverlayHits {
+                            combined.append(contentsOf: overlayHitsForJ[overlayMatchIdx].entries)
+                        }
                         let enEntries: [LexiconEntry]
-                        var cachedSlice: String?
                         var cachedLower: String?
-                        if let mmapLexicon {
-                            var combined: [LexiconEntry] = []
-                            if hasMmapEnHits {
-                                let takeEnd = min(enHitEndIdx, enHitStartIdx + 5)
-                                for k in enHitStartIdx...takeEnd { combined.append(mmapLexicon.entry(from: enHitsForJ[k].hit)) }
-                            }
-                            if hasOverlayHits {
-                                combined.append(contentsOf: overlayHitsForJ[overlayMatchIdx].entries)
-                            }
-                            if combined.isEmpty {
-                                enEntries = []
-                            } else if checkUserEn, let userSnap {
-                                let lower = lowerSliceString(i, targetJ)
-                                cachedLower = lower
-                                enEntries = userSnap.applyUserFreqBoosts(combined, rawCode: lower, limit: 2, includeUserChinesePhrases: false)
-                            } else {
-                                enEntries = UserMemorySnapshot.deduplicateOverlayEntries(combined, limit: 2)
-                            }
+                        if combined.isEmpty {
+                            enEntries = []
+                        } else if checkUserEn, let userSnap {
+                            let lower = lowerSliceString(i, targetJ)
+                            cachedLower = lower
+                            enEntries = userSnap.applyUserFreqBoosts(combined, rawCode: lower, limit: 2, includeUserChinesePhrases: false)
+                        } else if hasMmapEnHits && hasOverlayHits {
+                            enEntries = UserMemorySnapshot.deduplicateOverlayEntries(combined, limit: 2)
                         } else {
-                            let s = asciiSliceString(i, targetJ)
-                            cachedSlice = s
-                            enEntries = lexicon?.lookupEnglish(key: s, limit: 2) ?? []
+                            enEntries = Array(combined.prefix(2))
                         }
 
                         if !enEntries.isEmpty {
                             spanHasExactEn = true
                             if sliceLen < 32 { exactEnStartsMask |= (1 &<< UInt32(sliceLen)) }
                             let lowerSlice = cachedLower ?? lowerSliceString(i, targetJ)
-                            let sliceStr = hasUpper ? (cachedSlice ?? asciiSliceString(i, targetJ)) : ""
+                            let sliceStr = hasUpper ? asciiSliceString(i, targetJ) : ""
                             for entry in enEntries {
                                 let isKnownTech3 = (sliceLen == 3) && (
                                     Self.highFreqTechThreeLetterTokens.contains(lowerSlice)
@@ -1609,27 +1538,16 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                 guard spanLimit > 0 else { return (false, 0, 0) }
                 var mask: UInt32 = 0
                 var maxLen = 0
-                if let mmapLexicon {
-                    lowerBytes.withUnsafeBufferPointer { buf in
-                        mmapLexicon.stepEnglishTrie(bytes: buf, startingAt: startIdx, maxLength: spanLimit) { l, hit in
-                            guard hit.flags.contains(.isEnglish), !hit.flags.contains(.isMixedCnEn) else { return }
-                            if l == 1 && n > 1 { return }
-                            if l < 32 { mask |= (1 &<< UInt32(l)) }
-                            if l > maxLen { maxLen = l }
-                        }
-                        if hasOverlayTrie, let overlaySnap {
-                            overlaySnap.stepTrie(bytes: buf, startingAt: startIdx, maxLength: spanLimit) { l, _ in
-                                if l == 1 && n > 1 { return }
-                                if l < 32 { mask |= (1 &<< UInt32(l)) }
-                                if l > maxLen { maxLen = l }
-                            }
-                        }
+                lowerBytes.withUnsafeBufferPointer { buf in
+                    mmapLexicon?.stepEnglishTrie(bytes: buf, startingAt: startIdx, maxLength: spanLimit) { l, hit in
+                        guard hit.flags.contains(.isEnglish), !hit.flags.contains(.isMixedCnEn) else { return }
+                        if l == 1 && n > 1 { return }
+                        if l < 32 { mask |= (1 &<< UInt32(l)) }
+                        if l > maxLen { maxLen = l }
                     }
-                } else {
-                    for e in (startIdx + 1)...validEnd {
-                        let l = e - startIdx
-                        if l == 1 && n > 1 { continue }
-                        if hasEnglishEntry(start: startIdx, end: e) {
+                    if hasOverlayTrie, let overlaySnap {
+                        overlaySnap.stepTrie(bytes: buf, startingAt: startIdx, maxLength: spanLimit) { l, _ in
+                            if l == 1 && n > 1 { return }
                             if l < 32 { mask |= (1 &<< UInt32(l)) }
                             if l > maxLen { maxLen = l }
                         }
@@ -1677,26 +1595,17 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                         continue
                     }
 
-                    let fuzzyHits: [(entry: LexiconEntry, penalty: Double)]
-                    if let mmapLexicon {
-                        let mHits = rawBytes.withUnsafeBufferPointer { rBuf in
-                            lowerBytes.withUnsafeBufferPointer { lBuf in
-                                mmapLexicon.lookupEnglishFuzzy(rawBytes: rBuf, lowerBytes: lBuf, start: i, end: targetJ, limit: 2)
+                    let fuzzyHits: [(entry: LexiconEntry, penalty: Double)] = rawBytes.withUnsafeBufferPointer { rBuf in
+                        lowerBytes.withUnsafeBufferPointer { lBuf in
+                            if let mmapLexicon {
+                                let mHits = mmapLexicon.lookupEnglishFuzzy(rawBytes: rBuf, lowerBytes: lBuf, start: i, end: targetJ, limit: 2)
+                                if !mHits.isEmpty { return mHits }
                             }
-                        }
-                        if !mHits.isEmpty {
-                            fuzzyHits = mHits
-                        } else if let overlaySnap, overlaySnap.hasFuzzyEntries {
-                            fuzzyHits = rawBytes.withUnsafeBufferPointer { rBuf in
-                                lowerBytes.withUnsafeBufferPointer { lBuf in
-                                    overlaySnap.lookupFuzzy(rawBytes: rBuf, lowerBytes: lBuf, start: i, end: targetJ, limit: 2)
-                                }
+                            if let overlaySnap, overlaySnap.hasFuzzyEntries {
+                                return overlaySnap.lookupFuzzy(rawBytes: rBuf, lowerBytes: lBuf, start: i, end: targetJ, limit: 2)
                             }
-                        } else {
-                            fuzzyHits = []
+                            return []
                         }
-                    } else {
-                        fuzzyHits = lexicon?.lookupEnglishFuzzy(key: asciiSliceString(i, targetJ), limit: 2) ?? []
                     }
                     guard !fuzzyHits.isEmpty else { continue }
 
@@ -2331,26 +2240,26 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
         let neededPrefixBudget = max(0, limit - leadingFullCount)
         let singleCharLimit = min(max(neededPrefixBudget + headFullTexts.count + 2, 12), max(limit, 30))
 
-        let userSnap = (mmapLexicon != nil) ? userMemory?.snapshot() : nil
+        let userSnap = userMemory?.snapshot()
         func fetchPrefixChinese(len: Int, neededLimit: Int) -> [LexiconEntry] {
+            let checkUser = userSnap?.mayHaveUserCode(length: len) ?? false
+            let fetchLim = checkUser ? max(neededLimit, 12) : neededLimit
+            let base: [LexiconEntry]
             if let mmapLexicon {
-                let checkUser = userSnap?.mayHaveUserCode(length: len) ?? false
-                let fetchLim = checkUser ? max(neededLimit, 12) : neededLimit
-                var base: [LexiconEntry] = []
-                base.reserveCapacity(min(fetchLim, 16))
+                var arr: [LexiconEntry] = []
+                arr.reserveCapacity(min(fetchLim, 16))
                 rawBytes.withUnsafeBufferPointer { buf in
-                    mmapLexicon.forEachChinese(lowerBytes: buf, start: 0, end: len, limit: fetchLim) { hit in
-                        base.append(mmapLexicon.entry(from: hit))
-                    }
+                    mmapLexicon.forEachChinese(lowerBytes: buf, start: 0, end: len, limit: fetchLim) { arr.append(mmapLexicon.entry(from: $0)) }
                 }
-                if checkUser, let userSnap {
-                    let slice = String(decoding: rawBytes[0..<len], as: UTF8.self).lowercased()
-                    return userSnap.applyUserFreqBoosts(base, rawCode: slice, limit: neededLimit)
-                }
-                return base
+                base = arr
+            } else {
+                base = lexicon?.lookupChinese(spCode: String(decoding: rawBytes[0..<len], as: UTF8.self), limit: fetchLim) ?? []
             }
-            let slice = String(decoding: rawBytes[0..<len], as: UTF8.self)
-            return lexicon?.lookupChinese(spCode: slice, limit: neededLimit) ?? []
+            if checkUser, let userSnap {
+                let slice = String(decoding: rawBytes[0..<len], as: UTF8.self).lowercased()
+                return userSnap.applyUserFreqBoosts(base, rawCode: slice, limit: neededLimit)
+            }
+            return base
         }
 
         var exactByLen: [Int: [LexiconEntry]] = [:]
@@ -2384,11 +2293,7 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                 && c.pureDpRanges.count >= n
         }
 
-        #if canImport(os)
-        cacheLock.withLock { readCache(&$0) }
-        #else
-        cacheLock.lock(); readCache(&_cache); cacheLock.unlock()
-        #endif
+        withCacheLock(readCache)
 
         var newlyFetched: [(len: Int, limit: Int, entries: [LexiconEntry])] = []
         for len in validMultiLens {
@@ -2435,11 +2340,7 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                     }
                 }
             }
-            #if canImport(os)
-            cacheLock.withLock { updateAndExtract(&$0) }
-            #else
-            cacheLock.lock(); updateAndExtract(&_cache); cacheLock.unlock()
-            #endif
+            withCacheLock(updateAndExtract)
         }
 
         var multiCharPrefixCount = 0
@@ -2854,34 +2755,32 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                                 nextFixedOffset += lmDelta * gramOverrideDelta
                             }
                         }
-                    } else if prev.bridgedCnCtx != 0 {
-                        // Bridged-EN: query decayed CN -> (EN) -> CN collocation (bonus only, no miss penalty)
-                        let bCtx = prev.bridgedCnCtx
-                        let rawBonus: Double
-                        if bCtx == lastBridgedCtx {
-                            rawBonus = lastBridgedBonus
-                        } else {
-                            let queried = gramLM.collocationBonus(
-                                context: RimeGramLM.EncodedContext(packed: bCtx),
-                                word: encodedWord,
-                                isRear: allowRear
-                            )
-                            lastBridgedCtx = bCtx
-                            lastBridgedBonus = queried
-                            rawBonus = queried
-                        }
-                        if rawBonus > 0.0 {
-                            let bridgedDecay = 0.45
-                            let bridgedDelta = max(0.0, min(lmMaxBonus, rawBonus - (lmCenter - 2.0))) * bridgedDecay
-                            if bridgedDelta > 0.0 {
-                                if prev.hasSegments {
-                                    nextGramBonusSum += rawBonus * bridgedDecay
-                                }
-                                transition += bridgedDelta * effectiveGramWeight
-                                if nextFeat != nil {
-                                    nextFeat!.rimeGramDelta += bridgedDelta
-                                    if gramOverrideDelta != 0.0 {
-                                        nextFixedOffset += bridgedDelta * gramOverrideDelta
+                    } else {
+                        if prev.bridgedCnCtx != 0 {
+                            // Bridged-EN: query decayed CN -> (EN) -> CN collocation (bonus only, no miss penalty)
+                            let bCtx = prev.bridgedCnCtx
+                            let rawBonus: Double
+                            if bCtx == lastBridgedCtx {
+                                rawBonus = lastBridgedBonus
+                            } else {
+                                let queried = gramLM.collocationBonus(
+                                    context: RimeGramLM.EncodedContext(packed: bCtx),
+                                    word: encodedWord,
+                                    isRear: allowRear
+                                )
+                                lastBridgedCtx = bCtx
+                                lastBridgedBonus = queried
+                                rawBonus = queried
+                            }
+                            if rawBonus > 0.0 {
+                                let bridgedDecay = 0.45
+                                let bridgedDelta = max(0.0, min(lmMaxBonus, rawBonus - (lmCenter - 2.0))) * bridgedDecay
+                                if bridgedDelta > 0.0 {
+                                    if prev.hasSegments { nextGramBonusSum += rawBonus * bridgedDecay }
+                                    transition += bridgedDelta * effectiveGramWeight
+                                    if nextFeat != nil {
+                                        nextFeat!.rimeGramDelta += bridgedDelta
+                                        if gramOverrideDelta != 0.0 { nextFixedOffset += bridgedDelta * gramOverrideDelta }
                                     }
                                 }
                             }
@@ -2893,21 +2792,7 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                                 transition += rearDelta * effectiveGramWeight
                                 if nextFeat != nil {
                                     nextFeat!.rimeGramDelta += rearDelta
-                                    if gramOverrideDelta != 0.0 {
-                                        nextFixedOffset += rearDelta * gramOverrideDelta
-                                    }
-                                }
-                            }
-                        }
-                    } else if isRear {
-                        if cachedRearVal < 0.0 { cachedRearVal = gramLM.rearBonus(word: encodedWord) }
-                        if cachedRearVal > 0 {
-                            let rearDelta = max(-2.0, min(lmMaxBonus, (cachedRearVal - 13.0) * 0.6))
-                            transition += rearDelta * effectiveGramWeight
-                            if nextFeat != nil {
-                                nextFeat!.rimeGramDelta += rearDelta
-                                if gramOverrideDelta != 0.0 {
-                                    nextFixedOffset += rearDelta * gramOverrideDelta
+                                    if gramOverrideDelta != 0.0 { nextFixedOffset += rearDelta * gramOverrideDelta }
                                 }
                             }
                         }

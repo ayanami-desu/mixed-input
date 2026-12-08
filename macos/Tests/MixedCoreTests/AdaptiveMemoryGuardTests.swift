@@ -25,115 +25,51 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
         try ShuangpinScheme.load(from: repoRootURL().appendingPathComponent("config/shuangpin/xiaohe.json"))
     }
 
-    private func makeRealisticLexiconAndMemory(dbURL: URL) throws -> (LexiconStore, AdaptiveUserMemory) {
-        var db: OpaquePointer?
-        XCTAssertEqual(sqlite3_open(dbURL.path, &db), SQLITE_OK)
-        defer { if let db { sqlite3_close(db) } }
+    private func makeRealisticLexiconAndMemory(dbURL: URL? = nil) -> (LexiconStore, UserMemory) {
+        let lexicon = LexiconStore()
+        let cnEntries: [(String, String, Int)] = [
+            // Single-character Chinese entries (realistic rime-ice weights)
+            ("ui", "是", 31_422_712), ("ui", "时", 8_207_119), ("de", "的", 76_938_354),
+            ("de", "得", 7_186_260), ("le", "了", 3_481_243), ("ld", "来", 14_837_007),
+            ("li", "里", 7_329_328), ("dv", "对", 6_195_038), ("he", "和", 6_252_031),
+            ("ri", "日", 1_944_999), ("xm", "先", 1_662_684), ("xm", "现", 1_161_139),
+            ("qi", "起", 5_819_918), ("qi", "期", 647_443), ("qi", "器", 200_000),
+            ("kd", "开", 4_346_834), ("co", "错", 839_927), ("ti", "提", 1_026_285),
+            ("is", "充", 409_223), ("is", "重", 114_049), ("ys", "用", 3_170_468),
+            ("ts", "同", 2_614_683), ("vg", "正", 2_933_903), ("vg", "整", 911_668),
+            ("ih", "长", 3_100_060), ("yj", "眼", 3_495_315), ("vf", "真", 3_314_815),
+            ("yu", "与", 2_104_552), ("iu", "出", 2_294_943), ("iu", "处", 1_626_691),
+            ("ge", "个", 14_789_406), ("yz", "有", 17_847_013), ("hk", "坏", 365_836),
+            ("hk", "怀", 60_703), ("vs", "中", 7_680_869), ("vs", "重", 1_900_814),
+            ("ba", "把", 3_798_288), ("ba", "吧", 2_403_165), ("wo", "我", 29_569_261),
+            ("uz", "手", 2_145_966), ("ds", "动", 2_394_310), ("uj", "删", 150_000),
+            ("bu", "不", 2_985_809), ("gd", "改", 1_700_000),
+            // Two-character & multi-character Chinese entries
+            ("uixm", "实现", 1_062_326), ("kdui", "开始", 502_439), ("coui", "措施", 500_742),
+            ("tiui", "提示", 50_486), ("isui", "重试", 28_500), ("uiys", "使用", 504_528),
+            ("tsui", "同时", 503_344), ("vgui", "正式", 500_656), ("ihui", "尝试", 500_255),
+            ("yjui", "延时", 70_195), ("vfdv", "针对", 500_789), ("dvyu", "对于", 502_344),
+            ("iule", "除了", 50_106), ("hege", "合格", 500_357), ("riqi", "日期", 501_327),
+            ("yzxm", "优先", 500_272), ("hkde", "坏的", 58_000), ("vsde", "中的", 9_307),
+            ("dvle", "对了", 205_865), ("uzds", "手动", 180_000), ("ujiu", "删除", 220_000),
+            ("eexk", "恶性", 67_420), ("bugo", "不过", 501_600), ("soyz", "所有", 502_652),
+            ("soyi", "所以", 502_905), ("annq", "按钮", 500_353), ("tcly", "讨论", 500_727),
+            ("nild", "你来", 105_295),
+        ]
+        for (code, text, weight) in cnEntries { lexicon.addChineseEntry(spCode: code, text: text, weight: weight) }
 
-        let schemaAndSeedSQL = """
-        CREATE TABLE cn_entries (sp_code TEXT NOT NULL, pinyin TEXT NOT NULL, text TEXT NOT NULL, weight INTEGER NOT NULL DEFAULT 100);
-        CREATE INDEX idx_cn_sp_code ON cn_entries (sp_code, weight DESC);
-        CREATE TABLE en_entries (lower_key TEXT NOT NULL, canonical TEXT NOT NULL, weight INTEGER NOT NULL DEFAULT 100, is_proper_noun INTEGER NOT NULL DEFAULT 0);
-        CREATE INDEX idx_en_lower_key ON en_entries (lower_key, weight DESC);
-        CREATE TABLE user_freq (raw_code TEXT NOT NULL, selected_text TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 1, last_used_ts INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (raw_code, selected_text));
+        let enEntries: [(String, String, Int, Bool)] = [
+            ("soy", "soy", 5_000, false), ("ann", "Ann", 5_000, true), ("tcl", "TCL", 5_000, true),
+            ("nil", "nil", 5_000, false), ("bug", "bug", 5_000, false), ("api", "API", 12_000, true),
+            ("git", "git", 12_000, false), ("log", "log", 5_000, false), ("tcp", "TCP", 12_000, true),
+            ("dns", "DNS", 12_000, true), ("sql", "SQL", 12_000, true), ("llm", "LLM", 12_000, true),
+            ("gpu", "GPU", 12_000, true), ("cpu", "CPU", 12_000, true), ("ssh", "SSH", 12_000, true),
+        ]
+        for (key, canonical, weight, isProper) in enEntries {
+            lexicon.addEnglishEntry(key: key, canonical: canonical, weight: weight, isProperNoun: isProper)
+        }
 
-        -- Single-character Chinese entries (realistic rime-ice weights)
-        INSERT INTO cn_entries VALUES ('ui', 'shi', '是', 31422712);
-        INSERT INTO cn_entries VALUES ('ui', 'shi', '时', 8207119);
-        INSERT INTO cn_entries VALUES ('de', 'de', '的', 76938354);
-        INSERT INTO cn_entries VALUES ('de', 'de', '得', 7186260);
-        INSERT INTO cn_entries VALUES ('le', 'le', '了', 3481243);
-        INSERT INTO cn_entries VALUES ('ld', 'lai', '来', 14837007);
-        INSERT INTO cn_entries VALUES ('li', 'li', '里', 7329328);
-        INSERT INTO cn_entries VALUES ('dv', 'dui', '对', 6195038);
-        INSERT INTO cn_entries VALUES ('he', 'he', '和', 6252031);
-        INSERT INTO cn_entries VALUES ('ri', 'ri', '日', 1944999);
-        INSERT INTO cn_entries VALUES ('xm', 'xian', '先', 1662684);
-        INSERT INTO cn_entries VALUES ('xm', 'xian', '现', 1161139);
-        INSERT INTO cn_entries VALUES ('qi', 'qi', '起', 5819918);
-        INSERT INTO cn_entries VALUES ('qi', 'qi', '期', 647443);
-        INSERT INTO cn_entries VALUES ('qi', 'qi', '器', 200000);
-        INSERT INTO cn_entries VALUES ('kd', 'kai', '开', 4346834);
-        INSERT INTO cn_entries VALUES ('co', 'cuo', '错', 839927);
-        INSERT INTO cn_entries VALUES ('ti', 'ti', '提', 1026285);
-        INSERT INTO cn_entries VALUES ('is', 'chong', '充', 409223);
-        INSERT INTO cn_entries VALUES ('is', 'chong', '重', 114049);
-        INSERT INTO cn_entries VALUES ('ys', 'yong', '用', 3170468);
-        INSERT INTO cn_entries VALUES ('ts', 'tong', '同', 2614683);
-        INSERT INTO cn_entries VALUES ('vg', 'zheng', '正', 2933903);
-        INSERT INTO cn_entries VALUES ('vg', 'zheng', '整', 911668);
-        INSERT INTO cn_entries VALUES ('ih', 'chang', '长', 3100060);
-        INSERT INTO cn_entries VALUES ('yj', 'yan', '眼', 3495315);
-        INSERT INTO cn_entries VALUES ('vf', 'zhen', '真', 3314815);
-        INSERT INTO cn_entries VALUES ('yu', 'yu', '与', 2104552);
-        INSERT INTO cn_entries VALUES ('iu', 'chu', '出', 2294943);
-        INSERT INTO cn_entries VALUES ('iu', 'chu', '处', 1626691);
-        INSERT INTO cn_entries VALUES ('ge', 'ge', '个', 14789406);
-        INSERT INTO cn_entries VALUES ('yz', 'you', '有', 17847013);
-        INSERT INTO cn_entries VALUES ('hk', 'huai', '坏', 365836);
-        INSERT INTO cn_entries VALUES ('hk', 'huai', '怀', 60703);
-        INSERT INTO cn_entries VALUES ('vs', 'zhong', '中', 7680869);
-        INSERT INTO cn_entries VALUES ('vs', 'zhong', '重', 1900814);
-        INSERT INTO cn_entries VALUES ('ba', 'ba', '把', 3798288);
-        INSERT INTO cn_entries VALUES ('ba', 'ba', '吧', 2403165);
-        INSERT INTO cn_entries VALUES ('wo', 'wo', '我', 29569261);
-        INSERT INTO cn_entries VALUES ('uz', 'shou', '手', 2145966);
-        INSERT INTO cn_entries VALUES ('ds', 'dong', '动', 2394310);
-        INSERT INTO cn_entries VALUES ('uj', 'shan', '删', 150000);
-        INSERT INTO cn_entries VALUES ('bu', 'bu', '不', 2985809);
-        INSERT INTO cn_entries VALUES ('gd', 'gai', '改', 1700000);
-
-        -- Two-character & multi-character Chinese entries (realistic weights, including low-weight `中的` / `坏的`)
-        INSERT INTO cn_entries VALUES ('uixm', 'shixian', '实现', 1062326);
-        INSERT INTO cn_entries VALUES ('kdui', 'kaishi', '开始', 502439);
-        INSERT INTO cn_entries VALUES ('coui', 'cuoshi', '措施', 500742);
-        INSERT INTO cn_entries VALUES ('tiui', 'tishi', '提示', 50486);
-        INSERT INTO cn_entries VALUES ('isui', 'chongshi', '重试', 28500);
-        INSERT INTO cn_entries VALUES ('uiys', 'shiyong', '使用', 504528);
-        INSERT INTO cn_entries VALUES ('tsui', 'tongshi', '同时', 503344);
-        INSERT INTO cn_entries VALUES ('vgui', 'zhengshi', '正式', 500656);
-        INSERT INTO cn_entries VALUES ('ihui', 'changshi', '尝试', 500255);
-        INSERT INTO cn_entries VALUES ('yjui', 'yanshi', '延时', 70195);
-        INSERT INTO cn_entries VALUES ('vfdv', 'zhendui', '针对', 500789);
-        INSERT INTO cn_entries VALUES ('dvyu', 'duiyu', '对于', 502344);
-        INSERT INTO cn_entries VALUES ('iule', 'chule', '除了', 50106);
-        INSERT INTO cn_entries VALUES ('hege', 'hege', '合格', 500357);
-        INSERT INTO cn_entries VALUES ('riqi', 'riqi', '日期', 501327);
-        INSERT INTO cn_entries VALUES ('yzxm', 'youxian', '优先', 500272);
-        INSERT INTO cn_entries VALUES ('hkde', 'huaide', '坏的', 58000);
-        INSERT INTO cn_entries VALUES ('vsde', 'zhongde', '中的', 9307);
-        INSERT INTO cn_entries VALUES ('dvle', 'duile', '对了', 205865);
-        INSERT INTO cn_entries VALUES ('uzds', 'shoudong', '手动', 180000);
-        INSERT INTO cn_entries VALUES ('ujiu', 'shanchu', '删除', 220000);
-        INSERT INTO cn_entries VALUES ('eexk', 'exing', '恶性', 67420);
-        INSERT INTO cn_entries VALUES ('bugo', 'buguo', '不过', 501600);
-        INSERT INTO cn_entries VALUES ('soyz', 'suoyou', '所有', 502652);
-        INSERT INTO cn_entries VALUES ('soyi', 'suoyi', '所以', 502905);
-        INSERT INTO cn_entries VALUES ('annq', 'anniu', '按钮', 500353);
-        INSERT INTO cn_entries VALUES ('tcly', 'taolun', '讨论', 500727);
-        INSERT INTO cn_entries VALUES ('nild', 'nilai', '你来', 105295);
-
-        -- English entries (matching compiled lexicon weights & proper_noun flags)
-        INSERT INTO en_entries VALUES ('soy', 'soy', 5000, 0);
-        INSERT INTO en_entries VALUES ('ann', 'Ann', 5000, 1);
-        INSERT INTO en_entries VALUES ('tcl', 'TCL', 5000, 1);
-        INSERT INTO en_entries VALUES ('nil', 'nil', 5000, 0);
-        INSERT INTO en_entries VALUES ('bug', 'bug', 5000, 0);
-        INSERT INTO en_entries VALUES ('api', 'API', 12000, 1);
-        INSERT INTO en_entries VALUES ('git', 'git', 12000, 0);
-        INSERT INTO en_entries VALUES ('log', 'log', 5000, 0);
-        INSERT INTO en_entries VALUES ('tcp', 'TCP', 12000, 1);
-        INSERT INTO en_entries VALUES ('dns', 'DNS', 12000, 1);
-        INSERT INTO en_entries VALUES ('sql', 'SQL', 12000, 1);
-        INSERT INTO en_entries VALUES ('llm', 'LLM', 12000, 1);
-        INSERT INTO en_entries VALUES ('gpu', 'GPU', 12000, 1);
-        INSERT INTO en_entries VALUES ('cpu', 'CPU', 12000, 1);
-        INSERT INTO en_entries VALUES ('ssh', 'SSH', 12000, 1);
-        """
-        XCTAssertEqual(sqlite3_exec(db, schemaAndSeedSQL, nil, nil, nil), SQLITE_OK)
-
-        let lexicon = LexiconStore(sqliteURL: dbURL)
-        let memory = AdaptiveUserMemory(sqliteURL: dbURL)
+        let memory = UserMemory(sqliteURL: dbURL, hanziToCodes: lexicon.phoneticMap())
         return (lexicon, memory)
     }
 
@@ -143,10 +79,10 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let dbURL = tempDir.appendingPathComponent("lexicon.sqlite")
-        let (lexicon, memory) = try makeRealisticLexiconAndMemory(dbURL: dbURL)
+        let dbURL = tempDir.appendingPathComponent("user.sqlite")
+        let (lexicon, memory) = makeRealisticLexiconAndMemory(dbURL: dbURL)
         let gramLM = SettingsStore.gramModelURL.flatMap { RimeGramLM(url: $0) }
-        let engine = MixedEngine(scheme: scheme, lexicon: lexicon, gramLM: gramLM, adaptiveMemory: memory)
+        let engine = MixedEngine(scheme: scheme, lexicon: lexicon, userMemory: memory, gramLM: gramLM)
 
         // Simulate 1+ days of heavy single-char selections (20x routine commits + mistake-driven corrections).
         let singleCharHabits: [(code: String, chosen: String, skipped: [String], count: Int)] = [
@@ -220,8 +156,8 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let dbURL = tempDir.appendingPathComponent("lexicon.sqlite")
-        let (lexicon, _) = try makeRealisticLexiconAndMemory(dbURL: dbURL)
+        let dbURL = tempDir.appendingPathComponent("user.sqlite")
+        let (lexicon, _) = makeRealisticLexiconAndMemory()
 
         // Inject stale +6.0 unconditioned single-char margins directly into SQLite (simulating pre-fix DB).
         var db: OpaquePointer?
@@ -250,25 +186,26 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
         XCTAssertEqual(sqlite3_exec(db, injectSQL, nil, nil, nil), SQLITE_OK)
         sqlite3_close(db)
 
-        let memory = AdaptiveUserMemory(sqliteURL: dbURL)
+        let memory = UserMemory(sqliteURL: dbURL, hanziToCodes: lexicon.phoneticMap())
+        let snap = memory.snapshot()
         // Standalone unconditioned single-char bonus must stay capped <= 1.2 even on stale DB rows.
-        let unconditioned = memory.contextMarginBonus(rawCode: "de", text: "的", precedingText: "", appPrior: .balanced)
+        let unconditioned = snap.contextMarginBonus(rawCode: "de", text: "的", precedingText: "", appPrior: .balanced)
         XCTAssertLessThanOrEqual(unconditioned, 1.2 + 1e-6)
         // With bigramOnly=true (used by multi-syllable decode), unconditioned single-char margin must be 0.0.
         XCTAssertEqual(
-            memory.contextMarginBonus(rawCode: "de", text: "的", precedingText: "", appPrior: .balanced, bigramOnly: true),
+            snap.contextMarginBonus(rawCode: "de", text: "的", precedingText: "", appPrior: .balanced, bigramOnly: true),
             0.0,
             accuracy: 1e-9
         )
 
-        let engine = MixedEngine(scheme: scheme, lexicon: lexicon, adaptiveMemory: memory)
+        let engine = MixedEngine(scheme: scheme, lexicon: lexicon, userMemory: memory)
         XCTAssertEqual(engine.decode(rawCode: "vsde", context: TypingContext(), limit: 5).first?.text, "中的")
         XCTAssertEqual(engine.decode(rawCode: "riqi", context: TypingContext(), limit: 5).first?.text, "日期")
         XCTAssertEqual(engine.decode(rawCode: "uixm", context: TypingContext(), limit: 5).first?.text, "实现")
     }
 
     func testAdaptiveMemoryMistakeDrivenSingleCharAndPreservedBigramAndMultiCharLearning() {
-        let memory = AdaptiveUserMemory(sqliteURL: nil)
+        let memory = UserMemory(sqliteURL: nil)
         let now = Date(timeIntervalSince1970: 1_700_000_000)
 
         // Routine single-char commit (no skipped candidates, no preceding token) must NOT inflate unconditioned margin.
@@ -283,7 +220,7 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
             )
         }
         XCTAssertEqual(
-            memory.contextMarginBonus(rawCode: "de", text: "的", precedingText: "", appPrior: .balanced, now: now),
+            memory.snapshot().contextMarginBonus(rawCode: "de", text: "的", precedingText: "", appPrior: .balanced, now: now),
             0.0,
             accuracy: 1e-9
         )
@@ -299,7 +236,7 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
                 now: now
             )
         }
-        let capped = memory.contextMarginBonus(rawCode: "ba", text: "吧", precedingText: "", appPrior: .balanced, now: now)
+        let capped = memory.snapshot().contextMarginBonus(rawCode: "ba", text: "吧", precedingText: "", appPrior: .balanced, now: now)
         XCTAssertGreaterThan(capped, 0.0)
         XCTAssertLessThanOrEqual(capped, 1.2 + 1e-6)
 
@@ -314,7 +251,7 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
                 now: now
             )
         }
-        let bigramBonus = memory.contextMarginBonus(
+        let bigramBonus = memory.snapshot().contextMarginBonus(
             rawCode: "ba",
             text: "吧",
             precedingText: "那就走",
@@ -336,21 +273,16 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
             )
         }
         XCTAssertGreaterThan(
-            memory.contextMarginBonus(rawCode: "isui", text: "重试", precedingText: "", appPrior: .balanced, now: now),
+            memory.snapshot().contextMarginBonus(rawCode: "isui", text: "重试", precedingText: "", appPrior: .balanced, now: now),
             2.5
         )
     }
 
     func testSingleCharCorrectionAndParticleLDefault() throws {
         let scheme = try loadXiaoheScheme()
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("mixed-guard-l-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-
-        let dbURL = tempDir.appendingPathComponent("lexicon.sqlite")
-        let (lexicon, memory) = try makeRealisticLexiconAndMemory(dbURL: dbURL)
+        let (lexicon, memory) = makeRealisticLexiconAndMemory()
         let gramLM = SettingsStore.gramModelURL.flatMap { RimeGramLM(url: $0) }
-        let engine = MixedEngine(scheme: scheme, lexicon: lexicon, gramLM: gramLM, adaptiveMemory: memory)
+        let engine = MixedEngine(scheme: scheme, lexicon: lexicon, userMemory: memory, gramLM: gramLM)
 
         // P1-1: `l` defaults to `了`, `dvl` prefers `对了`, and trailing-`l` odd code `wouzdsujiul` prefers `了` over `来`.
         XCTAssertEqual(engine.decode(rawCode: "l", context: TypingContext(), limit: 5).first?.text, "了")
@@ -393,12 +325,7 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
 
     func testThreeLetterNonTechEnglishVsHighFreqChineseAndTechEnglish() throws {
         let scheme = try loadXiaoheScheme()
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("mixed-guard-3en-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-
-        let dbURL = tempDir.appendingPathComponent("lexicon.sqlite")
-        let (lexicon, _) = try makeRealisticLexiconAndMemory(dbURL: dbURL)
+        let (lexicon, _) = makeRealisticLexiconAndMemory()
         let gramLM = SettingsStore.gramModelURL.flatMap { RimeGramLM(url: $0) }
         let engine = MixedEngine(scheme: scheme, lexicon: lexicon, gramLM: gramLM)
 
@@ -446,12 +373,7 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
 
     func testRareSingleCharSelectionNeverHijacksHighFreqDefaultAndClauseFinalBaAndCnEnFuzzyGuard() throws {
         let scheme = try loadXiaoheScheme()
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("mixed-guard-recency-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-
-        let dbURL = tempDir.appendingPathComponent("lexicon.sqlite")
-        let (lexicon, memory) = try makeRealisticLexiconAndMemory(dbURL: dbURL)
+        let (lexicon, memory) = makeRealisticLexiconAndMemory()
         lexicon.addChineseEntry(spCode: "ui", text: "式", weight: 1_200_000)
         lexicon.addChineseEntry(spCode: "ui", text: "事", weight: 4_729_336)
         lexicon.addChineseEntry(spCode: "hv", text: "会", weight: 6_824_927)
@@ -464,9 +386,10 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
         lexicon.addChineseEntry(spCode: "bung", text: "不能", weight: 505_000)
         lexicon.addEnglishEntry(key: "bait", canonical: "bait", weight: 12_000, isProperNoun: false)
         lexicon.addEnglishEntry(key: "bun", canonical: "Bun", weight: 12_000, isProperNoun: true)
+        memory.setPhoneticMap(lexicon.phoneticMap())
 
         let gramLM = SettingsStore.gramModelURL.flatMap { RimeGramLM(url: $0) }
-        let engine = MixedEngine(scheme: scheme, lexicon: lexicon, gramLM: gramLM, adaptiveMemory: memory)
+        let engine = MixedEngine(scheme: scheme, lexicon: lexicon, userMemory: memory, gramLM: gramLM)
 
         // 1. Selecting a rare 2-char single homophone once (or a few times) must NEVER hijack 10x+ base-weight defaults (`的`/`是`/`会`/`就`).
         engine.recordSelectionWithFeedback(rawCode: "de", chosenText: "得", skippedTopTexts: ["的"], precedingText: "我觉", appPrior: .balanced)
@@ -542,12 +465,7 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
 
     func testP0MixedCnEnStructuralAccuracyAndContinuationAndFuzzyRecovery() throws {
         let scheme = try loadXiaoheScheme()
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("mixed-p0-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-
-        let dbURL = tempDir.appendingPathComponent("lexicon.sqlite")
-        let (lexicon, _) = try makeRealisticLexiconAndMemory(dbURL: dbURL)
+        let (lexicon, _) = makeRealisticLexiconAndMemory()
 
         // 1. Multi-word English continuation (`error code` must beat `error 错的`).
         lexicon.addEnglishEntry(key: "error", canonical: "error", weight: 5_000, isProperNoun: false)
@@ -634,12 +552,7 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
 
     func testP10BeamDeduplicationAndIntraCompositionCharGramFallback() throws {
         let scheme = try loadXiaoheScheme()
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("mixed-p10-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-
-        let dbURL = tempDir.appendingPathComponent("lexicon.sqlite")
-        let (lexicon, _) = try makeRealisticLexiconAndMemory(dbURL: dbURL)
+        let (lexicon, _) = makeRealisticLexiconAndMemory()
 
         // Intra-composition bgc fallback case: `周末会下大雨` vs `周末麾下大雨` (`会` vs `麾下`).
         lexicon.addChineseEntry(spCode: "vzmo", text: "周末", weight: 250_000)
@@ -704,12 +617,7 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
 
     func testOptionDigitRoutingAndDecoderGluing() throws {
         let scheme = try loadXiaoheScheme()
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("mixed-alnum-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-
-        let dbURL = tempDir.appendingPathComponent("lexicon.sqlite")
-        let (lexicon, _) = try makeRealisticLexiconAndMemory(dbURL: dbURL)
+        let (lexicon, _) = makeRealisticLexiconAndMemory()
 
         lexicon.addChineseEntry(spCode: "woys", text: "我用", weight: 400_000)
         lexicon.addChineseEntry(spCode: "xmzo", text: "先做", weight: 200_000)

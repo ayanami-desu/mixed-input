@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """Unified 5-Dimension Hard-Standard Evaluator & Multi-Baseline Scorecard for MixedInput.
 
-Evaluates up to 5 systems side-by-side:
+Evaluates up to 4 systems side-by-side:
   1. Rime Single-Shot       (optional: ml/build/rime_eval --mode single)
   2. Rime Oracle-Seg        (optional: ml/tools/make_oracle.py + rime_eval --mode sequential)
-  3. MixedInput V1          (optional: /Users/hzx/Documents/mixed-input/.../mixed-bench)
-  4. MixedInput V2 (No-Fuzzy)
-  5. MixedInput V2 (Full)
+  3. MixedInput V2 (No-Fuzzy)
+  4. MixedInput V2 (Full)
 
 Dimensions:
   1. Static Decoding (Top-1, Top-5, KSPC, PrefixReach@7, CN-Hijack FPR) across
@@ -24,8 +23,6 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import shutil
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -35,18 +32,15 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 V2_ROOT = Path(__file__).resolve().parent.parent
-V1_ROOT = Path("/Users/hzx/Documents/mixed-input-v1")
 
 DEFAULT_RIME_BIN = V2_ROOT / "ml" / "build" / "rime_eval"
 DEFAULT_ORACLE_SCRIPT = V2_ROOT / "ml" / "tools" / "make_oracle.py"
 DEFAULT_RIME_SHARED = V2_ROOT / "ml" / "build" / "rime-ice"
 DEFAULT_RIME_USER = Path("/tmp/rime-eval-user")
 
-DEFAULT_V1_BIN = V1_ROOT / "macos" / ".build" / "release" / "mixed-bench"
 DEFAULT_V2_BIN = V2_ROOT / "macos" / ".build" / "release" / "mixed-bench"
 
 DEFAULT_APP_SUPPORT = Path.home() / "Library" / "Application Support" / "MixedInput"
-DEFAULT_DB = DEFAULT_APP_SUPPORT / "lexicon.sqlite"
 DEFAULT_LEXICON_BIN = DEFAULT_APP_SUPPORT / "lexicon.bin"
 DEFAULT_GRAM = DEFAULT_APP_SUPPORT / "zh-hans-t-essay-bgw-compact.gram"
 DEFAULT_CHAR_GRAM = DEFAULT_APP_SUPPORT / "zh-hans-t-essay-bgc-compact.gram"
@@ -244,7 +238,7 @@ def run_mixed_bench(
     supported_flags: Set[str],
     mode: str,
     dataset_path: Path,
-    db_path: Path,
+    lexicon_bin_path: Path,
     scheme_path: Path,
     hotwords_path: Optional[Path],
     gram_path: Optional[Path],
@@ -253,26 +247,13 @@ def run_mixed_bench(
     extra_args: Sequence[str],
     out_jsonl: Optional[Path],
     summary_json: Optional[Path],
-    lexicon_bin_path: Optional[Path] = None,
     use_neural_lm: bool = True,
 ) -> Tuple[Optional[List[Dict[str, Any]]], Optional[Dict[str, Any]]]:
-    cmd: List[str] = [str(binary)]
-    if "--mode" in supported_flags:
-        cmd.extend(["--mode", mode])
-    elif mode != "static":
-        raise RuntimeError(f"Binary {binary} does not support --mode {mode}")
+    cmd: List[str] = [str(binary), "--mode", mode]
 
     if mode != "formatting":
-        if (
-            lexicon_bin_path
-            and lexicon_bin_path.exists()
-            and "--lexicon-bin" in supported_flags
-            and "--lexicon-bin" not in extra_args
-        ):
+        if "--lexicon-bin" not in extra_args:
             cmd.extend(["--lexicon-bin", str(lexicon_bin_path)])
-        if "--db" in supported_flags and db_path.exists():
-            cmd.extend(["--db", str(db_path)])
-    if "--scheme" in supported_flags and mode != "formatting":
         cmd.extend(["--scheme", str(scheme_path)])
     cmd.extend(["--dataset", str(dataset_path)])
 
@@ -335,7 +316,7 @@ def try_run_rime_static(
     rime_shared: Path,
     rime_user: Path,
     oracle_script: Path,
-    db_path: Path,
+    lexicon_bin_path: Path,
     dataset_name: str,
     dataset_path: Path,
     cases: Sequence[Dict[str, Any]],
@@ -391,8 +372,8 @@ def try_run_rime_static(
             [
                 sys.executable,
                 str(oracle_script),
-                "--db",
-                str(db_path),
+                "--lexicon-bin",
+                str(lexicon_bin_path),
                 "--input",
                 str(dataset_path),
                 "--output",
@@ -489,19 +470,6 @@ def try_run_rime_streaming(
     if proc.returncode != 0 or not sum_json_p.exists():
         return None
     return json.loads(sum_json_p.read_text(encoding="utf-8"))
-
-
-def resolve_lexicon_bin_path(
-    lexicon_bin_arg: Optional[Path],
-    db_path: Path,
-    db_only: bool,
-) -> Optional[Path]:
-    if db_only:
-        return None
-    if lexicon_bin_arg is not None:
-        return lexicon_bin_arg
-    candidate = db_path.parent / "lexicon.bin"
-    return candidate if candidate.exists() else None
 
 
 def _streaming_latency_ms(summary: Dict[str, Any]) -> Tuple[float, float, float]:
@@ -882,22 +850,15 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         description="Unified 5-Dimension Hard-Standard Evaluator & Multi-Baseline Scorecard."
     )
     parser.add_argument("--v2-bin", type=Path, default=DEFAULT_V2_BIN, help="Path to V2 mixed-bench binary")
-    parser.add_argument("--v1-bin", type=Path, default=DEFAULT_V1_BIN, help="Path to V1 mixed-bench binary")
     parser.add_argument("--rime-bin", type=Path, default=DEFAULT_RIME_BIN, help="Path to rime_eval binary")
     parser.add_argument("--rime-shared", type=Path, default=DEFAULT_RIME_SHARED, help="Rime shared data dir")
     parser.add_argument("--rime-user", type=Path, default=DEFAULT_RIME_USER, help="Rime user data dir")
     parser.add_argument("--oracle-script", type=Path, default=DEFAULT_ORACLE_SCRIPT, help="Path to make_oracle.py")
-    parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="Path to lexicon.sqlite")
     parser.add_argument(
         "--lexicon-bin",
         type=Path,
-        default=None,
-        help="Optional path to Spec A lexicon.bin (auto-detected alongside --db if present unless --db-only)",
-    )
-    parser.add_argument(
-        "--db-only",
-        action="store_true",
-        help="Force SQLite --db mode and skip auto-detecting lexicon.bin alongside --db",
+        default=DEFAULT_LEXICON_BIN,
+        help="Path to Spec A zero-copy lexicon.bin",
     )
     parser.add_argument(
         "--no-neural-lm",
@@ -918,15 +879,9 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         "--local-replay",
         type=Path,
         default=None,
-        help="Optional local-only replay JSONL (e.g. ~/.config/mixed-input/personal_replay.jsonl); evaluated cold-start with user_freq stripped unless --keep-user-memory",
-    )
-    parser.add_argument(
-        "--keep-user-memory",
-        action="store_true",
-        help="Keep user_freq/user_context_margin when evaluating --local-replay (default strips them to avoid memorization inflation)",
+        help="Optional local-only replay JSONL (evaluated cold-start against static lexicon.bin)",
     )
     parser.add_argument("--skip-rime", action="store_true", help="Skip Rime baselines")
-    parser.add_argument("--skip-v1", action="store_true", help="Skip MixedInput V1 baseline")
     parser.add_argument("--v2-only", action="store_true", help="Run only MixedInput V2 (No-Fuzzy & Full)")
     parser.add_argument("--strict", action="store_true", help="Exit 1 if any red-line gate fails")
     parser.add_argument("--output", "-o", type=Path, default=None, help="Write Markdown scorecard to path")
@@ -940,12 +895,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if not args.v2_bin.exists():
         print(f"Error: V2 mixed-bench binary not found at {args.v2_bin}", file=sys.stderr)
         return 2
-    if not args.db_only and args.lexicon_bin is not None and not args.lexicon_bin.exists():
-        print(f"Error: lexicon binary not found at {args.lexicon_bin}", file=sys.stderr)
-        return 2
-    lexicon_bin_path = resolve_lexicon_bin_path(args.lexicon_bin, args.db, args.db_only)
-    if lexicon_bin_path is None and not args.db.exists():
-        print(f"Error: lexicon SQLite not found at {args.db}", file=sys.stderr)
+    lexicon_bin_path = args.lexicon_bin
+    if not lexicon_bin_path.exists():
+        print(f"Error: lexicon binary not found at {lexicon_bin_path}", file=sys.stderr)
         return 2
     if not args.scheme.exists():
         print(f"Error: Xiaohe scheme not found at {args.scheme}", file=sys.stderr)
@@ -958,10 +910,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     v2_flags = inspect_supported_flags(args.v2_bin)
     use_neural_lm = not args.no_neural_lm
     neural_lm_active = use_neural_lm and DEFAULT_NEURAL_LM.exists() and ("--neural-lm" in v2_flags)
-    lexicon_bin_active = lexicon_bin_path is not None and ("--lexicon-bin" in v2_flags)
-    enforce_statistical_latency_gate = lexicon_bin_active and (not neural_lm_active)
-    v1_available = (not args.v2_only) and (not args.skip_v1) and args.v1_bin.exists()
-    v1_flags = inspect_supported_flags(args.v1_bin) if v1_available else set()
+    enforce_statistical_latency_gate = not neural_lm_active
 
     run_rime = (not args.v2_only) and (not args.skip_rime)
     rime_single_ok = run_rime and args.rime_bin.exists() and args.rime_shared.exists()
@@ -977,15 +926,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         elif not args.rime_shared.exists():
             skipped_baselines["Rime Single-Shot"] = f"missing rime shared dir ({args.rime_shared})"
             skipped_baselines["Rime Oracle-Seg"] = f"missing rime shared dir ({args.rime_shared})"
-        if args.skip_v1:
-            skipped_baselines["MixedInput V1"] = "disabled via --skip-v1"
-        elif not args.v1_bin.exists():
-            skipped_baselines["MixedInput V1"] = f"binary not found at {args.v1_bin}"
 
     system_order = [
         "Rime Single-Shot",
         "Rime Oracle-Seg",
-        "MixedInput V1",
         "MixedInput V2 (No-Fuzzy)",
         "MixedInput V2 (Full)",
     ]
@@ -997,35 +941,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         static_results: Dict[str, Dict[str, StaticSystemMetrics]] = {}
         all_cases_cache: List[Dict[str, Any]] = []
 
-        static_datasets: List[Tuple[str, Path, Path]] = [
-            (ds_name, ds_path, args.db) for ds_name, ds_path in DEFAULT_STATIC_DATASETS
-        ]
+        static_datasets: List[Tuple[str, Path]] = list(DEFAULT_STATIC_DATASETS)
         if args.local_replay is not None:
             if not args.local_replay.exists():
                 print(f"Error: --local-replay dataset not found at {args.local_replay}", file=sys.stderr)
                 return 2
-            replay_db = args.db
-            replay_label = "local_personal_replay (live-memory)"
-            if not args.keep_user_memory and args.db.exists():
-                replay_db = work_dir / "cold_start_lexicon.sqlite"
-                shutil.copy2(args.db, replay_db)
-                conn = sqlite3.connect(str(replay_db))
-                try:
-                    cur = conn.cursor()
-                    tables = {
-                        r[0]
-                        for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
-                    }
-                    for tbl in ("user_freq", "user_context_margin"):
-                        if tbl in tables:
-                            cur.execute(f"DELETE FROM {tbl}")
-                    conn.commit()
-                finally:
-                    conn.close()
-                replay_label = "local_personal_replay (cold-start)"
-            static_datasets.append((replay_label, args.local_replay, replay_db))
+            static_datasets.append(("local_personal_replay (cold-start)", args.local_replay))
 
-        for ds_name, ds_path, ds_db in static_datasets:
+        for ds_name, ds_path in static_datasets:
             if not ds_path.exists():
                 continue
             cases = load_jsonl(ds_path)
@@ -1040,7 +963,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     args.rime_shared,
                     args.rime_user,
                     args.oracle_script,
-                    ds_db,
+                    lexicon_bin_path,
                     ds_name,
                     ds_path,
                     cases,
@@ -1053,33 +976,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     args.rime_shared,
                     args.rime_user,
                     args.oracle_script,
-                    ds_db,
+                    lexicon_bin_path,
                     ds_name,
                     ds_path,
                     cases,
                     sequential=True,
                     work_dir=work_dir,
                 )
-
-            if v1_available:
-                v1_out = work_dir / f"v1_{re.sub(r'[^a-zA-Z0-9_]+', '_', ds_name)}.jsonl"
-                rows, _ = run_mixed_bench(
-                    args.v1_bin,
-                    v1_flags,
-                    "static",
-                    ds_path,
-                    ds_db,
-                    args.scheme,
-                    hotwords_path,
-                    gram_path,
-                    noise_path,
-                    args.noise_mode,
-                    [],
-                    v1_out,
-                    None,
-                )
-                preds = {str(r["id"]): r for r in (rows or [])}
-                ds_map["MixedInput V1"] = compute_static_from_predictions("MixedInput V1", ds_name, cases, preds)
 
             safe_ds = re.sub(r"[^a-zA-Z0-9_]+", "_", ds_name)
             for sys_label, extra in [
@@ -1094,7 +997,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     v2_flags,
                     "static",
                     ds_path,
-                    ds_db,
+                    lexicon_bin_path,
                     args.scheme,
                     hotwords_path,
                     gram_path,
@@ -1103,7 +1006,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     extra,
                     out_p,
                     sum_p,
-                    lexicon_bin_path=lexicon_bin_path,
                     use_neural_lm=use_neural_lm,
                 )
                 preds = {str(r["id"]): r for r in (rows or [])}
@@ -1124,32 +1026,30 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 )
                 if rime_stream:
                     streaming_results["Rime Single-Shot"] = rime_stream
-            if "--mode" in v2_flags:
-                for sys_label, extra in [
-                    ("MixedInput V2 (No-Fuzzy)", ["--no-fuzzy"]),
-                    ("MixedInput V2 (Full)", []),
-                ]:
-                    tag = "nofuzzy" if extra else "full"
-                    sum_p = work_dir / f"v2_{tag}_streaming_summary.json"
-                    _, sum_json = run_mixed_bench(
-                        args.v2_bin,
-                        v2_flags,
-                        "streaming",
-                        args.streaming_dataset,
-                        args.db,
-                        args.scheme,
-                        hotwords_path,
-                        gram_path,
-                        noise_path,
-                        args.noise_mode,
-                        extra,
-                        None,
-                        sum_p,
-                        lexicon_bin_path=lexicon_bin_path,
-                        use_neural_lm=use_neural_lm,
-                    )
-                    if sum_json:
-                        streaming_results[sys_label] = sum_json
+            for sys_label, extra in [
+                ("MixedInput V2 (No-Fuzzy)", ["--no-fuzzy"]),
+                ("MixedInput V2 (Full)", []),
+            ]:
+                tag = "nofuzzy" if extra else "full"
+                sum_p = work_dir / f"v2_{tag}_streaming_summary.json"
+                _, sum_json = run_mixed_bench(
+                    args.v2_bin,
+                    v2_flags,
+                    "streaming",
+                    args.streaming_dataset,
+                    lexicon_bin_path,
+                    args.scheme,
+                    hotwords_path,
+                    gram_path,
+                    noise_path,
+                    args.noise_mode,
+                    extra,
+                    None,
+                    sum_p,
+                    use_neural_lm=use_neural_lm,
+                )
+                if sum_json:
+                    streaming_results[sys_label] = sum_json
 
         # Dimension 3: Error Tolerance vs False Correction (benchmark_fluency_v2 vs benchmark_all)
         fluency_no_fuzzy: Optional[StaticSystemMetrics] = None
@@ -1168,7 +1068,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     v2_flags,
                     "static",
                     args.fluency_dataset,
-                    args.db,
+                    lexicon_bin_path,
                     args.scheme,
                     hotwords_path,
                     gram_path,
@@ -1177,7 +1077,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     extra,
                     out_p,
                     sum_p,
-                    lexicon_bin_path=lexicon_bin_path,
                     use_neural_lm=use_neural_lm,
                 )
                 preds = {str(r["id"]): r for r in (rows or [])}
@@ -1189,14 +1088,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
         # Dimension 4: Stateful Multi-Turn Sessions
         session_summary: Optional[Dict[str, Any]] = None
-        if args.sessions_dataset.exists() and "--mode" in v2_flags:
+        if args.sessions_dataset.exists():
             sum_p = work_dir / "v2_session_summary.json"
             _, session_summary = run_mixed_bench(
                 args.v2_bin,
                 v2_flags,
                 "session",
                 args.sessions_dataset,
-                args.db,
+                lexicon_bin_path,
                 args.scheme,
                 hotwords_path,
                 gram_path,
@@ -1205,20 +1104,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 [],
                 None,
                 sum_p,
-                lexicon_bin_path=lexicon_bin_path,
                 use_neural_lm=use_neural_lm,
             )
 
         # Dimension 5: Deterministic Formatting/Punctuation
         formatting_summary: Optional[Dict[str, Any]] = None
-        if args.formatting_dataset.exists() and "--mode" in v2_flags:
+        if args.formatting_dataset.exists():
             sum_p = work_dir / "v2_formatting_summary.json"
             _, formatting_summary = run_mixed_bench(
                 args.v2_bin,
                 v2_flags,
                 "formatting",
                 args.formatting_dataset,
-                args.db,
+                lexicon_bin_path,
                 args.scheme,
                 hotwords_path,
                 gram_path,
@@ -1227,7 +1125,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 [],
                 None,
                 sum_p,
-                lexicon_bin_path=lexicon_bin_path,
                 use_neural_lm=use_neural_lm,
             )
 
@@ -1243,11 +1140,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         formatting_summary,
         enforce_statistical_latency_gate=enforce_statistical_latency_gate,
     )
-    lexicon_source_label = (
-        f"lexicon.bin ({lexicon_bin_path})"
-        if lexicon_bin_active and lexicon_bin_path is not None
-        else f"SQLite ({args.db})"
-    )
+    lexicon_source_label = f"lexicon.bin ({lexicon_bin_path})"
     report_md = build_scorecard_markdown(
         gates=gates,
         system_order=system_order,
@@ -1275,7 +1168,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if args.json_output:
         payload = {
-            "lexicon_bin": str(lexicon_bin_path) if lexicon_bin_active and lexicon_bin_path is not None else None,
+            "lexicon_bin": str(lexicon_bin_path),
             "neural_lm_enabled": neural_lm_active,
             "gates": [
                 {"name": g.name, "rule": g.rule, "actual": g.actual, "passed": g.passed}
