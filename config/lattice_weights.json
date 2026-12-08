@@ -21,7 +21,7 @@
   "english_continuity_bonus": 1.5997,
   "short_en_in_long_en_path_bonus": 2.9773,
   "particle_after_english_relief": 4.4894,
-  "rime_gram_weight": 0.402,
+  "rime_gram_weight": 0.75,
   "class_lm_weight": 1.0457,
   "cache_lm_weight": 1.0,
   "user_margin_weight": 1.0

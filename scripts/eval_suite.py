@@ -42,7 +42,7 @@ DEFAULT_V2_BIN = V2_ROOT / "macos" / ".build" / "release" / "mixed-bench"
 
 DEFAULT_APP_SUPPORT = Path.home() / "Library" / "Application Support" / "MixedInput"
 DEFAULT_LEXICON_BIN = DEFAULT_APP_SUPPORT / "lexicon.bin"
-DEFAULT_GRAM = DEFAULT_APP_SUPPORT / "zh-hans-t-essay-bgw-compact.gram"
+DEFAULT_GRAM = DEFAULT_APP_SUPPORT / "wanxiang-lts-zh-hans.gram"
 DEFAULT_CHAR_GRAM = DEFAULT_APP_SUPPORT / "zh-hans-t-essay-bgc-compact.gram"
 DEFAULT_NEURAL_LM = DEFAULT_APP_SUPPORT / "models" / "neural_lm.mlmodelc"
 DEFAULT_SCHEME = V2_ROOT / "config" / "shuangpin" / "xiaohe.json"

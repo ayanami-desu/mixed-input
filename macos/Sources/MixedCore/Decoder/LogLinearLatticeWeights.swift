@@ -295,7 +295,7 @@ public struct LogLinearLatticeWeights: Sendable, Codable, Equatable {
         englishContinuityBonus: Double = 1.60,
         shortEnInLongEnPathBonus: Double = 3.00,
         particleAfterEnglishRelief: Double = 4.50,
-        rimeGramWeight: Double = 0.80,
+        rimeGramWeight: Double = 0.75,
         classLMWeight: Double = 1.00,
         cacheLMWeight: Double = 1.00,
         userMarginWeight: Double = 1.00

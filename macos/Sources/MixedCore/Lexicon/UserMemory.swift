@@ -757,7 +757,9 @@ public final class UserMemory: @unchecked Sendable {
             if shouldUpdateUnconditioned {
                 let appMax = isTwoCharSingleCn ? min(config.maxPositiveMargin, Self.maxTwoCharSingleUnconditionedAppMargin)
                     : (isSingleCharCn ? min(config.maxPositiveMargin, Self.maxSingleCharUnconditionedAppMargin) : config.maxPositiveMargin)
-                let appStep = isTwoCharSingleCn ? min(config.positiveStepEta, 0.25) : config.positiveStepEta
+                let appStep = isTwoCharSingleCn
+                    ? min(config.positiveStepEta, 0.25)
+                    : (isScopedShortEnAcronym && !uniqueSkipped.isEmpty ? min(appMax, config.positiveStepEta * 1.5) : config.positiveStepEta)
                 let appKey = UserMemorySnapshot.MarginKey(appScope: appScope, prevToken: "", rawCode: key, text: chosen)
                 ops.append(.upsertMargin(appKey, applyMarginDeltaLocked(for: appKey, delta: appStep, countDelta: 1, maxMargin: appMax, nowTs: nowTs)))
             }
@@ -823,7 +825,11 @@ public final class UserMemory: @unchecked Sendable {
         mutationLock.withLock {
             if !isScopedShortEnAcronym { revertUserFreqSelectionLocked(rawCode: key, text: chosen, ops: &ops) }
             if shouldRevertUnconditioned {
-                let appStep = isTwoCharSingleCn ? min(config.positiveStepEta, 0.25) : config.positiveStepEta
+                let appMax = isTwoCharSingleCn ? min(config.maxPositiveMargin, Self.maxTwoCharSingleUnconditionedAppMargin)
+                    : (isSingleCharCn ? min(config.maxPositiveMargin, Self.maxSingleCharUnconditionedAppMargin) : config.maxPositiveMargin)
+                let appStep = isTwoCharSingleCn
+                    ? min(config.positiveStepEta, 0.25)
+                    : (isScopedShortEnAcronym && !uniqueSkipped.isEmpty ? min(appMax, config.positiveStepEta * 1.5) : config.positiveStepEta)
                 revertMarginLocked(for: UserMemorySnapshot.MarginKey(appScope: appScope, prevToken: "", rawCode: key, text: chosen), delta: -appStep, countDelta: -1, ops: &ops)
             }
             if !prevToken.isEmpty {

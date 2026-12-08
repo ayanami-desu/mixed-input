@@ -1823,8 +1823,9 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
             }
 
             // Lightweight end-of-input `.gram` `isRear` adjustment over the <= beamWidth surviving nodes.
-            let lmCenter: Double = gramLM?.config.recommendedCenter ?? 8.5
-            let lmMaxBonus: Double = 1.8
+            let lmCenter: Double = gramLM?.config.recommendedCenter ?? 11.5
+            let lmScale: Double = gramLM?.config.bonusScale ?? 0.35
+            let lmMaxBonus: Double = gramLM?.config.maxBonus ?? 3.2
             let lmMinPenalty: Double = -5.5
             var bucketModified = false
             var lastRearEdgeIdx: Int32 = -1
@@ -1854,32 +1855,42 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                     let prevNode = (node.parentIdx >= 0) ? cache.nodeArena[Int(node.parentIdx)] : nil
                     let prevLmCtx = prevNode?.lmCtx ?? 0
                     if prevLmCtx == 0 {
-                        bucket[idx].score += max(-2.0, min(lmMaxBonus, (rearVal - 13.0) * 0.6)) * effectiveGramWeight
-                        bucketModified = true
+                        let rearDelta = max(0.0, min(1.5, rearVal * 0.12))
+                        if rearDelta > 0.0 {
+                            bucket[idx].score += rearDelta * effectiveGramWeight
+                            bucketModified = true
+                        }
                     } else if lastRearAllowed {
                         let rawNoRear = gramLM.collocationBonus(context: RimeGramLM.EncodedContext(packed: prevLmCtx), word: encWord, isRear: false)
                         if rearVal > rawNoRear {
+                            let isIntraSentence = (prevNode?.hasSegments == true)
                             let oldLmDelta: Double
-                            if rawNoRear > 0 {
-                                oldLmDelta = max(lmMinPenalty, min(lmMaxBonus, rawNoRear - lmCenter))
-                            } else if prevNode?.hasSegments == true, let charGramLM, charGramWeight > 0 {
+                            if !isIntraSentence {
+                                oldLmDelta = (rawNoRear > 0) ? max(0.0, min(1.5, (rawNoRear - lmCenter) * lmScale * 0.5)) : 0.0
+                            } else if rawNoRear > 0 {
+                                oldLmDelta = max(lmMinPenalty, min(lmMaxBonus, (rawNoRear - lmCenter) * lmScale))
+                            } else if let charGramLM, charGramWeight > 0 {
                                 let encChar = (encWord.fullScalarCount <= 3) ? encWord : charGramLM.preencodeWord(edge.text)
                                 let charRaw = charGramLM.collocationBonus(context: RimeGramLM.EncodedContext(packed: prevLmCtx), word: encChar, isRear: false)
                                 oldLmDelta = (charRaw > 0) ? min(-1.5, lmMinPenalty + max(0.0, min(3.0, (charRaw - 6.0) * charGramWeight))) : lmMinPenalty
                             } else {
                                 oldLmDelta = lmMinPenalty
                             }
-                            let newLmDelta = max(lmMinPenalty, min(lmMaxBonus, rearVal - lmCenter))
-                            bucket[idx].score += (newLmDelta - oldLmDelta) * effectiveGramWeight
-                            if prevNode?.hasSegments == true {
-                                if rawNoRear <= 0.0 && bucket[idx].gramUnmatched > 0 {
-                                    bucket[idx].gramUnmatched &-= 1
-                                    bucket[idx].gramBonusSum += rearVal
-                                } else {
-                                    bucket[idx].gramBonusSum += (rearVal - rawNoRear)
+                            let newLmDelta = isIntraSentence
+                                ? max(lmMinPenalty, min(lmMaxBonus, (rearVal - lmCenter) * lmScale))
+                                : max(0.0, min(1.5, rearVal * 0.12))
+                            if newLmDelta > oldLmDelta {
+                                bucket[idx].score += (newLmDelta - oldLmDelta) * effectiveGramWeight
+                                if isIntraSentence {
+                                    if rawNoRear <= 0.0 && bucket[idx].gramUnmatched > 0 {
+                                        bucket[idx].gramUnmatched &-= 1
+                                        bucket[idx].gramBonusSum += rearVal
+                                    } else {
+                                        bucket[idx].gramBonusSum += (rearVal - rawNoRear)
+                                    }
                                 }
+                                bucketModified = true
                             }
-                            bucketModified = true
                         }
                     }
                 }
@@ -2443,8 +2454,9 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
             : latticeWeights.crossLangSwitchPenalty
         let enContinuityBonus: Double = latticeWeights.englishContinuityBonus
         let gramOverrideDelta = effectiveGramWeight - latticeWeights.rimeGramWeight
-        let lmCenter: Double = gramLM?.config.recommendedCenter ?? 8.5
-        let lmMaxBonus: Double = 1.8
+        let lmCenter: Double = gramLM?.config.recommendedCenter ?? 11.5
+        let lmScale: Double = gramLM?.config.bonusScale ?? 0.35
+        let lmMaxBonus: Double = gramLM?.config.maxBonus ?? 3.2
         let lmMinPenalty: Double = -5.5
 
         let isShortTechEnSeg: Bool
@@ -2630,9 +2642,14 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                                 word: encodedWord,
                                 isRear: allowRear
                             )
-                            if rawBonus > 0 {
-                                lmDelta = max(lmMinPenalty, min(lmMaxBonus, rawBonus - lmCenter))
-                            } else if prev.hasSegments, let charGramLM, charGramWeight > 0 {
+                            if !prev.hasSegments {
+                                // Cross-precedingText boundary: soft positive bias only, never heavy intra-sentence miss penalty.
+                                lmDelta = (rawBonus > 0)
+                                    ? max(0.0, min(1.5, (rawBonus - lmCenter) * lmScale * 0.5))
+                                    : 0.0
+                            } else if rawBonus > 0 {
+                                lmDelta = max(lmMinPenalty, min(lmMaxBonus, (rawBonus - lmCenter) * lmScale))
+                            } else if let charGramLM, charGramWeight > 0 {
                                 let encChar: RimeGramLM.EncodedWord
                                 if encodedWord.fullScalarCount <= 3 {
                                     encChar = encodedWord
@@ -2701,7 +2718,7 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                             }
                             if rawBonus > 0.0 {
                                 let bridgedDecay = 0.45
-                                let bridgedDelta = max(0.0, min(lmMaxBonus, rawBonus - (lmCenter - 2.0))) * bridgedDecay
+                                let bridgedDelta = max(0.0, min(lmMaxBonus, (rawBonus - (lmCenter - 2.0)) * lmScale)) * bridgedDecay
                                 if bridgedDelta > 0.0 {
                                     if prev.hasSegments { nextGramBonusSum += rawBonus * bridgedDecay }
                                     transition += bridgedDelta * effectiveGramWeight
@@ -2715,11 +2732,13 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
                         if isRear {
                             if cachedRearVal < 0.0 { cachedRearVal = gramLM.rearBonus(word: encodedWord) }
                             if cachedRearVal > 0 {
-                                let rearDelta = max(-2.0, min(lmMaxBonus, (cachedRearVal - 13.0) * 0.6))
-                                transition += rearDelta * effectiveGramWeight
-                                if nextFeat != nil {
-                                    nextFeat!.rimeGramDelta += rearDelta
-                                    if gramOverrideDelta != 0.0 { nextFixedOffset += rearDelta * gramOverrideDelta }
+                                let rearDelta = max(0.0, min(1.5, cachedRearVal * 0.12))
+                                if rearDelta > 0.0 {
+                                    transition += rearDelta * effectiveGramWeight
+                                    if nextFeat != nil {
+                                        nextFeat!.rimeGramDelta += rearDelta
+                                        if gramOverrideDelta != 0.0 { nextFixedOffset += rearDelta * gramOverrideDelta }
+                                    }
                                 }
                             }
                         }

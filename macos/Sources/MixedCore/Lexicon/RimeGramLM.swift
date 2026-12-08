@@ -1,7 +1,7 @@
 import Foundation
 
 /// Pure-Swift, zero-copy `mmap` reader for standard Rime Octagram `.gram` binary language models
-/// (e.g., `zh-hans-t-essay-bgw-compact.gram`, `zh-hans-t-essay-bgc-compact.gram`).
+/// (e.g., `wanxiang-lts-zh-hans.gram`, `zh-hans-t-essay-bgc-compact.gram`).
 ///
 /// Binary layout (`librime-octagram` / `Rime::Grammar/1.0`):
 /// - `[0..<32]`  : format ASCII C-string starting with `"Rime::Grammar/"`
@@ -18,6 +18,8 @@ public final class RimeGramLM: @unchecked Sendable {
         public var weakCollocationPenalty: Double
         public var rearPenalty: Double
         public var recommendedCenter: Double
+        public var bonusScale: Double
+        public var maxBonus: Double
 
         public init(
             collocationMaxLength: Int = 5,
@@ -26,7 +28,9 @@ public final class RimeGramLM: @unchecked Sendable {
             nonCollocationPenalty: Double = -12.0,
             weakCollocationPenalty: Double = -24.0,
             rearPenalty: Double = -18.0,
-            recommendedCenter: Double = 8.5
+            recommendedCenter: Double = 11.5,
+            bonusScale: Double = 0.35,
+            maxBonus: Double = 3.2
         ) {
             self.collocationMaxLength = collocationMaxLength
             self.collocationMinLength = collocationMinLength
@@ -35,18 +39,24 @@ public final class RimeGramLM: @unchecked Sendable {
             self.weakCollocationPenalty = weakCollocationPenalty
             self.rearPenalty = rearPenalty
             self.recommendedCenter = recommendedCenter
+            self.bonusScale = bonusScale
+            self.maxBonus = maxBonus
         }
 
         public static let wordGramDefault = Config(
             collocationMaxLength: 5,
             collocationMinLength: 3,
-            recommendedCenter: 8.5
+            recommendedCenter: 11.5,
+            bonusScale: 0.35,
+            maxBonus: 3.2
         )
 
         public static let charGramDefault = Config(
             collocationMaxLength: 4,
             collocationMinLength: 2,
-            recommendedCenter: 11.5
+            recommendedCenter: 11.5,
+            bonusScale: 1.0,
+            maxBonus: 1.8
         )
     }
 

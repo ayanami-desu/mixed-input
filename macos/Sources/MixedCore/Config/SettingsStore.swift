@@ -165,20 +165,10 @@ public final class SettingsStore: @unchecked Sendable {
         appSupportDirectory.appendingPathComponent("user.sqlite")
     }
 
-    /// Preferred compact Rime `.gram` binary language model path (word-level preferred, char-level fallback).
+    /// Primary Rime `.gram` binary language model path (`wanxiang-lts-zh-hans.gram`).
     public static var gramModelURL: URL? {
-        let candidates = [
-            "zh-hans-t-essay-bgw-compact.gram",
-            "zh-hans-t-essay-bgc-compact.gram",
-            "zh-hans-t-essay-bgw.gram",
-        ]
-        for name in candidates {
-            let url = appSupportDirectory.appendingPathComponent(name)
-            if FileManager.default.fileExists(atPath: url.path) {
-                return url
-            }
-        }
-        return nil
+        let url = appSupportDirectory.appendingPathComponent("wanxiang-lts-zh-hans.gram")
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
     /// Secondary character-level Rime `.gram` model used strictly as an intra-composition fallback
