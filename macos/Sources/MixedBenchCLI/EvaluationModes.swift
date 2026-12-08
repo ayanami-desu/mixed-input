@@ -79,6 +79,9 @@ struct BenchCLIOptions {
     let gramWeight: Double
     let charGramPath: String?
     let charGramWeight: Double
+    let neuralLMPath: String?
+    let neuralLMTokenizerPath: String?
+    let neuralLMWeight: Double
     let beamWidthOverride: Int?
     let enableBeamDeduplication: Bool
     let topK: Int
@@ -170,6 +173,8 @@ struct BenchEngineConfig {
     let gramWeight: Double
     let charGramLM: RimeGramLM?
     let charGramWeight: Double
+    let neuralLM: CoreMLNeuralLM?
+    let neuralLMWeight: Double
     let beamWidthOverride: Int?
     let enableBeamDeduplication: Bool
     let disambiguatorWeights: DisambiguatorWeights?
@@ -227,6 +232,22 @@ struct BenchEngineConfig {
             charGramLM = loaded
         }
 
+        var neuralLM: CoreMLNeuralLM?
+        if let neuralPath = opts.neuralLMPath {
+            let modelURL = URL(fileURLWithPath: neuralPath)
+            let tokURL: URL
+            if let explicitTok = opts.neuralLMTokenizerPath {
+                tokURL = URL(fileURLWithPath: explicitTok)
+            } else {
+                tokURL = modelURL.deletingLastPathComponent().appendingPathComponent("neural_lm_tokenizer.json")
+            }
+            guard let loaded = CoreMLNeuralLM(modelURL: modelURL, tokenizerURL: tokURL) else {
+                fputs("Error: failed to load CoreML neural LM at \(neuralPath) (tokenizer: \(tokURL.path))\n", stderr)
+                exit(1)
+            }
+            neuralLM = loaded
+        }
+
         var weights: DisambiguatorWeights? = opts.disableDisambiguator ? nil : .default
         if !opts.disableDisambiguator, let weightsPath = opts.weightsPath {
             weights = try DisambiguatorWeights.load(from: URL(fileURLWithPath: weightsPath))
@@ -265,6 +286,8 @@ struct BenchEngineConfig {
             gramWeight: opts.gramWeight,
             charGramLM: charGramLM,
             charGramWeight: opts.charGramWeight,
+            neuralLM: neuralLM,
+            neuralLMWeight: opts.neuralLMWeight,
             beamWidthOverride: opts.beamWidthOverride,
             enableBeamDeduplication: opts.enableBeamDeduplication,
             disambiguatorWeights: weights,
@@ -311,6 +334,8 @@ struct BenchEngineConfig {
             classLM: classLM,
             rerankerModel: rerankerModel,
             adaptiveMemory: adaptiveMemory,
+            neuralLM: neuralLM,
+            neuralLMWeight: neuralLM != nil ? neuralLMWeight : 0.0,
             enableFuzzyTyping: enableFuzzyTyping
         )
     }

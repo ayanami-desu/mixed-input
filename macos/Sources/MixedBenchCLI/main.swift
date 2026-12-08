@@ -5,6 +5,7 @@ private func printUsage() {
     fputs(
         "Usage: mixed-bench [--mode <static|streaming|session|formatting>] --db <lexicon.sqlite> --scheme <xiaohe.json> --dataset <benchmark.jsonl> "
             + "[--gram <model.gram>] [--gram-weight <double>] [--char-gram <bgc.gram>] [--char-gram-weight <double>] "
+            + "[--neural-lm <neural_lm.mlmodelc>] [--neural-lm-tokenizer <tokenizer.json>] [--neural-lm-weight <double>] "
             + "[--beam-width <int>] [--no-beam-dedup] [--top-k <int>] [--weights <weights.json>] [--no-disambiguator] "
             + "[--class-lm <class_lm.json>] [--reranker <reranker_weights.json>] [--lattice-weights <lattice_weights.json>] "
             + "[--no-fuzzy] [--hotwords <hotwords.yaml>] [--workspace-noise <identifiers.txt>] "
@@ -53,6 +54,9 @@ func run() throws {
         gramWeight: argValue("--gram-weight").flatMap(Double.init) ?? 0.8,
         charGramPath: argValue("--char-gram"),
         charGramWeight: argValue("--char-gram-weight").flatMap(Double.init) ?? 0.30,
+        neuralLMPath: argValue("--neural-lm"),
+        neuralLMTokenizerPath: argValue("--neural-lm-tokenizer"),
+        neuralLMWeight: argValue("--neural-lm-weight").flatMap(Double.init) ?? 1.00,
         beamWidthOverride: argValue("--beam-width").flatMap(Int.init),
         enableBeamDeduplication: !args.contains("--no-beam-dedup"),
         topK: argValue("--top-k").flatMap(Int.init) ?? 5,

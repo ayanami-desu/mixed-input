@@ -675,4 +675,30 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
         let jest = engine.decode(rawCode: "bajesthrigvitest", context: TypingContext(precedingText: "测试框架"), limit: 5)
         XCTAssertEqual(jest.first?.text, "把 Jest 换成 Vitest")
     }
+
+    func testP11CoreMLNeuralLMAndByteLevelBPETokenizer() throws {
+        guard let modelURL = SettingsStore.neuralLMModelURL,
+              let tokURL = SettingsStore.neuralLMTokenizerURL else {
+            return
+        }
+        let tokenizer = try XCTUnwrap(ByteLevelBPETokenizer(url: tokURL))
+        XCTAssertEqual(tokenizer.vocabSize, 6400)
+        XCTAssertEqual(tokenizer.bosTokenID, 1)
+        let ids = tokenizer.encode("\n用 Rust 写高并发服务")
+        XCTAssertFalse(ids.isEmpty)
+        XCTAssertEqual(ids, tokenizer.encode("\n用 Rust 写高并发服务"), "BPE encoding must be deterministic")
+
+        let neuralLM = try XCTUnwrap(CoreMLNeuralLM(modelURL: modelURL, tokenizerURL: tokURL))
+        XCTAssertGreaterThanOrEqual(neuralLM.batchSize, 5)
+        XCTAssertEqual(neuralLM.seqLen, 32)
+
+        let deScores = try XCTUnwrap(neuralLM.scoreCandidates(context: "", candidates: ["写得相当干净", "写的相当干净"]))
+        XCTAssertGreaterThan(deScores[0], deScores[1], "Neural LM should prefer 写得相当干净 over 写的相当干净")
+
+        let memScores = try XCTUnwrap(neuralLM.scoreCandidates(context: "", candidates: ["memory cache 没释放", "memory cache 美食坊"]))
+        XCTAssertGreaterThan(memScores[0], memScores[1], "Neural LM should prefer memory cache 没释放 over 美食坊")
+
+        let slackScores = try XCTUnwrap(neuralLM.scoreCandidates(context: "", candidates: ["把告警推到 Slack 频道", "把告警推倒 Slack 频道"]))
+        XCTAssertGreaterThan(slackScores[0], slackScores[1], "Neural LM should prefer 推到 over 推倒")
+    }
 }

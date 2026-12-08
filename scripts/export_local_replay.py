@@ -237,6 +237,11 @@ def run_bench_summary(
         char_gram = gram_path.parent / "zh-hans-t-essay-bgc-compact.gram"
         if "bgc" not in gram_path.name.lower() and char_gram.exists():
             cmd.extend(["--char-gram", str(char_gram)])
+    neural_lm = db_path.parent / "models" / "neural_lm.mlmodelc"
+    if not neural_lm.exists():
+        neural_lm = DEFAULT_DB.parent / "models" / "neural_lm.mlmodelc"
+    if neural_lm.exists():
+        cmd.extend(["--neural-lm", str(neural_lm)])
     if hotwords_path and hotwords_path.exists():
         cmd.extend(["--hotwords", str(hotwords_path)])
     proc = subprocess.run(cmd, capture_output=True, text=True)

@@ -124,4 +124,14 @@ public final class SettingsStore: @unchecked Sendable {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".config/mixed-input/friction_log.jsonl")
     }
+
+    public static var neuralLMModelURL: URL? {
+        let url = appSupportDirectory.appendingPathComponent("models/neural_lm.mlmodelc")
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    public static var neuralLMTokenizerURL: URL? {
+        let url = appSupportDirectory.appendingPathComponent("models/neural_lm_tokenizer.json")
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
 }
