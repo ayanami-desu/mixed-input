@@ -186,6 +186,31 @@ public struct CandidateGridMetrics: Sendable, Equatable {
 }
 
 public enum CompositionKeyRouter {
+    /// Extract an ASCII digit (`'0'...'9'`) from a key event's unmodified characters or hardware
+    /// key code (main number row and numpad), used for `Option + 0..9` literal digit insertion
+    /// because macOS translates `Option + digit` `NSEvent.characters` into symbols (`¡™£¢∞§¶•ªº`).
+    public static func literalDigit(keyCode: UInt16, charactersIgnoringModifiers: String = "") -> Character? {
+        if charactersIgnoringModifiers.count == 1,
+           let ch = charactersIgnoringModifiers.first,
+           ch.isASCII,
+           ch.isNumber {
+            return ch
+        }
+        switch keyCode {
+        case 29, 82: return "0"
+        case 18, 83: return "1"
+        case 19, 84: return "2"
+        case 20, 85: return "3"
+        case 21, 86: return "4"
+        case 23, 87: return "5"
+        case 22, 88: return "6"
+        case 26, 89: return "7"
+        case 28, 91: return "8"
+        case 25, 92: return "9"
+        default: return nil
+        }
+    }
+
     /// Route a keyDown event given the current composition state.
     public static func route(
         keyCode: UInt16,
@@ -201,12 +226,25 @@ public enum CompositionKeyRouter {
         isExpanded: Bool = false,
         hasShift: Bool = false,
         hasControl: Bool = false,
-        allowHyphenInToken: Bool = false,
-        allowDigitAppend: Bool = false
+        hasOption: Bool = false,
+        charactersIgnoringModifiers: String = "",
+        allowHyphenInToken: Bool = false
     ) -> CompositionKeyAction {
         // Shift+Delete or Control+Delete while composing forgets/demotes the highlighted candidate.
         if isComposing && candidateCount > 0 && keyCode == 51 && (hasShift || hasControl) && !hasCommandControlOption {
             return .deleteHighlightedCandidate
+        }
+        // Option + 0..9 while composing explicitly appends a literal digit to `rawBuffer`
+        // (e.g. `python` + Option+3 -> `Python3`, `cuda` + Option+1 + Option+2 -> `CUDA12`),
+        // keeping unmodified 1..pageSize strictly dedicated to candidate selection.
+        if isComposing,
+           inputMode != .english,
+           hasOption,
+           !hasCommandControlOption,
+           !hasControl,
+           !hasShift,
+           let digit = literalDigit(keyCode: keyCode, charactersIgnoringModifiers: charactersIgnoringModifiers) {
+            return .appendRawChar(digit)
         }
         if hasCommandControlOption || inputMode == .english {
             return .passThrough
@@ -336,9 +374,8 @@ public enum CompositionKeyRouter {
                 return .paginate(newSelectedIndex: prevPageStart)
             }
 
-            // Number selection keys 1..pageSize on current page (unless active English/alnum token expects digit append)
-            if (!allowDigitAppend || isExpanded),
-               characters.count == 1,
+            // Number selection keys 1..pageSize on current page
+            if characters.count == 1,
                let digit = Int(characters),
                (1...safePageSize).contains(digit) {
                 let targetIdx = currentPage * safePageSize + (digit - 1)
