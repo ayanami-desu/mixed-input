@@ -362,17 +362,21 @@ private func applyCaseMemorySetup(
     preceding: String,
     appPrior: AppLanguagePrior,
     adaptiveMemory: AdaptiveUserMemory,
+    decoder: MixedLatticeDecoder? = nil,
     memoryDirty: inout Bool
 ) {
+    var mutated = false
     if memoryDirty {
         adaptiveMemory.clearAll()
         memoryDirty = false
+        mutated = true
     }
     if let topics = testCase.topic_history, !topics.isEmpty {
         for topic in topics {
             adaptiveMemory.observeTopicText(topic)
         }
         memoryDirty = true
+        mutated = true
     }
     if let priorSel = testCase.prior_user_selection {
         adaptiveMemory.recordSelectionWithFeedback(
@@ -383,6 +387,10 @@ private func applyCaseMemorySetup(
             appPrior: appPrior
         )
         memoryDirty = true
+        mutated = true
+    }
+    if mutated {
+        decoder?.invalidateCache()
     }
 }
 
@@ -556,6 +564,7 @@ func runStaticMode(opts: BenchCLIOptions, dbPath: String, schemePath: String) th
             preceding: preceding,
             appPrior: appPrior,
             adaptiveMemory: adaptiveMemory,
+            decoder: engine.decoder,
             memoryDirty: &memoryDirty
         )
 
@@ -902,6 +911,7 @@ func runStreamingMode(opts: BenchCLIOptions, dbPath: String, schemePath: String)
             preceding: preceding,
             appPrior: appPrior,
             adaptiveMemory: adaptiveMemory,
+            decoder: engine.decoder,
             memoryDirty: &memoryDirty
         )
 

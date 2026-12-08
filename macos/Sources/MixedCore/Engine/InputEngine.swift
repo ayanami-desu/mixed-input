@@ -272,15 +272,18 @@ public final class MixedEngine: InputEngine, @unchecked Sendable {
 
     public func recordSelection(rawCode: String, selectedText: String) {
         lexicon.recordSelection(rawCode: rawCode, selectedText: selectedText)
+        decoder.invalidateCache()
     }
 
     public func revertSelection(rawCode: String, selectedText: String) {
         lexicon.revertSelection(rawCode: rawCode, selectedText: selectedText)
+        decoder.invalidateCache()
     }
 
     public func forgetSelection(rawCode: String, selectedText: String) {
         lexicon.forgetSelection(rawCode: rawCode, selectedText: selectedText)
         adaptiveMemory?.forget(rawCode: rawCode, text: selectedText)
+        decoder.invalidateCache()
     }
 
     public func recordSelectionWithFeedback(
@@ -304,6 +307,7 @@ public final class MixedEngine: InputEngine, @unchecked Sendable {
             precedingText: precedingText,
             appPrior: appPrior
         )
+        decoder.invalidateCache()
     }
 
     public func revertSelectionWithFeedback(
@@ -327,10 +331,12 @@ public final class MixedEngine: InputEngine, @unchecked Sendable {
             precedingText: precedingText,
             appPrior: appPrior
         )
+        decoder.invalidateCache()
     }
 
     public func observeTopicText(_ text: String) {
         adaptiveMemory?.observeTopicText(text)
+        decoder.invalidateCache()
     }
 
     private func userContextMargin(

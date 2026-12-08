@@ -101,104 +101,136 @@ public final class RimeGramLM: @unchecked Sendable {
         }
 
         let n = min(Self.kMaxEncodedUnicode, max(1, config.collocationMaxLength - 1))
-        let contextScalars = Array(context.unicodeScalars.suffix(n))
-        let wordAllScalars = Array(word.unicodeScalars)
-        let wordScalars = Array(wordAllScalars.prefix(n))
-        guard !contextScalars.isEmpty, !wordScalars.isEmpty else {
+        let encodedContext = EncodedContext(text: context, maxScalars: n)
+        let encodedWord = EncodedWord(word: word, maxQueryScalars: n)
+        guard !encodedContext.isEmpty, encodedWord.byteCount > 0 else {
             return config.nonCollocationPenalty
         }
-
-        let encodedContext = Self.encode(scalars: contextScalars)
-        let encodedWord = Self.encode(scalars: wordScalars)
-
-        var result = config.nonCollocationPenalty
-        var ctxByteOffset = 0
-        var remainingCtxLen = contextScalars.count
-
-        while remainingCtxLen > 0 && ctxByteOffset < encodedContext.count {
-            let ctxSlice = encodedContext[ctxByteOffset...]
-            forEachMatch(contextBytes: ctxSlice, wordBytes: encodedWord) { byteLength, value in
-                let matchUnicodeLen = Self.encodedUnicodeLength(encodedWord, byteLength: byteLength)
-                let collocationLen = remainingCtxLen + matchUnicodeLen
-                let matchesWhole = (ctxByteOffset == 0 && byteLength == encodedWord.count)
-                let penalty = (collocationLen >= config.collocationMinLength || matchesWhole)
-                    ? config.collocationPenalty
-                    : config.weakCollocationPenalty
-                let score = Self.scaleValue(value) + penalty
-                if score > result {
-                    result = score
-                }
-            }
-            ctxByteOffset += Self.advanceEncodedByteCount(encodedContext[ctxByteOffset])
-            remainingCtxLen -= 1
-        }
-
-        if isRear && wordScalars.count == wordAllScalars.count {
-            if let value = firstMatchValue(contextBytes: encodedWord[...], wordBytes: Self.dollarBytes) {
-                let score = Self.scaleValue(value) + config.rearPenalty
-                if score > result {
-                    result = score
-                }
-            }
-        }
-
-        return result
+        return queryEncoded(context: encodedContext, word: encodedWord, isRear: isRear)
     }
 
-    /// Pre-encoded word token for fast repeated inner-loop queries against multiple beam states.
+    /// Pre-encoded word token stored inline with zero heap allocations (up to 4 scalars / 24 bytes).
     public struct EncodedWord: Sendable {
-        public let bytes: [UInt8]
-        public let fullScalarCount: Int
-        public let queryScalarCount: Int
+        public let b0: UInt64
+        public let b1: UInt64
+        public let b2: UInt64
+        public let byteCount: UInt8
+        public let fullScalarCount: UInt8
+        public let queryScalarCount: UInt8
 
         public init(word: String, maxQueryScalars: Int) {
-            let all = Array(word.unicodeScalars)
-            self.fullScalarCount = all.count
-            let prefixScalars = all.count <= maxQueryScalars ? all : Array(all.prefix(maxQueryScalars))
-            self.queryScalarCount = prefixScalars.count
-            self.bytes = RimeGramLM.encode(scalars: prefixScalars)
+            let maxQ = min(max(maxQueryScalars, 0), 4)
+            var w0: UInt64 = 0
+            var w1: UInt64 = 0
+            var w2: UInt64 = 0
+            var totalBytes = 0
+            var totalScalars = 0
+            var queryScalars = 0
+
+            for scalar in word.unicodeScalars {
+                totalScalars += 1
+                if queryScalars < maxQ {
+                    var encoded: UInt64 = 0
+                    let len = RimeGramLM.encodeScalar(scalar.value, into: &encoded)
+                    if totalBytes + len <= 24 {
+                        for k in 0..<len {
+                            let byteVal = (encoded &>> UInt64(k &<< 3)) & 0xFF
+                            let pos = totalBytes + k
+                            if pos < 8 {
+                                w0 |= byteVal &<< UInt64(pos &<< 3)
+                            } else if pos < 16 {
+                                w1 |= byteVal &<< UInt64((pos - 8) &<< 3)
+                            } else {
+                                w2 |= byteVal &<< UInt64((pos - 16) &<< 3)
+                            }
+                        }
+                        totalBytes += len
+                        queryScalars += 1
+                    }
+                }
+            }
+
+            self.b0 = w0
+            self.b1 = w1
+            self.b2 = w2
+            self.byteCount = UInt8(totalBytes)
+            self.fullScalarCount = UInt8(min(totalScalars, 255))
+            self.queryScalarCount = UInt8(queryScalars)
+        }
+
+        @inline(__always)
+        func byte(at index: Int) -> UInt8 {
+            if index < 8 {
+                return UInt8((b0 &>> UInt64(index &<< 3)) & 0xFF)
+            } else if index < 16 {
+                return UInt8((b1 &>> UInt64((index - 8) &<< 3)) & 0xFF)
+            } else {
+                return UInt8((b2 &>> UInt64((index - 16) &<< 3)) & 0xFF)
+            }
         }
     }
 
-    /// Pre-encoded trailing Chinese context stored directly on Viterbi beam `PathState`.
-    public struct EncodedContext: Sendable {
-        public let bytes: [UInt8]
-        public let scalarCount: Int
+    /// Pure-value `UInt64` encoded trailing Chinese context (up to 4 CJK chars / 8 encoded bytes,
+    /// zero heap allocations and zero ARC). Drops oldest leading scalars gracefully if rare >2B
+    /// scalars exceed the 8-byte register budget.
+    public struct EncodedContext: Sendable, Equatable, Hashable {
+        public let packed: UInt64
 
-        public static let empty = EncodedContext(bytes: [], scalarCount: 0)
+        public static let empty = EncodedContext(packed: 0)
+
+        @inline(__always)
+        public init(packed: UInt64) {
+            self.packed = packed
+        }
+
+        @inline(__always)
+        public var isEmpty: Bool { packed == 0 }
+
+        @inline(__always)
+        public var scalarCount: Int {
+            var c = packed
+            var count = 0
+            while c != 0 {
+                let step = RimeGramLM.advanceEncodedByteCount(UInt8(c & 0xFF))
+                c &>>= UInt64(step &<< 3)
+                count += 1
+            }
+            return count
+        }
+
+        @inline(__always)
+        public var byteCount: Int {
+            packed == 0 ? 0 : (8 - (packed.leadingZeroBitCount &>> 3))
+        }
 
         public init(text: String, maxScalars: Int = 4) {
-            let all = Array(text.unicodeScalars)
-            let tail = all.count <= maxScalars ? all : Array(all.suffix(maxScalars))
-            self.scalarCount = tail.count
-            self.bytes = RimeGramLM.encode(scalars: tail)
+            self = EncodedContext.empty.appending(text, maxScalars: maxScalars)
         }
 
-        private init(bytes: [UInt8], scalarCount: Int) {
-            self.bytes = bytes
-            self.scalarCount = scalarCount
-        }
-
+        @inline(__always)
         public func appending(_ addedText: String, maxScalars: Int = 4) -> EncodedContext {
-            let added = Array(addedText.unicodeScalars)
-            if added.count >= maxScalars {
-                let tail = Array(added.suffix(maxScalars))
-                return EncodedContext(bytes: RimeGramLM.encode(scalars: tail), scalarCount: tail.count)
+            let limit = min(max(maxScalars, 0), 4)
+            guard limit > 0 else { return .empty }
+            var p = packed
+            var bCount = byteCount
+            var sCount = scalarCount
+
+            for scalar in addedText.unicodeScalars {
+                var encoded: UInt64 = 0
+                let len = RimeGramLM.encodeScalar(scalar.value, into: &encoded)
+                if len > 8 { continue }
+                while sCount >= limit || (bCount + len) > 8 {
+                    if sCount == 0 { break }
+                    let drop = RimeGramLM.advanceEncodedByteCount(UInt8(p & 0xFF))
+                    p &>>= UInt64(drop &<< 3)
+                    bCount -= drop
+                    sCount -= 1
+                }
+                p |= encoded &<< UInt64(bCount &<< 3)
+                bCount += len
+                sCount += 1
             }
-            var combinedBytes = bytes
-            var combinedCount = scalarCount
-            let addedBytes = RimeGramLM.encode(scalars: added)
-            combinedBytes.append(contentsOf: addedBytes)
-            combinedCount += added.count
-            var dropOffset = 0
-            while combinedCount > maxScalars && dropOffset < combinedBytes.count {
-                dropOffset += RimeGramLM.advanceEncodedByteCount(combinedBytes[dropOffset])
-                combinedCount -= 1
-            }
-            if dropOffset > 0 {
-                combinedBytes.removeFirst(dropOffset)
-            }
-            return EncodedContext(bytes: combinedBytes, scalarCount: combinedCount)
+            return EncodedContext(packed: p)
         }
     }
 
@@ -207,52 +239,17 @@ public final class RimeGramLM: @unchecked Sendable {
         return EncodedWord(word: word, maxQueryScalars: n)
     }
 
-    /// Fast zero-reencode collocation bonus using pre-encoded context and word buffers.
+    /// Fast zero-allocation collocation bonus using `UInt64` context and inline `EncodedWord`.
     public func collocationBonus(context: EncodedContext, word: EncodedWord, isRear: Bool = false) -> Double {
-        guard context.scalarCount > 0, !word.bytes.isEmpty else { return 0.0 }
-        let maxCtx = min(Self.kMaxEncodedUnicode, max(1, config.collocationMaxLength - 1))
-        var ctxByteOffset = 0
-        var remainingCtxLen = context.scalarCount
-        while remainingCtxLen > maxCtx && ctxByteOffset < context.bytes.count {
-            ctxByteOffset += Self.advanceEncodedByteCount(context.bytes[ctxByteOffset])
-            remainingCtxLen -= 1
-        }
-        let initialOffset = ctxByteOffset
-
-        var result = config.nonCollocationPenalty
-        while remainingCtxLen > 0 && ctxByteOffset < context.bytes.count {
-            let ctxSlice = context.bytes[ctxByteOffset...]
-            forEachMatch(contextBytes: ctxSlice, wordBytes: word.bytes) { byteLength, value in
-                let matchUnicodeLen = Self.encodedUnicodeLength(word.bytes, byteLength: byteLength)
-                let collocationLen = remainingCtxLen + matchUnicodeLen
-                let matchesWhole = (ctxByteOffset == initialOffset && byteLength == word.bytes.count)
-                let penalty = (collocationLen >= config.collocationMinLength || matchesWhole)
-                    ? config.collocationPenalty
-                    : config.weakCollocationPenalty
-                let score = Self.scaleValue(value) + penalty
-                if score > result {
-                    result = score
-                }
-            }
-            ctxByteOffset += Self.advanceEncodedByteCount(context.bytes[ctxByteOffset])
-            remainingCtxLen -= 1
-        }
-
-        if isRear && word.queryScalarCount == word.fullScalarCount {
-            if let value = firstMatchValue(contextBytes: word.bytes[...], wordBytes: Self.dollarBytes) {
-                let score = Self.scaleValue(value) + config.rearPenalty
-                if score > result {
-                    result = score
-                }
-            }
-        }
-        return max(0.0, result - config.nonCollocationPenalty)
+        guard !context.isEmpty, word.byteCount > 0 else { return 0.0 }
+        let raw = queryEncoded(context: context, word: word, isRear: isRear)
+        return max(0.0, raw - config.nonCollocationPenalty)
     }
 
-    /// Fast zero-reencode rear-only bonus (`word + "$"`).
+    /// Fast zero-allocation rear-only bonus (`word + "$"`).
     public func rearBonus(word: EncodedWord) -> Double {
-        guard !word.bytes.isEmpty, word.queryScalarCount == word.fullScalarCount else { return 0.0 }
-        guard let value = firstMatchValue(contextBytes: word.bytes[...], wordBytes: Self.dollarBytes) else { return 0.0 }
+        guard word.byteCount > 0, word.queryScalarCount == word.fullScalarCount else { return 0.0 }
+        guard let value = firstDollarMatchValue(word: word) else { return 0.0 }
         let score = Self.scaleValue(value) + config.rearPenalty
         return max(0.0, score - config.nonCollocationPenalty)
     }
@@ -265,94 +262,145 @@ public final class RimeGramLM: @unchecked Sendable {
 
     /// Rear-only end-of-sentence bonus (for checking `word + "$"` even at sentence start).
     public func rearBonus(word: String) -> Double {
-        let wordScalars = Array(word.unicodeScalars)
         let n = min(Self.kMaxEncodedUnicode, max(1, config.collocationMaxLength - 1))
-        guard !wordScalars.isEmpty, wordScalars.count <= n else { return 0.0 }
-        let encodedWord = Self.encode(scalars: wordScalars)
-        guard let value = firstMatchValue(contextBytes: encodedWord[...], wordBytes: Self.dollarBytes) else { return 0.0 }
-        let score = Self.scaleValue(value) + config.rearPenalty
-        return max(0.0, score - config.nonCollocationPenalty)
+        let encodedWord = EncodedWord(word: word, maxQueryScalars: n)
+        return rearBonus(word: encodedWord)
     }
 
     // MARK: - Darts-clone Double-Array Trie Lookup (Zero Heap Allocation)
 
-    private func forEachMatch(
-        contextBytes: ArraySlice<UInt8>,
-        wordBytes: [UInt8],
-        _ body: (_ byteLength: Int, _ value: Int32) -> Void
-    ) {
-        guard !wordBytes.isEmpty else { return }
+    private func queryEncoded(context: EncodedContext, word: EncodedWord, isRear: Bool) -> Double {
+        let maxCtx = min(Self.kMaxEncodedUnicode, max(1, config.collocationMaxLength - 1))
+        var ctxPacked = context.packed
+        var remainingCtxLen = context.scalarCount
+        while remainingCtxLen > maxCtx && ctxPacked != 0 {
+            let drop = Self.advanceEncodedByteCount(UInt8(ctxPacked & 0xFF))
+            ctxPacked &>>= UInt64(drop &<< 3)
+            remainingCtxLen -= 1
+        }
+        let initialPacked = ctxPacked
+        let wordByteCount = Int(word.byteCount)
 
-        mappedData.withUnsafeBytes { rawBuf in
-            guard let basePtr = rawBuf.baseAddress else { return }
+        return mappedData.withUnsafeBytes { rawBuf -> Double in
+            guard let basePtr = rawBuf.baseAddress else { return config.nonCollocationPenalty }
             let units = basePtr.advanced(by: arrayOffset).assumingMemoryBound(to: UInt32.self)
+            var result = config.nonCollocationPenalty
 
-            var nodePos: UInt32 = 0
-            var unit = UInt32(littleEndian: units[0])
+            while remainingCtxLen > 0 && ctxPacked != 0 {
+                var nodePos: UInt32 = 0
+                var unit = UInt32(littleEndian: units[0])
+                var ctxOk = true
 
-            // 1. Traverse `contextBytes`
-            for b in contextBytes {
-                let nextPos = nodePos ^ Self.daOffset(unit) ^ UInt32(b)
-                guard Int(nextPos) < unitCount else { return }
-                unit = UInt32(littleEndian: units[Int(nextPos)])
-                guard Self.daLabel(unit) == UInt32(b) else { return }
-                nodePos = nextPos
+                var c = ctxPacked
+                while c != 0 {
+                    let b = UInt32(c & 0xFF)
+                    let nextPos = nodePos ^ Self.daOffset(unit) ^ b
+                    guard Int(nextPos) < unitCount else {
+                        ctxOk = false
+                        break
+                    }
+                    unit = UInt32(littleEndian: units[Int(nextPos)])
+                    guard Self.daLabel(unit) == b else {
+                        ctxOk = false
+                        break
+                    }
+                    nodePos = nextPos
+                    c &>>= 8
+                }
+
+                if ctxOk {
+                    var matchCount = 0
+                    var pos = nodePos ^ Self.daOffset(unit)
+                    var curScalarEnd = Self.advanceEncodedByteCount(word.byte(at: 0))
+                    var matchUnicodeLen = 0
+                    for i in 0..<wordByteCount {
+                        let b = word.byte(at: i)
+                        let b32 = UInt32(b)
+                        pos ^= b32
+                        guard Int(pos) < unitCount else { break }
+                        unit = UInt32(littleEndian: units[Int(pos)])
+                        guard Self.daLabel(unit) == b32 else { break }
+                        pos ^= Self.daOffset(unit)
+
+                        if i + 1 == curScalarEnd {
+                            matchUnicodeLen += 1
+                            if i + 1 < wordByteCount {
+                                curScalarEnd += Self.advanceEncodedByteCount(word.byte(at: i + 1))
+                            }
+                        }
+
+                        if Self.daHasLeaf(unit) {
+                            guard Int(pos) < unitCount else { break }
+                            let leafUnit = UInt32(littleEndian: units[Int(pos)])
+                            let value = Self.daValue(leafUnit)
+                            let collocationLen = remainingCtxLen + matchUnicodeLen
+                            let matchesWhole = (ctxPacked == initialPacked && (i + 1) == wordByteCount)
+                            let penalty = (collocationLen >= config.collocationMinLength || matchesWhole)
+                                ? config.collocationPenalty
+                                : config.weakCollocationPenalty
+                            let score = Self.scaleValue(value) + penalty
+                            if score > result {
+                                result = score
+                            }
+                            matchCount += 1
+                            if matchCount >= Self.kMaxResults { break }
+                        }
+                    }
+                }
+
+                let step = Self.advanceEncodedByteCount(UInt8(ctxPacked & 0xFF))
+                ctxPacked &>>= UInt64(step &<< 3)
+                remainingCtxLen -= 1
             }
 
-            // 2. Common-prefix search `wordBytes` from `nodePos` with zero heap allocations
-            var matchCount = 0
-            var pos = nodePos ^ Self.daOffset(unit)
-            for i in 0..<wordBytes.count {
-                let b = wordBytes[i]
-                pos ^= UInt32(b)
-                guard Int(pos) < unitCount else { break }
-                unit = UInt32(littleEndian: units[Int(pos)])
-                guard Self.daLabel(unit) == UInt32(b) else { break }
-                pos ^= Self.daOffset(unit)
-                if Self.daHasLeaf(unit) {
-                    guard Int(pos) < unitCount else { break }
-                    let leafUnit = UInt32(littleEndian: units[Int(pos)])
-                    body(i + 1, Self.daValue(leafUnit))
-                    matchCount += 1
-                    if matchCount >= Self.kMaxResults { break }
+            if isRear && word.queryScalarCount == word.fullScalarCount {
+                if let value = firstDollarMatchValueInUnits(units, word: word) {
+                    let score = Self.scaleValue(value) + config.rearPenalty
+                    if score > result {
+                        result = score
+                    }
                 }
             }
+
+            return result
         }
     }
 
-    private func firstMatchValue(contextBytes: ArraySlice<UInt8>, wordBytes: [UInt8]) -> Int32? {
-        guard !wordBytes.isEmpty else { return nil }
-
-        return mappedData.withUnsafeBytes { rawBuf -> Int32? in
+    private func firstDollarMatchValue(word: EncodedWord) -> Int32? {
+        mappedData.withUnsafeBytes { rawBuf -> Int32? in
             guard let basePtr = rawBuf.baseAddress else { return nil }
             let units = basePtr.advanced(by: arrayOffset).assumingMemoryBound(to: UInt32.self)
-
-            var nodePos: UInt32 = 0
-            var unit = UInt32(littleEndian: units[0])
-
-            for b in contextBytes {
-                let nextPos = nodePos ^ Self.daOffset(unit) ^ UInt32(b)
-                guard Int(nextPos) < unitCount else { return nil }
-                unit = UInt32(littleEndian: units[Int(nextPos)])
-                guard Self.daLabel(unit) == UInt32(b) else { return nil }
-                nodePos = nextPos
-            }
-
-            var pos = nodePos ^ Self.daOffset(unit)
-            for b in wordBytes {
-                pos ^= UInt32(b)
-                guard Int(pos) < unitCount else { return nil }
-                unit = UInt32(littleEndian: units[Int(pos)])
-                guard Self.daLabel(unit) == UInt32(b) else { return nil }
-                pos ^= Self.daOffset(unit)
-                if Self.daHasLeaf(unit) {
-                    guard Int(pos) < unitCount else { return nil }
-                    let leafUnit = UInt32(littleEndian: units[Int(pos)])
-                    return Self.daValue(leafUnit)
-                }
-            }
-            return nil
+            return firstDollarMatchValueInUnits(units, word: word)
         }
+    }
+
+    @inline(__always)
+    private func firstDollarMatchValueInUnits(_ units: UnsafePointer<UInt32>, word: EncodedWord) -> Int32? {
+        let wordByteCount = Int(word.byteCount)
+        guard wordByteCount > 0 else { return nil }
+        var nodePos: UInt32 = 0
+        var unit = UInt32(littleEndian: units[0])
+
+        for i in 0..<wordByteCount {
+            let b = UInt32(word.byte(at: i))
+            let nextPos = nodePos ^ Self.daOffset(unit) ^ b
+            guard Int(nextPos) < unitCount else { return nil }
+            unit = UInt32(littleEndian: units[Int(nextPos)])
+            guard Self.daLabel(unit) == b else { return nil }
+            nodePos = nextPos
+        }
+
+        let pos = nodePos ^ Self.daOffset(unit) ^ 0x24 // "$"
+        guard Int(pos) < unitCount else { return nil }
+        unit = UInt32(littleEndian: units[Int(pos)])
+        guard Self.daLabel(unit) == 0x24 else { return nil }
+        let leafPos = pos ^ Self.daOffset(unit)
+        if Self.daHasLeaf(unit) {
+            guard Int(leafPos) < unitCount else { return nil }
+            let leafUnit = UInt32(littleEndian: units[Int(leafPos)])
+            return Self.daValue(leafUnit)
+        }
+        return nil
     }
 
     @inline(__always)
@@ -386,34 +434,54 @@ public final class RimeGramLM: @unchecked Sendable {
         encode(scalars: Array(string.unicodeScalars))
     }
 
+    /// Encode a single Unicode scalar into LSB-first bytes inside `out`, returning byte count (1..5).
+    @inline(__always)
+    private static func encodeScalar(_ scalarValue: UInt32, into out: inout UInt64) -> Int {
+        var u = scalarValue
+        if u < 0x80 {
+            out = UInt64(u == 0 ? 0xE0 : u)
+            return 1
+        } else if u >= 0x4000 && u < 0xA000 {
+            if (u & 0xFF) == 0 {
+                let b0: UInt64 = 0xE1
+                let b1 = UInt64((u >> 8) + 0x40)
+                out = b0 | (b1 &<< 8)
+            } else {
+                let b0 = UInt64((u >> 8) + 0x40)
+                let b1 = UInt64(u & 0xFF)
+                out = b0 | (b1 &<< 8)
+            }
+            return 2
+        } else {
+            var bits = 32
+            while bits > 0 && (u & 0xFE00_0000) == 0 {
+                bits -= 7
+                u <<= 7
+            }
+            var bytesToEncode = (bits + 6) / 7
+            var packed = UInt64(0xE0 | bytesToEncode)
+            var shift: UInt64 = 8
+            let total = 1 + bytesToEncode
+            while bytesToEncode > 0 {
+                bytesToEncode -= 1
+                let b = UInt64(((u >> 25) & 0x7F) | 0x80)
+                packed |= b &<< shift
+                shift += 8
+                u <<= 7
+            }
+            out = packed
+            return total
+        }
+    }
+
     private static func encode(scalars: [UnicodeScalar]) -> [UInt8] {
         var out: [UInt8] = []
         out.reserveCapacity(scalars.count * 2)
         for scalar in scalars {
-            var u = scalar.value
-            if u < 0x80 {
-                out.append(u == 0 ? 0xE0 : UInt8(u))
-            } else if u >= 0x4000 && u < 0xA000 {
-                if (u & 0xFF) == 0 {
-                    out.append(0xE1)
-                    out.append(UInt8((u >> 8) + 0x40))
-                } else {
-                    out.append(UInt8((u >> 8) + 0x40))
-                    out.append(UInt8(u & 0xFF))
-                }
-            } else {
-                var bits = 32
-                while bits > 0 && (u & 0xFE00_0000) == 0 {
-                    bits -= 7
-                    u <<= 7
-                }
-                var bytesToEncode = (bits + 6) / 7
-                out.append(UInt8(0xE0 | bytesToEncode))
-                while bytesToEncode > 0 {
-                    bytesToEncode -= 1
-                    out.append(UInt8(((u >> 25) & 0x7F) | 0x80))
-                    u <<= 7
-                }
+            var packed: UInt64 = 0
+            let len = encodeScalar(scalar.value, into: &packed)
+            for k in 0..<len {
+                out.append(UInt8((packed &>> UInt64(k &<< 3)) & 0xFF))
             }
         }
         return out
