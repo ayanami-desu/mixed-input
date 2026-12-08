@@ -165,10 +165,10 @@ final class MixedCoreTests: XCTestCase {
         }
         // End-of-sentence particle `吧` must outrank `把`
         XCTAssertGreaterThan(lm.rearBonus(word: "吧"), lm.rearBonus(word: "把"))
-        // Real collocation `推 + 到` must outrank `推 + 倒`
+        // Real collocation `系统 + 权限` must outrank `系统 + 全县`
         XCTAssertGreaterThan(
-            lm.collocationBonus(context: "推", word: "到"),
-            lm.collocationBonus(context: "推", word: "倒")
+            lm.collocationBonus(context: "系统", word: "权限"),
+            lm.collocationBonus(context: "系统", word: "全县")
         )
     }
 

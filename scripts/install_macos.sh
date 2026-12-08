@@ -33,8 +33,8 @@ if [ ! -d "${RIME_ICE_DIR}" ]; then
 fi
 
 GRAM_ARGS=()
-if [ -f "${APP_SUPPORT}/zh-hans-t-essay-bgw-compact.gram" ]; then
-  GRAM_ARGS=(--gram "${APP_SUPPORT}/zh-hans-t-essay-bgw-compact.gram")
+if [ -f "${APP_SUPPORT}/wanxiang-lts-zh-hans.gram" ]; then
+  GRAM_ARGS=(--gram "${APP_SUPPORT}/wanxiang-lts-zh-hans.gram")
 fi
 
 CLASS_LM_ARGS=()
