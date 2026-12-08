@@ -85,7 +85,7 @@ public final class PostLatticeDisambiguator: Sendable {
         "移除", "入站", "出站", "对端", "流控", "运维", "延时", "重试",
         "私钥", "合入", "带宽", "触发", "重载", "子代理", "灰测", "隧道池",
         "选字", "阈值", "包络", "版本号", "示例", "网卡", "不计费", "归零",
-        "协议", "丢包", "流量", "监控", "候选框",
+        "协议", "丢包", "流量", "监控", "候选框", "告警", "重跑", "重算",
     ]
 
     /// Everyday conversational / non-tech terms (2–3 chars) that suppress short-code English readings.
@@ -108,6 +108,7 @@ public final class PostLatticeDisambiguator: Sendable {
         "移除", "入站", "出站", "对端", "流控", "运维", "延时", "重试",
         "私钥", "合入", "带宽", "并发", "触发", "重载", "子代理", "灰测",
         "隧道池", "选字", "阈值", "包络", "版本号", "超时", "示例", "网卡", "不计费",
+        "告警", "设计稿", "走查", "重跑", "重算",
     ]
 
     public static let featureNames: [String] = [
@@ -242,15 +243,33 @@ public final class PostLatticeDisambiguator: Sendable {
                 if let gramLM, !trailingCN.isEmpty {
                     cnTransitions += 1
                     let isRear = (idx == candidate.segments.count - 1)
-                    let bonus = gramLM.collocationBonus(context: trailingCN, word: seg.text, isRear: isRear)
+                    let allowRear = isRear && (
+                        seg.text.count >= 2
+                            || seg.text == "了" || seg.text == "吧"
+                            || seg.text == "吗" || seg.text == "呢" || seg.text == "啊"
+                    )
+                    let bonus = gramLM.collocationBonus(context: trailingCN, word: seg.text, isRear: allowRear)
                     if bonus <= 0.0 {
                         cnUnmatched += 1
                     } else {
                         cnBonusSum += bonus
                     }
                 }
-                let combined = trailingCN + seg.text
-                trailingCN = combined.count <= 4 ? combined : String(combined.suffix(4))
+                if seg.text.allSatisfy(MixedTextFormatter.isCJK) {
+                    let combined = trailingCN + seg.text
+                    trailingCN = combined.count <= 4 ? combined : String(combined.suffix(4))
+                } else {
+                    var tail: [Character] = []
+                    for ch in seg.text.reversed() {
+                        if MixedTextFormatter.isCJK(ch) {
+                            tail.append(ch)
+                            if tail.count >= 4 { break }
+                        } else {
+                            break
+                        }
+                    }
+                    trailingCN = String(tail.reversed())
+                }
             }
         }
 
