@@ -60,6 +60,7 @@
 
 - 维持菜单栏摩擦日志（`friction_log.jsonl`）→ [scripts/export_local_replay.py](../scripts/export_local_replay.py) 闭环；
 - 可选提供纯本地脚本，从个人笔记/Markdown 或自有仓库提交记录中在 `~/.config/mixed-input/` 下现场生成私有盲测集，全程不触碰 git 工作区。
+- 另提供外部学术中英混输评测适配器（`ChiEngMixBench` + `lfang1/CodeSwitchingResearch`，原始数据不入库），详见 [EXTERNAL_BENCHMARKS.md](EXTERNAL_BENCHMARKS.md)。
 
 ---
 
