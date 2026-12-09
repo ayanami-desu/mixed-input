@@ -96,6 +96,8 @@ public struct CandidateGridMetrics: Sendable, Equatable {
     public let visibleGridRows: Int
     public let panelWidth: Double
     public let columnWidth: Double
+    public let columnWidths: [Double]
+    public let columnOrigins: [Double]
     public let rowHeight: Double
     public let viewportHeight: Double
     public let documentHeight: Double
@@ -107,12 +109,21 @@ public struct CandidateGridMetrics: Sendable, Equatable {
 
     /// X origin of column `col` (identical for Row 0 and all scrollable grid rows).
     public func columnX(forColumn col: Int) -> Double {
-        horizontalPadding + Double(col) * columnWidth
+        if col >= 0 && col < columnOrigins.count {
+            return columnOrigins[col]
+        }
+        return horizontalPadding + Double(col) * columnWidth
     }
 
-    /// Pill width for every cell in the uniform grid (identical for Row 0 and all scrollable grid rows).
+    /// Pill width for every cell in uniform-column mode.
     public func cellWidth(interColumnGap: Double = 4) -> Double {
         max(1, columnWidth - interColumnGap)
+    }
+
+    /// Pill width for column `col` (identical for Row 0 and all scrollable grid rows).
+    public func cellWidth(forColumn col: Int, interColumnGap: Double = 4) -> Double {
+        let w = (col >= 0 && col < columnWidths.count) ? columnWidths[col] : columnWidth
+        return max(1, w - interColumnGap)
     }
 
     /// X origin of the candidate text inside column `col`. Independent of whether `displayNumber` is shown
@@ -123,7 +134,7 @@ public struct CandidateGridMetrics: Sendable, Equatable {
 
     /// X origin of the top-right accessory strip (page indicator + expand/collapse chevron).
     public func rightAccessoryOriginX() -> Double {
-        horizontalPadding + Double(columns) * columnWidth
+        horizontalPadding + columnWidths.reduce(0, +)
     }
 
     /// Returns the 1-based quick-select number (`1...pageSize`) iff `candidateIndex` lies on the
@@ -163,6 +174,8 @@ public struct CandidateGridMetrics: Sendable, Equatable {
             + safeAccessory
         let panelWidth = max(ceil(topRowNaturalWidth), minGridWidth)
         let colWidth = (panelWidth - horizontalPadding * 2 - safeAccessory) / Double(safeCols)
+        let widths = Array(repeating: colWidth, count: safeCols)
+        let origins = (0..<safeCols).map { horizontalPadding + Double($0) * colWidth }
         let visibleRows = min(gridRows, max(1, maxVisibleGridRows))
         let docHeight = Double(gridRows) * rowHeight
         let vpHeight = Double(visibleRows) * rowHeight
@@ -173,6 +186,68 @@ public struct CandidateGridMetrics: Sendable, Equatable {
             visibleGridRows: visibleRows,
             panelWidth: panelWidth,
             columnWidth: colWidth,
+            columnWidths: widths,
+            columnOrigins: origins,
+            rowHeight: rowHeight,
+            viewportHeight: vpHeight,
+            documentHeight: docHeight,
+            horizontalPadding: horizontalPadding,
+            rightAccessoryWidth: safeAccessory,
+            cellHorizontalInset: cellHorizontalInset,
+            numberSlotWidth: numberSlotWidth,
+            numberTextGap: numberTextGap
+        )
+    }
+
+    /// Per-column adaptive grid metrics: each column sizes to its own widest candidate across Row 0
+    /// and Rows 1..N (clamped to `>= minColumnWidth`), preserving pixel-exact vertical column alignment
+    /// between Row 0 and all grid rows without wide multi-char columns inflating narrow single-char columns.
+    public static func computeAdaptiveColumns(
+        totalCandidates: Int,
+        columns: Int = 7,
+        columnNaturalWidths: [Double],
+        horizontalPadding: Double = 6,
+        rightAccessoryWidth: Double = 0,
+        minColumnWidth: Double = 40,
+        rowHeight: Double = 28,
+        maxVisibleGridRows: Int = 4,
+        cellHorizontalInset: Double = 5,
+        numberSlotWidth: Double = 8,
+        numberTextGap: Double = 2
+    ) -> CandidateGridMetrics {
+        let safeCols = max(1, columns)
+        let gridItemCount = max(0, totalCandidates - safeCols)
+        let gridRows = (gridItemCount + safeCols - 1) / safeCols
+        let safeAccessory = max(0, ceil(rightAccessoryWidth))
+
+        var widths: [Double] = []
+        widths.reserveCapacity(safeCols)
+        var origins: [Double] = []
+        origins.reserveCapacity(safeCols)
+        var cursorX = horizontalPadding
+        for col in 0..<safeCols {
+            let natural = col < columnNaturalWidths.count ? ceil(columnNaturalWidths[col]) : 0
+            let w = max(minColumnWidth, natural)
+            origins.append(cursorX)
+            widths.append(w)
+            cursorX += w
+        }
+
+        let totalColsWidth = widths.reduce(0, +)
+        let panelWidth = horizontalPadding * 2 + totalColsWidth + safeAccessory
+        let avgColWidth = totalColsWidth / Double(safeCols)
+        let visibleRows = min(gridRows, max(1, maxVisibleGridRows))
+        let docHeight = Double(gridRows) * rowHeight
+        let vpHeight = Double(visibleRows) * rowHeight
+
+        return CandidateGridMetrics(
+            columns: safeCols,
+            gridRowCount: gridRows,
+            visibleGridRows: visibleRows,
+            panelWidth: panelWidth,
+            columnWidth: avgColWidth,
+            columnWidths: widths,
+            columnOrigins: origins,
             rowHeight: rowHeight,
             viewportHeight: vpHeight,
             documentHeight: docHeight,
@@ -230,8 +305,8 @@ public enum CompositionKeyRouter {
         charactersIgnoringModifiers: String = "",
         allowHyphenInToken: Bool = false
     ) -> CompositionKeyAction {
-        // Shift+Delete or Control+Delete while composing forgets/demotes the highlighted candidate.
-        if isComposing && candidateCount > 0 && keyCode == 51 && (hasShift || hasControl) && !hasCommandControlOption {
+        // Shift+Delete while composing forgets/demotes the highlighted candidate.
+        if isComposing && candidateCount > 0 && keyCode == 51 && hasShift && !hasControl && !hasCommandControlOption {
             return .deleteHighlightedCandidate
         }
         // Option + 0..9 while composing explicitly appends a literal digit to `rawBuffer`

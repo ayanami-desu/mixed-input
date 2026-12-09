@@ -28,11 +28,9 @@ final class MixedInputController: IMKInputController {
 
     internal var session = CompositionSession()
     internal var normalPanel = CandidatePresentationState()
-    internal var revisionPanel = CandidatePresentationState()
     internal var pendingEnglishAutoSpace: Bool = false
     internal var quoteState = PairedQuoteState()
     internal var punctuationFlipState = PunctuationFlipState()
-    internal var inlineRevision = InlineRevisionState()
     internal var pendingPartialSkippedFeedback: [String: [String]] = [:]
     private var shiftTapDetector = ShiftTapDetector()
     internal var lastLearnedCommit: LearnedCommitState?
@@ -88,36 +86,9 @@ final class MixedInputController: IMKInputController {
         let hasControl = event.modifierFlags.contains(.control)
         let hasOption = event.modifierFlags.contains(.option)
         let hasCommand = event.modifierFlags.contains(.command)
-        let hasCommandOrOption = hasCommand || hasOption
-
-        if inlineRevision.isActive {
-            return handleInlineRevisionKey(event, client: textClient)
-        }
-
-        // Option + ← enters inline segment revision for multi-segment candidates.
-        if session.isComposing,
-           event.keyCode == 123,
-           hasOption,
-           !hasCommand,
-           !hasControl,
-           let targetCandidate = normalPanel.activeCandidate,
-           targetCandidate.segments.count >= 2 {
-            let lockedPrefix = session.lockedText(formatter: SharedRuntime.shared.formatter)
-            if inlineRevision.enterRevision(
-                candidate: targetCandidate,
-                lockedPrefix: lockedPrefix,
-                initialFocusIndex: targetCandidate.segments.count - 1
-            ) {
-                punctuationFlipState.reset()
-                lastLearnedCommit = nil
-                refreshRevisionCandidates(client: textClient)
-                return true
-            }
-        }
 
         let chars = event.characters ?? ""
         let charsIgnoringMods = event.charactersIgnoringModifiers ?? ""
-        let allowControlDelete = session.isComposing && event.keyCode == 51 && hasControl && !hasCommandOrOption
         let allowOptionDigit = session.isComposing
             && hasOption
             && !hasCommand
@@ -128,8 +99,8 @@ final class MixedInputController: IMKInputController {
                 charactersIgnoringModifiers: charsIgnoringMods
             ) != nil
         let hasBlockedMods = hasCommand
+            || hasControl
             || (hasOption && !allowOptionDigit)
-            || (hasControl && !allowControlDelete)
         let pageSize = CandidateWindowController.pageSize
 
         let topCandidateIsEnglish = normalPanel.candidates.first.map {
@@ -252,21 +223,21 @@ final class MixedInputController: IMKInputController {
         case .moveSelection(let newIndex):
             punctuationFlipState.reset()
             if normalPanel.applyMove(to: newIndex, pageSize: pageSize) {
-                presentActivePanel(client: textClient, isRevision: false)
+                presentActivePanel(client: textClient)
             }
             return true
 
         case .paginate(let newIndex):
             punctuationFlipState.reset()
             if normalPanel.applyPaginate(to: newIndex, pageSize: pageSize) {
-                presentActivePanel(client: textClient, isRevision: false)
+                presentActivePanel(client: textClient)
             }
             return true
 
         case .setExpanded(let expanded, let newIndex):
             punctuationFlipState.reset()
             if normalPanel.applySetExpanded(expanded, to: newIndex, pageSize: pageSize) {
-                presentActivePanel(client: textClient, isRevision: false)
+                presentActivePanel(client: textClient)
             }
             return true
 
@@ -333,14 +304,7 @@ final class MixedInputController: IMKInputController {
     override func commitComposition(_ sender: Any!) {
         shiftTapDetector.reset()
         punctuationFlipState.reset()
-        if inlineRevision.isActive, let textClient = sender as? IMKTextInput {
-            commitInlineRevision(client: textClient)
-            pendingEnglishAutoSpace = false
-            return
-        }
         guard session.isComposing, let textClient = sender as? IMKTextInput else {
-            inlineRevision.exitRevision()
-            revisionPanel.reset()
             pendingEnglishAutoSpace = false
             return
         }
@@ -362,8 +326,6 @@ final class MixedInputController: IMKInputController {
         sessionBaseContext = nil
         sessionCursorRect = nil
         normalPanel.reset()
-        inlineRevision.exitRevision()
-        revisionPanel.reset()
         pendingPartialSkippedFeedback.removeAll()
         pendingEnglishAutoSpace = false
         lastLearnedCommit = nil
