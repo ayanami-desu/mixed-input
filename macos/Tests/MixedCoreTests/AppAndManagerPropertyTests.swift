@@ -1,0 +1,358 @@
+import AppKit
+import Carbon
+import Foundation
+import XCTest
+@testable import MixedCore
+
+/// Property-based and invariant regression tests for macOS app bundle metadata, TIS registration, menu, and manager UI.
+final class AppAndManagerPropertyTests: XCTestCase {
+    // MARK: - Prop 8: macOS IMK Bundle Info.plist, Localization & Vector Template Icon Invariants
+    // Guards against: missing `TISInputSourceID` inside mode dict (causing `.MixedInput.MixedInput.xiaohe` mismatch
+    // that hides the IME from the menu bar & blanks the icon), missing localized names, low-res raster icon pixelation
+    // in the switcher HUD, and opaque box-backed template icons that render as an ugly white block inside the macOS blue cursor pill.
+
+    func testProp08_MacOSBundleMetadataLocalizationAndIconInvariants() throws {
+        let appDir = PropertyTestHelpers.repoRootURL().appendingPathComponent("macos/Sources/MixedInputApp")
+        let plistURL = appDir.appendingPathComponent("Info.plist")
+        let plistData = try Data(contentsOf: plistURL)
+        let plistObj = try PropertyListSerialization.propertyList(from: plistData, format: nil)
+        guard let plist = plistObj as? [String: Any] else {
+            return XCTFail("Info.plist must be a dictionary")
+        }
+
+        guard let topTISID = plist["TISInputSourceID"] as? String, !topTISID.isEmpty else {
+            return XCTFail("Info.plist must define top-level TISInputSourceID")
+        }
+        XCTAssertEqual(
+            plist["TISIntendedLanguage"] as? String,
+            "zh-Hans",
+            "Info.plist must set top-level TISIntendedLanguage = zh-Hans (matching SCIM)"
+        )
+        XCTAssertEqual(
+            plist["TICapsLockLanguageSwitchCapable"] as? Bool,
+            true,
+            "Info.plist must set TICapsLockLanguageSwitchCapable = true so macOS Caps Lock ABC switching works"
+        )
+        let repertoire = plist["tsInputMethodCharacterRepertoireKey"] as? [String] ?? []
+        XCTAssertEqual(
+            repertoire,
+            ["Hans"],
+            "tsInputMethodCharacterRepertoireKey must exclude 'Latn' so macOS TIS does not mark the IME ASCII-capable and block Caps Lock -> ABC switching"
+        )
+        guard let modeDict = plist["ComponentInputModeDict"] as? [String: Any],
+              let modeList = modeDict["tsInputModeListKey"] as? [String: [String: Any]],
+              let orderedModes = modeDict["tsVisibleInputModeOrderedArrayKey"] as? [String],
+              !orderedModes.isEmpty else {
+            return XCTFail("Info.plist must define non-empty ComponentInputModeDict")
+        }
+
+        let resourcesDir = appDir.appendingPathComponent("Resources")
+
+        for modeID in orderedModes {
+            guard let cfg = modeList[modeID] else {
+                XCTFail("Visible mode '\(modeID)' missing from tsInputModeListKey")
+                continue
+            }
+            // Explicit TISInputSourceID inside each mode dict prevents macOS from synthesizing a double-prefixed ID!
+            XCTAssertEqual(
+                cfg["TISInputSourceID"] as? String,
+                modeID,
+                "Mode '\(modeID)' must explicitly set TISInputSourceID == '\(modeID)' to match AppleEnabledInputSources"
+            )
+            let iconLabels = cfg["TISIconLabels"] as? [String: String]
+            XCTAssertEqual(
+                iconLabels?["Primary"],
+                "m",
+                "Mode '\(modeID)' must define TISIconLabels.Primary == 'm' matching the vector icon glyph"
+            )
+            XCTAssertEqual(cfg["tsInputModeIsVisibleKey"] as? Bool, true)
+            let menuIcon = cfg["tsInputModeMenuIconFileKey"] as? String
+            let paletteIcon = cfg["tsInputModePaletteIconFileKey"] as? String
+            let altIcon = cfg["tsInputModeAlternateMenuIconFileKey"] as? String
+            XCTAssertEqual(menuIcon, "icon.pdf")
+            XCTAssertEqual(paletteIcon, "icon.pdf")
+            XCTAssertEqual(altIcon, "icon.pdf")
+
+            // Every localization must provide a human-readable display name (never raw bundle ID).
+            for lproj in ["zh-Hans.lproj", "en.lproj", "Base.lproj"] {
+                let stringsURL = resourcesDir.appendingPathComponent("\(lproj)/InfoPlist.strings")
+                let dict = NSDictionary(contentsOf: stringsURL) as? [String: String]
+                let localized = dict?[modeID]
+                XCTAssertNotNil(localized, "\(lproj)/InfoPlist.strings must localize '\(modeID)'")
+                XCTAssertFalse(
+                    localized?.contains("io.mixedinput.") ?? true,
+                    "Localized name in \(lproj) must not expose raw bundle ID"
+                )
+            }
+        }
+
+        // Guard against stale raster icon.tiff coexisting with vector icon.pdf.
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: resourcesDir.appendingPathComponent("icon.tiff").path),
+            "Stale raster Resources/icon.tiff must be removed in favor of vector Resources/icon.pdf"
+        )
+
+        // Verify icon.pdf is a true scalable vector PDF (22x16 pt) with transparent borderless background
+        // (no solid box that would render as a white square inside the macOS blue cursor indicator capsule).
+        let iconURL = resourcesDir.appendingPathComponent("icon.pdf")
+        guard let img = NSImage(contentsOf: iconURL) else {
+            return XCTFail("Failed to load Resources/icon.pdf")
+        }
+        XCTAssertEqual(img.size.width, 22, accuracy: 0.5, "Input source vector icon must be 22 pt wide")
+        XCTAssertEqual(img.size.height, 16, accuracy: 0.5, "Input source vector icon must be 16 pt tall")
+        XCTAssertTrue(
+            img.representations.contains(where: { $0 is NSPDFImageRep }),
+            "icon.pdf must contain an NSPDFImageRep so cursor capsule and switcher HUD render crisply at any scale"
+        )
+
+        for scale in [2, 3] {
+            let w = 22 * scale
+            let h = 16 * scale
+            guard let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: w,
+                pixelsHigh: h,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            ) else {
+                return XCTFail("Failed to allocate bitmap for \(scale)x icon.pdf render check")
+            }
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+            img.draw(in: NSRect(x: 0, y: 0, width: w, height: h))
+            NSGraphicsContext.restoreGraphicsState()
+
+            // Outer perimeter must be fully transparent (borderless glyph, no filled box background).
+            for x in 0..<w {
+                let topAlpha = rep.colorAt(x: x, y: 0)?.alphaComponent ?? 1
+                let bottomAlpha = rep.colorAt(x: x, y: h - 1)?.alphaComponent ?? 1
+                XCTAssertLessThan(topAlpha, 0.05, "icon.pdf @\(scale)x top border must be transparent (no filled box)")
+                XCTAssertLessThan(bottomAlpha, 0.05, "icon.pdf @\(scale)x bottom border must be transparent (no filled box)")
+            }
+            for y in 0..<h {
+                let leftAlpha = rep.colorAt(x: 0, y: y)?.alphaComponent ?? 1
+                let rightAlpha = rep.colorAt(x: w - 1, y: y)?.alphaComponent ?? 1
+                XCTAssertLessThan(leftAlpha, 0.05, "icon.pdf @\(scale)x left border must be transparent (no filled box)")
+                XCTAssertLessThan(rightAlpha, 0.05, "icon.pdf @\(scale)x right border must be transparent (no filled box)")
+            }
+
+            // Interior must contain crisp monochrome black template glyph pixels without solid-box overfill.
+            var opaqueCount = 0
+            var nonMonochromeCount = 0
+            for y in 0..<h {
+                for x in 0..<w {
+                    guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                    if c.alphaComponent > 0.5 {
+                        opaqueCount += 1
+                        if c.redComponent > 0.15 || c.greenComponent > 0.15 || c.blueComponent > 0.15 {
+                            nonMonochromeCount += 1
+                        }
+                    }
+                }
+            }
+            let coverage = Double(opaqueCount) / Double(w * h)
+            XCTAssertGreaterThan(coverage, 0.08, "icon.pdf @\(scale)x glyph must be clearly visible (not blank)")
+            XCTAssertLessThan(coverage, 0.50, "icon.pdf @\(scale)x must be a borderless glyph, not a solid filled box (coverage=\(coverage))")
+            XCTAssertEqual(nonMonochromeCount, 0, "icon.pdf @\(scale)x template foreground pixels must be monochrome black")
+        }
+    }
+
+    // MARK: - Prop 11: TIS Duplicate Registration & Stability Invariants
+    // Guards against: macOS 26/27 HIToolbox bug where having the same third-party IME in both
+    // `AppleEnabledThirdPartyInputSources` and `AppleEnabledInputSources` makes every filtered
+    // `TISCreateInputSourceList` call append another duplicate input mode row in System Settings.
+
+    func testProp11_TISDuplicateRegistrationInvariants() throws {
+        // 1. Registration script must include the HIToolbox/inputsources deduplication guard.
+        let scriptURL = PropertyTestHelpers.repoRootURL().appendingPathComponent("scripts/register_input_method.swift")
+        let script = try String(contentsOf: scriptURL, encoding: .utf8)
+        XCTAssertTrue(
+            script.contains("AppleEnabledThirdPartyInputSources") && script.contains("AppleEnabledInputSources"),
+            "register_input_method.swift must prune duplicate HIToolbox entries when present in AppleEnabledThirdPartyInputSources"
+        )
+
+        // 2. On hosts where MixedInput is installed, repeated filtered TIS queries must never multiply mode entries.
+        let modeID = "io.mixedinput.inputmethod.MixedInput.xiaohe"
+        let queries = [
+            "com.apple.keylayout.ABC",
+            modeID,
+            "com.apple.keylayout.ABC",
+            modeID,
+            modeID,
+        ]
+        var counts: [Int] = []
+        for id in queries {
+            let filter = [kTISPropertyInputSourceID as String: id] as CFDictionary
+            let list = (TISCreateInputSourceList(filter, true)?.takeRetainedValue() as? [TISInputSource]) ?? []
+            if id == modeID {
+                counts.append(list.count)
+            }
+        }
+        if let first = counts.first, first > 0 {
+            XCTAssertEqual(first, 1, "Installed MixedInput mode must appear exactly once in TIS (got \(counts))")
+            XCTAssertTrue(
+                counts.allSatisfy { $0 == first },
+                "Repeated filtered TISCreateInputSourceList calls must remain constant without growing duplicates (got \(counts))"
+            )
+        }
+    }
+
+    // MARK: - Prop 16: Top-10 Chart Alignment & Proportional Scaling Invariants
+    // Guards against: Swift Charts categorical-Y BarMark shifting bars by one row relative to labels or collapsing bar thickness.
+
+    func testProp16_TopWordsBarChartAlignmentAndScalingInvariants() throws {
+        // 1. Empty & demoted-only records produce no Top-10 entries.
+        let emptyEntries = TopWordBarLayout.buildEntries(from: [], limit: 10)
+        XCTAssertTrue(emptyEntries.isEmpty)
+
+        let demotedOnly = [
+            UserWordRecord(rawCode: "aa", text: "啊", count: -1, lastUsedTs: 100),
+            UserWordRecord(rawCode: "bb", text: "吧", count: 0, lastUsedTs: 200),
+        ]
+        XCTAssertTrue(TopWordBarLayout.buildEntries(from: demotedOnly, limit: 10).isEmpty)
+
+        // 2. Randomized / tied / overflowing datasets: strict cap at 10, 1-to-1 label/bar pairing, monotonic ratios.
+        for countN in [1, 5, 10, 25] {
+            var records: [UserWordRecord] = []
+            for i in 0..<countN {
+                records.append(UserWordRecord(
+                    rawCode: "c\(i)",
+                    text: "词\(i)",
+                    count: (i % 7) + 1,
+                    lastUsedTs: Int64(1_700_000_000 + (i * 13) % 50)
+                ))
+            }
+            // Also inject demoted items that must never enter Top 10.
+            records.append(UserWordRecord(rawCode: "dem", text: "降权词", count: -1, lastUsedTs: 1_900_000_000))
+
+            let entries = TopWordBarLayout.buildEntries(from: records, limit: 10)
+            XCTAssertEqual(entries.count, min(10, countN))
+            XCTAssertEqual(Set(entries.map(\.id)).count, entries.count, "Every Top-10 bar row must have a unique ID")
+
+            let maxCount = entries.first?.count ?? 1
+            for (idx, entry) in entries.enumerated() {
+                XCTAssertEqual(entry.rank, idx + 1)
+                XCTAssertEqual(entry.displayLabel, "\(entry.text) (\(entry.rawCode))")
+                XCTAssertGreaterThan(entry.count, 0)
+                XCTAssertEqual(entry.ratio, Double(entry.count) / Double(maxCount), accuracy: 1e-9)
+                if idx == 0 {
+                    XCTAssertEqual(entry.ratio, 1.0, accuracy: 1e-9)
+                } else {
+                    XCTAssertGreaterThanOrEqual(entries[idx - 1].count, entry.count)
+                    XCTAssertGreaterThanOrEqual(entries[idx - 1].ratio, entry.ratio)
+                }
+
+                let trackWidth = 220.0
+                let w = TopWordBarLayout.barWidth(ratio: entry.ratio, availableTrackWidth: trackWidth, minBarWidth: 6)
+                XCTAssertGreaterThanOrEqual(w, 6.0)
+                XCTAssertLessThanOrEqual(w, trackWidth + 1e-9)
+                if idx > 0 {
+                    let prevW = TopWordBarLayout.barWidth(ratio: entries[idx - 1].ratio, availableTrackWidth: trackWidth, minBarWidth: 6)
+                    XCTAssertGreaterThanOrEqual(prevW, w)
+                }
+            }
+        }
+
+        // 3. Structural guard: MixedInputManager uses aligned TopWordsBarChartCard instead of categorical BarMark.
+        let src = try PropertyTestHelpers.loadSwiftSources(inRelativeDir: "macos/Sources/MixedInputManager")
+        XCTAssertTrue(src.contains("TopWordsBarChartCard"), "MixedInputManager must render Top-10 using aligned TopWordsBarChartCard")
+        XCTAssertFalse(src.contains("BarMark("), "Misaligned Swift Charts BarMark must not be used for Top-10 rows")
+    }
+
+    // MARK: - Prop 18: Custom Hotwords Scrollability & Nested-Scroll Isolation Invariants
+    // Guards against: nested horizontal ScrollViews inside vertical lists swallowing scroll-wheel events on macOS.
+
+    func testProp18_CustomHotwordsScrollabilityAndFlowLayoutInvariants() throws {
+        // 1. AliasFlowGeometry places all pills inside container width without overlaps or horizontal scroll need.
+        let sampleWidths: [[Double]] = [
+            [48],
+            [52, 64, 78, 92],
+            [120, 110, 95, 88, 140, 60, 75, 130],
+            [400], // Single pill wider than container clamps safely to maxWidth
+        ]
+        for widths in sampleWidths {
+            let sizes = widths.map { (width: $0, height: 20.0) }
+            for maxWidth in [120.0, 260.0, 420.0] {
+                let layout = AliasFlowGeometry.layout(
+                    itemSizes: sizes,
+                    maxWidth: maxWidth,
+                    horizontalSpacing: 6,
+                    verticalSpacing: 5
+                )
+                XCTAssertEqual(layout.placements.count, sizes.count)
+                for p in layout.placements {
+                    XCTAssertGreaterThanOrEqual(p.x, 0)
+                    XCTAssertGreaterThanOrEqual(p.y, 0)
+                    XCTAssertLessThanOrEqual(p.x + p.width, maxWidth + 0.001)
+                    XCTAssertLessThanOrEqual(p.y + p.height, layout.totalHeight + 0.001)
+                }
+                for i in 0..<layout.placements.count {
+                    for j in (i + 1)..<layout.placements.count {
+                        let a = layout.placements[i]
+                        let b = layout.placements[j]
+                        let overlapX = a.x < b.x + b.width - 0.001 && b.x < a.x + a.width - 0.001
+                        let overlapY = a.y < b.y + b.height - 0.001 && b.y < a.y + a.height - 0.001
+                        XCTAssertFalse(overlapX && overlapY, "Flow layout pills must never overlap")
+                    }
+                }
+            }
+        }
+
+        // 2. Structural guard: no nested ScrollView(.horizontal) inside vertical tables, and bounded window sizing.
+        let managerViewSrc = try PropertyTestHelpers.loadSwiftSources(inRelativeDir: "macos/Sources/MixedInputManager")
+        XCTAssertFalse(
+            managerViewSrc.contains("ScrollView(.horizontal"),
+            "Rows inside vertical tables must not embed ScrollView(.horizontal), which swallows vertical scrollWheel events on macOS"
+        )
+        XCTAssertTrue(managerViewSrc.contains("ScrollView(.vertical"))
+        XCTAssertTrue(managerViewSrc.contains("AliasFlowLayout"))
+        XCTAssertTrue(managerViewSrc.contains("PaginationFooterBar"))
+
+        let managerAppURL = PropertyTestHelpers.repoRootURL().appendingPathComponent("macos/Sources/MixedInputManager/ManagerApp.swift")
+        let managerAppSrc = try String(contentsOf: managerAppURL, encoding: .utf8)
+        XCTAssertTrue(
+            managerAppSrc.contains("sizingOptions = []") || managerAppSrc.contains("sizingOptions = [.minSize]"),
+            "NSHostingController must bound window sizing so vertical ScrollView scrolls instead of expanding the window"
+        )
+    }
+
+    // MARK: - Prop 20: IMK Menu Titles Concise & No-Ellipsis Invariant
+    // Guards against: jargon, wordy permission/logging labels, or trailing ellipses returning to the IMK menu.
+
+    func testProp20_MenuLabelsConciseAndNoEllipsisInvariant() throws {
+        let controllerURL = PropertyTestHelpers.repoRootURL().appendingPathComponent("macos/Sources/MixedInputApp/MixedInputController.swift")
+        let src = try String(contentsOf: controllerURL, encoding: .utf8)
+        guard let menuStart = src.range(of: "override func menu() -> NSMenu!"),
+              let menuEnd = src.range(of: "return menu", range: menuStart.upperBound..<src.endIndex) else {
+            return XCTFail("Could not locate menu() in MixedInputController.swift")
+        }
+        let menuBody = String(src[menuStart.lowerBound..<menuEnd.upperBound])
+
+        XCTAssertFalse(menuBody.contains("…"), "Menu items must not contain ellipsis '…'")
+        XCTAssertFalse(menuBody.contains("..."), "Menu items must not contain '...'")
+        for jargon in ["盘古之白", "语境自适应", "纠错样本", "深度上下文", "直接上屏"] {
+            XCTAssertFalse(menuBody.contains(jargon), "Menu items must avoid jargon '\(jargon)'")
+        }
+        for expected in [
+            "中英混输模式",
+            "纯英文模式（直接输入英文）",
+            "轻按 Shift 切换中/英文",
+            "中英文之间自动加空格",
+            "自动匹配中/英文标点",
+            "连按两次标点切换中/英样式",
+            "按键容错与拼写纠错",
+            "个人词库与统计",
+            "自定义常用词",
+            "记录本地纠错日志",
+            "辅助功能权限（已开启）",
+            "开启辅助功能权限",
+        ] {
+            XCTAssertTrue(menuBody.contains(expected), "Expected concise menu item '\(expected)'")
+        }
+    }
+}
