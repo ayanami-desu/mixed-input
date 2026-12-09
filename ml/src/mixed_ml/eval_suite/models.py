@@ -1,0 +1,254 @@
+"""Path constants, core metric dataclasses, and text/static scoring helpers."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+V2_ROOT = Path(__file__).resolve().parents[4]
+
+DEFAULT_RIME_BIN = V2_ROOT / "ml" / "build" / "rime_eval"
+DEFAULT_ORACLE_SCRIPT = V2_ROOT / "ml" / "tools" / "make_oracle.py"
+DEFAULT_RIME_SHARED = V2_ROOT / "ml" / "build" / "rime-ice"
+DEFAULT_RIME_USER = Path("/tmp/rime-eval-user")
+
+DEFAULT_V2_BIN = V2_ROOT / "macos" / ".build" / "release" / "mixed-bench"
+
+DEFAULT_APP_SUPPORT = Path.home() / "Library" / "Application Support" / "MixedInput"
+DEFAULT_LEXICON_BIN = DEFAULT_APP_SUPPORT / "lexicon.bin"
+DEFAULT_GRAM = DEFAULT_APP_SUPPORT / "wanxiang-lts-zh-hans.gram"
+DEFAULT_NEURAL_LM = DEFAULT_APP_SUPPORT / "models" / "neural_lm.mlmodelc"
+DEFAULT_SCHEME = V2_ROOT / "config" / "shuangpin" / "xiaohe.json"
+DEFAULT_HOTWORDS = V2_ROOT / "config" / "user_hotwords.example.yaml"
+DEFAULT_NOISE = V2_ROOT / "ml" / "data" / "workspace_noise_500.txt"
+
+DEFAULT_STATIC_DATASETS: List[Tuple[str, Path]] = [
+    ("benchmark_all", V2_ROOT / "ml" / "data" / "benchmark_all.jsonl"),
+    ("benchmark_heldout", V2_ROOT / "ml" / "data" / "benchmark_heldout.jsonl"),
+    ("benchmark_real_pain", V2_ROOT / "ml" / "data" / "benchmark_real_pain.jsonl"),
+]
+DEFAULT_WILD_DATASET = V2_ROOT / "ml" / "data" / "benchmark_wild_blind.jsonl"
+DEFAULT_MULTISOURCE_DATASET = V2_ROOT / "ml" / "data" / "real_multisource_heldout.jsonl"
+if DEFAULT_WILD_DATASET.exists():
+    DEFAULT_STATIC_DATASETS.append(("benchmark_wild_blind", DEFAULT_WILD_DATASET))
+
+DEFAULT_FLUENCY_DATASET = V2_ROOT / "ml" / "data" / "benchmark_fluency_v2.jsonl"
+DEFAULT_STREAMING_DATASET = V2_ROOT / "ml" / "data" / "benchmark_heldout.jsonl"
+DEFAULT_SESSIONS_DATASET = V2_ROOT / "ml" / "data" / "benchmark_sessions.jsonl"
+DEFAULT_FORMATTING_DATASET = V2_ROOT / "ml" / "data" / "benchmark_formatting.jsonl"
+DEFAULT_SEALED_OOD_DATASET = V2_ROOT / "ml" / "data" / "benchmark_sealed_ood.jsonl"
+DEFAULT_PARAGRAPHS_DATASET = V2_ROOT / "ml" / "data" / "benchmark_paragraphs.jsonl"
+DEFAULT_STREAMING_WILD_LIMIT = 500
+DEFAULT_WILD_NOISY_LIMIT = 500
+
+
+@dataclass(frozen=True)
+class StaticSystemMetrics:
+    system: str
+    dataset: str
+    total: int
+    top1: int
+    top5: int
+    cn_target_total: int
+    cn_hijack_fp: int
+    p50_ms: float
+    p95_ms: float
+    kspc: Optional[float] = None
+    prefix_reach_hits: Optional[int] = None
+    prefix_reach_total: Optional[int] = None
+    case_insensitive_top1: Optional[int] = None
+    cer: Optional[float] = None
+    cer_edits: Optional[int] = None
+    cer_ref_chars: Optional[int] = None
+    by_category: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    predictions: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    skipped_reason: Optional[str] = None
+
+    @property
+    def top1_pct(self) -> float:
+        return (self.top1 * 100.0 / self.total) if self.total else 0.0
+
+    @property
+    def top5_pct(self) -> float:
+        return (self.top5 * 100.0 / self.total) if self.total else 0.0
+
+    @property
+    def fpr_pct(self) -> float:
+        return (self.cn_hijack_fp * 100.0 / self.cn_target_total) if self.cn_target_total else 0.0
+
+    @property
+    def prefix_reach_pct(self) -> Optional[float]:
+        if self.prefix_reach_hits is None or not self.prefix_reach_total:
+            return None
+        return self.prefix_reach_hits * 100.0 / self.prefix_reach_total
+
+
+@dataclass(frozen=True)
+class GateResult:
+    name: str
+    rule: str
+    actual: str
+    passed: bool
+
+
+def contains_ascii_letter(text: str) -> bool:
+    return any(ch.isascii() and ch.isalpha() for ch in text)
+
+
+def load_jsonl(path: Path) -> List[Dict[str, Any]]:
+    rows: List[Dict[str, Any]] = []
+    with path.open("r", encoding="utf-8") as fh:
+        for line in fh:
+            stripped = line.strip()
+            if stripped:
+                rows.append(json.loads(stripped))
+    return rows
+
+
+def pct_str(hits: int, total: int) -> str:
+    if total == 0:
+        return "0/0 (N/A)"
+    return f"{hits}/{total} ({hits * 100.0 / total:.1f}%)"
+
+
+def pct_val(rate: Optional[float]) -> str:
+    if rate is None:
+        return "N/A"
+    return f"{rate * 100.0:.2f}%"
+
+
+def esc_md(text: str) -> str:
+    return text.replace("|", "\\|").replace("\n", " ")
+
+
+def compute_static_from_predictions(
+    system: str,
+    dataset_name: str,
+    cases: Sequence[Dict[str, Any]],
+    preds_by_id: Dict[str, Dict[str, Any]],
+    summary_json: Optional[Dict[str, Any]] = None,
+) -> StaticSystemMetrics:
+    total = 0
+    top1 = 0
+    top5 = 0
+    cn_target_total = 0
+    cn_hijack_fp = 0
+    latencies: List[float] = []
+    by_cat: Dict[str, Dict[str, Any]] = {}
+
+    for case in cases:
+        cid = str(case["id"])
+        cat = str(case.get("category") or "uncategorized")
+        expected = str(case["expected"])
+        pred_row = preds_by_id.get(cid)
+        pred_text = str(pred_row.get("predicted", "")) if pred_row else ""
+        top_cands = [str(x) for x in pred_row.get("top_candidates", [])] if pred_row else []
+        if pred_row and "exact" in pred_row:
+            is_exact = bool(pred_row["exact"])
+        else:
+            is_exact = pred_text == expected
+        in_top5 = expected in top_cands[:5]
+        is_pure_cn = not contains_ascii_letter(expected)
+        is_fp = is_pure_cn and contains_ascii_letter(pred_text)
+
+        if pred_row and "latency_ms" in pred_row:
+            latencies.append(float(pred_row["latency_ms"]))
+
+        total += 1
+        top1 += int(is_exact)
+        top5 += int(in_top5)
+        if is_pure_cn:
+            cn_target_total += 1
+            cn_hijack_fp += int(is_fp)
+
+        b = by_cat.setdefault(
+            cat,
+            {"total": 0, "top1": 0, "top5": 0, "cn_total": 0, "cn_fp": 0},
+        )
+        b["total"] += 1
+        b["top1"] += int(is_exact)
+        b["top5"] += int(in_top5)
+        if is_pure_cn:
+            b["cn_total"] += 1
+            b["cn_fp"] += int(is_fp)
+
+    sorted_lat = sorted(latencies)
+    p50 = sorted_lat[len(sorted_lat) // 2] if sorted_lat else 0.0
+    p95 = sorted_lat[min(len(sorted_lat) - 1, int(len(sorted_lat) * 0.95))] if sorted_lat else 0.0
+
+    kspc: Optional[float] = None
+    pr_hits: Optional[int] = None
+    pr_total: Optional[int] = None
+    ci_top1: Optional[int] = None
+    cer: Optional[float] = None
+    cer_edits: Optional[int] = None
+    cer_ref_chars: Optional[int] = None
+    if summary_json:
+        if "kspc" in summary_json:
+            kspc = float(summary_json["kspc"])
+        if "prefix_reach_hits" in summary_json and "prefix_reach_total" in summary_json:
+            pr_hits = int(summary_json["prefix_reach_hits"])
+            pr_total = int(summary_json["prefix_reach_total"])
+        if "case_insensitive_top1" in summary_json:
+            ci_top1 = int(summary_json["case_insensitive_top1"])
+        if "cer" in summary_json:
+            cer = float(summary_json["cer"])
+        if "cer_edits" in summary_json:
+            cer_edits = int(summary_json["cer_edits"])
+        if "cer_ref_chars" in summary_json:
+            cer_ref_chars = int(summary_json["cer_ref_chars"])
+        if "p50_ms" in summary_json:
+            p50 = float(summary_json["p50_ms"])
+        if "p95_ms" in summary_json:
+            p95 = float(summary_json["p95_ms"])
+        if not preds_by_id and "total" in summary_json:
+            total = int(summary_json["total"])
+            top1 = int(summary_json.get("top1", 0))
+            top5 = int(summary_json.get("top5", 0))
+            cn_target_total = int(summary_json.get("cn_target_total", 0))
+            cn_hijack_fp = int(summary_json.get("cn_hijack_fp", 0))
+
+    if ci_top1 is None and preds_by_id:
+        ci_top1 = sum(
+            1
+            for case in cases
+            if str((preds_by_id.get(str(case["id"])) or {}).get("predicted", "")).lower()
+            == str(case["expected"]).lower()
+        )
+
+    summary_cats = (summary_json.get("categories") or {}) if summary_json else {}
+    for cat, stats in by_cat.items():
+        cs = summary_cats.get(cat)
+        if isinstance(cs, dict):
+            if "kspc" in cs:
+                stats["kspc"] = float(cs["kspc"])
+            if "prefix_reach_hits" in cs and "prefix_reach_total" in cs:
+                stats["prefix_reach_hits"] = int(cs["prefix_reach_hits"])
+                stats["prefix_reach_total"] = int(cs["prefix_reach_total"])
+            if "case_insensitive_top1" in cs:
+                stats["case_insensitive_top1"] = int(cs["case_insensitive_top1"])
+            if "cer" in cs:
+                stats["cer"] = float(cs["cer"])
+
+    return StaticSystemMetrics(
+        system=system,
+        dataset=dataset_name,
+        total=total,
+        top1=top1,
+        top5=top5,
+        cn_target_total=cn_target_total,
+        cn_hijack_fp=cn_hijack_fp,
+        p50_ms=p50,
+        p95_ms=p95,
+        kspc=kspc,
+        prefix_reach_hits=pr_hits,
+        prefix_reach_total=pr_total,
+        case_insensitive_top1=ci_top1,
+        cer=cer,
+        cer_edits=cer_edits,
+        cer_ref_chars=cer_ref_chars,
+        by_category=by_cat,
+        predictions=preds_by_id,
+    )
