@@ -171,6 +171,12 @@ public final class SettingsStore: @unchecked Sendable {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
+    /// Optional statistical English character + word-bigram language model path (`en_lm.bin`).
+    public static var englishLMURL: URL? {
+        let url = appSupportDirectory.appendingPathComponent("en_lm.bin")
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
     public static var userHotwordsURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".config/mixed-input/hotwords.yaml")

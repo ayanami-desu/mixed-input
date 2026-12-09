@@ -61,6 +61,7 @@ internal struct IncrementalLatticeCache {
     var cachedClassSummary: CrossLingualClassLM.PrecedingContextSummary? = nil
     var cachedHasPrevTechSignal: Bool = false
     var cachedPrevTrailingCJK2: String = ""
+    var cachedPrevTrailingEnglishLower: String = ""
     var cachedInitialEncodedCN: UInt64 = 0
     var cachedInitialBridgedCN: UInt64 = 0
     var appPrior: AppLanguagePrior = .balanced
@@ -98,6 +99,7 @@ internal struct IncrementalLatticeCache {
         cachedClassSummary = nil
         cachedHasPrevTechSignal = false
         cachedPrevTrailingCJK2 = ""
+        cachedPrevTrailingEnglishLower = ""
         cachedInitialEncodedCN = 0
         cachedInitialBridgedCN = 0
         userSnapVersion = 0
@@ -123,6 +125,7 @@ internal struct DecodePassEnv {
     let effectiveGramWeight: Double
     let precedingClassSummary: CrossLingualClassLM.PrecedingContextSummary?
     let prevTrailingCJK2: String
+    let prevTrailingEnglishLower: String
     let activeMarginCodes: Set<String>
     let userSnap: UserMemorySnapshot?
     let hasPrevTechSignal: Bool

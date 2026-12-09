@@ -93,6 +93,7 @@ struct BenchCLIOptions {
     let datasetPath: String
     let gramPath: String?
     let gramWeight: Double
+    let enLMPath: String?
     let neuralLMPath: String?
     let neuralLMTokenizerPath: String?
     let neuralLMWeight: Double
@@ -212,6 +213,7 @@ struct BenchEngineConfig {
     let noiseMode: String
     let gramLM: RimeGramLM?
     let gramWeight: Double
+    let englishLM: EnglishStatisticalLM?
     let neuralLM: CoreMLNeuralLM?
     let neuralLMWeight: Double
     let beamWidthOverride: Int?
@@ -258,6 +260,16 @@ struct BenchEngineConfig {
                 exit(1)
             }
             gramLM = loaded
+        }
+
+        var englishLM: EnglishStatisticalLM?
+        if let enLMPath = opts.enLMPath {
+            let enLMURL = URL(fileURLWithPath: enLMPath)
+            guard let loaded = EnglishStatisticalLM(url: enLMURL) else {
+                fputs("Error: failed to load EnglishStatisticalLM at \(enLMPath)\n", stderr)
+                exit(1)
+            }
+            englishLM = loaded
         }
 
         var neuralLM: CoreMLNeuralLM?
@@ -307,6 +319,7 @@ struct BenchEngineConfig {
             noiseMode: opts.noiseMode,
             gramLM: gramLM,
             gramWeight: opts.gramWeight,
+            englishLM: englishLM,
             neuralLM: neuralLM,
             neuralLMWeight: opts.neuralLMWeight,
             beamWidthOverride: opts.beamWidthOverride,
@@ -375,7 +388,8 @@ struct BenchEngineConfig {
             rerankerModel: rerankerModel,
             neuralLM: neuralLM,
             neuralLMWeight: neuralLM != nil ? neuralLMWeight : 0.0,
-            enableFuzzyTyping: enableFuzzyTyping
+            enableFuzzyTyping: enableFuzzyTyping,
+            englishLM: englishLM
         )
     }
 }

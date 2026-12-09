@@ -40,6 +40,7 @@ class EvalContext:
     args: argparse.Namespace
     lexicon_bin_path: Path
     gram_path: Optional[Path]
+    en_lm_path: Optional[Path]
     hotwords_path: Optional[Path]
     noise_path: Optional[Path]
     v2_flags: Set[str]
@@ -63,6 +64,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--hotwords", type=Path, default=models.DEFAULT_HOTWORDS, help="Path to hotwords YAML")
     parser.add_argument("--gram", type=Path, default=models.DEFAULT_GRAM, help="Path to Rime .gram")
     parser.add_argument("--no-gram", action="store_true", help="Disable Rime .gram")
+    parser.add_argument("--en-lm", type=Path, default=models.DEFAULT_EN_LM, help="Path to English statistical LM (en_lm.bin)")
+    parser.add_argument("--no-en-lm", action="store_true", help="Disable English statistical LM even if present")
     parser.add_argument("--workspace-noise", type=Path, default=models.DEFAULT_NOISE, help="Path to workspace_noise_500.txt")
     parser.add_argument("--noise-mode", choices=["tiered", "naive"], default="tiered")
     parser.add_argument("--streaming-dataset", type=Path, default=models.DEFAULT_STREAMING_DATASET)
@@ -122,6 +125,7 @@ def _run_v2(
         out_jsonl,
         summary_json,
         use_neural_lm=ctx.use_neural_lm,
+        en_lm_path=ctx.en_lm_path,
     )
 
 
@@ -502,6 +506,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 2
 
     gram_path: Optional[Path] = None if args.no_gram else (args.gram if args.gram.exists() else None)
+    en_lm_path: Optional[Path] = None if args.no_en_lm else (args.en_lm if args.en_lm.exists() else None)
     hotwords_path: Optional[Path] = args.hotwords if args.hotwords.exists() else None
     noise_path: Optional[Path] = args.workspace_noise if args.workspace_noise.exists() else None
 
@@ -544,6 +549,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             args=args,
             lexicon_bin_path=lexicon_bin_path,
             gram_path=gram_path,
+            en_lm_path=en_lm_path,
             hotwords_path=hotwords_path,
             noise_path=noise_path,
             v2_flags=v2_flags,

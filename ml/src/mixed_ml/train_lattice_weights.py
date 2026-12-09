@@ -43,6 +43,10 @@ FEATURE_SPEC: List[Tuple[str, str, float]] = [
     ("class_lm_delta", "class_lm_weight", 1.00),
     ("cache_lm_delta", "cache_lm_weight", 1.00),
     ("user_margin_delta", "user_margin_weight", 1.00),
+    ("oov_en_segment_bias", "oov_en_segment_bias", -11.50),
+    ("oov_en_char_logp", "oov_en_char_logp", 1.00),
+    ("oov_en_sp_llr", "oov_en_sp_llr", 1.50),
+    ("en_word_bigram_delta", "en_word_bigram_delta", 0.65),
 ]
 
 FEATURE_NAMES: List[str] = [spec[0] for spec in FEATURE_SPEC]
@@ -135,6 +139,10 @@ def clamp_invariants(w: List[float]) -> None:
     w[idx["class_lm_weight"]] = max(w[idx["class_lm_weight"]], 0.0)
     w[idx["cache_lm_weight"]] = max(w[idx["cache_lm_weight"]], 0.0)
     w[idx["user_margin_weight"]] = max(w[idx["user_margin_weight"]], 0.1)
+    w[idx["oov_en_segment_bias"]] = min(w[idx["oov_en_segment_bias"]], -4.0)
+    w[idx["oov_en_char_logp"]] = max(w[idx["oov_en_char_logp"]], 0.0)
+    w[idx["oov_en_sp_llr"]] = max(w[idx["oov_en_sp_llr"]], 0.0)
+    w[idx["en_word_bigram_delta"]] = max(w[idx["en_word_bigram_delta"]], 0.0)
 
 
 def candidate_score(w: Sequence[float], cand: LatticeCandidate) -> float:
@@ -165,9 +173,11 @@ def train_structured_perceptron(
     l2_prior: float = 0.02,
     cn_hijack_penalty: float = 3.5,
     val_queries: Optional[Sequence[LatticeQuery]] = None,
+    trainable_indices: Optional[Sequence[int]] = None,
 ) -> List[float]:
     """Averaged margin-infused Structured Perceptron with L2 shrinkage, fixed_offset & CN-hijack cost."""
     dim = len(prior)
+    active = list(trainable_indices) if trainable_indices is not None else list(range(1, dim))
     w = list(prior)
     w_sum = [0.0] * dim
     steps = 0
@@ -195,12 +205,12 @@ def train_structured_perceptron(
                     worst_cost = cost
 
             if worst_neg is not None and worst_aug_score > 0.0:
-                for j in range(1, dim):
+                for j in active:
                     diff = gold.features[j] - worst_neg.features[j]
                     reg = l2_prior * (w[j] - prior[j])
                     w[j] += step_lr * (worst_cost * diff - reg)
             else:
-                for j in range(1, dim):
+                for j in active:
                     w[j] -= step_lr * l2_prior * (w[j] - prior[j])
 
             clamp_invariants(w)
@@ -239,6 +249,7 @@ def train_pairwise_margin(
     l2_prior: float = 0.08,
     cn_hijack_penalty: float = 4.0,
     val_queries: Optional[Sequence[LatticeQuery]] = None,
+    trainable_indices: Optional[Sequence[int]] = None,
 ) -> List[float]:
     """L2-regularized pairwise logistic margin trainer with Adam (respecting fixed_offset)."""
     pairs: List[Tuple[List[float], float, float]] = []
@@ -256,6 +267,7 @@ def train_pairwise_margin(
         return [round(x, 4) for x in prior]
 
     dim = len(prior)
+    active = list(trainable_indices) if trainable_indices is not None else list(range(1, dim))
     w = list(prior)
     m = [0.0] * dim
     v = [0.0] * dim
@@ -265,14 +277,16 @@ def train_pairwise_margin(
     best_w: Optional[List[float]] = None
 
     for t in range(1, epochs + 1):
-        grad = [l2_prior * (w[j] - prior[j]) for j in range(dim)]
+        grad = [0.0] * dim
+        for j in active:
+            grad[j] = l2_prior * (w[j] - prior[j])
         for diff, offset_diff, pw in pairs:
             margin_val = dot(w, diff) + offset_diff
             coeff = -pw * (1.0 - sigmoid(margin_val)) / n_pairs
-            for j in range(1, dim):
+            for j in active:
                 grad[j] += coeff * diff[j]
 
-        for j in range(1, dim):
+        for j in active:
             m[j] = beta1 * m[j] + (1.0 - beta1) * grad[j]
             v[j] = beta2 * v[j] + (1.0 - beta2) * (grad[j] * grad[j])
             m_hat = m[j] / (1.0 - beta1**t)
@@ -310,11 +324,28 @@ def main() -> None:
     parser.add_argument("--margin", type=float, default=1.0)
     parser.add_argument("--l2", type=float, default=0.02)
     parser.add_argument("--cn-hijack-penalty", type=float, default=3.5)
+    parser.add_argument(
+        "--trainable-keys",
+        type=str,
+        default=None,
+        help="Optional comma-separated subset of WEIGHT_JSON_KEYS to update (others frozen at prior).",
+    )
     args = parser.parse_args()
 
     queries = load_lattice_queries(args.features)
     val_queries = load_lattice_queries(args.val_features) if args.val_features else None
     prior = load_prior_weights(args.init_weights)
+    trainable_indices: Optional[List[int]] = None
+    if args.trainable_keys:
+        key_to_idx = {k: i for i, k in enumerate(WEIGHT_JSON_KEYS)}
+        trainable_indices = []
+        for raw_k in args.trainable_keys.split(","):
+            k = raw_k.strip()
+            if not k:
+                continue
+            if k not in key_to_idx:
+                raise SystemExit(f"Unknown trainable key: {k!r}")
+            trainable_indices.append(key_to_idx[k])
 
     acc_before, hijacks_before = evaluate(queries, prior)
     if args.mode == "perceptron":
@@ -327,6 +358,7 @@ def main() -> None:
             l2_prior=args.l2,
             cn_hijack_penalty=args.cn_hijack_penalty,
             val_queries=val_queries,
+            trainable_indices=trainable_indices,
         )
     else:
         trained = train_pairwise_margin(
@@ -337,6 +369,7 @@ def main() -> None:
             l2_prior=args.l2,
             cn_hijack_penalty=args.cn_hijack_penalty,
             val_queries=val_queries,
+            trainable_indices=trainable_indices,
         )
     acc_after, hijacks_after = evaluate(queries, trained)
 

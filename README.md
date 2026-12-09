@@ -1,13 +1,13 @@
 # MixedInput
 
-面向 macOS（Apple Silicon）的纯 Swift 单进程无切换中英混输输入法，默认内置**小鹤双拼**，基于 **Joint Lattice 联合词图 + Rime `.gram` 语言模型 + 碰撞安全工作区热词 + 20 维线性精排** 架构。
+面向 macOS（Apple Silicon）的纯 Swift 单进程无切换中英混输输入法，默认内置**小鹤双拼**，基于 **Joint Lattice 联合词图 + 万象 `.gram` 中文 LM + `en_lm.bin` 英文统计 LM + 碰撞安全工作区热词 + 20 维线性精排 + 可选 CoreML ANE 神经重排** 架构。
 
 ## 核心特性
 
 - **无切换中英混输**：小鹤双拼直接连打中英混合句子（如 `woyspythonxpddma` → `我用 Python 写代码`）；纯英文词空格上屏后智能自动补空，支持直接连打 `git status`；点按 `Shift` 可在 `中`/`英` 模式间切换并弹出轻量 HUD。
 - **纯 Swift 单进程极速引擎**：
   - `MixedCore` 通过 `InputEngine` 协议与 `MixedInputApp`（IMK 前端）解耦；
-  - 联合词图（`MixedLatticeDecoder`）融合小鹤双拼、零拷贝 `MmapLexicon`（`lexicon.bin`）、英文/技术 Token（CamelCase、域名、版本号）、可选 `RimeGramLM` 语言模型与 `CandidateReranker` 20 维线性精排；
+  - 联合词图（`MixedLatticeDecoder`）融合小鹤双拼、零拷贝 `MmapLexicon`（`lexicon.bin`）、英文/技术 Token（CamelCase、域名、版本号）、可选 `RimeGramLM` 中文语言模型、`EnglishStatisticalLM`（`en_lm.bin`）英文统计语言模型与 `CandidateReranker` 20 维线性精排；
   - 碰撞安全分层工作区热词（Tier-1 直通词图 / Tier-2 撞码短词隔离防护）与热词文件热重载。
 - **熟词记忆与渐进式前缀选词**：
   - `UserMemory`（`user.sqlite`）持久化记录个人词频、上下文边际与遗忘列表，单次改选即刻生效，自动记忆 2–8 字用户自造词，后台串行异步写盘零阻塞；
@@ -20,8 +20,8 @@
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)：当前完整技术栈、四层可插拔解码架构、CoreML ANE 神经重排与离线工具链全景图。
 - [config/](config/)：小鹤双拼键位表（`shuangpin/xiaohe.json`）、补充技术词表（`en_dicts/tech_supplement.txt`、`cn_dicts/tech_cn_supplement.txt`）、晶格与精排权重（`lattice_weights.json`、`reranker_weights.json`、`class_lm.json`）及用户热词示例（`user_hotwords.example.yaml`）。
 - [macos/](macos/)：macOS 原生纯 Swift 工程，包含 `MixedCore` 核心库、`MixedBenchCLI`（`mixed-bench`）离线评测 CLI、`MixedInputApp` IMK 输入法、`MixedInputManager` 个人词库管理端与单元测试/属性测试（`MixedCoreTests`）。
-- [ml/](ml/)：Python 离线管线，包含词典清洗与二进制编译（`lexicon_compiler.py`、`lexicon_binary.py`）、小鹤双拼编解码（`shuangpin.py`）、晶格/精排权重训练（`train_lattice_weights.py`、`train_reranker.py`）与评测数据集（`data/benchmark_all.jsonl`、`data/workspace_noise_500.txt`）。
-- [scripts/](scripts/)：一键编译安装脚本（`install_macos.sh`）、热部署脚本（`deploy_app.sh`）、5 维评测套件（`eval_suite.py`）与输入源注册/去重脚本（`register_input_method.swift`）。
+- [ml/](ml/)：Python 离线管线，包含词典清洗与二进制编译（`lexicon_compiler.py`、`lexicon_binary.py`）、英文统计 LM 训练器（`en_lm/`、`en_lm_trainer.py`）、小鹤双拼编解码（`shuangpin.py`）、晶格/精排权重训练（`train_lattice_weights.py`、`train_reranker.py`）与 8 维/外部双语评测套件（`eval_suite/`、`external_cs_eval.py`、`wild_noisy.py`、`data/`）。
+- [scripts/](scripts/)：一键编译安装脚本（`install_macos.sh`）、热部署脚本（`deploy_app.sh`）、8 维硬标准评测套件（`eval_suite.py`）、外部中英混输评测入口（`eval_external_cs.py`）与输入源注册/去重脚本（`register_input_method.swift`）。
 
 ## 快速开始
 

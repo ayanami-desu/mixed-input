@@ -58,6 +58,7 @@ DEFAULT_CACHE_DIR = Path.home() / ".cache" / "mixed-input" / "external_benchmark
 DEFAULT_BENCH_BIN = REPO_ROOT / "macos" / ".build" / "release" / "mixed-bench"
 DEFAULT_SCHEME = REPO_ROOT / "config" / "shuangpin" / "xiaohe.json"
 DEFAULT_GRAM = Path.home() / "Library" / "Application Support" / "MixedInput" / "wanxiang-lts-zh-hans.gram"
+DEFAULT_EN_LM = Path.home() / "Library" / "Application Support" / "MixedInput" / "en_lm.bin"
 DEFAULT_NEURAL_LM = (
     Path.home() / "Library" / "Application Support" / "MixedInput" / "models" / "neural_lm.mlmodelc"
 )
@@ -451,7 +452,8 @@ def run_mixed_bench_static(
     lexicon_bin: Path,
     scheme_path: Path,
     gram_path: Optional[Path],
-    neural_lm_path: Optional[Path],
+    en_lm_path: Optional[Path] = None,
+    neural_lm_path: Optional[Path] = None,
     no_fuzzy: bool = False,
     sealed: bool = True,
 ) -> Dict[str, Any]:
@@ -466,6 +468,8 @@ def run_mixed_bench_static(
     ]
     if gram_path and gram_path.exists():
         cmd.extend(["--gram", str(gram_path)])
+    if en_lm_path and en_lm_path.exists():
+        cmd.extend(["--en-lm", str(en_lm_path)])
     if neural_lm_path and neural_lm_path.exists():
         cmd.extend(["--neural-lm", str(neural_lm_path)])
     else:
@@ -611,6 +615,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     p.add_argument("--lexicon-bin", type=Path, default=DEFAULT_LEXICON_BIN, help="Path to lexicon.bin")
     p.add_argument("--scheme", type=Path, default=DEFAULT_SCHEME, help="Path to xiaohe.json")
     p.add_argument("--gram", type=Path, default=DEFAULT_GRAM, help="Path to .gram language model")
+    p.add_argument("--en-lm", type=Path, default=DEFAULT_EN_LM, help="Path to en_lm.bin English statistical LM")
+    p.add_argument("--no-en-lm", action="store_true", help="Disable en_lm.bin even if present at default path")
     p.add_argument("--neural-lm", type=Path, default=DEFAULT_NEURAL_LM, help="Path to neural_lm.mlmodelc")
     p.add_argument("--output", type=Path, default=None, help="Write Markdown report to this file")
     p.add_argument("--json-output", type=Path, default=None, help="Write aggregate JSON results to this file")
@@ -705,6 +711,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     lexicon_bin=args.lexicon_bin,
                     scheme_path=args.scheme,
                     gram_path=args.gram if args.gram.exists() else None,
+                    en_lm_path=None if args.no_en_lm else (args.en_lm if args.en_lm.exists() else None),
                     neural_lm_path=nlm_path,
                     no_fuzzy=no_fuzzy,
                     sealed=True,

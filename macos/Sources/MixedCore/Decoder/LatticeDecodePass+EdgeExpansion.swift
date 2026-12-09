@@ -338,6 +338,7 @@ extension LatticeDecodePass {
             if !isDigit && !isAlpha && !isSep {
                 break
             }
+            let hadUpperAfterI = hasUpper
             if isUpper { hasUpper = true } else { allUpperLetters = false }
             if isDigit || isSep { hasTechChar = true; allASCIILetters = false }
             if !isDigit { allDigits = false }
@@ -427,10 +428,13 @@ extension LatticeDecodePass {
 
                 let checkUserEn = userSnap?.mayHaveUserCode(length: sliceLen) ?? false
                 var spanHasExactEn = false
+                var spanHasStrongExactEn = false
 
                 if let mmapLexicon, !hasOverlayHits, !checkUserEn {
                     if hasMmapEnHits {
                         spanHasExactEn = true
+                        let topHit = enHitsForJ[enHitStartIdx].hit
+                        spanHasStrongExactEn = topHit.flags.contains(.isTech) || topHit.score >= -17.0
                         if sliceLen < 32 { exactEnStartsMask |= (1 &<< UInt32(sliceLen)) }
                         let needLowerStr = (sliceLen == 2 && !hasUpper) || (sliceLen == 3 && !context.workspaceTier2Tokens.isEmpty)
                         let lowerSlice = needLowerStr ? lowerSliceString(i, targetJ) : ""
@@ -478,6 +482,7 @@ extension LatticeDecodePass {
 
                     if !enEntries.isEmpty {
                         spanHasExactEn = true
+                        spanHasStrongExactEn = enEntries.contains { $0.score >= -16.8 }
                         if sliceLen < 32 { exactEnStartsMask |= (1 &<< UInt32(sliceLen)) }
                         let lowerSlice = cachedLower ?? lowerSliceString(i, targetJ)
                         let sliceStr = hasUpper ? asciiSliceString(i, targetJ) : ""
@@ -500,7 +505,7 @@ extension LatticeDecodePass {
                     }
                 }
 
-                if !spanHasExactEn {
+                if !spanHasStrongExactEn {
                     if decoder.enableFuzzyTyping && !isCamelOrAcronym && !hasTechChar
                         && sliceLen >= KeyboardGeometry.minEnglishFuzzyLength
                         && sliceLen <= 12
@@ -514,10 +519,12 @@ extension LatticeDecodePass {
                                 allASCIILetters: allASCIILetters,
                                 allUpper: allUpperLetters,
                                 isCamel: isCamelOrAcronym,
-                                exactEmpty: true
+                                exactEmpty: !spanHasExactEn
                             )
                         )
                     }
+                }
+                if !spanHasExactEn {
                     if hasTechChar {
                         let dec = decoder
                         let rBytes = rawBytes
@@ -542,6 +549,7 @@ extension LatticeDecodePass {
                             continue
                         }
                     }
+                    var emittedCompactOOV = false
                     if sliceLen >= 2 && sliceLen <= 12 {
                         let dec = decoder
                         let rBytes = rawBytes
@@ -551,6 +559,7 @@ extension LatticeDecodePass {
                             end: targetJ,
                             isAllValidShuangpinPairs: { dec.isAllValidShuangpinPairs(bytes: rBytes, start: $0, end: $1) }
                         ) {
+                            emittedCompactOOV = true
                             let slice = asciiSliceString(i, targetJ)
                             let isUpperAlnumCode = MixedLatticeDecoder.isASCIIUpper(rawBytes[i])
                                 && hasTechChar
@@ -564,6 +573,79 @@ extension LatticeDecodePass {
                                 edgeFixedOffset: isUpperAlnumCode ? -8.2 : (-11.0 - Double(sliceLen) * 2.2),
                                 featureArena: &featureArena
                             )
+                        }
+                    }
+                    if !emittedCompactOOV,
+                       !isCamelOrAcronym,
+                       !hasTechChar,
+                       allASCIILetters,
+                       sliceLen >= 5,
+                       sliceLen <= 20,
+                       let englishLM = decoder.englishLM,
+                       englishLM.hasCharModel
+                    {
+                        let validCase = !hadUpperAfterI
+                        let longEnSuffixMask = exactEnStartsMask & ~UInt32(0x0F)
+                        let swallowsLongEnSuffix = longEnSuffixMask != 0
+                            && (sliceLen - (31 - longEnSuffixMask.leadingZeroBitCount)) >= 4
+                        let dec = decoder
+                        let rBytes = rawBytes
+                        let isPureShuangpin = ((sliceLen & 1) == 0 && dec.isAllValidShuangpinPairs(bytes: rBytes, start: i, end: targetJ))
+                            || ((sliceLen & 1) == 1 && dec.isAllValidShuangpinPairs(bytes: rBytes, start: i, end: targetJ - 1))
+                        if validCase && !swallowsLongEnSuffix && !isPureShuangpin
+                            && !isExact4CharPhrase(at: i)
+                            && !isExact4CharPhrase(at: targetJ - 4)
+                        {
+                            let lBytes = lowerBytes
+                            let charScore = lBytes.withUnsafeBufferPointer {
+                                englishLM.scoreCharOOV(lowerBytes: $0, start: i, end: targetJ)
+                            }
+                            if charScore.avgLLR >= 0.45 && charScore.avgEnLogP >= -3.35 {
+                                let uSnap = userSnap
+                                let ovSnap = overlaySnap
+                                let hasCn: (Int, Int) -> Bool = {
+                                    Self.hasChineseEntry(decoder: dec, lowerBytes: lBytes, userSnap: uSnap, start: $0, end: $1)
+                                }
+                                let hasEn: (Int, Int) -> Bool = {
+                                    Self.hasEnglishEntry(decoder: dec, lowerBytes: lBytes, overlaySnap: ovSnap, start: $0, end: $1)
+                                }
+                                var splitsCleanly =
+                                    dec.canSplitIntoChinesePrefixAndExactEnglish(bytes: rBytes, start: i, end: targetJ, hasChinese: hasCn, hasEnglish: hasEn)
+                                    || dec.canSplitIntoExactEnglishPrefixAndChinese(bytes: rBytes, start: i, end: targetJ, hasChinese: hasCn, hasEnglish: hasEn)
+                                if !splitsCleanly && sliceLen >= 6 {
+                                    var splitK = i + 3
+                                    while splitK <= targetJ - 3 {
+                                        if hasEn(i, splitK) && hasEn(splitK, targetJ) {
+                                            splitsCleanly = true
+                                            break
+                                        }
+                                        splitK += 1
+                                    }
+                                }
+                                if !splitsCleanly {
+                                    let slice = asciiSliceString(i, targetJ)
+                                    let latticeWeights = decoder.latticeWeights
+                                    let edgeScore = latticeWeights.oovEnSegmentBias
+                                        + segmentBasePenalty
+                                        + latticeWeights.oovEnCharLogP * charScore.enLogP
+                                        + latticeWeights.oovEnSpLLR * charScore.avgLLR
+                                    let edgeFeat: LatticeFeatureVector? = trackFeatures
+                                        ? LatticeFeatureVector(
+                                            segmentPenalty: 1.0,
+                                            oovEnSegmentBias: 1.0,
+                                            oovEnCharLogP: charScore.enLogP,
+                                            oovEnSpLLR: charScore.avgLLR
+                                        )
+                                        : nil
+                                    decoder.extendArena(
+                                        cache: &cache, prevRange: prevRange, into: &bucket, env: env,
+                                        rawStart: i, rawLen: sliceLen, text: slice, isEnglish: true,
+                                        isProperNoun: hasUpper, edgeScore: edgeScore,
+                                        edgeFeatures: edgeFeat, edgeFixedOffset: 0.0,
+                                        featureArena: &featureArena
+                                    )
+                                }
+                            }
                         }
                     }
                 }

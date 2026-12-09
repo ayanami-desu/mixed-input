@@ -43,6 +43,7 @@ def run_mixed_bench(
     out_jsonl: Optional[Path],
     summary_json: Optional[Path],
     use_neural_lm: bool = True,
+    en_lm_path: Optional[Path] = None,
 ) -> Tuple[Optional[List[Dict[str, Any]]], Optional[Dict[str, Any]]]:
     cmd: List[str] = [str(binary), "--mode", mode]
 
@@ -57,6 +58,13 @@ def run_mixed_bench(
             cmd.extend(["--hotwords", str(hotwords_path)])
         if gram_path and gram_path.exists() and "--gram" in supported_flags:
             cmd.extend(["--gram", str(gram_path)])
+        if (
+            en_lm_path
+            and en_lm_path.exists()
+            and "--en-lm" in supported_flags
+            and "--en-lm" not in extra_args
+        ):
+            cmd.extend(["--en-lm", str(en_lm_path)])
         if (
             use_neural_lm
             and DEFAULT_NEURAL_LM.exists()

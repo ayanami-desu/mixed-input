@@ -471,6 +471,8 @@ def write_lexicon_bin(
     cn_entries_by_code: Dict[str, List[Tuple[str, int, int]]],
     cn_initial_top: Dict[str, List[Tuple[str, int, int]]],
     en_entries_by_key: Dict[str, List[Tuple[str, int, int]]],
+    *,
+    max_symspell_words: Optional[int] = 35_000,
 ) -> Dict[str, int]:
     """Compile and atomically write Spec A `lexicon.bin`.
 
@@ -581,7 +583,8 @@ def write_lexicon_bin(
     en_pool_bytes = bytearray()
     en_dat_items: List[Tuple[bytes, int]] = []
     # Deduplicate fuzzy-eligible English entries by canonical.lower()
-    fuzzy_by_lower: Dict[str, Tuple[int, int, str, int]] = {}
+    # Tuple: (is_tech, score_q, is_prop, canonical, pool_idx)
+    fuzzy_by_lower: Dict[str, Tuple[int, int, int, str, int]] = {}
 
     sorted_en_keys = sorted(en_entries_by_key.keys())
     en_entry_count = 0
@@ -602,10 +605,15 @@ def write_lexicon_bin(
             en_pool_bytes.extend(struct.pack("<IHHhH", t_off, t_len, flags & 0xFFFF, score_q, 0))
             if (flags & FLAG_IS_ENGLISH) and not (flags & FLAG_IS_MIXED_CN_EN) and (flags & FLAG_IS_FUZZY_ELIGIBLE):
                 can_lower = canonical.lower()
+                is_tech = 1 if (flags & FLAG_IS_TECH) else 0
                 is_prop = 1 if (flags & FLAG_IS_PROPER) else 0
                 prev_f = fuzzy_by_lower.get(can_lower)
-                if prev_f is None or score_q > prev_f[0] or (score_q == prev_f[0] and is_prop > prev_f[1]):
-                    fuzzy_by_lower[can_lower] = (score_q, is_prop, canonical, en_entry_count)
+                if (
+                    prev_f is None
+                    or score_q > prev_f[1]
+                    or (score_q == prev_f[1] and (is_tech, is_prop) > (prev_f[0], prev_f[2]))
+                ):
+                    fuzzy_by_lower[can_lower] = (is_tech, score_q, is_prop, canonical, en_entry_count)
             en_entry_count += 1
 
         leaf_val = pool_offset | (len(sliced) << 22)
@@ -613,10 +621,16 @@ def write_lexicon_bin(
 
     en_dat_units = DartsCloneBuilder().build(en_dat_items)
 
-    # 6. SymSpellDelete1Table (maxBucketSize = 16, sorted by score_q DESC)
-    sorted_fuzzy = sorted(fuzzy_by_lower.items(), key=lambda kv: (-kv[1][0], kv[0]))
+    # 6. SymSpellDelete1Table (maxBucketSize = 16, sorted by score_q DESC; cap to top `max_symspell_words`, preserving tech words)
+    if max_symspell_words and len(fuzzy_by_lower) > max_symspell_words:
+        tech_items = [kv for kv in fuzzy_by_lower.items() if kv[1][0] == 1]
+        non_tech_items = sorted((kv for kv in fuzzy_by_lower.items() if kv[1][0] == 0), key=lambda kv: (-kv[1][1], kv[0]))
+        selected_fuzzy = tech_items + non_tech_items[: max(0, max_symspell_words - len(tech_items))]
+    else:
+        selected_fuzzy = list(fuzzy_by_lower.items())
+    sorted_fuzzy = sorted(selected_fuzzy, key=lambda kv: (-kv[1][1], kv[0]))
     delete1_buckets: Dict[bytes, List[int]] = defaultdict(list)
-    for can_lower, (_, _, _, pool_idx) in sorted_fuzzy:
+    for can_lower, (_, _, _, _, pool_idx) in sorted_fuzzy:
         lower_b = can_lower.encode("ascii")
         seen_dels = set()
         for del_pos in range(len(lower_b)):

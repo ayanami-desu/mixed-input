@@ -116,12 +116,14 @@ internal struct LatticeDecodePass {
         let precedingClassSummary: CrossLingualClassLM.PrecedingContextSummary?
         let hasPrevTechSignal: Bool
         let prevTrailingCJK2: String
+        let prevTrailingEnglishLower: String
         let initialEncodedCN: UInt64
         let initialBridgedCN: UInt64
         if samePrecedingText {
             precedingClassSummary = cache.cachedClassSummary
             hasPrevTechSignal = cache.cachedHasPrevTechSignal
             prevTrailingCJK2 = cache.cachedPrevTrailingCJK2
+            prevTrailingEnglishLower = cache.cachedPrevTrailingEnglishLower
             initialEncodedCN = cache.cachedInitialEncodedCN
             initialBridgedCN = cache.cachedInitialBridgedCN
         } else {
@@ -129,6 +131,7 @@ internal struct LatticeDecodePass {
             let prevWindowForBonus = String(context.precedingText.suffix(36))
             hasPrevTechSignal = !prevWindowForBonus.isEmpty && LexicalTokenRecognizer.hasPrecedingTechEnglishToken(prevWindowForBonus)
             prevTrailingCJK2 = MixedLatticeDecoder.trailingCJK(of: context.precedingText, maxCount: 2)
+            prevTrailingEnglishLower = Self.extractTrailingEnglishLower(from: context.precedingText)
             let initialTrailingCN = MixedLatticeDecoder.trailingCJK(of: context.precedingText, maxCount: 4)
             initialEncodedCN = (gramLM != nil && !initialTrailingCN.isEmpty)
                 ? RimeGramLM.EncodedContext(text: initialTrailingCN, maxScalars: 4).packed
@@ -144,6 +147,7 @@ internal struct LatticeDecodePass {
             cache.cachedClassSummary = precedingClassSummary
             cache.cachedHasPrevTechSignal = hasPrevTechSignal
             cache.cachedPrevTrailingCJK2 = prevTrailingCJK2
+            cache.cachedPrevTrailingEnglishLower = prevTrailingEnglishLower
             cache.cachedInitialEncodedCN = initialEncodedCN
             cache.cachedInitialBridgedCN = initialBridgedCN
         }
@@ -336,6 +340,7 @@ internal struct LatticeDecodePass {
             effectiveGramWeight: effectiveGramWeight,
             precedingClassSummary: precedingClassSummary,
             prevTrailingCJK2: prevTrailingCJK2,
+            prevTrailingEnglishLower: prevTrailingEnglishLower,
             activeMarginCodes: activeMarginCodes,
             userSnap: userSnap,
             hasPrevTechSignal: hasPrevTechSignal,
@@ -361,6 +366,46 @@ internal struct LatticeDecodePass {
     mutating func restoreScratchBucket(to cache: inout IncrementalLatticeCache) {
         bucket.removeAll(keepingCapacity: true)
         swap(&bucket, &cache.scratchBucket)
+    }
+
+    /// Extract the trailing contiguous ASCII letter word (lowercased) from `precedingText`
+    /// only when the text ends with that English word followed by optional ASCII spaces/tabs
+    /// (never crossing CJK characters, digits, newlines, or punctuation).
+    private static func extractTrailingEnglishLower(from text: String) -> String {
+        guard !text.isEmpty else { return "" }
+        let utf8 = text.utf8
+        var end = utf8.endIndex
+        while end > utf8.startIndex {
+            let prev = utf8.index(before: end)
+            let b = utf8[prev]
+            if b == 0x20 || b == 0x09 {
+                end = prev
+            } else {
+                break
+            }
+        }
+        var start = end
+        while start > utf8.startIndex {
+            let prev = utf8.index(before: start)
+            let b = utf8[prev]
+            if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) {
+                start = prev
+            } else {
+                break
+            }
+        }
+        guard start < end else { return "" }
+        let count = utf8.distance(from: start, to: end)
+        guard count <= 32 else { return "" }
+        var lower: [UInt8] = []
+        lower.reserveCapacity(count)
+        var idx = start
+        while idx < end {
+            let b = utf8[idx]
+            lower.append((b >= 65 && b <= 90) ? (b &+ 32) : b)
+            idx = utf8.index(after: idx)
+        }
+        return String(decoding: lower, as: UTF8.self)
     }
 
     // MARK: - Pre-Scan English & Mixed Tries
