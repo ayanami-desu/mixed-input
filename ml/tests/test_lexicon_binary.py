@@ -260,6 +260,75 @@ class TestLexiconBinaryAndCleaning(unittest.TestCase):
             reader = LexiconBinaryReader(out_bin, verify_crc=True)
             self.assertEqual(reader.lookup_english("pytorch")[0].text, "PyTorch")
 
+    def test_general_en_dict_safety_filter_and_symspell_cap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            dict_8105 = tmp / "8105.dict.yaml"
+            dict_8105.write_text(
+                "---\nname: 8105\n...\n"
+                "北\tbei\t5000000\n"
+                "京\tjing\t5000000\n"
+                "测\tce\t5000000\n"
+                "试\tshi\t5000000\n",
+                encoding="utf-8",
+            )
+            dict_base = tmp / "base.dict.yaml"
+            dict_base.write_text(
+                "---\nname: base\n...\n"
+                "北京\tbei jing\t500000\n"
+                "测试\tce shi\t400000\n"
+                "北京测\tbei jing ce\t10000\n",
+                encoding="utf-8",
+            )
+            tech_en = tmp / "tech.txt"
+            tech_en.write_text(
+                "PyTorch\t30000\n"
+                "Docker\t25000\n",
+                encoding="utf-8",
+            )
+            gen_en = tmp / "general.tsv"
+            gen_en.write_text(
+                "hoon\t1500\n"        # len 4 -> dropped
+                "bwjkce\t2000\n"      # collides with CN Shuangpin `北京测` -> dropped
+                "reids\t5\n"          # below min_general_en_weight (web typo tail) -> dropped
+                "pytorch\t100\n"      # already in tech_en -> must not overwrite PyTorch
+                "flexible\t4000\n"    # clean general word -> kept, is_tech=False
+                "astronomy\t3000\n"   # clean general word -> kept
+                "quintessential\t25\n",  # clean general word -> kept in EnDAT, capped out of SymSpell
+                encoding="utf-8",
+            )
+            out_bin = tmp / "safe_expanded.bin"
+            stats = compile_binary_lexicon(
+                output_bin=out_bin,
+                rime_dicts=[dict_8105, dict_base],
+                cn_dicts=[],
+                en_dicts=[tech_en],
+                general_en_dicts=[gen_en],
+                min_general_en_weight=20,
+                max_symspell_words=3,
+            )
+            reader = LexiconBinaryReader(out_bin, verify_crc=True)
+            # Short, low-weight typo tail, and CN-colliding general words must be excluded
+            self.assertEqual(reader.lookup_english("hoon"), [])
+            self.assertEqual(reader.lookup_english("bwjkce"), [])
+            self.assertEqual(reader.lookup_english("reids"), [])
+            # Curated tech word casing & weight preserved
+            pt = reader.lookup_english("pytorch")[0]
+            self.assertEqual(pt.text, "PyTorch")
+            self.assertTrue(pt.flags & FLAG_IS_TECH)
+            # Clean general word added with is_tech=False
+            flex = reader.lookup_english("flexible")[0]
+            self.assertEqual(flex.text, "flexible")
+            self.assertFalse(flex.flags & FLAG_IS_TECH)
+            # All 3 clean general words exist in EnDAT for exact O(1) lookup
+            self.assertEqual(reader.lookup_english("quintessential")[0].text, "quintessential")
+            # SymSpell cap=3 keeps the 2 tech words (PyTorch, Docker) + top 1 general word (flexible)
+            self.assertIn("PyTorch", [r.text for r in reader.lookup_symspell_delete1("pytorc")])
+            self.assertIn("Docker", [r.text for r in reader.lookup_symspell_delete1("docke")])
+            self.assertIn("flexible", [r.text for r in reader.lookup_symspell_delete1("flexibl")])
+            self.assertEqual(reader.lookup_symspell_delete1("quintessentia"), [])
+            self.assertEqual(stats["kept_by_source"].get("general_en"), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

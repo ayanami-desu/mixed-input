@@ -697,4 +697,75 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
         XCTAssertEqual(engine.decode(rawCode: "xmzoP1", context: TypingContext(), limit: 5).first?.text, "先做 P1")
         XCTAssertEqual(engine.decode(rawCode: "nm10yt", context: TypingContext(), limit: 5).first?.text, "年 10 月")
     }
+
+    func testUserExplicitFeedbackAndForgettingGuardPreservedWithLatticeStats() throws {
+        let scheme = try loadXiaoheScheme()
+        let gramLM = SettingsStore.gramModelURL.flatMap { RimeGramLM(url: $0) }
+        let neuralLM: CoreMLNeuralLM?
+        if let modelURL = SettingsStore.neuralLMModelURL,
+           let tokURL = SettingsStore.neuralLMTokenizerURL {
+            neuralLM = CoreMLNeuralLM(modelURL: modelURL, tokenizerURL: tokURL)
+        } else {
+            neuralLM = nil
+        }
+
+        func assertGuards(neuralLM: CoreMLNeuralLM?, label: String) throws {
+            let (lexicon, memory) = makeRealisticLexiconAndMemory()
+            lexicon.addChineseEntry(spCode: "lopj", text: "落盘", weight: 500_000)
+            lexicon.addChineseEntry(spCode: "lopj", text: "罗盘", weight: 200_000)
+            lexicon.addChineseEntry(spCode: "coui", text: "错失", weight: 200_000)
+            memory.setPhoneticMap(lexicon.phoneticMap())
+
+            let engine = MixedEngine(
+                scheme: scheme,
+                lexicon: lexicon,
+                userMemory: memory,
+                gramLM: gramLM,
+                neuralLM: neuralLM
+            )
+
+            // 1. Explicit 1-shot correction keeps the user's chosen candidate at Top-1 with
+            //    positive `latticeStats?.userContextMargin`, even when preceding context strongly
+            //    favors the competing candidate under CoreML Neural LM.
+            let correctionCtx = TypingContext(precedingText: "数据同步", appPrior: .balanced)
+            let coldBeforeCorrection = engine.decode(rawCode: "lopj", context: correctionCtx, limit: 5)
+            XCTAssertEqual(coldBeforeCorrection.first?.text, "落盘", "[\(label)] Cold-start should prefer 落盘")
+
+            engine.recordSelectionWithFeedback(
+                rawCode: "lopj",
+                chosenText: "罗盘",
+                skippedTopTexts: ["落盘"],
+                precedingText: correctionCtx.precedingText,
+                appPrior: correctionCtx.appPrior
+            )
+            let afterCorrection = engine.decode(rawCode: "lopj", context: correctionCtx, limit: 5)
+            let correctedTop = try XCTUnwrap(afterCorrection.first, "[\(label)] Expected non-empty candidates after 1-shot correction")
+            XCTAssertEqual(correctedTop.text, "罗盘", "[\(label)] 1-shot correction must keep user choice at Top-1")
+            let userMargin = try XCTUnwrap(
+                correctedTop.latticeStats?.userContextMargin,
+                "[\(label)] Top-1 candidate must preserve latticeStats.userContextMargin"
+            )
+            XCTAssertGreaterThan(userMargin, 0.0, "[\(label)] Expected positive userContextMargin after 1-shot correction")
+
+            // 2. Explicit `forgetSelection` keeps the forgotten candidate off Top-1 even when both
+            //    base frequency and Neural LM context strongly favor it.
+            let forgetCtx = TypingContext(precedingText: "采取防护", appPrior: .balanced)
+            let coldBeforeForget = engine.decode(rawCode: "coui", context: forgetCtx, limit: 5)
+            XCTAssertEqual(coldBeforeForget.first?.text, "措施", "[\(label)] Cold-start should prefer 措施")
+
+            engine.forgetSelection(rawCode: "coui", selectedText: "措施")
+            let afterForget = engine.decode(rawCode: "coui", context: forgetCtx, limit: 5)
+            let forgetTop = try XCTUnwrap(afterForget.first, "[\(label)] Expected non-empty candidates after forgetSelection")
+            XCTAssertNotEqual(forgetTop.text, "措施", "[\(label)] Forgotten candidate must never return to Top-1")
+            XCTAssertEqual(forgetTop.text, "错失", "[\(label)] Non-forgotten alternative should become Top-1")
+        }
+
+        // Always verify pure statistical engine (passes in CI without compiled CoreML models).
+        try assertGuards(neuralLM: nil, label: "stat")
+
+        // Also verify with real CoreML ANE Neural LM when the local compiled model is available.
+        if let neuralLM {
+            try assertGuards(neuralLM: neuralLM, label: "ane")
+        }
+    }
 }

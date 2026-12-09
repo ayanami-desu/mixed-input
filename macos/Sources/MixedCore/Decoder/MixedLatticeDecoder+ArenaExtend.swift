@@ -147,6 +147,11 @@ extension MixedLatticeDecoder {
         if isRawLenGe3 { newFlags |= LatticeNode.flagLastRawGe3 }
         if edgeFuzzyPenalty > 0.0 { newFlags |= LatticeNode.flagLastFuzzy }
 
+        let canScoreEnBigram = isEnglish
+            && englishLM?.hasWordBigramModel == true
+            && latticeWeights.enWordBigramDelta != 0.0
+        let prevTrailingEnglishLower = env.prevTrailingEnglishLower
+
         // 4-slot register-only cache for `prev.lmCtx` -> `(rawBonus, lmDelta)` deduplicating `.gram` queries
         var ctxK0: UInt64 = 0, ctxR0: Double = 0.0, ctxD0: Double = 0.0
         var ctxK1: UInt64 = 0, ctxR1: Double = 0.0, ctxD1: Double = 0.0
@@ -188,6 +193,28 @@ extension MixedLatticeDecoder {
                     if nextFeat != nil {
                         nextFeat!.englishContinuityBonus += 1.0
                         nextFixedOffset += longEnBonus
+                    }
+                }
+            }
+
+            if canScoreEnBigram, let englishLM {
+                let biDelta: Double
+                if prev.hasSegments {
+                    if prev.lastIsEnglish && prev.edgeIdx >= 0 {
+                        let prevEdge = cache.edgeArena[Int(prev.edgeIdx)]
+                        biDelta = englishLM.wordBigramDelta(prevWord: prevEdge.text, currWord: text)
+                    } else {
+                        biDelta = 0.0
+                    }
+                } else if !prevTrailingEnglishLower.isEmpty {
+                    biDelta = englishLM.wordBigramDelta(prevWord: prevTrailingEnglishLower, currWord: text)
+                } else {
+                    biDelta = 0.0
+                }
+                if biDelta != 0.0 {
+                    transition += biDelta * latticeWeights.enWordBigramDelta
+                    if nextFeat != nil {
+                        nextFeat!.enWordBigramDelta += biDelta
                     }
                 }
             }

@@ -4,7 +4,7 @@ import MixedCore
 private func printUsage() {
     fputs(
         "Usage: mixed-bench [--mode <static|streaming|session|formatting|paragraph>] --lexicon-bin <lexicon.bin> --scheme <xiaohe.json> --dataset <benchmark.jsonl> "
-            + "[--gram <model.gram>] [--gram-weight <double>] "
+            + "[--gram <model.gram>] [--gram-weight <double>] [--en-lm <en_lm.bin>] "
             + "[--neural-lm <neural_lm.mlmodelc>] [--neural-lm-tokenizer <tokenizer.json>] [--neural-lm-weight <double>] "
             + "[--beam-width <int>] [--no-beam-dedup] [--top-k <int>] [--no-disambiguator] "
             + "[--class-lm <class_lm.json>] [--reranker <reranker_weights.json>] [--lattice-weights <lattice_weights.json>] "
@@ -52,6 +52,7 @@ func run() throws {
         datasetPath: datasetPath,
         gramPath: argValue("--gram"),
         gramWeight: argValue("--gram-weight").flatMap(Double.init) ?? 0.8,
+        enLMPath: argValue("--en-lm"),
         neuralLMPath: argValue("--neural-lm"),
         neuralLMTokenizerPath: argValue("--neural-lm-tokenizer"),
         neuralLMWeight: argValue("--neural-lm-weight").flatMap(Double.init) ?? 1.00,

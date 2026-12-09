@@ -406,6 +406,15 @@ def _should_keep_cleaned_cn_entry(
     return True
 
 
+def _is_all_valid_shuangpin_pairs(code: str, valid_pairs: set[str]) -> bool:
+    if len(code) < 2 or (len(code) & 1) != 0:
+        return False
+    for idx in range(0, len(code), 2):
+        if code[idx : idx + 2] not in valid_pairs:
+            return False
+    return True
+
+
 def _collect_lexicon_entries(
     scheme: ShuangpinScheme,
     rime_dicts: Optional[List[Path]] = None,
@@ -414,6 +423,8 @@ def _collect_lexicon_entries(
     rime_mixed_tables: Optional[List[Path]] = None,
     cn_dicts: Optional[List[Path]] = None,
     en_dicts: Optional[List[Path]] = None,
+    general_en_dicts: Optional[List[Path]] = None,
+    min_general_en_weight: int = 5,
     hotwords_yaml: Optional[Path] = None,
     gram_reader: Optional[RimeGramReader] = None,
     clean_noise: bool = False,
@@ -593,6 +604,36 @@ def _collect_lexicon_entries(
         for lk, can, w, prop in parse_english_tsv(en_path):
             add_en_row(lk, can, w, prop, True)
 
+    if general_en_dicts:
+        existing_en_keys = {lk for lk, _ in en_best.keys()}
+        cn_code_set = {sp_code for sp_code, _ in cn_best.keys()}
+        gen_added = 0
+        gen_skipped = 0
+        for gen_path in general_en_dicts:
+            for lk, can, w, prop in parse_english_tsv(gen_path):
+                # Never overwrite or compete with curated rime-ice / tech_supplement entries
+                if lk in existing_en_keys:
+                    continue
+                # Safety gate: never expand with 2-4 letter words (high Shuangpin collision risk)
+                if len(lk) < 5 or not lk.isalpha():
+                    gen_skipped += 1
+                    continue
+                # Exclude ultra-rare web-typo/surname tail (handled by en_lm.bin 5-gram char LM instead)
+                if w < min_general_en_weight:
+                    gen_skipped += 1
+                    continue
+                # Never add a word whose raw code collides with any compiled Chinese Shuangpin word
+                if lk in cn_code_set:
+                    gen_skipped += 1
+                    continue
+                # Cap general tail weight below curated rime-ice (5000) and tech_supplement
+                capped_w = min(w, 4500)
+                add_en_row(lk, can, capped_w, prop, False)
+                existing_en_keys.add(lk)
+                gen_added += 1
+        kept_by_source["general_en"] = gen_added
+        raw_by_source["general_en_skipped"] = gen_skipped
+
     if hotwords_yaml and hotwords_yaml.exists():
         for lk, can, w, prop in parse_simple_hotwords_yaml(hotwords_yaml):
             add_en_row(lk, can, max(w * 200, 30000), prop, True)
@@ -619,10 +660,13 @@ def compile_binary_lexicon(
     rime_mixed_tables: Optional[List[Path]] = None,
     cn_dicts: Optional[List[Path]] = None,
     en_dicts: Optional[List[Path]] = None,
+    general_en_dicts: Optional[List[Path]] = None,
+    min_general_en_weight: int = 5,
     hotwords_yaml: Optional[Path] = None,
     gram_path: Optional[Path] = None,
     class_lm_path: Optional[Path] = DEFAULT_CLASS_LM_PATH,
     clean_noise: bool = True,
+    max_symspell_words: Optional[int] = 35_000,
 ) -> Dict[str, Any]:
     """Compile cleaned dictionaries into Spec A zero-copy `lexicon.bin`."""
     scheme = ShuangpinScheme.from_json(scheme_path)
@@ -637,6 +681,8 @@ def compile_binary_lexicon(
         rime_mixed_tables=rime_mixed_tables,
         cn_dicts=cn_dicts,
         en_dicts=en_dicts,
+        general_en_dicts=general_en_dicts,
+        min_general_en_weight=min_general_en_weight,
         hotwords_yaml=hotwords_yaml,
         gram_reader=gram_reader,
         clean_noise=clean_noise,
@@ -672,7 +718,12 @@ def compile_binary_lexicon(
     en_entries_by_key: Dict[str, List[Tuple[str, int, int]]] = defaultdict(list)
     for (lk, can), (w, prop, is_tech) in collected["en_best"].items():
         flags = compute_en_flags(lk, can, w, prop, is_tech=is_tech, class_map=class_map)
-        score_q = score_to_score_q(w)
+        # Rare non-tech general English tail (w < 20, rank ~55k-150k) carries a modest -3.0 prior
+        # offset so 1-edit SymSpell corrections of high-frequency tech/common words win over rare
+        # web-typo homographs (e.g. `claud`/`reids` vs `Claude`/`Redis`) while genuine rare words
+        # without high-frequency fuzzy neighbors still win effortlessly over broken Chinese parses.
+        score_offset = -3.0 if (not is_tech and w < 20) else 0.0
+        score_q = score_to_score_q(w, score_offset=score_offset)
         en_entries_by_key[lk].append((can, flags, score_q))
 
     for (sp_code, text), (_, weight) in collected["mixed_best"].items():
@@ -699,6 +750,7 @@ def compile_binary_lexicon(
         cn_entries_by_code=cn_entries_by_code,
         cn_initial_top=cn_initial_top,
         en_entries_by_key=en_entries_by_key,
+        max_symspell_words=max_symspell_words,
     )
     bin_stats.update(
         {
@@ -736,6 +788,28 @@ def main() -> None:
         help="Additional Chinese TSV lexicon (text<TAB>pinyin<TAB>weight). Defaults to config/cn_dicts/tech_cn_supplement.txt if present.",
     )
     parser.add_argument("--en-dict", type=Path, action="append", default=[])
+    parser.add_argument(
+        "--general-en-dict",
+        type=Path,
+        action="append",
+        default=[],
+        help=(
+            "Optional general English TSV lexicon (e.g. ml/build/en_expanded_vocab.tsv). "
+            "New additions are filtered to len >= 5, non-CN-Shuangpin-colliding, and is_tech=False."
+        ),
+    )
+    parser.add_argument(
+        "--min-general-en-weight",
+        type=int,
+        default=5,
+        help="Minimum Zipf-mapped weight for --general-en-dict additions (default: 5).",
+    )
+    parser.add_argument(
+        "--max-symspell-words",
+        type=int,
+        default=35_000,
+        help="Cap SymSpellDelete1Table indexing to top-N highest-weight English words (always keeping tech words; default: 35000).",
+    )
     parser.add_argument("--hotwords", type=Path, default=None)
     parser.add_argument(
         "--gram",
@@ -760,10 +834,13 @@ def main() -> None:
         rime_mixed_tables=args.rime_mixed_table,
         cn_dicts=args.cn_dict,
         en_dicts=args.en_dict,
+        general_en_dicts=args.general_en_dict,
+        min_general_en_weight=args.min_general_en_weight,
         hotwords_yaml=args.hotwords,
         gram_path=args.gram,
         class_lm_path=args.class_lm,
         clean_noise=True,
+        max_symspell_words=args.max_symspell_words,
     )
     print(f"Compiled binary lexicon -> {args.binary_output}: {bin_stats}")
 

@@ -56,6 +56,7 @@ public final class MixedEngine: InputEngine, @unchecked Sendable {
     public let mmapLexicon: MmapLexicon?
     public let userMemory: UserMemory
     public let gramLM: RimeGramLM?
+    public let englishLM: EnglishStatisticalLM?
     public let decoder: MixedLatticeDecoder
     public let reranker: CandidateReranker?
     public let classLM: CrossLingualClassLM?
@@ -78,13 +79,15 @@ public final class MixedEngine: InputEngine, @unchecked Sendable {
         rerankerModel: RerankerModel? = .default,
         neuralLM: CoreMLNeuralLM? = nil,
         neuralLMWeight: Double = 1.00,
-        enableFuzzyTyping: Bool = true
+        enableFuzzyTyping: Bool = true,
+        englishLM: EnglishStatisticalLM? = nil
     ) {
         let mem = userMemory ?? UserMemory(sqliteURL: nil, hanziToCodes: lexicon?.phoneticMap() ?? [:])
         self.lexicon = lexicon
         self.mmapLexicon = mmapLexicon
         self.userMemory = mem
         self.gramLM = gramLM
+        self.englishLM = englishLM
         self.classLM = classLM
         self.neuralLM = neuralLM
         self.neuralLMWeight = neuralLMWeight
@@ -101,7 +104,8 @@ public final class MixedEngine: InputEngine, @unchecked Sendable {
             enableBeamDeduplication: enableBeamDeduplication,
             latticeWeights: latticeWeights,
             classLM: classLM,
-            enableFuzzyTyping: enableFuzzyTyping
+            enableFuzzyTyping: enableFuzzyTyping,
+            englishLM: englishLM
         )
         self.reranker = rerankerModel.map {
             CandidateReranker(model: $0, gramLM: gramLM, classLM: classLM ?? .default)
@@ -169,28 +173,44 @@ public final class MixedEngine: InputEngine, @unchecked Sendable {
 
             if let neuralLM, neuralLMWeight > 0, rawCode.count >= 4, rerankedHead.count >= 2 {
                 let l1Margin = rerankedHead[0].score - rerankedHead[1].score
+                let top0UserMargin = rerankedHead[0].latticeStats?.userContextMargin ?? 0.0
+                let top1UserMargin = rerankedHead[1].latticeStats?.userContextMargin ?? 0.0
+                // Respect explicit positive user selection feedback (1-shot correction / user preference):
+                // never let Neural LM override a candidate the user explicitly boosted into Top-1.
+                let hasStrongUserTop1Guard = top0UserMargin >= 2.0 && (top0UserMargin - top1UserMargin) >= 1.5
                 let hasContext = !context.precedingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                let shouldRunNeural = includePrefixes
-                    ? ((rawCode.count >= 6 && l1Margin < 8.0 && (rawCode.count % 2 == 0 || l1Margin < 3.5))
-                        || (hasContext && rawCode.count >= 4 && l1Margin < 4.5))
-                    : ((rawCode.count >= 6 && l1Margin < 10.0)
-                        || (hasContext && rawCode.count >= 4 && l1Margin < 5.5))
+                let shouldRunNeural = !hasStrongUserTop1Guard && (
+                    includePrefixes
+                        ? ((rawCode.count >= 6 && l1Margin < 8.0 && (rawCode.count % 2 == 0 || l1Margin < 3.5))
+                            || (hasContext && rawCode.count >= 4 && l1Margin < 4.5))
+                        : ((rawCode.count >= 6 && l1Margin < 10.0)
+                            || (hasContext && rawCode.count >= 4 && l1Margin < 5.5))
+                )
                 if shouldRunNeural {
                     let scoreCount = min(rerankedHead.count, neuralLM.batchSize)
                     if let lmScores = neuralLM.scoreCandidates(context: context.precedingText, candidates: rerankedHead.prefix(scoreCount).map(\.text)),
                        lmScores.count == scoreCount, let maxLM = lmScores.max() {
-                        var fused: [(cand: Candidate, combined: Double, origIdx: Int)] = []
+                        let memSnap = userMemory.snapshot()
+                        let hasForgotten = memSnap.hasForgotten
+                        var fused: [(cand: Candidate, combined: Double, forgotten: Bool, origIdx: Int)] = []
                         fused.reserveCapacity(scoreCount)
                         for i in 0..<scoreCount {
                             let c = rerankedHead[i]
-                            let combined = c.score + neuralLMWeight * (lmScores[i] - maxLM)
+                            let isForgotten = hasForgotten && memSnap.isForgotten(rawCode: rawCode, text: c.text)
+                            let lmDelta = isForgotten ? min(0.0, lmScores[i] - maxLM) : (lmScores[i] - maxLM)
+                            let combined = c.score + neuralLMWeight * lmDelta
                             fused.append((
                                 Candidate(text: c.text, rawCode: c.rawCode, score: combined, source: .disambiguator,
-                                          segments: c.segments, consumedCodeLength: c.consumedCodeLength, fuzzyPenalty: c.fuzzyPenalty),
-                                combined, i
+                                          segments: c.segments, consumedCodeLength: c.consumedCodeLength,
+                                          fuzzyPenalty: c.fuzzyPenalty, latticeStats: c.latticeStats),
+                                combined, isForgotten, i
                             ))
                         }
-                        fused.sort { $0.combined != $1.combined ? $0.combined > $1.combined : $0.origIdx < $1.origIdx }
+                        fused.sort {
+                            if $0.forgotten != $1.forgotten { return !$0.forgotten }
+                            if $0.combined != $1.combined { return $0.combined > $1.combined }
+                            return $0.origIdx < $1.origIdx
+                        }
                         var updatedHead = fused.map(\.cand)
                         if rerankedHead.count > scoreCount { updatedHead.append(contentsOf: rerankedHead.dropFirst(scoreCount)) }
                         rerankedHead = updatedHead

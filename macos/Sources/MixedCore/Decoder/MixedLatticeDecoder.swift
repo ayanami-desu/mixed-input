@@ -19,6 +19,7 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
     internal let latticeWeights: LogLinearLatticeWeights
     internal let classLM: CrossLingualClassLM?
     internal let enableFuzzyTyping: Bool
+    internal let englishLM: EnglishStatisticalLM?
 
     #if canImport(os)
     private let cacheLock = OSAllocatedUnfairLock(initialState: IncrementalLatticeCache())
@@ -53,7 +54,8 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
         enableBeamDeduplication: Bool = true,
         latticeWeights: LogLinearLatticeWeights = .default,
         classLM: CrossLingualClassLM? = .default,
-        enableFuzzyTyping: Bool = true
+        enableFuzzyTyping: Bool = true,
+        englishLM: EnglishStatisticalLM? = nil
     ) {
         self.scheme = scheme
         self.lexicon = lexicon
@@ -67,6 +69,7 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
         self.latticeWeights = latticeWeights
         self.classLM = classLM
         self.enableFuzzyTyping = enableFuzzyTyping
+        self.englishLM = englishLM
     }
 
     @inline(__always)
@@ -93,7 +96,7 @@ public final class MixedLatticeDecoder: @unchecked Sendable {
         decodeInternal(rawCode: rawCode, context: context, topK: topK, trackFeatures: false).map(\.candidate)
     }
 
-    /// Decode and return each ranked candidate paired with its exact 25-dimensional `LatticeFeatureVector`
+    /// Decode and return each ranked candidate paired with its exact 28-dimensional `LatticeFeatureVector`
     /// and constant `fixedOffset` for offline `train_lattice_weights.py` calibration.
     /// Zero overhead on the live `decode(...)` hot path because feature accumulation is disabled there.
     public func decodeWithFeatures(

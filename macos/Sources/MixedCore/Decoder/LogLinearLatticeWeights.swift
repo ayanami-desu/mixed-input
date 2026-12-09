@@ -28,6 +28,10 @@ public struct LatticeFeatureVector: Sendable, Codable, Equatable {
         "class_lm_delta",
         "cache_lm_delta",
         "user_margin_delta",
+        "oov_en_segment_bias",
+        "oov_en_char_logp",
+        "oov_en_sp_llr",
+        "en_word_bigram_delta",
     ]
 
     public var lexiconLogProb: Double
@@ -55,6 +59,10 @@ public struct LatticeFeatureVector: Sendable, Codable, Equatable {
     public var classLMDelta: Double
     public var cacheLMDelta: Double
     public var userMarginDelta: Double
+    public var oovEnSegmentBias: Double
+    public var oovEnCharLogP: Double
+    public var oovEnSpLLR: Double
+    public var enWordBigramDelta: Double
 
     public init(
         lexiconLogProb: Double = 0.0,
@@ -81,7 +89,11 @@ public struct LatticeFeatureVector: Sendable, Codable, Equatable {
         rimeGramDelta: Double = 0.0,
         classLMDelta: Double = 0.0,
         cacheLMDelta: Double = 0.0,
-        userMarginDelta: Double = 0.0
+        userMarginDelta: Double = 0.0,
+        oovEnSegmentBias: Double = 0.0,
+        oovEnCharLogP: Double = 0.0,
+        oovEnSpLLR: Double = 0.0,
+        enWordBigramDelta: Double = 0.0
     ) {
         self.lexiconLogProb = lexiconLogProb
         self.segmentPenalty = segmentPenalty
@@ -108,6 +120,10 @@ public struct LatticeFeatureVector: Sendable, Codable, Equatable {
         self.classLMDelta = classLMDelta
         self.cacheLMDelta = cacheLMDelta
         self.userMarginDelta = userMarginDelta
+        self.oovEnSegmentBias = oovEnSegmentBias
+        self.oovEnCharLogP = oovEnCharLogP
+        self.oovEnSpLLR = oovEnSpLLR
+        self.enWordBigramDelta = enWordBigramDelta
     }
 
     /// Smooth `[0, 1]` frequency & completion-ratio curve for trailing incomplete Xiaohe prefixes.
@@ -151,6 +167,10 @@ public struct LatticeFeatureVector: Sendable, Codable, Equatable {
             classLMDelta,
             cacheLMDelta,
             userMarginDelta,
+            oovEnSegmentBias,
+            oovEnCharLogP,
+            oovEnSpLLR,
+            enWordBigramDelta,
         ]
     }
 
@@ -180,6 +200,10 @@ public struct LatticeFeatureVector: Sendable, Codable, Equatable {
         classLMDelta += other.classLMDelta
         cacheLMDelta += other.cacheLMDelta
         userMarginDelta += other.userMarginDelta
+        oovEnSegmentBias += other.oovEnSegmentBias
+        oovEnCharLogP += other.oovEnCharLogP
+        oovEnSpLLR += other.oovEnSpLLR
+        enWordBigramDelta += other.enWordBigramDelta
     }
 
     public func adding(_ other: LatticeFeatureVector) -> LatticeFeatureVector {
@@ -208,7 +232,11 @@ public struct LatticeFeatureVector: Sendable, Codable, Equatable {
             rimeGramDelta: rimeGramDelta + other.rimeGramDelta,
             classLMDelta: classLMDelta + other.classLMDelta,
             cacheLMDelta: cacheLMDelta + other.cacheLMDelta,
-            userMarginDelta: userMarginDelta + other.userMarginDelta
+            userMarginDelta: userMarginDelta + other.userMarginDelta,
+            oovEnSegmentBias: oovEnSegmentBias + other.oovEnSegmentBias,
+            oovEnCharLogP: oovEnCharLogP + other.oovEnCharLogP,
+            oovEnSpLLR: oovEnSpLLR + other.oovEnSpLLR,
+            enWordBigramDelta: enWordBigramDelta + other.enWordBigramDelta
         )
     }
 }
@@ -242,6 +270,10 @@ public struct LogLinearLatticeWeights: Sendable, Codable, Equatable {
     public var classLMWeight: Double
     public var cacheLMWeight: Double
     public var userMarginWeight: Double
+    public var oovEnSegmentBias: Double
+    public var oovEnCharLogP: Double
+    public var oovEnSpLLR: Double
+    public var enWordBigramDelta: Double
 
     private enum CodingKeys: String, CodingKey {
         case version
@@ -270,6 +302,10 @@ public struct LogLinearLatticeWeights: Sendable, Codable, Equatable {
         case classLMWeight = "class_lm_weight"
         case cacheLMWeight = "cache_lm_weight"
         case userMarginWeight = "user_margin_weight"
+        case oovEnSegmentBias = "oov_en_segment_bias"
+        case oovEnCharLogP = "oov_en_char_logp"
+        case oovEnSpLLR = "oov_en_sp_llr"
+        case enWordBigramDelta = "en_word_bigram_delta"
     }
 
     public init(
@@ -298,7 +334,11 @@ public struct LogLinearLatticeWeights: Sendable, Codable, Equatable {
         rimeGramWeight: Double = 0.75,
         classLMWeight: Double = 1.00,
         cacheLMWeight: Double = 1.00,
-        userMarginWeight: Double = 1.00
+        userMarginWeight: Double = 1.00,
+        oovEnSegmentBias: Double = -11.50,
+        oovEnCharLogP: Double = 1.00,
+        oovEnSpLLR: Double = 1.50,
+        enWordBigramDelta: Double = 0.65
     ) {
         self.version = version
         self.lexiconLogProb = lexiconLogProb
@@ -326,6 +366,45 @@ public struct LogLinearLatticeWeights: Sendable, Codable, Equatable {
         self.classLMWeight = classLMWeight
         self.cacheLMWeight = cacheLMWeight
         self.userMarginWeight = userMarginWeight
+        self.oovEnSegmentBias = oovEnSegmentBias
+        self.oovEnCharLogP = oovEnCharLogP
+        self.oovEnSpLLR = oovEnSpLLR
+        self.enWordBigramDelta = enWordBigramDelta
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = LogLinearLatticeWeights.default
+        self.version = try c.decodeIfPresent(Int.self, forKey: .version) ?? d.version
+        self.lexiconLogProb = try c.decodeIfPresent(Double.self, forKey: .lexiconLogProb) ?? d.lexiconLogProb
+        self.segmentPenalty = try c.decodeIfPresent(Double.self, forKey: .segmentPenalty) ?? d.segmentPenalty
+        self.multiCharLengthBonus = try c.decodeIfPresent(Double.self, forKey: .multiCharLengthBonus) ?? d.multiCharLengthBonus
+        self.singleCharCnPenalty = try c.decodeIfPresent(Double.self, forKey: .singleCharCnPenalty) ?? d.singleCharCnPenalty
+        self.incompleteInitialPenalty = try c.decodeIfPresent(Double.self, forKey: .incompleteInitialPenalty) ?? d.incompleteInitialPenalty
+        self.incompletePhrasePenalty = try c.decodeIfPresent(Double.self, forKey: .incompletePhrasePenalty) ?? d.incompletePhrasePenalty
+        self.incompletePrefixFreqCurve = try c.decodeIfPresent(Double.self, forKey: .incompletePrefixFreqCurve) ?? d.incompletePrefixFreqCurve
+        self.mixedCnEnBonus = try c.decodeIfPresent(Double.self, forKey: .mixedCnEnBonus) ?? d.mixedCnEnBonus
+        self.fuzzySpatialPenalty = try c.decodeIfPresent(Double.self, forKey: .fuzzySpatialPenalty) ?? d.fuzzySpatialPenalty
+        self.fuzzyChineseSubBias = try c.decodeIfPresent(Double.self, forKey: .fuzzyChineseSubBias) ?? d.fuzzyChineseSubBias
+        self.fuzzyChineseTransposeBias = try c.decodeIfPresent(Double.self, forKey: .fuzzyChineseTransposeBias) ?? d.fuzzyChineseTransposeBias
+        self.fuzzyEnglishBias = try c.decodeIfPresent(Double.self, forKey: .fuzzyEnglishBias) ?? d.fuzzyEnglishBias
+        self.englishUppercaseBonus = try c.decodeIfPresent(Double.self, forKey: .englishUppercaseBonus) ?? d.englishUppercaseBonus
+        self.englishTechCharBonus = try c.decodeIfPresent(Double.self, forKey: .englishTechCharBonus) ?? d.englishTechCharBonus
+        self.englishProperNounBonus = try c.decodeIfPresent(Double.self, forKey: .englishProperNounBonus) ?? d.englishProperNounBonus
+        self.shortEnContextDelta = try c.decodeIfPresent(Double.self, forKey: .shortEnContextDelta) ?? d.shortEnContextDelta
+        self.crossLangSwitchPenalty = try c.decodeIfPresent(Double.self, forKey: .crossLangSwitchPenalty) ?? d.crossLangSwitchPenalty
+        self.crossLangSwitchEnHeavyPenalty = try c.decodeIfPresent(Double.self, forKey: .crossLangSwitchEnHeavyPenalty) ?? d.crossLangSwitchEnHeavyPenalty
+        self.englishContinuityBonus = try c.decodeIfPresent(Double.self, forKey: .englishContinuityBonus) ?? d.englishContinuityBonus
+        self.shortEnInLongEnPathBonus = try c.decodeIfPresent(Double.self, forKey: .shortEnInLongEnPathBonus) ?? d.shortEnInLongEnPathBonus
+        self.particleAfterEnglishRelief = try c.decodeIfPresent(Double.self, forKey: .particleAfterEnglishRelief) ?? d.particleAfterEnglishRelief
+        self.rimeGramWeight = try c.decodeIfPresent(Double.self, forKey: .rimeGramWeight) ?? d.rimeGramWeight
+        self.classLMWeight = try c.decodeIfPresent(Double.self, forKey: .classLMWeight) ?? d.classLMWeight
+        self.cacheLMWeight = try c.decodeIfPresent(Double.self, forKey: .cacheLMWeight) ?? d.cacheLMWeight
+        self.userMarginWeight = try c.decodeIfPresent(Double.self, forKey: .userMarginWeight) ?? d.userMarginWeight
+        self.oovEnSegmentBias = try c.decodeIfPresent(Double.self, forKey: .oovEnSegmentBias) ?? d.oovEnSegmentBias
+        self.oovEnCharLogP = try c.decodeIfPresent(Double.self, forKey: .oovEnCharLogP) ?? d.oovEnCharLogP
+        self.oovEnSpLLR = try c.decodeIfPresent(Double.self, forKey: .oovEnSpLLR) ?? d.oovEnSpLLR
+        self.enWordBigramDelta = try c.decodeIfPresent(Double.self, forKey: .enWordBigramDelta) ?? d.enWordBigramDelta
     }
 
     public static let `default` = LogLinearLatticeWeights()
@@ -358,6 +437,10 @@ public struct LogLinearLatticeWeights: Sendable, Codable, Equatable {
         total += classLMWeight * features.classLMDelta
         total += cacheLMWeight * features.cacheLMDelta
         total += userMarginWeight * features.userMarginDelta
+        total += oovEnSegmentBias * features.oovEnSegmentBias
+        total += oovEnCharLogP * features.oovEnCharLogP
+        total += oovEnSpLLR * features.oovEnSpLLR
+        total += enWordBigramDelta * features.enWordBigramDelta
         return total
     }
 

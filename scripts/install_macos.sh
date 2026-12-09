@@ -57,6 +57,11 @@ if [ -f "${REPO_ROOT}/config/class_lm.json" ]; then
   CLASS_LM_ARGS=(--class-lm "${REPO_ROOT}/config/class_lm.json")
 fi
 
+GENERAL_EN_ARGS=()
+if [ -f "${REPO_ROOT}/ml/build/en_expanded_vocab.tsv" ]; then
+  GENERAL_EN_ARGS=(--general-en-dict "${REPO_ROOT}/ml/build/en_expanded_vocab.tsv")
+fi
+
 if [ -f "${APP_SUPPORT}/lexicon.sqlite" ] && [ ! -f "${APP_SUPPORT}/user.sqlite" ]; then
   echo "检测到旧版 lexicon.sqlite，将保留其中的 user_freq / user_context_margin 供首次启动自动迁移至 user.sqlite。"
 fi
@@ -74,6 +79,7 @@ PYTHONPATH="${REPO_ROOT}/ml/src" python3 -m mixed_ml.lexicon_compiler \
   --rime-en-dict "${RIME_ICE_DIR}/en_dicts/en_ext.dict.yaml" \
   --cn-dict "${REPO_ROOT}/config/cn_dicts/tech_cn_supplement.txt" \
   --en-dict "${REPO_ROOT}/config/en_dicts/tech_supplement.txt" \
+  ${GENERAL_EN_ARGS[@]+"${GENERAL_EN_ARGS[@]}"} \
   --rime-mixed-table "${RIME_ICE_DIR}/en_dicts/cn_en_flypy.txt" \
   --hotwords "${HOTWORDS_DST}" \
   ${CLASS_LM_ARGS[@]+"${CLASS_LM_ARGS[@]}"} \
@@ -140,3 +146,4 @@ echo "3. 如需深度前文上下文，请点击输入法菜单栏中的【授�
 echo "4. 只读二进制词库: ${APP_SUPPORT}/lexicon.bin"
 echo "5. 个人记忆库: ${APP_SUPPORT}/user.sqlite（首次启动自动迁移旧 lexicon.sqlite）"
 echo "6. 用户热词路径: ${HOTWORDS_DST}"
+echo "7. 英文统计语言模型（可选）: ${APP_SUPPORT}/en_lm.bin"

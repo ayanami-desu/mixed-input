@@ -24,5 +24,9 @@
   "rime_gram_weight": 0.75,
   "class_lm_weight": 1.0457,
   "cache_lm_weight": 1.0,
-  "user_margin_weight": 1.0
+  "user_margin_weight": 1.0,
+  "oov_en_segment_bias": -11.5,
+  "oov_en_char_logp": 1.0,
+  "oov_en_sp_llr": 1.5,
+  "en_word_bigram_delta": 0.65
 }
