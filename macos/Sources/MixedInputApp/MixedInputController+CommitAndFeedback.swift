@@ -26,7 +26,7 @@ extension MixedInputController {
             includePrefixes: true
         )
         normalPanel.set(decoded)
-        presentActivePanel(client: client, isRevision: false, hideModeIndicator: true)
+        presentActivePanel(client: client, hideModeIndicator: true)
     }
 
     func updateMarkedText(client: IMKTextInput) {
@@ -271,19 +271,14 @@ extension MixedInputController {
 
     func presentActivePanel(
         client: IMKTextInput,
-        isRevision: Bool,
         hideModeIndicator: Bool = false
     ) {
-        if isRevision {
-            updateRevisionMarkedText(client: client)
-        } else {
-            updateMarkedText(client: client)
-        }
+        updateMarkedText(client: client)
         runOnMainActor {
             if hideModeIndicator {
                 ModeIndicatorWindowController.shared.hide()
             }
-            self.renderCandidateWindow(for: client, isRevision: isRevision)
+            self.renderCandidateWindow(for: client)
         }
     }
 
@@ -341,8 +336,6 @@ extension MixedInputController {
         sessionBaseContext = nil
         sessionCursorRect = nil
         normalPanel.reset()
-        inlineRevision.exitRevision()
-        revisionPanel.reset()
         pendingPartialSkippedFeedback.removeAll()
         client.setMarkedText(
             "",
@@ -363,7 +356,7 @@ extension MixedInputController {
     }
 
     @MainActor
-    private func renderCandidateWindow(for client: IMKTextInput, isRevision: Bool) {
+    private func renderCandidateWindow(for client: IMKTextInput) {
         var lineRect = sessionCursorRect ?? NSRect.zero
         if lineRect == NSRect.zero {
             client.attributes(forCharacterIndex: 0, lineHeightRectangle: &lineRect)
@@ -371,27 +364,19 @@ extension MixedInputController {
                 sessionCursorRect = lineRect
             }
         }
-        let panel = isRevision ? revisionPanel : normalPanel
         CandidateWindowController.shared.show(
-            candidates: panel.candidates,
-            selectedIndex: panel.selectedIndex,
-            isExpanded: panel.isExpanded,
+            candidates: normalPanel.candidates,
+            selectedIndex: normalPanel.selectedIndex,
+            isExpanded: normalPanel.isExpanded,
             near: lineRect,
             onSelect: { [weak self] clickedIndex in
-                if isRevision {
-                    self?.selectRevisionCandidate(at: clickedIndex, client: client)
-                } else {
-                    self?.selectCandidate(at: clickedIndex, client: client)
-                }
+                self?.selectCandidate(at: clickedIndex, client: client)
             },
             onToggleExpand: { [weak self] in
                 guard let self else { return }
                 let pageSize = CandidateWindowController.pageSize
-                let toggled = isRevision
-                    ? self.revisionPanel.toggleExpanded(pageSize: pageSize)
-                    : self.normalPanel.toggleExpanded(pageSize: pageSize)
-                guard toggled else { return }
-                self.presentActivePanel(client: client, isRevision: isRevision)
+                guard self.normalPanel.toggleExpanded(pageSize: pageSize) else { return }
+                self.presentActivePanel(client: client)
             }
         )
     }

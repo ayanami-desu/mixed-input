@@ -505,6 +505,31 @@ final class InputRoutingPropertyTests: XCTestCase {
             )
         }
 
+        // 9b. Per-column adaptive grid preserves vertical alignment without inflating single-char columns.
+        let adaptiveMetrics = CandidateGridMetrics.computeAdaptiveColumns(
+            totalCandidates: 63,
+            columns: sevenPage,
+            columnNaturalWidths: [72, 54, 54, 54, 38, 38, 38],
+            horizontalPadding: 6,
+            rightAccessoryWidth: 42,
+            minColumnWidth: 40,
+            rowHeight: 28,
+            maxVisibleGridRows: 4,
+            cellHorizontalInset: 5,
+            numberSlotWidth: 8,
+            numberTextGap: 2
+        )
+        XCTAssertEqual(adaptiveMetrics.columnWidths, [72, 54, 54, 54, 40, 40, 40])
+        XCTAssertEqual(adaptiveMetrics.panelWidth, 6 * 2 + 354 + 42, accuracy: 0.001)
+        XCTAssertEqual(adaptiveMetrics.columnX(forColumn: 0), 6, accuracy: 0.001)
+        XCTAssertEqual(adaptiveMetrics.columnX(forColumn: 1), 78, accuracy: 0.001)
+        XCTAssertEqual(adaptiveMetrics.columnX(forColumn: 4), 240, accuracy: 0.001)
+        XCTAssertEqual(
+            adaptiveMetrics.columnX(forColumn: 6) + adaptiveMetrics.cellWidth(forColumn: 6, interColumnGap: 2),
+            adaptiveMetrics.rightAccessoryOriginX() - 2,
+            accuracy: 0.001
+        )
+
         let candCtrlURL = PropertyTestHelpers.repoRootURL().appendingPathComponent("macos/Sources/MixedInputApp/CandidateWindowController.swift")
         if let src = try? String(contentsOf: candCtrlURL, encoding: .utf8) {
             XCTAssertTrue(src.contains("static let pageSize = 7"), "CandidateWindowController must show 7 candidates per row")
@@ -555,5 +580,58 @@ final class InputRoutingPropertyTests: XCTestCase {
         let settingsURL = PropertyTestHelpers.repoRootURL().appendingPathComponent("macos/Sources/MixedCore/Config/SettingsStore.swift")
         let settingsSrc = try String(contentsOf: settingsURL, encoding: .utf8)
         XCTAssertFalse(settingsSrc.contains("enableHomeRowQuickSelect"))
+    }
+
+    // MARK: - Prop 20: Shift+Delete Only Forget Shortcut & Inline Revision Removal
+
+    func testProp20_ShiftDeleteOnlyForgetAndNoInlineRevision() throws {
+        // Shift+Delete while composing forgets/demotes the highlighted candidate.
+        let shiftDelete = CompositionKeyRouter.route(
+            keyCode: 51,
+            characters: "\u{7F}",
+            hasCommandControlOption: false,
+            isComposing: true,
+            rawBufferLastChar: "a",
+            candidateCount: 5,
+            selectedIndex: 0,
+            pageSize: 7,
+            hasShift: true,
+            hasControl: false
+        )
+        XCTAssertEqual(shiftDelete, .deleteHighlightedCandidate)
+
+        // Control+Delete must NOT forget/demote candidates (passes through when blocked or Control-modified).
+        let controlDeleteBlocked = CompositionKeyRouter.route(
+            keyCode: 51,
+            characters: "\u{7F}",
+            hasCommandControlOption: true,
+            isComposing: true,
+            rawBufferLastChar: "a",
+            candidateCount: 5,
+            selectedIndex: 0,
+            pageSize: 7,
+            hasShift: false,
+            hasControl: true
+        )
+        XCTAssertEqual(controlDeleteBlocked, .passThrough)
+
+        let controlShiftDelete = CompositionKeyRouter.route(
+            keyCode: 51,
+            characters: "\u{7F}",
+            hasCommandControlOption: true,
+            isComposing: true,
+            rawBufferLastChar: "a",
+            candidateCount: 5,
+            selectedIndex: 0,
+            pageSize: 7,
+            hasShift: true,
+            hasControl: true
+        )
+        XCTAssertEqual(controlShiftDelete, .passThrough)
+
+        // Inline segment revision code must stay removed.
+        let appSources = try PropertyTestHelpers.loadSwiftSources(inRelativeDir: "macos/Sources/MixedInputApp")
+        XCTAssertFalse(appSources.contains("InlineRevision"))
+        XCTAssertFalse(appSources.contains("allowControlDelete"))
     }
 }

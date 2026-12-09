@@ -125,20 +125,20 @@ final class CandidateWindowController {
     private var onCandidateClicked: ((Int) -> Void)?
     private var onToggleExpand: (() -> Void)?
 
-    private static let horizontalPadding: CGFloat = 10
-    private static let topRowHeight: CGFloat = 36
-    private static let gridRowHeight: CGFloat = 32
-    private static let cellPillHeight: CGFloat = 26
-    private static let cellHorizontalInset: CGFloat = 8
-    private static let numberSlotWidth: CGFloat = 10
-    private static let numberTextGap: CGFloat = 4
-    private static let interColumnGap: CGFloat = 4
-    private static let minExpandedColumnWidth: CGFloat = 64
-    private static let maxExpandedColumnWidth: CGFloat = 148
+    private static let horizontalPadding: CGFloat = 6
+    private static let topRowHeight: CGFloat = 32
+    private static let gridRowHeight: CGFloat = 28
+    private static let cellPillHeight: CGFloat = 24
+    private static let cellHorizontalInset: CGFloat = 5
+    private static let numberSlotWidth: CGFloat = 8
+    private static let numberTextGap: CGFloat = 2
+    private static let interColumnGap: CGFloat = 2
+    private static let minExpandedColumnWidth: CGFloat = 40
+    private static let maxExpandedColumnWidth: CGFloat = 168
 
     private init() {
         panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 380, height: 36),
+            contentRect: NSRect(x: 0, y: 0, width: 280, height: 32),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -235,8 +235,8 @@ final class CandidateWindowController {
         let rowStack = NSStackView()
         rowStack.orientation = .horizontal
         rowStack.alignment = .centerY
-        rowStack.spacing = 6
-        rowStack.edgeInsets = NSEdgeInsets(top: 5, left: 8, bottom: 5, right: 8)
+        rowStack.spacing = 2
+        rowStack.edgeInsets = NSEdgeInsets(top: 4, left: 6, bottom: 4, right: 6)
         rowStack.translatesAutoresizingMaskIntoConstraints = false
 
         for globalIdx in pageStart..<pageEnd {
@@ -259,7 +259,7 @@ final class CandidateWindowController {
         // Measure natural single-row width BEFORE constraining to `effectView` so a previously
         // expanded panel height never inflates the collapsed bar size.
         rowStack.layoutSubtreeIfNeeded()
-        let naturalWidth = max(ceil(rowStack.fittingSize.width) + 6, 120)
+        let naturalWidth = max(ceil(rowStack.fittingSize.width), 96)
         let targetSize = NSSize(width: naturalWidth, height: Self.topRowHeight)
 
         effectView.addSubview(rowStack)
@@ -293,15 +293,15 @@ final class CandidateWindowController {
         let hairlineCGColor = resolvedCGColor(NSColor.separatorColor.withAlphaComponent(0.35))
         let topDividerCGColor = resolvedCGColor(NSColor.separatorColor.withAlphaComponent(0.45))
 
-        // 1. Reserve a dedicated right-side accessory gutter for `currentRow/totalRows` + collapse chevron
-        //    so Row 0's 7 columns line up pixel-for-pixel with Rows 1..N below.
+        // 1. Reserve a dedicated right-side accessory gutter for `currentRow/totalRows` + collapse chevron.
         let indicatorFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         let maxIndicatorWidth = ("\(totalRows)/\(totalRows)" as NSString)
             .size(withAttributes: [.font: indicatorFont]).width
-        let rightAccessoryWidth = Double(max(ceil(maxIndicatorWidth) + 32, 56))
+        let rightAccessoryWidth = Double(max(ceil(maxIndicatorWidth) + 22, 42))
 
-        // 2. Measure widest candidate across ALL rows (Row 0 AND Rows 1..N) with the reserved number slot
-        //    so every column shares one uniform width and text never shifts horizontally when moving rows.
+        // 2. Measure per-column natural widths across ALL rows (Row 0 AND Rows 1..N):
+        //    each column fits its own widest candidate without inflating narrow single-char columns,
+        //    keeping Row 0 and Rows 1..N pixel-aligned vertically with zero `...` truncation.
         let measureFont = NSFont.systemFont(ofSize: 15, weight: .medium)
         let measureAttrs: [NSAttributedString.Key: Any] = [.font: measureFont]
         let cellChromeWidth = Self.cellHorizontalInset * 2
@@ -309,18 +309,18 @@ final class CandidateWindowController {
             + Self.numberTextGap
             + Self.interColumnGap
             + 2 // rounding buffer
-        var maxCellNaturalWidth: Double = 0
-        for candidate in candidates {
+        var columnNaturalWidths = Array(repeating: 0.0, count: cols)
+        for (idx, candidate) in candidates.enumerated() {
+            let col = idx % cols
             let textW = (candidate.text as NSString).size(withAttributes: measureAttrs).width
             let desired = min(ceil(textW) + cellChromeWidth, Self.maxExpandedColumnWidth)
-            maxCellNaturalWidth = max(maxCellNaturalWidth, Double(desired))
+            columnNaturalWidths[col] = max(columnNaturalWidths[col], Double(desired))
         }
 
-        let metrics = CandidateGridMetrics.compute(
+        let metrics = CandidateGridMetrics.computeAdaptiveColumns(
             totalCandidates: candidates.count,
             columns: cols,
-            topRowNaturalWidth: 0,
-            maxGridCellNaturalWidth: maxCellNaturalWidth,
+            columnNaturalWidths: columnNaturalWidths,
             horizontalPadding: Double(Self.horizontalPadding),
             rightAccessoryWidth: rightAccessoryWidth,
             minColumnWidth: Double(Self.minExpandedColumnWidth),
@@ -332,19 +332,19 @@ final class CandidateWindowController {
         )
 
         let panelWidth = CGFloat(metrics.panelWidth)
-        let cellWidth = CGFloat(metrics.cellWidth(interColumnGap: Double(Self.interColumnGap)))
         let rowHeight = CGFloat(metrics.rowHeight)
         let viewportHeight = CGFloat(metrics.viewportHeight)
         let documentHeight = CGFloat(metrics.documentHeight)
 
-        // 3. Build Row 0 (top bar) using the EXACT SAME uniform column coordinates as Rows 1..N.
+        // 3. Build Row 0 (top bar) using the EXACT SAME per-column coordinates as Rows 1..N.
         let topBar = FlippedDocumentView()
         topBar.translatesAutoresizingMaskIntoConstraints = false
         let topCellY = floor((Self.topRowHeight - Self.cellPillHeight) / 2)
 
         for col in 0..<topCount {
             let cellX = CGFloat(metrics.columnX(forColumn: col))
-            let cellFrame = NSRect(x: cellX, y: topCellY, width: cellWidth, height: Self.cellPillHeight)
+            let cellW = CGFloat(metrics.cellWidth(forColumn: col, interColumnGap: Double(Self.interColumnGap)))
+            let cellFrame = NSRect(x: cellX, y: topCellY, width: cellW, height: Self.cellPillHeight)
             let cellNumber = CandidateGridMetrics.displayNumber(
                 forCandidateIndex: col,
                 selectedIndex: selectedIndex,
@@ -364,7 +364,7 @@ final class CandidateWindowController {
         let accessoryStack = NSStackView()
         accessoryStack.orientation = .horizontal
         accessoryStack.alignment = .centerY
-        accessoryStack.spacing = 4
+        accessoryStack.spacing = 2
         accessoryStack.translatesAutoresizingMaskIntoConstraints = false
         accessoryStack.addArrangedSubview(makePageIndicatorLabel(currentRow: currentRow, totalRows: totalRows))
         accessoryStack.addArrangedSubview(makeExpandToggleButton(isExpanded: true))
@@ -409,7 +409,8 @@ final class CandidateWindowController {
                     selectedRowRect = rowFrame
                 }
                 let cellX = CGFloat(metrics.columnX(forColumn: col))
-                let cellFrame = NSRect(x: cellX, y: rowY + gridCellYOffset, width: cellWidth, height: Self.cellPillHeight)
+                let cellW = CGFloat(metrics.cellWidth(forColumn: col, interColumnGap: Double(Self.interColumnGap)))
+                let cellFrame = NSRect(x: cellX, y: rowY + gridCellYOffset, width: cellW, height: Self.cellPillHeight)
                 let cellNumber = CandidateGridMetrics.displayNumber(
                     forCandidateIndex: globalIdx,
                     selectedIndex: selectedIndex,
@@ -552,8 +553,8 @@ final class CandidateWindowController {
         button.setContentCompressionResistancePriority(.required, for: .horizontal)
         button.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            button.widthAnchor.constraint(greaterThanOrEqualToConstant: 20),
-            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 20),
+            button.widthAnchor.constraint(greaterThanOrEqualToConstant: 16),
+            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 18),
         ])
         return button
     }
