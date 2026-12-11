@@ -276,24 +276,38 @@ public final class LexiconFallbackDecoder: @unchecked Sendable {
                 }
             }
             if let overlaySnap, overlaySnap.hasEntries {
+                let maxOverlayLen = min(remaining, 32)
                 lowerBytes.withUnsafeBufferPointer { buf in
-                    for elen in 2...max(2, maxEnLen) where elen <= remaining {
-                        let hits = overlaySnap.lookupExact(lowerBytes: buf, start: pos, end: pos + elen)
-                        guard !hits.isEmpty else { continue }
+                    overlaySnap.stepTrie(bytes: buf, startingAt: pos, maxLength: maxOverlayLen, minLength: 2) { elen, hits in
                         exactEnLengths.insert(elen)
                         let rawSlice = String(rawChars[pos..<(pos + elen)])
                         let hasUpper = rawSlice.contains(where: \.isUppercase)
-                        let priorAdj = (context.appPrior == .englishHeavy && elen <= 6) ? 4.5 : 0.0
-                        let upperBonus = hasUpper ? 4.5 : 0.0
                         let nextIsDigit = followedByDigit(elen)
                         for entry in hits.prefix(3) {
-                            if nextIsDigit, let lastC = entry.text.last, lastC.isNumber { continue }
-                            let text = preserveExplicitUppercase(rawSlice: rawSlice, canonical: entry.text)
+                            if entry.isEnglish, nextIsDigit, let lastC = entry.text.last, lastC.isNumber { continue }
+                            let isXiaoheCollidingTwoLetterEn = entry.isEnglish
+                                && elen == 2
+                                && scheme.decodeCode(rawSlice.lowercased()) != nil
+                            let isHotword = (entry.origin == .userHotword) && !isXiaoheCollidingTwoLetterEn
+                            let isWorkspace = (entry.origin == .workspaceSafe)
+                            let text = entry.isEnglish
+                                ? preserveExplicitUppercase(rawSlice: rawSlice, canonical: entry.text)
+                                : entry.text
                             let lenBonus = Double(elen) * (elen >= 4 ? 1.25 : 0.85)
-                            let s = entry.score + lenBonus + priorAdj + upperBonus + (entry.isProperNoun ? 1.5 : 0.0) - 0.8
+                            let priorAdj = (entry.isEnglish && context.appPrior == .englishHeavy && elen <= 6) ? 4.5 : 0.0
+                            let upperBonus = (entry.isEnglish && hasUpper) ? 4.5 : 0.0
+                            let originBonus = isHotword ? 4.0 : (isWorkspace ? 1.2 : 0.0)
+                            let s = entry.score + lenBonus + priorAdj + upperBonus + originBonus + (entry.isProperNoun ? 1.5 : 0.0) - 0.8
                             edges.append((
                                 elen,
-                                DecodedSegment(rawSlice: rawSlice, text: text, isEnglish: entry.isEnglish, isProperNoun: entry.isProperNoun),
+                                DecodedSegment(
+                                    rawSlice: rawSlice,
+                                    text: text,
+                                    isEnglish: entry.isEnglish,
+                                    isProperNoun: entry.isProperNoun,
+                                    isUserHotword: isHotword,
+                                    isWorkspaceSafe: isWorkspace
+                                ),
                                 s, 0.0, false
                             ))
                         }

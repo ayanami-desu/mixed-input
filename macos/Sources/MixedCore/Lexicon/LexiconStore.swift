@@ -1,5 +1,12 @@
 import Foundation
 
+public enum EntryOrigin: UInt8, Sendable, Equatable {
+    case dictionary = 0
+    case userHotword = 1
+    case workspaceSafe = 2
+    case userPhrase = 3
+}
+
 public struct LexiconEntry: Sendable, Equatable {
     public let text: String
     /// Raw frequency weight (comparable across rime-ice single chars, multi-char words, English, and hotwords).
@@ -8,15 +15,24 @@ public struct LexiconEntry: Sendable, Equatable {
     public let score: Double
     public let isEnglish: Bool
     public let isProperNoun: Bool
+    public let origin: EntryOrigin
 
     public static let logNorm: Double = log(1_000_000_000.0) // ~20.723
 
-    public init(text: String, weight: Double, isEnglish: Bool, isProperNoun: Bool = false, scoreOffset: Double = 0.0) {
+    public init(
+        text: String,
+        weight: Double,
+        isEnglish: Bool,
+        isProperNoun: Bool = false,
+        scoreOffset: Double = 0.0,
+        origin: EntryOrigin = .dictionary
+    ) {
         self.text = text
         self.weight = max(weight, 1.0)
         self.score = log(self.weight + 1.0) - Self.logNorm + scoreOffset
         self.isEnglish = isEnglish
         self.isProperNoun = isProperNoun
+        self.origin = origin
     }
 }
 
@@ -51,6 +67,10 @@ public final class EnglishOverlaySnapshot: @unchecked Sendable {
     public let version: UInt64
     public let hasEntries: Bool
     public let hasFuzzyEntries: Bool
+    /// Lowercased ASCII tokens recognized as valid English from user hotwords (including mixed CN-EN hotwords) and workspace safe overlay.
+    public let knownEnglishTokens: Set<String>
+    /// Exact canonical casing strings from user hotwords (used to exempt custom casings like `KV-Cache`, `GPT-4o`, `vLLM`).
+    public let canonicalHotwords: Set<String>
 
     private let trieNodes: [TrieNode]
     private let trieEdges: [TrieEdge]
@@ -65,10 +85,14 @@ public final class EnglishOverlaySnapshot: @unchecked Sendable {
         version: UInt64 = 1,
         hotwords: [String: [LexiconEntry]],
         workspaceSafe: [String: LexiconEntry],
-        extraEnglish: [String: [LexiconEntry]]
+        extraEnglish: [String: [LexiconEntry]],
+        knownEnglishTokens: Set<String> = [],
+        canonicalHotwords: Set<String> = []
     ) {
         self.version = version
         self.hasEntries = !hotwords.isEmpty || !workspaceSafe.isEmpty || !extraEnglish.isEmpty
+        self.knownEnglishTokens = knownEnglishTokens
+        self.canonicalHotwords = canonicalHotwords
         guard self.hasEntries else {
             self.trieNodes = []; self.trieEdges = []; self.trieBuckets = []
             self.fuzzyLengthMask = 0; self.fuzzyExactAndDel1 = [:]; self.hasFuzzyEntries = false
@@ -113,7 +137,7 @@ public final class EnglishOverlaySnapshot: @unchecked Sendable {
             }
             bNodes[cur].bucketIdx = bIdx
 
-            for entry in deduped where entry.text.utf8.count >= KeyboardGeometry.minEnglishFuzzyLength {
+            for entry in deduped where entry.isEnglish && entry.text.utf8.count >= KeyboardGeometry.minEnglishFuzzyLength {
                 let tUTF8 = entry.text.utf8
                 if tUTF8.allSatisfy({ ($0 >= 65 && $0 <= 90) || ($0 >= 97 && $0 <= 122) || ($0 >= 48 && $0 <= 57) || $0 == 45 || $0 == 95 || $0 == 46 }) {
                     let lc = entry.text.lowercased()
@@ -318,7 +342,11 @@ public final class LexiconStore: @unchecked Sendable {
     private var cnInitialTopChars: [Character: [LexiconEntry]] = [:]
     private var mixedCnEnMemory: [String: [LexiconEntry]] = [:]
     private var enMemory: [String: [LexiconEntry]] = [:]
+    private var loadedHotwords: [UserHotword] = []
     private var hotwordMemory: [String: [LexiconEntry]] = [:]
+    private var cnHotwordMemory: [String: [LexiconEntry]] = [:]
+    private var hotwordKnownEnglishTokens: Set<String> = []
+    private var hotwordCanonicalStrings: Set<String> = []
     private var workspaceSafeOverlay: [String: LexiconEntry] = [:]
     private var hanziToCodes: [Character: Set<String>] = [:]
     private var overlaySnapshot: EnglishOverlaySnapshot = .empty
@@ -338,6 +366,60 @@ public final class LexiconStore: @unchecked Sendable {
 
     public func phoneticMap() -> [Character: Set<String>] {
         lock.withLock { hanziToCodes }
+    }
+
+    /// Seed or merge a single-character Xiaohe phonetic map (e.g. from `MmapLexicon.buildSingleCharPhoneticMap()`)
+    /// so Chinese and mixed CN-EN hotwords automatically derive Xiaohe trigger codes.
+    public func setPhoneticMap(_ map: [Character: Set<String>]) {
+        lock.withLock {
+            for (ch, codes) in map {
+                hanziToCodes[ch, default: []].formUnion(codes)
+            }
+            if !loadedHotwords.isEmpty {
+                rebuildHotwordMemoryLocked()
+            } else {
+                _mutationVersion &+= 1
+            }
+        }
+    }
+
+    /// Derive Xiaohe Shuangpin + verbatim ASCII trigger codes for Chinese or mixed CN-EN hotwords
+    /// (e.g. `小鹤双拼` -> `xcheulpb`, `Claude模型` -> `claudemoxk`).
+    public static func deriveXiaoheTriggerCodes(
+        for text: String,
+        phoneticMap: [Character: Set<String>],
+        maxCodes: Int = 12
+    ) -> [String] {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, maxCodes > 0 else { return [] }
+
+        var prefixes: [String] = [""]
+        for ch in trimmed {
+            if ch.isWhitespace { continue }
+            if MixedTextFormatter.isCJK(ch) {
+                guard let rawCodes = phoneticMap[ch], !rawCodes.isEmpty else {
+                    return []
+                }
+                let sortedCodes = rawCodes.sorted()
+                var next: [String] = []
+                next.reserveCapacity(min(prefixes.count * sortedCodes.count, maxCodes))
+                outer: for p in prefixes {
+                    for code in sortedCodes {
+                        next.append(p + code)
+                        if next.count >= maxCodes { break outer }
+                    }
+                }
+                prefixes = next
+            } else if ch.isASCII && (ch.isLetter || ch.isNumber || ch == "-" || ch == "_" || ch == ".") {
+                let lower = ch.lowercased()
+                prefixes = prefixes.map { $0 + lower }
+            } else {
+                return []
+            }
+        }
+
+        var seen: Set<String> = []
+        return prefixes.filter { $0.count >= 2 && seen.insert($0).inserted }
     }
 
     /// Verify that a candidate string round-trips back to `rawCode` via the seeded single-char phonetic map.
@@ -375,19 +457,108 @@ public final class LexiconStore: @unchecked Sendable {
         }
     }
 
-    /// Atomically replace user hotwords in memory so removed/edited hotwords take effect immediately on reload.
+    /// Atomically replace user hotwords in memory (supporting pure-English, pure-Chinese, and mixed CN-EN hotwords)
+    /// so removed/edited hotwords take effect immediately on reload.
     public func loadHotwords(_ hotwords: [UserHotword]) {
-        var nextHotwordMemory: [String: [LexiconEntry]] = [:]
-        nextHotwordMemory.reserveCapacity(hotwords.count * 2)
-        for hw in hotwords {
-            let keys = Set([hw.canonical.lowercased()] + hw.aliases.map { $0.lowercased() })
-            let entry = LexiconEntry(text: hw.canonical, weight: Double(max(hw.weight * 400, 60_000)), isEnglish: true, isProperNoun: true)
-            for k in keys { nextHotwordMemory[k, default: []].append(entry) }
-        }
         lock.withLock {
-            hotwordMemory = nextHotwordMemory
-            rebuildOverlaySnapshotLocked()
+            loadedHotwords = hotwords
+            rebuildHotwordMemoryLocked()
         }
+    }
+
+    private func rebuildHotwordMemoryLocked() {
+        var nextHotwordMemory: [String: [LexiconEntry]] = [:]
+        var nextCnHotwordMemory: [String: [LexiconEntry]] = [:]
+        var nextKnownEn: Set<String> = []
+        var nextCanonicals: Set<String> = []
+        nextHotwordMemory.reserveCapacity(loadedHotwords.count * 2)
+
+        for hw in loadedHotwords {
+            let canonical = hw.canonical.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !canonical.isEmpty else { continue }
+            let hasCJK = canonical.contains(where: MixedTextFormatter.isCJK)
+            let hasASCIILetter = canonical.contains(where: { $0.isASCII && $0.isLetter })
+            let isEnglishOnly = !hasCJK
+
+            nextCanonicals.insert(canonical)
+            if hasASCIILetter {
+                for tok in Self.extractAsciiAlphaTokens(from: canonical) {
+                    nextKnownEn.insert(tok.lowercased())
+                    nextCanonicals.insert(tok)
+                }
+            }
+
+            var triggerKeys = Set<String>()
+            for alias in hw.aliases {
+                let norm = alias.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !norm.isEmpty && norm.utf8.allSatisfy({ $0 < 0x80 }) {
+                    triggerKeys.insert(norm)
+                }
+            }
+            if isEnglishOnly {
+                let lowerCanon = canonical.lowercased()
+                if lowerCanon.utf8.allSatisfy({ $0 < 0x80 }) {
+                    triggerKeys.insert(lowerCanon)
+                }
+            } else {
+                for derived in Self.deriveXiaoheTriggerCodes(for: canonical, phoneticMap: hanziToCodes) {
+                    triggerKeys.insert(derived)
+                }
+            }
+
+            let isTwoLetterEn = isEnglishOnly && triggerKeys.allSatisfy { $0.count <= 2 }
+            let entryWeight = isTwoLetterEn
+                ? Double(max(hw.weight * 400, 60_000))
+                : Double(max(hw.weight * 800, 200_000))
+            let entry = LexiconEntry(
+                text: canonical,
+                weight: entryWeight,
+                isEnglish: isEnglishOnly,
+                isProperNoun: true,
+                origin: .userHotword
+            )
+            for k in triggerKeys {
+                nextHotwordMemory[k, default: []].append(entry)
+                if !isEnglishOnly {
+                    nextCnHotwordMemory[k, default: []].append(entry)
+                }
+            }
+        }
+
+        hotwordMemory = nextHotwordMemory
+        cnHotwordMemory = nextCnHotwordMemory
+        hotwordKnownEnglishTokens = nextKnownEn
+        hotwordCanonicalStrings = nextCanonicals
+        rebuildOverlaySnapshotLocked()
+    }
+
+    private static func extractAsciiAlphaTokens(from text: String) -> [String] {
+        var out: [String] = []
+        var cur = ""
+        for ch in text {
+            if ch.isASCII && (ch.isLetter || ch.isNumber || ch == "-" || ch == "_") {
+                cur.append(ch)
+            } else if !cur.isEmpty {
+                let trimmed = cur.trimmingCharacters(in: CharacterSet(charactersIn: "-_"))
+                if trimmed.count >= 2 && trimmed.contains(where: { $0.isASCII && $0.isLetter }) {
+                    out.append(trimmed)
+                    for part in trimmed.split(whereSeparator: { $0 == "-" || $0 == "_" }) where part.count >= 2 {
+                        out.append(String(part))
+                    }
+                }
+                cur.removeAll(keepingCapacity: true)
+            }
+        }
+        if !cur.isEmpty {
+            let trimmed = cur.trimmingCharacters(in: CharacterSet(charactersIn: "-_"))
+            if trimmed.count >= 2 && trimmed.contains(where: { $0.isASCII && $0.isLetter }) {
+                out.append(trimmed)
+                for part in trimmed.split(whereSeparator: { $0 == "-" || $0 == "_" }) where part.count >= 2 {
+                    out.append(String(part))
+                }
+            }
+        }
+        return out
     }
 
     /// Inject dynamic workspace identifiers into the in-memory English overlay with optional Xiaohe collision filtering.
@@ -443,7 +614,7 @@ public final class LexiconStore: @unchecked Sendable {
                     ?? enMemory[lowerKey]?.first(where: { $0.text.contains(where: \.isUppercase) }) {
                     canonical = existing.text; isProper = true
                 }
-                nextOverlay[lowerKey] = LexiconEntry(text: canonical, weight: Double(max(weight, 1)), isEnglish: true, isProperNoun: isProper)
+                nextOverlay[lowerKey] = LexiconEntry(text: canonical, weight: Double(max(weight, 1)), isEnglish: true, isProperNoun: isProper, origin: .workspaceSafe)
             }
             workspaceSafeOverlay = nextOverlay
             rebuildOverlaySnapshotLocked()
@@ -451,7 +622,8 @@ public final class LexiconStore: @unchecked Sendable {
     }
 
     public func lookupChinese(spCode: String, limit: Int = 6) -> [LexiconEntry] {
-        let entries = lock.withLock { cnMemory[spCode.lowercased()] ?? [] }
+        let key = spCode.lowercased()
+        let entries = lock.withLock { (cnMemory[key] ?? []) + (cnHotwordMemory[key] ?? []) }
         return UserMemorySnapshot.deduplicateOverlayEntries(entries, limit: limit)
     }
 
@@ -473,13 +645,17 @@ public final class LexiconStore: @unchecked Sendable {
             for (code, entries) in cnMemory where code.count == exactCodeLength && code >= lower && code < upper {
                 out.append(contentsOf: entries)
             }
+            for (code, entries) in cnHotwordMemory where code.count == exactCodeLength && code >= lower && code < upper {
+                out.append(contentsOf: entries)
+            }
             return out
         }
         return UserMemorySnapshot.deduplicateOverlayEntries(results, limit: limit)
     }
 
     public func lookupMixedCnEn(code: String, limit: Int = 4) -> [LexiconEntry] {
-        let entries = lock.withLock { mixedCnEnMemory[code.lowercased()] ?? [] }
+        let lower = code.lowercased()
+        let entries = lock.withLock { (mixedCnEnMemory[lower] ?? []) + (cnHotwordMemory[lower] ?? []) }
         return UserMemorySnapshot.deduplicateOverlayEntries(entries, limit: limit)
     }
 
@@ -487,7 +663,7 @@ public final class LexiconStore: @unchecked Sendable {
         let lower = key.lowercased()
         let results: [LexiconEntry] = lock.withLock {
             var out = enMemory[lower] ?? []
-            if let hw = hotwordMemory[lower] { out.append(contentsOf: hw) }
+            if let hw = hotwordMemory[lower] { out.append(contentsOf: hw.filter(\.isEnglish)) }
             if let ws = workspaceSafeOverlay[lower] { out.append(ws) }
             return out
         }
@@ -497,11 +673,20 @@ public final class LexiconStore: @unchecked Sendable {
     private func rebuildOverlaySnapshotLocked() {
         overlaySnapshotVersion &+= 1
         _mutationVersion &+= 1
+        var knownEn = hotwordKnownEnglishTokens
+        for (lowerKey, entry) in workspaceSafeOverlay {
+            knownEn.insert(lowerKey)
+            for tok in Self.extractAsciiAlphaTokens(from: entry.text) {
+                knownEn.insert(tok.lowercased())
+            }
+        }
         overlaySnapshot = EnglishOverlaySnapshot(
             version: overlaySnapshotVersion,
             hotwords: hotwordMemory,
             workspaceSafe: workspaceSafeOverlay,
-            extraEnglish: enMemory
+            extraEnglish: enMemory,
+            knownEnglishTokens: knownEn,
+            canonicalHotwords: hotwordCanonicalStrings
         )
     }
 }

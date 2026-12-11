@@ -189,8 +189,11 @@ struct BenchEngineConfig {
         )
     }
 
-    func makeLexicon(logNoiseStats: Bool = false) -> LexiconStore {
+    func makeLexicon(phoneticMap: [Character: Set<String>]? = nil, logNoiseStats: Bool = false) -> LexiconStore {
         let lexicon = LexiconStore()
+        if let phoneticMap {
+            lexicon.setPhoneticMap(phoneticMap)
+        }
         if !hotwords.isEmpty {
             lexicon.loadHotwords(hotwords)
         }
@@ -258,7 +261,10 @@ struct BenchEngineConfig {
         mmapLexicon: MmapLexicon,
         userMemory: UserMemory
     ) -> LexiconEngine {
-        LexiconEngine(
+        if lexicon.phoneticMap().isEmpty {
+            lexicon.setPhoneticMap(mmapLexicon.buildSingleCharPhoneticMap())
+        }
+        return LexiconEngine(
             scheme: scheme,
             lexicon: lexicon,
             mmapLexicon: mmapLexicon,

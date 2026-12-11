@@ -485,4 +485,94 @@ public enum CompositionKeyRouter {
 
         return .passThrough
     }
+
+    public enum PassThroughSessionBufferUpdate: Equatable, Sendable {
+        case none
+        case clear
+        case deleteLast(Int)
+        case append(String)
+    }
+
+    public struct PassThroughKeyEffect: Equatable, Sendable {
+        public let clearsPendingEnglishAutoSpace: Bool
+        public let triggersBackspaceUndo: Bool
+        public let resetsQuoteState: Bool
+        public let sessionBufferUpdate: PassThroughSessionBufferUpdate
+
+        public init(
+            clearsPendingEnglishAutoSpace: Bool,
+            triggersBackspaceUndo: Bool,
+            resetsQuoteState: Bool,
+            sessionBufferUpdate: PassThroughSessionBufferUpdate
+        ) {
+            self.clearsPendingEnglishAutoSpace = clearsPendingEnglishAutoSpace
+            self.triggersBackspaceUndo = triggersBackspaceUndo
+            self.resetsQuoteState = resetsQuoteState
+            self.sessionBufferUpdate = sessionBufferUpdate
+        }
+    }
+
+    /// Pure state-sync effect for `.passThrough` keyDown events so printable pass-through symbols
+    /// (`/`, `-`, `_`, `=`, `@`, `#`, `~`, `+`, `*`, `%`, `&`, `` ` ``, digits, etc.) always disarm
+    /// `pendingEnglishAutoSpace` and stay synchronized with `ContextProvider.sessionBuffer`.
+    public static func passThroughEffect(
+        keyCode: UInt16,
+        characters: String,
+        hasCommand: Bool,
+        hasControl: Bool,
+        hasOption: Bool
+    ) -> PassThroughKeyEffect {
+        if keyCode == 51 {
+            return PassThroughKeyEffect(
+                clearsPendingEnglishAutoSpace: true,
+                triggersBackspaceUndo: true,
+                resetsQuoteState: false,
+                sessionBufferUpdate: (hasCommand || hasOption) ? .clear : .deleteLast(1)
+            )
+        }
+        if keyCode == 49 && !hasCommand && !hasControl && !hasOption {
+            return PassThroughKeyEffect(
+                clearsPendingEnglishAutoSpace: true,
+                triggersBackspaceUndo: false,
+                resetsQuoteState: false,
+                sessionBufferUpdate: .append(" ")
+            )
+        }
+        if keyCode == 36
+            || keyCode == 48
+            || keyCode == 53
+            || keyCode == 115
+            || keyCode == 117
+            || keyCode == 119
+            || (123...126).contains(keyCode)
+            || hasCommand
+            || hasControl {
+            return PassThroughKeyEffect(
+                clearsPendingEnglishAutoSpace: true,
+                triggersBackspaceUndo: false,
+                resetsQuoteState: keyCode == 36,
+                sessionBufferUpdate: .clear
+            )
+        }
+
+        let isPrintablePassThrough = !characters.isEmpty && characters.unicodeScalars.allSatisfy { scalar in
+            let v = scalar.value
+            return v >= 0x21 && v != 0x7F && !(v >= 0xF700 && v <= 0xF8FF)
+        }
+        if isPrintablePassThrough {
+            return PassThroughKeyEffect(
+                clearsPendingEnglishAutoSpace: true,
+                triggersBackspaceUndo: false,
+                resetsQuoteState: false,
+                sessionBufferUpdate: .append(characters)
+            )
+        }
+
+        return PassThroughKeyEffect(
+            clearsPendingEnglishAutoSpace: false,
+            triggersBackspaceUndo: false,
+            resetsQuoteState: false,
+            sessionBufferUpdate: .none
+        )
+    }
 }

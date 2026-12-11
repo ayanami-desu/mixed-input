@@ -25,14 +25,6 @@ extension UserMemory {
         }
     }
 
-    /// Short 2-letter ASCII acronyms that frequently collide with common Xiaohe Shuangpin syllables.
-    public static let highConflictShortAcronyms: Set<String> = [
-        "ui", "ai", "ts", "go", "ci", "cd", "pr", "os", "io", "id", "ip", "db", "qa",
-        "js", "py", "sh", "md", "rm", "mv", "cp", "ls", "ps", "df", "du", "wc", "tr",
-        "vi", "cc", "ld", "ar", "nm", "as", "ml", "dl", "rl", "kv", "vr", "hr", "pm",
-        "op", "ok", "it", "en", "cn", "uk", "us", "eu", "tv", "pc", "hd",
-    ]
-
     static func isAppScopedSelection(
         rawCode: String,
         text: String,
@@ -41,7 +33,8 @@ extension UserMemory {
     ) -> Bool {
         guard appPrior != .balanced else { return false }
         let chosenHasCJK = text.contains(where: MixedTextFormatter.isCJK)
-        if !chosenHasCJK && Self.highConflictShortAcronyms.contains(rawCode) {
+        // Any 2-letter pure-ASCII code occupies a single Xiaohe syllable slot and must stay app-scoped.
+        if !chosenHasCJK && rawCode.count == 2 && rawCode.allSatisfy({ $0.isASCII && $0.isLetter }) {
             return true
         }
         guard rawCode.count == 4 else { return false }
@@ -166,6 +159,11 @@ extension UserMemory {
                 let len = end - i
                 if len >= 2 && len <= 4 {
                     out.append(ExtractedToken(key: String(chars[i..<end]), weight: 1.0))
+                    if len >= 3 {
+                        for start in i..<(end - 1) {
+                            out.append(ExtractedToken(key: String(chars[start..<(start + 2)]), weight: 0.40))
+                        }
+                    }
                 } else if len > 4 {
                     for start in i..<(end - 1) {
                         out.append(ExtractedToken(key: String(chars[start..<(start + 2)]), weight: 0.35))
@@ -209,7 +207,14 @@ extension UserMemory {
             for token in extractTopicTokens(from: text) { addKey(token.key) }
             return keys
         }
-        for seg in segments where seg.isEnglish || seg.text.count >= 2 { addKey(seg.text) }
+        for seg in segments where seg.isEnglish || seg.text.count >= 2 {
+            addKey(seg.text)
+            if !seg.isEnglish && seg.text.count > 2 {
+                for token in extractTopicTokens(from: seg.text) {
+                    addKey(token.key)
+                }
+            }
+        }
         for idx in 0..<segments.count where !segments[idx].isEnglish {
             var merged = segments[idx].text
             var next = idx + 1

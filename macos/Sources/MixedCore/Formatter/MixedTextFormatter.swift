@@ -71,8 +71,16 @@ public struct MixedTextFormatter: Sendable {
         self.settings = settings
     }
 
+    private static let singleLetterRightPunctExempt: Set<Character> = [
+        "。", "，", "！", "？", "、", "；", "：", "）", "】", "》", "”", "’",
+    ]
+    private static let singleLetterLeftTokenConnectors: Set<Character> = [
+        "-", "/", "_", ".", "+", "&",
+    ]
+
     /// Insert Pangu spaces between adjacent CJK and ASCII alphanumeric boundaries inside a string.
-    /// Preserves single-letter Chinese-English compounds (`U盘`, `B站`, `T恤`, `X光`, `A股`, `大V`) without splitting them.
+    /// Preserves single-letter Chinese-English compounds (`U盘`, `B站`, `T恤`, `X光`, `A股`, `大V`) without splitting them,
+    /// while keeping connector tokens (`USB-C 接口`, `Type-C 数据线`, `A/B 测试`) symmetric.
     public func applyPanguSpacing(_ text: String) -> String {
         guard settings.enablePanguSpacing, text.utf8.count >= 2 else { return text }
         // Fast zero-alloc bypass for pure-Chinese or pure-ASCII strings (Pangu only acts on CJK <-> ASCII boundaries).
@@ -90,17 +98,10 @@ public struct MixedTextFormatter: Sendable {
             let ch = chars[idx]
             if idx > 0 {
                 let prev = chars[idx - 1]
-                if needsPanguSpace(left: prev, right: ch) {
-                    let isSingleUpperLetterBeforeCJK = prev.isASCII && prev.isUppercase
-                        && Self.isCJK(ch)
-                        && (idx == 1 || !Self.isASCIIAlphaNum(chars[idx - 2]))
-                    let isCJKBeforeSingleUpperLetterCompound = Self.isCJK(prev)
-                        && ch.isASCII && ch.isUppercase
-                        && idx + 1 < chars.count
-                        && Self.isCJK(chars[idx + 1])
-                    if !isSingleUpperLetterBeforeCJK && !isCJKBeforeSingleUpperLetterCompound {
-                        out.append(" ")
-                    }
+                let prev2: Character? = (idx >= 2) ? chars[idx - 2] : nil
+                let next2: Character? = (idx + 1 < chars.count) ? chars[idx + 1] : nil
+                if needsPanguSpace(prev2: prev2, left: prev, right: ch, next2: next2) {
+                    out.append(" ")
                 }
             }
             out.append(ch)
@@ -117,20 +118,28 @@ public struct MixedTextFormatter: Sendable {
         let spaced = applyPanguSpacing(candidateText)
         guard let first = spaced.first else { return spaced }
 
-        // If previous commit was a standalone English word and user immediately commits another English word,
-        // insert a single half-width space so continuous English typing ("git status") needs no mode switch.
+        // If previous commit was a standalone English word and user immediately commits another English word
+        // without intervening punctuation/symbols (such as `/`, `-`, `_`, `@`, `` ` ``), insert a single half-width space.
         if settings.enableSmartAutoSpace,
            pendingEnglishAutoSpace,
            Self.isASCIIAlphaNum(first),
-           precedingText.last != " " {
+           let lastPrev = precedingText.last,
+           Self.isASCIIAlphaNum(lastPrev) {
             return " " + spaced
         }
 
-        // Cross-commit Pangu spacing with preceding context
+        // Cross-commit Pangu spacing with preceding context (sharing the exact same compound rules as `applyPanguSpacing`)
         if settings.enablePanguSpacing,
-           let lastPrev = precedingText.last,
-           needsPanguSpace(left: lastPrev, right: first) {
-            return " " + spaced
+           let lastPrev = precedingText.last {
+            let prev2: Character? = precedingText.count >= 2
+                ? precedingText[precedingText.index(precedingText.endIndex, offsetBy: -2)]
+                : nil
+            let next2: Character? = spaced.count >= 2
+                ? spaced[spaced.index(after: spaced.startIndex)]
+                : nil
+            if needsPanguSpace(prev2: prev2, left: lastPrev, right: first, next2: next2) {
+                return " " + spaced
+            }
         }
 
         return spaced
@@ -161,6 +170,19 @@ public struct MixedTextFormatter: Sendable {
         quoteState: inout PairedQuoteState,
         appPrior: AppLanguagePrior = .balanced
     ) -> String {
+        if settings.enableContextPunctuation,
+           activeRawCode.trimmingCharacters(in: .whitespaces).isEmpty,
+           let closingOverride = ClauseLanguageAnalyzer.matchedClosingOverride(for: key, in: precedingText) {
+            switch closingOverride {
+            case .halfWidth:
+                return String(key)
+            case .fullWidth(let emitted):
+                if emitted == "”" { quoteState.doubleQuoteOpen = false }
+                if emitted == "’" { quoteState.singleQuoteOpen = false }
+                return emitted
+            }
+        }
+
         let useHalfWidth: Bool
         if !settings.enableContextPunctuation {
             useHalfWidth = false
@@ -192,17 +214,44 @@ public struct MixedTextFormatter: Sendable {
     }
 
     /// Returns true if a committed candidate is a standalone English word that should arm `pendingEnglishAutoSpace`.
+    /// Requires at least one ASCII letter and an alphanumeric ending so partial connectors (`self.`, `foo_`, `foo-`) never arm auto-space.
     public static func isStandaloneEnglishToken(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return false }
+        guard !trimmed.isEmpty,
+              let last = trimmed.last,
+              Self.isASCIIAlphaNum(last),
+              trimmed.contains(where: { $0.isASCII && $0.isLetter }) else { return false }
         return trimmed.allSatisfy { ch in
             ch.isASCII && (ch.isLetter || ch.isNumber || ch == "-" || ch == "_" || ch == ".")
         }
     }
 
-    private func needsPanguSpace(left: Character, right: Character) -> Bool {
-        (Self.isCJK(left) && Self.isASCIIAlphaNum(right))
-            || (Self.isASCIIAlphaNum(left) && Self.isCJK(right))
+    private func needsPanguSpace(prev2: Character?, left: Character, right: Character, next2: Character?) -> Bool {
+        let isCJKToASCII = Self.isCJK(left) && Self.isASCIIAlphaNum(right)
+        let isASCIIToCJK = Self.isASCIIAlphaNum(left) && Self.isCJK(right)
+        guard isCJKToASCII || isASCIIToCJK else { return false }
+
+        // Exempt single uppercase letter before CJK (`U盘`, `B站`, `C语言`, `N次`) unless preceded by an ASCII token/connector (`USB-C 接口`, `A/B 测试`).
+        if isASCIIToCJK, left.isASCII && left.isUppercase {
+            let precededByTokenOrConnector = prev2.map {
+                Self.isASCIIAlphaNum($0) || Self.singleLetterLeftTokenConnectors.contains($0)
+            } ?? false
+            if !precededByTokenOrConnector {
+                return false
+            }
+        }
+
+        // Exempt CJK before a standalone single uppercase letter (`用U盘`, `在B站`, `大V`, `他是大V。`) when not followed by more ASCII/connector chars.
+        if isCJKToASCII, right.isASCII && right.isUppercase {
+            let isStandaloneRight = next2 == nil
+                || Self.isCJK(next2!)
+                || Self.singleLetterRightPunctExempt.contains(next2!)
+            if isStandaloneRight {
+                return false
+            }
+        }
+
+        return true
     }
 
     public static func isCJK(_ ch: Character) -> Bool {

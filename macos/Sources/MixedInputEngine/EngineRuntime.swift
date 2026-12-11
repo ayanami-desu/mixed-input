@@ -109,11 +109,9 @@ final class EngineRuntime: @unchecked Sendable {
     private func loadExternalModelsLocked() {
         if let mapped = MmapLexicon(url: SettingsStore.lexiconBinaryURL) {
             mmapLexicon = mapped
-            if let mem = userMemory {
-                workspaceQueue.async {
-                    mem.setPhoneticMap(mapped.buildSingleCharPhoneticMap())
-                }
-            }
+            let phoneticMap = mapped.buildSingleCharPhoneticMap()
+            lexicon?.setPhoneticMap(phoneticMap)
+            userMemory?.setPhoneticMap(phoneticMap)
         } else {
             mmapLexicon = nil
         }

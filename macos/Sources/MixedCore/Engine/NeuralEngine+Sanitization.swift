@@ -26,6 +26,9 @@ extension NeuralEngine {
             }
             if allLower || allUpper || isTitle { return true }
             if rawCode.contains(w) { return true }
+            if let overlay = fallback.lexicon?.englishOverlaySnapshot(), overlay.canonicalHotwords.contains(w) {
+                return true
+            }
             let lower = w.lowercased()
             if let mmap = fallback.mmapLexicon {
                 for e in mmap.lookupEnglish(key: lower, limit: 6) where e.text == w {
@@ -94,12 +97,19 @@ extension NeuralEngine {
                 continue
             }
             // Reject dangling `CJK + single isolated ASCII letter` tails (e.g. `对L`, `按N`, `按n` on all-lowercase odd codes)
+            // or dangling `CJK + unknown 2-letter ASCII` OOV tails (e.g. `会Cw`, `会CW` on fuzzy typos like `hvcw`)
             // unless the user explicitly typed uppercase in `rawCode`.
             if fc.hasEn && !rawCode.contains(where: \.isUppercase)
                 && fc.text.contains(where: MixedTextFormatter.isCJK)
-                && Self.endsWithIsolatedSingleAsciiLetter(fc.text)
             {
-                continue
+                if Self.endsWithIsolatedSingleAsciiLetter(fc.text) {
+                    continue
+                }
+                if let tailAscii = Self.trailingAsciiAlphaRun(fc.text),
+                   tailAscii.count == 2,
+                   hasUnknownEnglishToken(tailAscii) {
+                    continue
+                }
             }
             let key = fc.hasEn ? fc.text.lowercased() : fc.text
             let count = caseGroupCounts[key, default: 0]
@@ -128,12 +138,30 @@ extension NeuralEngine {
         return asciiRun == 1
     }
 
+    static func trailingAsciiAlphaRun(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return nil }
+        var chars: [Character] = []
+        for ch in trimmed.reversed() {
+            if ch.isASCII && ch.isLetter {
+                chars.append(ch)
+            } else {
+                break
+            }
+        }
+        return chars.isEmpty ? nil : String(chars.reversed())
+    }
+
     /// Check whether `text` contains any multi-character ASCII alphabetic token unknown to English lexicons/hotwords.
     func hasUnknownEnglishToken(_ text: String) -> Bool {
+        let overlaySnap = fallback.lexicon?.englishOverlaySnapshot()
         var token = ""
         func isKnownWord(_ w: String) -> Bool {
             guard w.count >= 2 else { return true }
             let lower = w.lowercased()
+            if let overlaySnap, overlaySnap.knownEnglishTokens.contains(lower) {
+                return true
+            }
             if let mmap = fallback.mmapLexicon, !mmap.lookupEnglish(key: lower, limit: 1).isEmpty {
                 return true
             }
@@ -210,14 +238,17 @@ extension NeuralEngine {
     }
     #endif
 
+    /// Split `text` into CJK/English `DecodedSegment`s and align each segment's `rawSlice` back to `rawCode`
+    /// (2 Xiaohe keystrokes per CJK char, 1 keystroke per ASCII char) so per-segment `userContextMargin`
+    /// lookups receive true Shuangpin codes instead of Hanzi strings.
     static func buildSegments(text: String, rawCode: String) -> [DecodedSegment] {
-        var segs: [DecodedSegment] = []
+        var rawPieces: [(text: String, isEnglish: Bool)] = []
         var cur = ""
         var curIsEn: Bool? = nil
         for ch in text {
             if ch == " " {
                 if !cur.isEmpty, let isEn = curIsEn {
-                    segs.append(DecodedSegment(rawSlice: cur, text: cur, isEnglish: isEn))
+                    rawPieces.append((cur, isEn))
                     cur = ""
                     curIsEn = nil
                 }
@@ -225,7 +256,7 @@ extension NeuralEngine {
             }
             let isEn = ch.isASCII && (ch.isLetter || ch.isNumber || ch == "-" || ch == "." || ch == "_" || ch == ":")
             if let prev = curIsEn, prev != isEn {
-                segs.append(DecodedSegment(rawSlice: cur, text: cur, isEnglish: prev))
+                rawPieces.append((cur, prev))
                 cur = String(ch)
                 curIsEn = isEn
             } else {
@@ -234,8 +265,45 @@ extension NeuralEngine {
             }
         }
         if !cur.isEmpty, let isEn = curIsEn {
-            segs.append(DecodedSegment(rawSlice: cur, text: cur, isEnglish: isEn))
+            rawPieces.append((cur, isEn))
         }
-        return segs.isEmpty ? [DecodedSegment(rawSlice: rawCode, text: text, isEnglish: false)] : segs
+        guard !rawPieces.isEmpty else {
+            return [DecodedSegment(rawSlice: rawCode, text: text, isEnglish: false)]
+        }
+
+        let rawChars = Array(rawCode)
+        let expectedLen = rawPieces.reduce(0) { acc, piece in
+            acc + (piece.isEnglish ? piece.text.count : piece.text.count * 2)
+        }
+        if expectedLen == rawChars.count {
+            var segs: [DecodedSegment] = []
+            segs.reserveCapacity(rawPieces.count)
+            var offset = 0
+            for piece in rawPieces {
+                let sliceLen = piece.isEnglish ? piece.text.count : piece.text.count * 2
+                let slice = String(rawChars[offset..<(offset + sliceLen)])
+                offset += sliceLen
+                segs.append(DecodedSegment(rawSlice: slice, text: piece.text, isEnglish: piece.isEnglish))
+            }
+            return segs
+        }
+
+        if rawPieces.count == 1 {
+            return [DecodedSegment(rawSlice: rawCode, text: rawPieces[0].text, isEnglish: rawPieces[0].isEnglish)]
+        }
+
+        // Best-effort proportional alignment for odd-length / fuzzy / alias spans
+        var segs: [DecodedSegment] = []
+        segs.reserveCapacity(rawPieces.count)
+        var offset = 0
+        for (idx, piece) in rawPieces.enumerated() {
+            let remaining = max(0, rawChars.count - offset)
+            let desired = piece.isEnglish ? piece.text.count : piece.text.count * 2
+            let sliceLen = (idx == rawPieces.count - 1) ? remaining : min(desired, remaining)
+            let slice = sliceLen > 0 ? String(rawChars[offset..<(offset + sliceLen)]) : piece.text
+            offset += sliceLen
+            segs.append(DecodedSegment(rawSlice: slice, text: piece.text, isEnglish: piece.isEnglish))
+        }
+        return segs
     }
 }

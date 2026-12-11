@@ -238,3 +238,45 @@
 {"id": "fmt_238", "category": "clause_state", "kind": "clause_state", "preceding": "hello world\n你好", "active_raw": "", "app_prior": "balanced", "expected": "chinesePrimary"}
 {"id": "fmt_239", "category": "clause_state", "kind": "clause_state", "preceding": "", "active_raw": "", "app_prior": "balanced", "expected": "chinesePrimary"}
 {"id": "fmt_240", "category": "clause_state", "kind": "clause_state", "preceding": "用 Python ", "active_raw": "", "app_prior": "balanced", "expected": "chinesePrimary"}
+{"id": "fmt_241", "category": "smart_auto_space", "kind": "commit", "preceding": "src/", "candidate": "main", "pending_auto_space": true, "expected": "main"}
+{"id": "fmt_242", "category": "smart_auto_space", "kind": "commit", "preceding": "git-", "candidate": "m", "pending_auto_space": true, "expected": "m"}
+{"id": "fmt_243", "category": "smart_auto_space", "kind": "commit", "preceding": "foo_", "candidate": "bar", "pending_auto_space": true, "expected": "bar"}
+{"id": "fmt_244", "category": "smart_auto_space", "kind": "commit", "preceding": "foo=", "candidate": "bar", "pending_auto_space": true, "expected": "bar"}
+{"id": "fmt_245", "category": "smart_auto_space", "kind": "commit", "preceding": "user@", "candidate": "host", "pending_auto_space": true, "expected": "host"}
+{"id": "fmt_246", "category": "smart_auto_space", "kind": "commit", "preceding": "use`", "candidate": "code", "pending_auto_space": true, "expected": "code"}
+{"id": "fmt_247", "category": "smart_auto_space", "kind": "commit", "preceding": "self.", "candidate": "foo", "pending_auto_space": true, "expected": "foo"}
+{"id": "fmt_248", "category": "smart_auto_space", "kind": "commit", "preceding": "", "candidate": "hello", "pending_auto_space": true, "expected": "hello"}
+{"id": "fmt_249", "category": "pangu_spacing", "kind": "commit", "preceding": "用", "candidate": "U盘", "pending_auto_space": false, "expected": "U盘"}
+{"id": "fmt_250", "category": "pangu_spacing", "kind": "commit", "preceding": "在", "candidate": "B站", "pending_auto_space": false, "expected": "B站"}
+{"id": "fmt_251", "category": "pangu_spacing", "kind": "commit", "preceding": "买一件", "candidate": "T恤", "pending_auto_space": false, "expected": "T恤"}
+{"id": "fmt_252", "category": "pangu_spacing", "kind": "commit", "preceding": "C", "candidate": "语言", "pending_auto_space": false, "expected": "语言"}
+{"id": "fmt_253", "category": "pangu_spacing", "kind": "commit", "preceding": "大", "candidate": "V", "pending_auto_space": false, "expected": "V"}
+{"id": "fmt_254", "category": "pangu_spacing", "kind": "commit", "preceding": "USB-C", "candidate": "接口", "pending_auto_space": false, "expected": " 接口"}
+{"id": "fmt_255", "category": "pangu_spacing", "kind": "pangu", "text": "大V", "expected": "大V"}
+{"id": "fmt_256", "category": "pangu_spacing", "kind": "pangu", "text": "微博大V", "expected": "微博大V"}
+{"id": "fmt_257", "category": "pangu_spacing", "kind": "pangu", "text": "他是大V。", "expected": "他是大V。"}
+{"id": "fmt_258", "category": "pangu_spacing", "kind": "pangu", "text": "使用USB-C接口", "expected": "使用 USB-C 接口"}
+{"id": "fmt_259", "category": "pangu_spacing", "kind": "pangu", "text": "插上Type-C数据线", "expected": "插上 Type-C 数据线"}
+{"id": "fmt_260", "category": "pangu_spacing", "kind": "pangu", "text": "做A/B测试", "expected": "做 A/B 测试"}
+{"id": "fmt_261", "category": "pangu_spacing", "kind": "pangu", "text": "A/B测试", "expected": "A/B 测试"}
+{"id": "fmt_262", "category": "pangu_spacing", "kind": "pangu", "text": "按Ctrl-C复制", "expected": "按 Ctrl-C 复制"}
+{"id": "fmt_263", "category": "punctuation", "kind": "punctuation", "preceding": "中/英", "key": ".", "expected": "。"}
+{"id": "fmt_264", "category": "clause_state", "kind": "clause_state", "preceding": "中/英", "active_raw": "", "app_prior": "balanced", "expected": "chinesePrimary"}
+{"id": "fmt_265", "category": "punctuation", "kind": "punctuation", "preceding": "50%的", "key": ".", "expected": "。"}
+{"id": "fmt_266", "category": "punctuation", "kind": "punctuation", "preceding": "花了100元", "key": ".", "expected": "。"}
+{"id": "fmt_267", "category": "punctuation", "kind": "punctuation", "preceding": "用(Python)写", "key": ".", "expected": "。"}
+{"id": "fmt_268", "category": "punctuation", "kind": "punctuation", "preceding": "打开/usr/bin了", "key": ".", "expected": "。"}
+{"id": "fmt_269", "category": "punctuation", "kind": "punctuation", "preceding": "“Python", "key": "\"", "expected": "”"}
+{"id": "fmt_270", "category": "punctuation", "kind": "punctuation", "preceding": "你好。“Python", "key": "\"", "expected": "”"}
+{"id": "fmt_271", "category": "punctuation", "kind": "punctuation", "preceding": "（macOS", "key": ")", "expected": "）"}
+{"id": "fmt_272", "category": "punctuation", "kind": "punctuation", "preceding": "支持（macOS 15", "key": ")", "expected": "）"}
+{"id": "fmt_273", "category": "punctuation", "kind": "punctuation", "preceding": "【GitHub", "key": "]", "expected": "】"}
+{"id": "fmt_274", "category": "punctuation", "kind": "punctuation", "preceding": "版本【v2.3.1", "key": "]", "expected": "】"}
+{"id": "fmt_275", "category": "punctuation", "kind": "punctuation", "preceding": "《Swift", "key": ">", "expected": "》"}
+{"id": "fmt_276", "category": "punctuation", "kind": "punctuation", "preceding": "看《GPT-4o", "key": ">", "expected": "》"}
+{"id": "fmt_277", "category": "punctuation", "kind": "punctuation", "preceding": "使用(hello world", "key": ")", "expected": ")"}
+{"id": "fmt_278", "category": "punctuation", "kind": "punctuation", "preceding": "准确率达到 99.5%", "key": ".", "expected": "。"}
+{"id": "fmt_279", "category": "punctuation", "kind": "punctuation", "preceding": "底层用 C++", "key": ".", "expected": "。"}
+{"id": "fmt_280", "category": "punctuation", "kind": "punctuation", "preceding": "支持 C++", "key": "\\", "expected": "、"}
+{"id": "fmt_281", "category": "punctuation", "kind": "punctuation", "preceding": "模型是 GPT-4o", "key": ".", "expected": "。"}
+{"id": "fmt_282", "category": "punctuation", "kind": "punctuation", "preceding": "支持 GPT-4o", "key": "\\", "expected": "、"}
