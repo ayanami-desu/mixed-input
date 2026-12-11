@@ -81,6 +81,7 @@ func runSessionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: S
 
     let sharedMmap = config.loadMmapLexicon(from: lexiconBinPath)
     let sharedPhoneticMap = sharedMmap.buildSingleCharPhoneticMap()
+    var sharedG15Template: G15NeuralEngine? = nil
 
     var totalScenarios = 0
     var passedScenarios = 0
@@ -105,13 +106,22 @@ func runSessionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: S
 
         let clock = SimulatedClock()
         var userMem: UserMemory?
-        var engine: MixedEngine?
+        var engine: (any InputEngine)?
 
         func bootEngine(logNoise: Bool) {
             let lex = config.makeLexicon(logNoiseStats: logNoise)
             let um = UserMemory(sqliteURL: scenarioDBURL, hanziToCodes: sharedPhoneticMap, nowProvider: { clock.now })
             userMem = um
-            engine = config.makeEngine(lexicon: lex, mmapLexicon: sharedMmap, userMemory: um)
+            let built = config.makeInputEngine(
+                lexicon: lex,
+                mmapLexicon: sharedMmap,
+                userMemory: um,
+                sharedG15Template: sharedG15Template
+            )
+            if sharedG15Template == nil {
+                sharedG15Template = built.g15
+            }
+            engine = built.engine
         }
 
         bootEngine(logNoise: totalScenarios == 1)

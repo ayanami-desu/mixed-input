@@ -151,85 +151,6 @@ class TestLexiconCompilerAndHygiene(unittest.TestCase):
             for banned in ("ipv4", "ipv6", "v1", "v2"):
                 self.assertNotIn(banned, combined)
 
-    def test_rime_gram_calibration_and_explicit_weight_protection(self) -> None:
-        from mixed_ml.rime_gram import RimeGramReader, rime_encode
-
-        # Compact encoding sanity check for ASCII and CJK scalars.
-        self.assertEqual(rime_encode("a$"), b"a$")
-        self.assertEqual(len(rime_encode("独角鲸")), 6)
-
-        live_gram = Path.home() / "Library" / "Application Support" / "MixedInput" / "zh-hans-t-essay-bgw-compact.gram"
-        if not live_gram.exists():
-            return
-
-        reader = RimeGramReader(live_gram)
-        # Curated ext word present in .gram (`设计稿`) must be boosted far above zero-evidence tencent junk (`缩阴药`).
-        w_design = reader.calibrate_flat_weight("设计稿", is_unannotated=False)
-        w_narwhal = reader.calibrate_flat_weight("独角鲸", is_unannotated=False)
-        w_junk = reader.calibrate_flat_weight("缩阴药", is_unannotated=True)
-        self.assertGreater(w_design, 1000)
-        self.assertGreater(w_narwhal, 150)
-        self.assertEqual(w_junk, 10)
-
-        # Compiler must calibrate flat-weight dicts and never let unannotated flat entries overwrite explicit base weights.
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmp = Path(tmpdir)
-            char_dict = tmp / "8105.dict.yaml"
-            char_dict.write_text(
-                "---\nname: 8105\n...\n"
-                "缩\tsuo\t10000\n阴\tyin\t10000\n药\tyao\t10000\n"
-                "设\tshe\t10000\n计\tji\t10000\n稿\tgao\t10000\n"
-                "稀\txi\t10000\n有\tyou\t10000\n词\tci\t10000\n",
-                encoding="utf-8",
-            )
-            base_dict = tmp / "base.dict.yaml"
-            base_dict.write_text(
-                "---\nname: base\n...\n"
-                "稀有词\txi you ci\t15\n",
-                encoding="utf-8",
-            )
-            unannotated = tmp / "tencent.dict.yaml"
-            unannotated.write_text(
-                "---\nname: tencent\n...\n"
-                "缩阴药\t100\n"
-                "稀有词\t100\n"
-                "设计稿\t100\n",
-                encoding="utf-8",
-            )
-            bin_path = tmp / "lexicon.bin"
-            stats = compile_binary_lexicon(
-                output_bin=bin_path,
-                rime_dicts=[char_dict, base_dict],
-                rime_unannotated_dicts=[unannotated],
-                cn_dicts=[],
-                gram_path=live_gram,
-                clean_noise=False,
-            )
-            self.assertGreaterEqual(stats["cn_calibrated_unannotated"], 2)
-            reader = LexiconBinaryReader(bin_path)
-            scores = {rec.text: rec.score_q for _, rec in reader.iter_cn_entries()}
-            from mixed_ml.lexicon_binary import score_to_score_q
-
-            self.assertEqual(scores["稀有词"], score_to_score_q(15), "Explicit base weight must not be overwritten by flat tencent entry")
-            self.assertEqual(scores["缩阴药"], score_to_score_q(10), "Zero-evidence tencent entry must be demoted to 10")
-            self.assertGreater(scores["设计稿"], score_to_score_q(100), "Gram-backed entry should be calibrated above default 100")
-
-            # With default clean_noise=True, uncalibrated zero-evidence tencent junk is filtered out completely.
-            clean_bin = tmp / "lexicon_clean.bin"
-            compile_binary_lexicon(
-                output_bin=clean_bin,
-                rime_dicts=[char_dict, base_dict],
-                rime_unannotated_dicts=[unannotated],
-                cn_dicts=[],
-                gram_path=live_gram,
-                clean_noise=True,
-            )
-            clean_reader = LexiconBinaryReader(clean_bin)
-            clean_texts = {rec.text for _, rec in clean_reader.iter_cn_entries()}
-            self.assertNotIn("缩阴药", clean_texts)
-            self.assertIn("设计稿", clean_texts)
-            self.assertIn("稀有词", clean_texts)
-
     def test_export_local_replay_cleaning_dedupe_and_cold_start(self) -> None:
         import importlib.util
 
@@ -252,43 +173,6 @@ class TestLexiconCompilerAndHygiene(unittest.TestCase):
         self.assertEqual([r["category"] for r in rows], ["partial_initial", "mixed_cn_en", "backspace_retype"])
         self.assertEqual(rows[0]["occurrences"], 2)
         self.assertEqual(mod.DEFAULT_LEXICON_BIN.name, "lexicon.bin")
-
-    def test_train_lattice_weights_respects_fixed_offset_and_val_selection(self) -> None:
-        from mixed_ml.train_lattice_weights import (
-            DEFAULT_WEIGHTS,
-            LatticeCandidate,
-            LatticeQuery,
-            evaluate,
-            train_structured_perceptron,
-        )
-
-        # Gold relies on fixed_offset (+5.0) while negative has stronger raw feature[2] (multi_char_length_bonus).
-        gold_feats = [0.0] * len(DEFAULT_WEIGHTS)
-        gold_feats[1] = 2.0  # segment_penalty
-        gold_feats[2] = 0.0  # multi_char_length_bonus
-        neg_feats = [0.0] * len(DEFAULT_WEIGHTS)
-        neg_feats[1] = 1.0
-        neg_feats[2] = 2.0
-
-        q = LatticeQuery(
-            query_id="q1",
-            candidates=[
-                LatticeCandidate(features=gold_feats, is_gold=True, is_cn_hijack=False, fixed_offset=5.0),
-                LatticeCandidate(features=neg_feats, is_gold=False, is_cn_hijack=False, fixed_offset=0.0),
-            ],
-        )
-        # With DEFAULT_WEIGHTS: gold = 2*(-2.2) + 5.0 = +0.6; neg = 1*(-2.2) + 2*(1.4) = +0.6 (tie/borderline)
-        # Training with perceptron + val_queries must separate gold cleanly above negative.
-        trained = train_structured_perceptron(
-            queries=[q],
-            prior=DEFAULT_WEIGHTS,
-            epochs=10,
-            lr=0.05,
-            val_queries=[q],
-        )
-        acc, fp = evaluate([q], trained)
-        self.assertEqual(acc, 1.0)
-        self.assertEqual(fp, 0)
 
 
 if __name__ == "__main__":

@@ -16,10 +16,40 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: io.mixedinput.MixedCore
         SWIFT_VERSION: "5.10"
         OTHER_LDFLAGS: ["-lsqlite3"]
-        # Statically link the core into the IMK app so it needs no separately embedded framework at runtime.
+        # Statically link the core into the IMK app and XPC engine so neither needs an embedded framework.
         MACH_O_TYPE: staticlib
         GENERATE_INFOPLIST_FILE: YES
         CODE_SIGNING_ALLOWED: NO
+
+  MixedInputEngine:
+    type: xpc-service
+    platform: macOS
+    sources:
+      - path: Sources/MixedInputEngine
+        excludes:
+          - Info.plist
+      - path: ../config/shuangpin/xiaohe.json
+        buildPhase: resources
+      - path: ../config/user_hotwords.example.yaml
+        buildPhase: resources
+    dependencies:
+      - target: MixedCore
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.mixedinput.inputmethod.MixedInputEngine
+        SWIFT_VERSION: "5.10"
+        ARCHS: arm64
+        INFOPLIST_FILE: Sources/MixedInputEngine/Info.plist
+        LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/../Frameworks"]
+        OTHER_LDFLAGS: ["-framework", "CoreML", "-framework", "AppKit", "-framework", "ApplicationServices", "-framework", "Carbon"]
+      configs:
+        Release:
+          DEAD_CODE_STRIPPING: YES
+          DEPLOYMENT_POSTPROCESSING: YES
+          STRIP_INSTALLED_PRODUCT: YES
+          STRIP_STYLE: non-global
+          COPY_PHASE_STRIP: YES
 
   MixedInputApp:
     type: application
@@ -40,19 +70,12 @@ targets:
       - path: Sources/MixedInputApp/Resources/Base.lproj
         buildPhase: resources
         type: folder
-      - path: ../config/shuangpin/xiaohe.json
-        buildPhase: resources
-      - path: ../config/user_hotwords.example.yaml
-        buildPhase: resources
-      - path: ../config/class_lm.json
-        buildPhase: resources
-      - path: ../config/reranker_weights.json
-        buildPhase: resources
-      - path: ../config/lattice_weights.json
-        buildPhase: resources
     dependencies:
       - target: MixedCore
         embed: false
+      - target: MixedInputEngine
+        embed: true
+        codeSign: false
       - target: MixedInputManager
         embed: false
     postBuildScripts:

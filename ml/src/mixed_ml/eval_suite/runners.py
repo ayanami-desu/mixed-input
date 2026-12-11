@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from .models import (
+    DEFAULT_G15_DIR,
     DEFAULT_NEURAL_LM,
     StaticSystemMetrics,
     compute_static_from_predictions,
@@ -65,6 +66,13 @@ def run_mixed_bench(
             and "--en-lm" not in extra_args
         ):
             cmd.extend(["--en-lm", str(en_lm_path)])
+        if (
+            use_neural_lm
+            and DEFAULT_G15_DIR.exists()
+            and "--g15-dir" in supported_flags
+            and "--g15-dir" not in extra_args
+        ):
+            cmd.extend(["--g15-dir", str(DEFAULT_G15_DIR)])
         if (
             use_neural_lm
             and DEFAULT_NEURAL_LM.exists()

@@ -160,7 +160,6 @@ class TestLexiconBinaryAndCleaning(unittest.TestCase):
                 rime_en_dicts=[en_dict],
                 rime_mixed_tables=[mixed_tbl],
                 hotwords_yaml=REPO_ROOT / "config" / "user_hotwords.example.yaml",
-                gram_path=None,
                 clean_noise=True,
             )
             self.assertTrue(out_bin.exists())
@@ -201,11 +200,10 @@ class TestLexiconBinaryAndCleaning(unittest.TestCase):
             self.assertEqual(upj[0].text, "U盘")
             self.assertTrue(upj[0].flags & FLAG_IS_MIXED_CN_EN)
 
-            # English EntryFlags + classID + SymSpell
+            # English EntryFlags + SymSpell
             ui_rec = reader.lookup_english("ui")[0]
             self.assertTrue(ui_rec.flags & FLAG_IS_ENGLISH)
             self.assertTrue(ui_rec.flags & FLAG_IS_HIGH_CONFLICT_2)
-            self.assertEqual((ui_rec.flags >> 12) & 0xF, CLASS_NAME_TO_ID["frameworkUI"])
 
             key_rec = reader.lookup_english("key")[0]
             self.assertTrue(key_rec.flags & FLAG_IS_KNOWN_TECH_3)
@@ -217,7 +215,6 @@ class TestLexiconBinaryAndCleaning(unittest.TestCase):
 
             claude_rec = reader.lookup_english("claude")[0]
             self.assertTrue(claude_rec.flags & FLAG_IS_FUZZY_ELIGIBLE)
-            self.assertEqual((claude_rec.flags >> 12) & 0xF, CLASS_NAME_TO_ID["llm"])
 
             sym_hits = reader.lookup_symspell_delete1("claud")
             self.assertIn("Claude", [r.text for r in sym_hits])

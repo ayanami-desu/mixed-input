@@ -18,6 +18,7 @@ DEFAULT_V2_BIN = V2_ROOT / "macos" / ".build" / "release" / "mixed-bench"
 
 DEFAULT_APP_SUPPORT = Path.home() / "Library" / "Application Support" / "MixedInput"
 DEFAULT_LEXICON_BIN = DEFAULT_APP_SUPPORT / "lexicon.bin"
+DEFAULT_G15_DIR = DEFAULT_APP_SUPPORT / "models" / "g15"
 DEFAULT_GRAM = DEFAULT_APP_SUPPORT / "wanxiang-lts-zh-hans.gram"
 DEFAULT_EN_LM = DEFAULT_APP_SUPPORT / "en_lm.bin"
 DEFAULT_NEURAL_LM = DEFAULT_APP_SUPPORT / "models" / "neural_lm.mlmodelc"

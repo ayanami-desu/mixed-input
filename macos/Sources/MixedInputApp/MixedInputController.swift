@@ -148,13 +148,28 @@ final class MixedInputController: IMKInputController {
             if event.keyCode == 51 {
                 pendingEnglishAutoSpace = false
                 handlePostCommitBackspaceUndo()
-            } else if event.keyCode == 49 {
+                if hasCommand || hasOption {
+                    SharedRuntime.shared.contextProvider.clearSessionBuffer()
+                } else {
+                    SharedRuntime.shared.contextProvider.deleteLastCharacters(1)
+                }
+            } else if event.keyCode == 49 && !hasCommand && !hasControl && !hasOption {
                 pendingEnglishAutoSpace = false
                 lastLearnedCommit = nil
-            } else if event.keyCode == 36 {
+                SharedRuntime.shared.contextProvider.appendCommittedText(" ")
+            } else if event.keyCode == 36
+                || event.keyCode == 48
+                || event.keyCode == 53
+                || event.keyCode == 115
+                || event.keyCode == 117
+                || event.keyCode == 119
+                || (123...126).contains(event.keyCode)
+                || hasCommand {
                 pendingEnglishAutoSpace = false
                 lastLearnedCommit = nil
-                quoteState.reset()
+                if event.keyCode == 36 {
+                    quoteState.reset()
+                }
                 SharedRuntime.shared.contextProvider.clearSessionBuffer()
             } else {
                 lastLearnedCommit = nil
@@ -269,6 +284,7 @@ final class MixedInputController: IMKInputController {
                 if sel.location != NSNotFound, sel.length == 0, sel.location >= flip.deleteCount {
                     let replaceRange = NSRange(location: sel.location - flip.deleteCount, length: flip.deleteCount)
                     textClient.insertText(flip.replacement, replacementRange: replaceRange)
+                    SharedRuntime.shared.contextProvider.deleteLastCharacters(flip.deleteCount)
                     SharedRuntime.shared.contextProvider.appendCommittedText(flip.replacement)
                     if SharedRuntime.shared.settings.enableFrictionLogging {
                         let flipCtx = captureContext(from: textClient)
@@ -318,6 +334,7 @@ final class MixedInputController: IMKInputController {
         sessionCursorRect = nil
         shiftTapDetector.reset()
         punctuationFlipState.reset()
+        SharedRuntime.shared.contextProvider.clearSessionBuffer()
         SharedRuntime.shared.refreshWorkspaceAsync()
     }
 
@@ -332,6 +349,7 @@ final class MixedInputController: IMKInputController {
         quoteState.reset()
         punctuationFlipState.reset()
         shiftTapDetector.reset()
+        SharedRuntime.shared.contextProvider.clearSessionBuffer()
         Task { @MainActor in
             CandidateWindowController.shared.hide()
             ModeIndicatorWindowController.shared.hide()
@@ -393,6 +411,10 @@ final class MixedInputController: IMKInputController {
         customWordsItem.target = self
         menu.addItem(customWordsItem)
 
+        let reloadEngineItem = NSMenuItem(title: "重载输入法", action: #selector(reloadEngine(_:)), keyEquivalent: "")
+        reloadEngineItem.target = self
+        menu.addItem(reloadEngineItem)
+
         menu.addItem(.separator())
 
         let frictionItem = NSMenuItem(title: "记录本地纠错日志", action: #selector(toggleFrictionLogging(_:)), keyEquivalent: "")
@@ -425,12 +447,12 @@ final class MixedInputController: IMKInputController {
 
     @objc private func togglePanguSpacing(_ sender: Any?) {
         SharedRuntime.shared.settings.enablePanguSpacing.toggle()
-        SharedRuntime.shared.rebuildEngine()
+        SharedRuntime.shared.syncEngineSettings()
     }
 
     @objc private func toggleContextPunctuation(_ sender: Any?) {
         SharedRuntime.shared.settings.enableContextPunctuation.toggle()
-        SharedRuntime.shared.rebuildEngine()
+        SharedRuntime.shared.syncEngineSettings()
     }
 
     @objc private func togglePunctuationTapFlip(_ sender: Any?) {
@@ -440,7 +462,7 @@ final class MixedInputController: IMKInputController {
 
     @objc private func toggleFuzzyTyping(_ sender: Any?) {
         SharedRuntime.shared.settings.enableFuzzyTyping.toggle()
-        SharedRuntime.shared.rebuildEngine()
+        SharedRuntime.shared.syncEngineSettings()
     }
 
     @objc private func openUserStats(_ sender: Any?) {
@@ -449,6 +471,10 @@ final class MixedInputController: IMKInputController {
 
     @objc private func openCustomHotwords(_ sender: Any?) {
         SharedRuntime.shared.openManagerApp(tab: "hotwords")
+    }
+
+    @objc private func reloadEngine(_ sender: Any?) {
+        SharedRuntime.shared.reloadEngineAsync()
     }
 
     @objc private func toggleFrictionLogging(_ sender: Any?) {

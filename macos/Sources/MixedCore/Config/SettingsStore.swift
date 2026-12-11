@@ -4,7 +4,7 @@ import os
 #endif
 
 /// Immutable value snapshot of all runtime user preferences so hot paths never touch `UserDefaults`.
-public struct AppSettingsSnapshot: Sendable, Equatable {
+public struct AppSettingsSnapshot: Sendable, Equatable, Codable {
     public var enablePanguSpacing: Bool
     public var enableSmartAutoSpace: Bool
     public var enableContextPunctuation: Bool
@@ -165,16 +165,9 @@ public final class SettingsStore: @unchecked Sendable {
         appSupportDirectory.appendingPathComponent("user.sqlite")
     }
 
-    /// Primary Rime `.gram` binary language model path (`wanxiang-lts-zh-hans.gram`).
-    public static var gramModelURL: URL? {
-        let url = appSupportDirectory.appendingPathComponent("wanxiang-lts-zh-hans.gram")
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
-    }
-
-    /// Optional statistical English character + word-bigram language model path (`en_lm.bin`).
-    public static var englishLMURL: URL? {
-        let url = appSupportDirectory.appendingPathComponent("en_lm.bin")
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    /// Primary G1.5 neural streaming IME model directory (`models/g15`).
+    public static var g15ModelsDirectoryURL: URL {
+        appSupportDirectory.appendingPathComponent("models/g15", isDirectory: true)
     }
 
     public static var userHotwordsURL: URL {
@@ -190,15 +183,5 @@ public final class SettingsStore: @unchecked Sendable {
     public static var frictionLogURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".config/mixed-input/friction_log.jsonl")
-    }
-
-    public static var neuralLMModelURL: URL? {
-        let url = appSupportDirectory.appendingPathComponent("models/neural_lm.mlmodelc")
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
-    }
-
-    public static var neuralLMTokenizerURL: URL? {
-        let url = appSupportDirectory.appendingPathComponent("models/neural_lm_tokenizer.json")
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 }

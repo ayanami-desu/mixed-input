@@ -155,7 +155,7 @@ final class MmapLexiconTests: XCTestCase {
         }
         XCTAssertEqual(stepped.first?.0, 6)
         XCTAssertEqual(stepped.first?.1, "Claude")
-        XCTAssertEqual(stepped.first?.2.crossLingualClass, .llm)
+        XCTAssertTrue(stepped.first?.2.contains(.isEnglish) == true)
 
         // Pre-encoded decoder flags
         var uiFlags: EntryFlags = []
@@ -219,5 +219,22 @@ final class MmapLexiconTests: XCTestCase {
         XCTAssertGreaterThan(totalHits, 0)
         print(String(format: "[MmapLexiconPerf] coldLoad=%.3f ms, avgZeroAllocCnLookup=%.1f ns (cnEntries=%d)", loadMs, avgNs, lex.cnEntryCount))
         XCTAssertLessThan(avgNs, 2_000.0, "Expected sub-2us lookup (sub-us in release): \(avgNs) ns")
+    }
+
+    func testLongWorkspaceOverlayIdentifiersDoNotCrash() {
+        let store = LexiconStore()
+        // Regression test: identifiers of length 33..48 (e.g. UUIDs, long filenames) previously
+        // triggered a closed-range crash `max(4, len - 1)...min(31, len + 1)` in EnglishOverlaySnapshot.
+        let longTokens: [String: String] = [
+            "081a65cb-2a53-42ff-9c63-65d44f49aa89": "081a65cb-2a53-42ff-9c63-65d44f49aa89",
+            "media_1796908873352_e3ef2272.png": "media_1796908873352_e3ef2272.png",
+            "mixedinputcontroller_commitandfeedback_long_48ch": "MixedInputController_CommitAndFeedback_Long_48ch",
+            "pytorch": "PyTorch",
+        ]
+        store.setWorkspaceTier1Overlay(longTokens)
+        let snap = store.englishOverlaySnapshot()
+        XCTAssertTrue(snap.hasEntries)
+        XCTAssertEqual(store.lookupEnglish(key: "081a65cb-2a53-42ff-9c63-65d44f49aa89", limit: 1).first?.text, "081a65cb-2a53-42ff-9c63-65d44f49aa89")
+        XCTAssertEqual(store.lookupEnglish(key: "mixedinputcontroller_commitandfeedback_long_48ch", limit: 1).first?.text, "MixedInputController_CommitAndFeedback_Long_48ch")
     }
 }

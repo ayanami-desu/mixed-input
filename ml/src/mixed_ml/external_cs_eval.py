@@ -466,14 +466,9 @@ def run_mixed_bench_static(
         "--dataset", str(dataset_path),
         "--summary-json", str(summary_json_path),
     ]
-    if gram_path and gram_path.exists():
-        cmd.extend(["--gram", str(gram_path)])
-    if en_lm_path and en_lm_path.exists():
-        cmd.extend(["--en-lm", str(en_lm_path)])
-    if neural_lm_path and neural_lm_path.exists():
-        cmd.extend(["--neural-lm", str(neural_lm_path)])
-    else:
-        cmd.append("--no-neural-lm")
+    g15_dir = lexicon_bin.parent / "models" / "g15"
+    if g15_dir.exists():
+        cmd.extend(["--g15-dir", str(g15_dir)])
     if no_fuzzy:
         cmd.append("--no-fuzzy")
     if sealed:
