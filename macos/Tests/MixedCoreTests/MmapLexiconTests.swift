@@ -231,7 +231,7 @@ final class MmapLexiconTests: XCTestCase {
             "mixedinputcontroller_commitandfeedback_long_48ch": "MixedInputController_CommitAndFeedback_Long_48ch",
             "pytorch": "PyTorch",
         ]
-        store.setWorkspaceTier1Overlay(longTokens)
+        store.setWorkspaceSafeOverlay(longTokens)
         let snap = store.englishOverlaySnapshot()
         XCTAssertTrue(snap.hasEntries)
         XCTAssertEqual(store.lookupEnglish(key: "081a65cb-2a53-42ff-9c63-65d44f49aa89", limit: 1).first?.text, "081a65cb-2a53-42ff-9c63-65d44f49aa89")

@@ -88,7 +88,7 @@ final class FrictionUXImprovementsTests: XCTestCase {
             text: "实现方案",
             rawCode: "uixmfhan",
             score: -10.0,
-            source: .l1Lexicon,
+            source: .lexicon,
             segments: [
                 DecodedSegment(rawSlice: "uixm", text: "实现", isEnglish: false),
                 DecodedSegment(rawSlice: "fhan", text: "方案", isEnglish: false),
@@ -114,7 +114,7 @@ final class FrictionUXImprovementsTests: XCTestCase {
             text: "实现方案",
             rawCode: "uixmfhan",
             score: -10.0,
-            source: .l1Lexicon,
+            source: .lexicon,
             segments: [
                 DecodedSegment(rawSlice: "uixm", text: "实现", isEnglish: false),
                 DecodedSegment(rawSlice: "fhan", text: "方案", isEnglish: false),
@@ -136,7 +136,7 @@ final class FrictionUXImprovementsTests: XCTestCase {
             text: "协议",
             rawCode: "xpyi",
             score: -8.0,
-            source: .l1Lexicon,
+            source: .lexicon,
             segments: [DecodedSegment(rawSlice: "xpyi", text: "协议", isEnglish: false)],
             consumedCodeLength: 4
         )
@@ -147,7 +147,7 @@ final class FrictionUXImprovementsTests: XCTestCase {
             text: "实现",
             rawCode: "uixm",
             score: -8.0,
-            source: .l1Lexicon,
+            source: .lexicon,
             segments: [DecodedSegment(rawSlice: "uixm", text: "实现", isEnglish: false)],
             consumedCodeLength: 4
         )

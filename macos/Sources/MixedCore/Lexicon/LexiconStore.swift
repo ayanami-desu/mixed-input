@@ -32,11 +32,11 @@ public struct UserHotword: Sendable, Equatable {
     }
 }
 
-/// Immutable point-in-time snapshot of dynamic English hotwords, Tier-1 workspace tokens,
+/// Immutable point-in-time snapshot of dynamic English hotwords, safe workspace tokens,
 /// and optional in-memory English entries. Grabbed once per decode so the decoder performs
 /// ZERO locks, ZERO String allocations on misses, and lock-free trie/fuzzy matching.
 public final class EnglishOverlaySnapshot: @unchecked Sendable {
-    public static let empty = EnglishOverlaySnapshot(version: 0, hotwords: [:], workspaceTier1: [:], extraEnglish: [:])
+    public static let empty = EnglishOverlaySnapshot(version: 0, hotwords: [:], workspaceSafe: [:], extraEnglish: [:])
 
     private struct TrieNode {
         var edgeStart: Int32 = 0
@@ -64,11 +64,11 @@ public final class EnglishOverlaySnapshot: @unchecked Sendable {
     public init(
         version: UInt64 = 1,
         hotwords: [String: [LexiconEntry]],
-        workspaceTier1: [String: LexiconEntry],
+        workspaceSafe: [String: LexiconEntry],
         extraEnglish: [String: [LexiconEntry]]
     ) {
         self.version = version
-        self.hasEntries = !hotwords.isEmpty || !workspaceTier1.isEmpty || !extraEnglish.isEmpty
+        self.hasEntries = !hotwords.isEmpty || !workspaceSafe.isEmpty || !extraEnglish.isEmpty
         guard self.hasEntries else {
             self.trieNodes = []; self.trieEdges = []; self.trieBuckets = []
             self.fuzzyLengthMask = 0; self.fuzzyExactAndDel1 = [:]; self.hasFuzzyEntries = false
@@ -76,10 +76,10 @@ public final class EnglishOverlaySnapshot: @unchecked Sendable {
         }
 
         var merged: [String: [LexiconEntry]] = [:]
-        merged.reserveCapacity(hotwords.count + workspaceTier1.count + extraEnglish.count)
+        merged.reserveCapacity(hotwords.count + workspaceSafe.count + extraEnglish.count)
         for (k, list) in extraEnglish { merged[k, default: []].append(contentsOf: list) }
         for (k, list) in hotwords { merged[k, default: []].append(contentsOf: list) }
-        for (k, entry) in workspaceTier1 { merged[k, default: []].append(entry) }
+        for (k, entry) in workspaceSafe { merged[k, default: []].append(entry) }
 
         final class BuilderNode {
             var children: [UInt8: Int] = [:]
@@ -302,14 +302,14 @@ public final class EnglishOverlaySnapshot: @unchecked Sendable {
     }
 }
 
-/// Pure in-memory dynamic overlay store for user hotwords, Tier-1 workspace identifiers,
+/// Pure in-memory dynamic overlay store for user hotwords, safe workspace identifiers,
 /// and lightweight synthetic test lexicons (static production lexicon lives in `MmapLexicon`;
 /// dynamic personal memory lives in `UserMemory`).
 public final class LexiconStore: @unchecked Sendable {
     public struct WorkspaceLoadStats: Sendable, Equatable {
         public let total: Int
-        public let injectedTier1: Int
-        public let withheldTier2: Int
+        public let injectedSafe: Int
+        public let withheldColliding: Int
         public let ignored: Int
     }
 
@@ -319,7 +319,7 @@ public final class LexiconStore: @unchecked Sendable {
     private var mixedCnEnMemory: [String: [LexiconEntry]] = [:]
     private var enMemory: [String: [LexiconEntry]] = [:]
     private var hotwordMemory: [String: [LexiconEntry]] = [:]
-    private var workspaceTier1Overlay: [String: LexiconEntry] = [:]
+    private var workspaceSafeOverlay: [String: LexiconEntry] = [:]
     private var hanziToCodes: [Character: Set<String>] = [:]
     private var overlaySnapshot: EnglishOverlaySnapshot = .empty
     private var overlaySnapshotVersion: UInt64 = 0
@@ -390,12 +390,12 @@ public final class LexiconStore: @unchecked Sendable {
         }
     }
 
-    /// Inject dynamic workspace identifiers into the in-memory English overlay with optional Xiaohe collision tiering.
+    /// Inject dynamic workspace identifiers into the in-memory English overlay with optional Xiaohe collision filtering.
     @discardableResult
     public func loadWorkspaceIdentifiers(
         _ identifiers: [String],
         scheme: ShuangpinScheme,
-        enforceCollisionTiering: Bool = true,
+        enforceCollisionFilter: Bool = true,
         weight: Int = 60_000
     ) -> WorkspaceLoadStats {
         var injected = 0, withheld = 0, ignored = 0
@@ -405,15 +405,15 @@ public final class LexiconStore: @unchecked Sendable {
             switch WorkspaceIdentifierClassifier.classify(trimmed, scheme: scheme) {
             case .ignored:
                 ignored += 1
-            case .tier2Colliding:
-                if enforceCollisionTiering {
+            case .colliding:
+                if enforceCollisionFilter {
                     withheld += 1
                 } else {
                     injected += 1
                     let entry = LexiconEntry(text: trimmed, weight: Double(max(weight, 1)), isEnglish: true, isProperNoun: trimmed.contains(where: \.isUppercase))
                     entriesToInsert.append((trimmed.lowercased(), entry))
                 }
-            case .tier1Safe:
+            case .safe:
                 injected += 1
                 let hasUpper = trimmed.contains(where: \.isUppercase)
                 var canonical = trimmed, isProper = hasUpper
@@ -427,15 +427,15 @@ public final class LexiconStore: @unchecked Sendable {
             for (key, entry) in entriesToInsert { enMemory[key, default: []].append(entry) }
             if !entriesToInsert.isEmpty { rebuildOverlaySnapshotLocked() }
         }
-        return WorkspaceLoadStats(total: identifiers.count, injectedTier1: injected, withheldTier2: withheld, ignored: ignored)
+        return WorkspaceLoadStats(total: identifiers.count, injectedSafe: injected, withheldColliding: withheld, ignored: ignored)
     }
 
-    /// Atomically replace the transient Tier-1 workspace overlay (preserving existing canonical casing).
-    public func setWorkspaceTier1Overlay(_ tier1Tokens: [String: String], weight: Int = 60_000) {
+    /// Atomically replace the transient safe workspace overlay (preserving existing canonical casing).
+    public func setWorkspaceSafeOverlay(_ safeTokens: [String: String], weight: Int = 60_000) {
         var nextOverlay: [String: LexiconEntry] = [:]
-        nextOverlay.reserveCapacity(tier1Tokens.count)
+        nextOverlay.reserveCapacity(safeTokens.count)
         lock.withLock {
-            for (lowerKey, rawCanonical) in tier1Tokens {
+            for (lowerKey, rawCanonical) in safeTokens {
                 let hasUpper = rawCanonical.contains(where: \.isUppercase)
                 var canonical = rawCanonical, isProper = hasUpper
                 if !hasUpper,
@@ -445,7 +445,7 @@ public final class LexiconStore: @unchecked Sendable {
                 }
                 nextOverlay[lowerKey] = LexiconEntry(text: canonical, weight: Double(max(weight, 1)), isEnglish: true, isProperNoun: isProper)
             }
-            workspaceTier1Overlay = nextOverlay
+            workspaceSafeOverlay = nextOverlay
             rebuildOverlaySnapshotLocked()
         }
     }
@@ -488,7 +488,7 @@ public final class LexiconStore: @unchecked Sendable {
         let results: [LexiconEntry] = lock.withLock {
             var out = enMemory[lower] ?? []
             if let hw = hotwordMemory[lower] { out.append(contentsOf: hw) }
-            if let ws = workspaceTier1Overlay[lower] { out.append(ws) }
+            if let ws = workspaceSafeOverlay[lower] { out.append(ws) }
             return out
         }
         return UserMemorySnapshot.deduplicateOverlayEntries(results, limit: limit)
@@ -500,7 +500,7 @@ public final class LexiconStore: @unchecked Sendable {
         overlaySnapshot = EnglishOverlaySnapshot(
             version: overlaySnapshotVersion,
             hotwords: hotwordMemory,
-            workspaceTier1: workspaceTier1Overlay,
+            workspaceSafe: workspaceSafeOverlay,
             extraEnglish: enMemory
         )
     }

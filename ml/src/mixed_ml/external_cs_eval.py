@@ -57,11 +57,7 @@ LFANG_REL_CSV = Path("11152019_two_entropies_appended_input_R_v4.csv")
 DEFAULT_CACHE_DIR = Path.home() / ".cache" / "mixed-input" / "external_benchmarks"
 DEFAULT_BENCH_BIN = REPO_ROOT / "macos" / ".build" / "release" / "mixed-bench"
 DEFAULT_SCHEME = REPO_ROOT / "config" / "shuangpin" / "xiaohe.json"
-DEFAULT_GRAM = Path.home() / "Library" / "Application Support" / "MixedInput" / "wanxiang-lts-zh-hans.gram"
-DEFAULT_EN_LM = Path.home() / "Library" / "Application Support" / "MixedInput" / "en_lm.bin"
-DEFAULT_NEURAL_LM = (
-    Path.home() / "Library" / "Application Support" / "MixedInput" / "models" / "neural_lm.mlmodelc"
-)
+DEFAULT_MODELS_DIR = Path.home() / "Library" / "Application Support" / "MixedInput" / "models" / "neural"
 
 CJK_PUNCT_CLASS = r"，。！？；：、（）【】《》“”‘’—…·"
 ADJ_EN_WORDS_RE = re.compile(r"[A-Za-z]+\s+[A-Za-z]+")
@@ -451,9 +447,7 @@ def run_mixed_bench_static(
     summary_json_path: Path,
     lexicon_bin: Path,
     scheme_path: Path,
-    gram_path: Optional[Path],
-    en_lm_path: Optional[Path] = None,
-    neural_lm_path: Optional[Path] = None,
+    models_dir: Optional[Path] = None,
     no_fuzzy: bool = False,
     sealed: bool = True,
 ) -> Dict[str, Any]:
@@ -466,9 +460,8 @@ def run_mixed_bench_static(
         "--dataset", str(dataset_path),
         "--summary-json", str(summary_json_path),
     ]
-    g15_dir = lexicon_bin.parent / "models" / "g15"
-    if g15_dir.exists():
-        cmd.extend(["--g15-dir", str(g15_dir)])
+    if models_dir is not None:
+        cmd.extend(["--models-dir", str(models_dir)])
     if no_fuzzy:
         cmd.append("--no-fuzzy")
     if sealed:
@@ -601,18 +594,15 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     p.add_argument("--no-cn-control", action="store_true", help="Skip pure-CN control slices (sentence_B / non-code-switch)")
     p.add_argument(
         "--engine",
-        choices=("both", "stat", "ane"),
-        default="both",
-        help="Engine modes to run: stat, ane, or both (default: both)",
+        choices=("lexicon", "neural", "all"),
+        default="all",
+        help="Engine modes to run: lexicon, neural, or all (default: all)",
     )
     p.add_argument("--compare-no-fuzzy", action="store_true", help="Also run --no-fuzzy alongside Full")
     p.add_argument("--bench-bin", type=Path, default=DEFAULT_BENCH_BIN, help="Path to Release mixed-bench binary")
     p.add_argument("--lexicon-bin", type=Path, default=DEFAULT_LEXICON_BIN, help="Path to lexicon.bin")
     p.add_argument("--scheme", type=Path, default=DEFAULT_SCHEME, help="Path to xiaohe.json")
-    p.add_argument("--gram", type=Path, default=DEFAULT_GRAM, help="Path to .gram language model")
-    p.add_argument("--en-lm", type=Path, default=DEFAULT_EN_LM, help="Path to en_lm.bin English statistical LM")
-    p.add_argument("--no-en-lm", action="store_true", help="Disable en_lm.bin even if present at default path")
-    p.add_argument("--neural-lm", type=Path, default=DEFAULT_NEURAL_LM, help="Path to neural_lm.mlmodelc")
+    p.add_argument("--models-dir", type=Path, default=DEFAULT_MODELS_DIR, help="Path to neural models directory (models/neural)")
     p.add_argument("--output", type=Path, default=None, help="Write Markdown report to this file")
     p.add_argument("--json-output", type=Path, default=None, help="Write aggregate JSON results to this file")
     return p.parse_args(argv)
@@ -669,20 +659,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             datasets_to_eval.append((non_stats, non_cases))
 
     engine_specs: List[Tuple[str, Optional[Path], bool]] = []
-    want_stat = args.engine in ("both", "stat")
-    want_ane = args.engine in ("both", "ane")
-    if want_ane and not args.neural_lm.exists():
-        print(f"[warn] CoreML neural LM not found at {args.neural_lm}; skipping ANE mode.", file=sys.stderr)
-        want_ane = False
+    want_lexicon = args.engine in ("all", "lexicon")
+    want_neural = args.engine in ("all", "neural")
+    if want_neural and not args.models_dir.exists():
+        print(f"[warn] Neural models directory not found at {args.models_dir}; skipping neural mode.", file=sys.stderr)
+        want_neural = False
 
-    if want_stat:
+    if want_lexicon:
         if args.compare_no_fuzzy:
-            engine_specs.append(("Stat (No-Fuzzy)", None, True))
-        engine_specs.append(("Stat (Full)", None, False))
-    if want_ane:
+            engine_specs.append(("Lexicon (No-Fuzzy)", None, True))
+        engine_specs.append(("Lexicon (Full)", None, False))
+    if want_neural:
         if args.compare_no_fuzzy:
-            engine_specs.append(("CoreML ANE (No-Fuzzy)", args.neural_lm, True))
-        engine_specs.append(("CoreML ANE (Full)", args.neural_lm, False))
+            engine_specs.append(("Neural (No-Fuzzy)", args.models_dir, True))
+        engine_specs.append(("Neural (Full)", args.models_dir, False))
 
     if not engine_specs:
         print("[error] No runnable engine configuration selected.", file=sys.stderr)
@@ -695,7 +685,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             ds_path = tmpdir / f"{st.name}.jsonl"
             write_jsonl(ds_path, cases)
             results_by_dataset[st.name] = {}
-            for label, nlm_path, no_fuzzy in engine_specs:
+            for label, m_dir, no_fuzzy in engine_specs:
                 safe_lbl = re.sub(r"[^a-zA-Z0-9_]+", "_", label).strip("_")
                 sum_path = tmpdir / f"{st.name}_{safe_lbl}_summary.json"
                 print(f"[eval] {st.name} ({len(cases)} cases) | {label} ...", file=sys.stderr)
@@ -705,9 +695,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     summary_json_path=sum_path,
                     lexicon_bin=args.lexicon_bin,
                     scheme_path=args.scheme,
-                    gram_path=args.gram if args.gram.exists() else None,
-                    en_lm_path=None if args.no_en_lm else (args.en_lm if args.en_lm.exists() else None),
-                    neural_lm_path=nlm_path,
+                    models_dir=m_dir,
                     no_fuzzy=no_fuzzy,
                     sealed=True,
                 )

@@ -1,26 +1,26 @@
 import Foundation
 
-/// Collision-safety tier for dynamic workspace identifiers (clipboard, session history, project symbols).
+/// Collision-safety classification for dynamic workspace identifiers (clipboard, session history, project symbols).
 /// Prevents short Xiaohe-colliding code tokens (e.g. `ui`, `ts`, `go`, `code`, `data`, `make`, `push`)
 /// from hijacking everyday Chinese typing.
-public enum WorkspaceTokenTier: String, Sendable, Equatable {
-    /// Safe to boost directly in the lattice lexicon:
+public enum WorkspaceTokenSafety: String, Sendable, Equatable {
+    /// Safe to boost directly in the lexicon overlay:
     /// - length >= 5, OR
     /// - length >= 3 with explicit non-lowercase signals (uppercase, digit, `_`, `-`, `.`).
-    case tier1Safe
+    case safe
 
     /// Short (2–4 lowercase ASCII letters, e.g. `ui`, `ts`, `go`, `db`, `api`, `log`, `code`, `http`).
     /// Prone to Xiaohe syllable/boundary collisions or overwriting canonical acronym casing (`API`/`HTTP`).
-    /// Must NEVER unconditionally boost the lattice lexicon; reserved as a weak context feature
-    /// for the post-lattice disambiguator.
-    case tier2Colliding
+    /// Must NEVER unconditionally boost the lexicon overlay; reserved as a weak context feature
+    /// for the neural rescorer.
+    case colliding
 
     /// Too short (<2), too long (>48), contains non-identifier characters, or looks like a secret/token.
     case ignored
 }
 
 public enum WorkspaceIdentifierClassifier {
-    public static func classify(_ rawToken: String, scheme: ShuangpinScheme) -> WorkspaceTokenTier {
+    public static func classify(_ rawToken: String, scheme: ShuangpinScheme) -> WorkspaceTokenSafety {
         let token = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
         guard token.count >= 2, token.count <= 48 else { return .ignored }
         guard token.allSatisfy({ ch in
@@ -32,26 +32,26 @@ public enum WorkspaceIdentifierClassifier {
         if looksLikeSecretOrHash(token) { return .ignored }
 
         // Any 2-letter pure-letter token (even uppercase like `UI`, `TS`, `Go`, `ID`, `OK`) is
-        // looked up case-insensitively during Xiaohe Shuangpin typing, so it must stay in Tier-2
-        // and never unconditionally boost the lattice lexicon.
+        // looked up case-insensitively during Xiaohe Shuangpin typing, so it must stay colliding
+        // and never unconditionally boost the lexicon overlay.
         if token.count == 2 && token.allSatisfy(\.isLetter) {
-            return .tier2Colliding
+            return .colliding
         }
 
         let hasExplicitTechSignal = token.contains(where: {
             $0.isUppercase || $0.isNumber || $0 == "_" || $0 == "-" || $0 == "."
         })
         if hasExplicitTechSignal || token.count >= 5 {
-            return .tier1Safe
+            return .safe
         }
 
         // All 2..4 lowercase ASCII tokens are collision-prone in Xiaohe Shuangpin
         // (direct syllables like `ui`/`ts`/`code`, cross-syllable boundaries like `db`/`pr`/`log`,
         // or lowercase duplicates of uppercase acronyms like `api`/`http`/`json`).
         if token.count <= 4 {
-            return .tier2Colliding
+            return .colliding
         }
-        return .tier1Safe
+        return .safe
     }
 
     /// Reject common high-entropy secrets/hashes (hex hashes >= 16 chars, JWT-like or `sk-`/`ghp_` tokens).

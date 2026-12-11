@@ -1,8 +1,8 @@
 import Foundation
 
-/// Ultra-lightweight dictionary, fuzzy-typo, and prefix fallback decoder for `G15NeuralEngine`.
+/// Ultra-lightweight dictionary, fuzzy-typo, and prefix fallback decoder for `NeuralEngine`.
 ///
-/// Replaces the legacy 6,500-line Lattice + RimeGram + EnglishStatisticalLM + ClassLM + Reranker stack
+/// Replaces the legacy statistical decoder stack
 /// with a focused ~0.2 ms `MmapLexicon` + `KeyboardGeometry` + `UserMemory` lookup & compact Beam DP:
 /// 1. Frequency-ranked single-key Chinese initial lookup (`L == 1`)
 /// 2. Full-span dictionary word/phrase recall & odd-length prefix lookup (`lookupChineseOddPrefix`)
@@ -435,13 +435,13 @@ public final class LexiconFallbackDecoder: @unchecked Sendable {
             if hasForgotten && memSnap.isForgotten(rawCode: lowerStr, text: text) {
                 totalScore += UserMemorySnapshot.forgottenScorePenalty
             }
-            // Note: Candidate.fuzzyPenalty is conventionally stored as negative (matching legacy Lattice) OR magnitude;
-            // G15NeuralEngine checks `fb.fuzzyPenalty < -0.01`, so store negative penalty `-st.fuzzyPenalty`.
+            // Note: Candidate.fuzzyPenalty is conventionally stored as negative;
+            // NeuralEngine checks `fb.fuzzyPenalty < -0.01`, so store negative penalty `-st.fuzzyPenalty`.
             let cand = Candidate(
                 text: text,
                 rawCode: rawCode,
                 score: totalScore,
-                source: .l1Lexicon,
+                source: .lexicon,
                 segments: st.segments,
                 consumedCodeLength: L,
                 fuzzyPenalty: -st.fuzzyPenalty
@@ -455,7 +455,7 @@ public final class LexiconFallbackDecoder: @unchecked Sendable {
                 text: rawCode,
                 rawCode: rawCode,
                 score: -999.0,
-                source: .l1Lexicon,
+                source: .lexicon,
                 segments: [DecodedSegment(rawSlice: rawCode, text: rawCode, isEnglish: true)],
                 consumedCodeLength: L
             )
@@ -495,7 +495,7 @@ public final class LexiconFallbackDecoder: @unchecked Sendable {
                     text: entry.text,
                     rawCode: rawCode,
                     score: entry.score - 10.0 - Double(rawCode.count - plen),
-                    source: .l1Lexicon,
+                    source: .lexicon,
                     segments: [DecodedSegment(rawSlice: slice, text: entry.text, isEnglish: false)],
                     consumedCodeLength: plen
                 ))
@@ -513,7 +513,7 @@ public final class LexiconFallbackDecoder: @unchecked Sendable {
                             text: entry.text,
                             rawCode: rawCode,
                             score: entry.score - 9.0,
-                            source: .l1Lexicon,
+                            source: .lexicon,
                             segments: [DecodedSegment(rawSlice: slice, text: entry.text, isEnglish: true, isProperNoun: entry.isProperNoun)],
                             consumedCodeLength: elen
                         ), at: 0)
@@ -530,7 +530,7 @@ public final class LexiconFallbackDecoder: @unchecked Sendable {
                             text: entry.text,
                             rawCode: rawCode,
                             score: entry.score - 8.5,
-                            source: .l1Lexicon,
+                            source: .lexicon,
                             segments: [DecodedSegment(rawSlice: slice, text: entry.text, isEnglish: entry.isEnglish, isProperNoun: entry.isProperNoun)],
                             consumedCodeLength: elen
                         ), at: 0)
@@ -565,7 +565,7 @@ public final class LexiconFallbackDecoder: @unchecked Sendable {
                 text: rawCode,
                 rawCode: rawCode,
                 score: 10.0,
-                source: .l1Lexicon,
+                source: .lexicon,
                 segments: [DecodedSegment(rawSlice: rawCode, text: rawCode, isEnglish: true)],
                 consumedCodeLength: 1
             )]
@@ -581,7 +581,7 @@ public final class LexiconFallbackDecoder: @unchecked Sendable {
                 text: entry.text,
                 rawCode: rawCode,
                 score: entry.score,
-                source: .l1Lexicon,
+                source: .lexicon,
                 segments: [DecodedSegment(rawSlice: rawCode, text: entry.text, isEnglish: false)],
                 consumedCodeLength: 1
             ))
@@ -591,7 +591,7 @@ public final class LexiconFallbackDecoder: @unchecked Sendable {
                 text: rawCode,
                 rawCode: rawCode,
                 score: -10.0,
-                source: .l1Lexicon,
+                source: .lexicon,
                 segments: [DecodedSegment(rawSlice: rawCode, text: rawCode, isEnglish: true)],
                 consumedCodeLength: 1
             ))

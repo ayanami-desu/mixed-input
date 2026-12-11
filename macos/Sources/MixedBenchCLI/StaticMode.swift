@@ -36,7 +36,6 @@ private struct StaticModeSummary: Codable {
     let p95_us: Double
     let p99_us: Double
     let stage_dp_p50_us: Double
-    let stage_rerank_p50_us: Double
     let kspc: Double
     let prefix_reach_hits: Int
     let prefix_reach_total: Int
@@ -152,7 +151,6 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
     var outputs: [String] = []
     var latencies: [Double] = []
     var dpUsSamples: [Double] = []
-    var rerankUsSamples: [Double] = []
     var exactHits = 0
     var caseInsensitiveHits = 0
     var top5Hits = 0
@@ -189,14 +187,14 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
         let ctx = TypingContext(
             precedingText: preceding,
             appPrior: appPrior,
-            workspaceTier2Tokens: config.workspaceTier2Tokens
+            workspaceCollidingTokens: config.workspaceCollidingTokens
         )
 
         let t0 = DispatchTime.now().uptimeNanoseconds
         let cands: [Candidate]
         let stageTimings: DecodeStageTimings
-        if let mixed = activeEngine as? MixedEngine {
-            (cands, stageTimings) = mixed.decodeWithTimings(rawCode: testCase.raw_code, context: ctx, limit: max(5, opts.topK))
+        if let lexiconEngine = activeEngine as? LexiconEngine {
+            (cands, stageTimings) = lexiconEngine.decodeWithTimings(rawCode: testCase.raw_code, context: ctx, limit: max(5, opts.topK))
         } else {
             cands = activeEngine.decode(rawCode: testCase.raw_code, context: ctx, limit: max(5, opts.topK))
             stageTimings = DecodeStageTimings()
@@ -205,7 +203,6 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
         let elapsedMs = Double(t1 &- t0) / 1_000_000.0
         latencies.append(elapsedMs)
         dpUsSamples.append(Double(stageTimings.dpNs) / 1_000.0)
-        rerankUsSamples.append(Double(stageTimings.rerankNs) / 1_000.0)
 
         let topText = cands.first?.text ?? ""
         let topTexts = cands.map(\.text)
@@ -302,7 +299,6 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
     let p95Us = p95 * 1_000.0
     let p99Us = p99 * 1_000.0
     let dpP50Us = percentile(dpUsSamples.sorted(), 0.50)
-    let rerankP50Us = percentile(rerankUsSamples.sorted(), 0.50)
     let top1Pct = total > 0 ? (Double(exactHits) * 100.0 / Double(total)) : 0.0
     let ciTop1Pct = total > 0 ? (Double(caseInsensitiveHits) * 100.0 / Double(total)) : 0.0
     let top5Pct = total > 0 ? (Double(top5Hits) * 100.0 / Double(total)) : 0.0
@@ -314,13 +310,13 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
 
     fputs(
         String(
-            format: "[MixedBenchCLI] Top1: %d/%d (%.1f%%) | CI-Top1: %d/%d (%.1f%%) | Top5: %d/%d (%.1f%%) | CER: %.2f%% (%d/%d) | CN-Hijack FPR: %d/%d (%.1f%%) | P50: %.3f ms (%.1f us) | P95: %.3f ms (%.1f us) | P99: %.3f ms (%.1f us) | Stages P50: dp=%.1f us, rerank=%.1f us\n",
+            format: "[MixedBenchCLI] Top1: %d/%d (%.1f%%) | CI-Top1: %d/%d (%.1f%%) | Top5: %d/%d (%.1f%%) | CER: %.2f%% (%d/%d) | CN-Hijack FPR: %d/%d (%.1f%%) | P50: %.3f ms (%.1f us) | P95: %.3f ms (%.1f us) | P99: %.3f ms (%.1f us) | Stages P50: dp=%.1f us\n",
             exactHits, total, top1Pct,
             caseInsensitiveHits, total, ciTop1Pct,
             top5Hits, total, top5Pct,
             cerPct, totalCEREdits, totalCERRefChars,
             cnHijackFP, cnTargetTotal, fpPct,
-            p50, p50Us, p95, p95Us, p99, p99Us, dpP50Us, rerankP50Us
+            p50, p50Us, p95, p95Us, p99, p99Us, dpP50Us
         ),
         stderr
     )
@@ -385,7 +381,6 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
             p95_us: roundTo(p95Us, decimals: 2),
             p99_us: roundTo(p99Us, decimals: 2),
             stage_dp_p50_us: roundTo(dpP50Us, decimals: 2),
-            stage_rerank_p50_us: roundTo(rerankP50Us, decimals: 2),
             kspc: roundTo(kspc, decimals: 4),
             prefix_reach_hits: prefixReachHits,
             prefix_reach_total: prefixReachTotal,

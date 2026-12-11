@@ -94,7 +94,7 @@ class OracleLexicon:
         return codes
 
     def encode_cn_fallback(self, text: str) -> Optional[str]:
-        """Encode a pure CJK string using pypinyin (if available) or sqlite DP."""
+        """Encode a pure CJK string using pypinyin (if available) or lexicon.bin DP."""
         global _PYPINYIN_PHRASES_LOADED
         if _HAS_PYPINYIN and _SCHEME is not None:
             if not _PYPINYIN_PHRASES_LOADED:

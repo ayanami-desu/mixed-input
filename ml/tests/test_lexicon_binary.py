@@ -1,4 +1,4 @@
-"""Unit tests for Spec A binary lexicon compiler (`lexicon_binary.py`), cleaning rules, and CLI."""
+"""Unit tests for Lexicon Binary v1 (MXLEX01) compiler (`lexicon_binary.py`), cleaning rules, and CLI."""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ REPO_ROOT = ROOT.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 from mixed_ml.lexicon_binary import (
-    CLASS_NAME_TO_ID,
     FLAG_IS_AMBIGUOUS_TECH_3,
     FLAG_IS_ENGLISH,
     FLAG_IS_FUZZY_ELIGIBLE,
@@ -127,13 +126,13 @@ class TestLexiconBinaryAndCleaning(unittest.TestCase):
                 "---\nname: ext\n...\n"
                 "可以的\tke yi de\t100\n"  # dangling tail -> dropped
                 "还是把\thai shi ba\t100\n"  # dangling tail -> dropped
-                "自动关\tzi dong guan\t100\n",  # kept when no .gram, or dropped if dangling
+                "自动关\tzi dong guan\t100\n",  # kept when non-dangling, dropped if dangling
                 encoding="utf-8",
             )
             dict_tencent = tmp / "tencent.dict.yaml"
             dict_tencent.write_text(
                 "---\nname: tencent\n...\n"
-                "可以尝\t100\n"  # unannotated without .gram -> dropped
+                "可以尝\t100\n"  # unannotated len >= 3 phrase -> dropped
                 "还是把\t100\n",
                 encoding="utf-8",
             )

@@ -1,13 +1,13 @@
 # MixedInput 技术栈与系统架构
 
-MixedInput 是一款面向 macOS（Apple Silicon）的原生无切换中英混输输入法（默认小鹤双拼），采用 **薄外壳 + XPC 独立引擎进程隔离 + 两阶段端侧 ANE 神经流式解码（G1.5）+ 轻量词典兜底** 架构。
+MixedInput 是一款面向 macOS（Apple Silicon）的原生无切换中英混输输入法（默认小鹤双拼），采用 **薄外壳 + XPC 独立引擎进程隔离 + 端侧两阶段神经流式引擎（`NeuralEngine`）+ 轻量词典兜底（`LexiconEngine`）** 架构。
 
-> 历史归档：旧版单进程 V2 联合词图架构（`MixedLatticeDecoder` + 万象 `.gram` + `en_lm.bin` + 20 维 `CandidateReranker`）完整快照已保留在 Git Tag `v2-lattice-archive`。
+> 历史归档：旧版单进程词图架构（Legacy Lattice，含原词图解码器、万象 `.gram`、`en_lm.bin` 与 20 维 `CandidateReranker`）完整快照已保留在 Git Tag `v2-lattice-archive`。
 
 核心工程原则：
-- **进程隔离与零断联热更新**：`MixedInputApp`（IMK 薄外壳）只负责键盘事件路由、候选窗渲染与上下文采集，不含任何重型模型；所有 CoreML 模型、词库与记忆库全部隔离在独立进程 `MixedInputEngine.xpc` 中。引擎崩溃自动秒级重连，日常更新引擎/模型通过 [hot_update_engine.sh](../scripts/hot_update_engine.sh) 零断联热替换，不重启外壳、不断联浏览器与 IDE。
-- **第一性原理端侧神经解码**：由 Apple Neural Engine（ANE）上的 Pass 1 字符/双拼联合解码模型（`g15_pass1.mlmodelc`，~2.5 ms）+ Pass 2 句级语义重排模型（`MiniMind2-26M` INT8，`L=64`，~5.7 ms）承担核心中英混输与语境消歧，配合 ~660 行 [LexiconFallbackDecoder.swift](../macos/Sources/MixedCore/Decoder/LexiconFallbackDecoder.swift) 处理单键声母、拼写纠错、奇数前缀与翻页词库兜底。
-- **确定性低延迟**：`O(N log N)` Int64 最小堆 BPE 分词（~0.17 ms）+ 倒序整数 Trie 词组匹配 + Pass 1 与词典兜底并发执行，全场景 CPU 侧总耗时压至 **~1 ms**，带 32 字前文连续段落打字 P50 **9.8 ms** / P95 **12.1 ms**（单帧 60 Hz 内），流式单调性 **100%**。
+- **进程隔离与零断联热更新**：`MixedInputApp`（IMK 薄外壳）只负责键盘事件路由、候选窗渲染与上下文采集，不含任何重型模型；所有 CoreML 模型、词库与记忆库全部隔离在独立进程 `MixedInputEngine.xpc` 中（通过 `UserDefaults` `"DisableNeuralEngine"` 开关控制是否禁用神经引擎，XPC `engineKind` 报告 `"neural"` 或 `"lexicon"`）。引擎崩溃自动秒级重连，日常更新引擎/模型通过 [hot_update_engine.sh](../scripts/hot_update_engine.sh) 零断联热替换，不重启外壳、不断联浏览器与 IDE。
+- **第一性原理端侧神经解码**：由 Apple Neural Engine（ANE）上的一阶段流式解码器（模型 `decoder.mlmodelc`，~2.5 ms）+ 二阶段语境重打分器（`NeuralRescorer`，模型 `rescorer.mlmodelc`，底模为 `MiniMind2-26M` INT8，`L=64`，~5.7 ms）承担核心中英混输与语境消歧，配合 ~660 行 `LexiconEngine`（内部使用 [LexiconFallbackDecoder.swift](../macos/Sources/MixedCore/Decoder/LexiconFallbackDecoder.swift)）处理单键声母、拼写纠错、奇数前缀与翻页词库兜底。
+- **确定性低延迟**：`O(N log N)` Int64 最小堆 BPE 分词（~0.17 ms）+ 倒序整数 Trie 词组匹配 + 一阶段流式解码器与词典兜底并发执行，全场景 CPU 侧总耗时压至 **~1 ms**，带 32 字前文连续段落打字 P50 **9.8 ms** / P95 **12.1 ms**（单帧 60 Hz 内），流式单调性 **100%**。
 
 ---
 
@@ -24,13 +24,13 @@ MixedInput 是一款面向 macOS（Apple Silicon）的原生无切换中英混�
   │
   │  ── NSXPCConnection (EngineXPCClient，崩溃自动重连 + 250 ms 超时直出兜底) ──▶
   │
-  ▼ [2. 独立引擎进程 · MixedInputEngine.xpc (EngineRuntime)]
-  │  ├─ Pass 1 ANE (g15_pass1.mlmodelc, 1×105, ~2.5 ms) ──┐
-  │  │    └─ 4-State FSA Beam Decode（按步缓存双拼 Top-K + 倒序整数 Trie 词组加分）
-  │  │                                                     ├─▶ 并发执行，隐藏词典耗时
-  │  ├─ LexiconFallbackDecoder (~0.2–0.5 ms) ─────────────┘
-  │  │    ├─ MmapLexicon (lexicon.bin, 72 MB 零拷贝只读双拼/英文/SymSpell)
-  │  │    ├─ LexiconStore (热词 + Tier-1 工作区标识符不可变快照)
+  ▼ [2. 独立引擎进程 · MixedInputEngine.xpc (EngineRuntime: engineKind "neural" / "lexicon")]
+  │  ├─ 一阶段流式解码器 ANE (decoder.mlmodelc, 1×105, ~2.5 ms) ──┐
+  │  │    └─ 4-State FSA Beam Decode（按步缓存双拼 Top-K + 倒序整数 Trie 词组加分，.neuralDecoder）
+  │  │                                                                        ├─▶ 并发执行，隐藏词典耗时
+  │  ├─ LexiconEngine / LexiconFallbackDecoder (~0.2–0.5 ms, .lexicon) ───────┘
+  │  │    ├─ MmapLexicon (lexicon.bin, 72 MB Lexicon Binary v1 / MXLEX01 零拷贝只读双拼/英文/SymSpell)
+  │  │    ├─ LexiconStore (热词 + 工作区安全词 safe / 易碰撞短词 colliding 不可变快照)
   │  │    └─ UserMemory (user.sqlite WAL 异步落盘 + 不可变内存快照)
   │  │
   │  ├─ 候选融合与全长键耗优先（保证 100% 消费全部输入键，不吞尾键）
@@ -38,9 +38,9 @@ MixedInput 是一款面向 macOS（Apple Silicon）的原生无切换中英混�
   │  │    ├─ 个人记忆 / 话题缓存 / englishHeavy 提权注入
   │  │    └─ 奇数前缀与高频全长词典补位
   │  │
-  │  └─ Pass 2 ANE (MiniMind2-26M INT8, B=8, L=64, ~5.7 ms)
+  │  └─ 二阶段语境重打分器 NeuralRescorer ANE (rescorer.mlmodelc, 底模 MiniMind2-26M INT8, B=8, L=64, ~5.7 ms)
   │       ├─ ByteLevelBPETokenizer（Int64 双向链表 + 最小堆 O(N log N)，~0.17 ms）
-  │       └─ 句级条件对数概率重排 + 8 维线性校准 + 硬 CN 防劫持护栏 + 1-shot 记忆护栏
+  │       └─ 句级条件对数概率重打分（.neuralRescorer）+ 8 维线性校准 + 硬 CN 防劫持护栏 + 1-shot 记忆护栏
   │
   ▼ [3. 候选渲染 / 排版输出 / 异步记忆回写]
      ├─ CandidateWindowController：7 键单行条 + 可展开等宽滚动网格
@@ -56,10 +56,10 @@ MixedInput 是一款面向 macOS（Apple Silicon）的原生无切换中英混�
 
 | 路径 | 体积 | 用途 |
 |---|---:|---|
-| `models/g15/g15_pass1.mlmodelc` | ~38 MB | G1.5 Pass 1 流式双拼/混输 ANE 模型 |
-| `models/g15/neural_lm.mlmodelc` | ~25 MB | G1.5 Pass 2 (`MiniMind2-26M` L=64 INT8) 重排 ANE 模型 |
-| `models/g15/g15_lexicon.bin` + `g15_vocab.json` + `g15_calibrator.json` + `neural_lm_tokenizer.json` | ~8 MB | Pass 1 词表/二元词典/校准器与 Pass 2 BPE 分词器 |
-| `lexicon.bin` | ~72 MB | 零拷贝只读二进制词库（万象中文 + 雾凇单字/英文 + SymSpell 1-edit 索引） |
+| `models/neural/decoder.mlmodelc` | ~38 MB | 一阶段流式解码器双拼/混输 ANE 模型 |
+| `models/neural/rescorer.mlmodelc` | ~25 MB | 二阶段语境重打分器（`NeuralRescorer`，底模 `MiniMind2-26M` L=64 INT8）ANE 模型 |
+| `models/neural/decoder_lexicon.bin` + `decoder_vocab.json` + `calibrator.json` + `rescorer_tokenizer.json` | ~8 MB | 一阶段流式解码器词表/二元词典/校准器与二阶段语境重打分器 BPE 分词器 |
+| `lexicon.bin` | ~72 MB | 词库二进制格式 v1（`Lexicon Binary v1`，魔数 `MXLEX01`）零拷贝只读词库（万象中文 + 雾凇单字/英文 + SymSpell 1-edit 索引） |
 | `user.sqlite` | ~4 MB | 个人词频、上下文边际、遗忘表与自定义词（WAL 模式） |
 
 用户热词配置位于 `~/.config/mixed-input/hotwords.yaml`，支持文件变更热重载，亦可通过独立管理端 `MixedInputManager` 图形化管理。
@@ -69,7 +69,7 @@ MixedInput 是一款面向 macOS（Apple Silicon）的原生无切换中英混�
 ## 三、工程模块一览
 
 - **macOS Swift 工程**（[macos/Package.swift](../macos/Package.swift) & [macos/project.yml](../macos/project.yml)）：
-  - `MixedCore`：核心解码引擎（`G15NeuralEngine`、`CoreMLNeuralLM`、`ByteLevelBPETokenizer`、`LexiconFallbackDecoder`）、零拷贝词库与记忆（`MmapLexicon`、`LexiconStore`、`UserMemory`）、上下文与排版（`ContextProvider`、`WorkspaceHotwordService`、`MixedTextFormatter`、`ClauseLanguageStateMachine`）、XPC 协议与客户端（`EngineXPCProtocol`、`EngineXPCClient`）。
+  - `MixedCore`：核心解码引擎（`NeuralEngine`、`NeuralRescorer`、`ByteLevelBPETokenizer`、`LexiconEngine`、`LexiconFallbackDecoder`；候选来源 `CandidateSource` 为 `.lexicon` / `.neuralDecoder` / `.neuralRescorer`）、零拷贝词库与记忆（`MmapLexicon`、`LexiconStore`、`UserMemory`）、上下文与排版（`ContextProvider`、`WorkspaceHotwordService`、`MixedTextFormatter`、`ClauseLanguageStateMachine`）、XPC 协议与客户端（`EngineXPCProtocol`、`EngineXPCClient`）。
   - `MixedInputApp`：极简 IMK 外壳、候选窗与 HUD。
   - `MixedInputEngine`：独立 XPC 解码服务进程（`EngineRuntime`）。
   - `MixedInputManager`：个人词频统计与热词管理辅助 App。

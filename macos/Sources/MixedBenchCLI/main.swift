@@ -4,8 +4,8 @@ import MixedCore
 private func printUsage() {
     fputs(
         "Usage: mixed-bench [--mode <static|streaming|session|formatting|paragraph>] --lexicon-bin <lexicon.bin> --scheme <xiaohe.json> --dataset <benchmark.jsonl> "
-            + "[--g15-dir <models/g15>] [--top-k <int>] [--no-fuzzy] "
-            + "[--hotwords <hotwords.yaml>] [--workspace-noise <identifiers.txt>] [--noise-mode <tiered|naive>] "
+            + "[--models-dir <models/neural>] [--top-k <int>] [--no-fuzzy] "
+            + "[--hotwords <hotwords.yaml>] [--workspace-noise <identifiers.txt>] [--noise-mode <filtered|naive>] "
             + "[--verbose-fp] [--sealed] [--output <predictions.jsonl>] [--summary-json <summary.json>]\n",
         stderr
     )
@@ -46,11 +46,11 @@ func run() throws {
         lexiconBinPath: lexiconBinPath,
         schemePath: schemePath,
         datasetPath: datasetPath,
-        g15DirPath: argValue("--g15-dir"),
+        modelsDirPath: argValue("--models-dir"),
         topK: argValue("--top-k").flatMap(Int.init) ?? 5,
         hotwordsPath: argValue("--hotwords"),
         workspaceNoisePath: argValue("--workspace-noise"),
-        noiseMode: (argValue("--noise-mode") ?? "tiered").lowercased(),
+        noiseMode: (argValue("--noise-mode") ?? "filtered").lowercased(),
         enableFuzzyTyping: !args.contains("--no-fuzzy"),
         verboseFP: args.contains("--verbose-fp"),
         sealed: args.contains("--sealed"),

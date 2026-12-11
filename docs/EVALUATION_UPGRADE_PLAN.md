@@ -10,15 +10,15 @@
 
 | 层级 | 数据集 | 定位与使用规则 |
 | :--- | :--- | :--- |
-| **L0 · 回归护栏（Regression Guards）** | `benchmark_all` (296)、`benchmark_heldout` (128)、`benchmark_fluency_v2` (280)、`benchmark_real_pain` (170)、`benchmark_sessions` (60)、`benchmark_formatting` (240) | 日常开发与 CI 必跑，防止低级功能回退；**不再用来证明泛化能力提升** |
-| **L1 · 公开开发集（Dev / Error Analysis）** | `real_multisource_train` (15,914)、`real_multisource_heldout` (999)、`benchmark_wild_blind` (2,000) | 允许抽样做错因分析、特征权重训练与消融实验 |
-| **L2 · 封箱盲测集（Sealed Lockbox）** | 新增 `benchmark_sealed_ood.jsonl` (~3,000 题)、`benchmark_paragraphs.jsonl` (100–200 段)、随机种子 `Wild-Noisy` 动态考卷、纯本地私有 `personal_replay.jsonl` | **严禁打印单题错例、严禁参与任何训练/调参**；仅在里程碑验收时跑一次聚合得分 |
+| **Core · 回归护栏（Regression Guards）** | `benchmark_all` (296)、`benchmark_heldout` (128)、`benchmark_fluency_v2` (280)、`benchmark_real_pain` (170)、`benchmark_sessions` (60)、`benchmark_formatting` (240) | 日常开发与 CI 必跑，防止低级功能回退；**不再用来证明泛化能力提升** |
+| **Dev · 公开开发集（Dev / Error Analysis）** | `real_multisource_train` (15,914)、`real_multisource_heldout` (999)、`benchmark_wild_blind` (2,000) | 允许抽样做错因分析、特征权重训练与消融实验 |
+| **Blind · 封箱盲测集（Sealed Lockbox）** | 新增 `benchmark_sealed_ood.jsonl` (~3,000 题)、`benchmark_paragraphs.jsonl` (100–200 段)、随机种子 `Wild-Noisy` 动态考卷、纯本地私有 `personal_replay.jsonl` | **严禁打印单题错例、严禁参与任何训练/调参**；仅在里程碑验收时跑一次聚合得分 |
 
 ---
 
 ## 二、评分指标升级
 
-在 [scripts/eval_suite.py](../scripts/eval_suite.py) 与 [macos/Sources/MixedBenchCLI/EvaluationModes.swift](../macos/Sources/MixedBenchCLI/EvaluationModes.swift) 中补充两项关键指标，与原有 `Strict Top-1` 并列报告：
+在 [scripts/eval_suite.py](../scripts/eval_suite.py) 与 `macos/Sources/MixedBenchCLI/` 评测模式文件（[StaticMode.swift](../macos/Sources/MixedBenchCLI/StaticMode.swift)、[StreamingMode.swift](../macos/Sources/MixedBenchCLI/StreamingMode.swift)、[SessionMode.swift](../macos/Sources/MixedBenchCLI/SessionMode.swift)、[ParagraphMode.swift](../macos/Sources/MixedBenchCLI/ParagraphMode.swift)、[FormattingMode.swift](../macos/Sources/MixedBenchCLI/FormattingMode.swift)）中补充两项关键指标，与原有 `Strict Top-1` 并列报告：
 
 1. **`Case-Insensitive Top-1`（语义精确匹配）**
    - 对比 `expected` 与 `predicted` 时忽略英文部分大小写差异（保留中文精确匹配与盘古空格校验），剥离原帖作者随手大写（如 `Bug` vs `bug`、`Alt` vs `alt`）带来的标注噪声（在 `benchmark_wild_blind` 未进 Top-5 错题中此类差异占比达 37%）。
@@ -67,35 +67,35 @@
 ## 四、分步实施计划
 
 1. **Step 1 · 指标与评测引擎升级（无数据依赖，立即可做）**
-   - 在 `EvaluationModes.swift` 与 `eval_suite.py` 中接入 `Case-Insensitive Top-1`、`CER`、`--sealed` 静默模式，以及 `Wild-Noisy` 动态加噪（支持 `--noise-seed`）。
+   - 在 `MixedBenchCLI` 各模式文件（[StaticMode.swift](../macos/Sources/MixedBenchCLI/StaticMode.swift)、[StreamingMode.swift](../macos/Sources/MixedBenchCLI/StreamingMode.swift)、[SessionMode.swift](../macos/Sources/MixedBenchCLI/SessionMode.swift)、[ParagraphMode.swift](../macos/Sources/MixedBenchCLI/ParagraphMode.swift)）与 [eval_suite.py](../scripts/eval_suite.py) 中接入 `Case-Insensitive Top-1`、`CER`、`--sealed` 静默模式，以及 `Wild-Noisy` 动态加噪（支持 `--noise-seed`）。
 2. **Step 2 · 多源封箱盲测集采集（`build_sealed_ood.py`）**
    - 实现 HuggingFace Datasets Server API、2025–2026 GitHub 时间切分、维基百科 API、阮一峰周刊浅拷贝采集器，产出 `benchmark_sealed_ood.jsonl`（~3,000 题）并通过自动化零重叠校验单测。
 3. **Step 3 · 整段连续多句评测（`--mode paragraph`）**
    - 产出 `benchmark_paragraphs.jsonl`（100–200 段）并在 `mixed-bench` / `eval_suite.py` 接入段落级连续上下文与 `TopicCache` 评测。
-4. **Step 4 · 首次封箱基准存档**
-   - 在当前基线（方案 D + 万象 `.gram` + 现有 CoreML ANE）上跑一次完整新体系基线，作为后续所有优化迭代的真实参照线。
+4. **Step 4 · 首次封箱基准存档（历史归档 · Legacy Lattice 时期）**
+   - 在当时基线（词库二进制格式 v1 `Lexicon Binary v1` + 万象 `.gram` + 旧版 CoreML ANE 语境重打分）上跑一次完整新体系基线，作为后续架构演进的参照线。
 
 ---
 
-## 五、首次 8 维度反记忆化基线存档（2026-12-08）
+## 五、首次 8 维度反记忆化基线存档（2026-12-08，历史归档基线 · Legacy Lattice 时期）
 
-> **评测配置**：Scheme D `lexicon.bin`（`67 MB`）+ `wanxiang-lts-zh-hans.gram`（`366 MiB`）+ 现有 `neural_lm.mlmodelc`（`25 MB` INT8 CoreML ANE）；`eval_suite.py --v2-only --include-sealed --include-paragraphs --wild-noisy-seed 20261209 --wild-noisy-limit 500`；单测 `Swift 75/75`、`Python 25/25`（含全部 11 份数据集零重叠校验）全绿。以下封箱数据（Dim 6 / Dim 8）仅记录聚合指标。
+> **历史归档配置（Legacy Lattice 时期）**：词库二进制格式 v1（`Lexicon Binary v1`，魔数 `MXLEX01`）`lexicon.bin`（`67 MB`）+ `wanxiang-lts-zh-hans.gram`（`366 MiB`）+ 当时旧版 `25 MB` INT8 CoreML ANE 语境重打分模型；执行 `eval_suite.py`（对应现行 `--bench-only --include-sealed --include-paragraphs --wild-noisy-seed 20261209 --wild-noisy-limit 500`）；当时单测 `Swift 75/75`、`Python 25/25`（含全部 11 份数据集零重叠校验）全绿。以下封箱数据（Dim 6 / Dim 8）仅记录聚合指标。
 
-### 5.1 跨层级总览（`MixedInput V2 (Full)`）
+### 5.1 跨层级总览（历史归档 `Legacy Lattice` 全量模式）
 
-| 层级 / 维度 | 数据集（题量） | 统计模型 Top-1 / CI-Top1 / CER | CoreML ANE Top-1 / CI-Top1 / CER | ANE 增益（Top-1 / CER） |
+| 层级 / 维度 | 数据集（题量） | Stat (Full) Top-1 / CI-Top1 / CER | CoreML ANE Top-1 / CI-Top1 / CER | ANE 增益（Top-1 / CER） |
 | :--- | :--- | :---: | :---: | :---: |
-| **L0 · 回归护栏** | `benchmark_all` (296) | 77.0% / 80.4% / 3.71% | 83.4% / 87.2% / 2.72% | `+6.4 pp` / `-0.99 pp` |
-| **L0 · 回归护栏** | `benchmark_heldout` (128) | 78.1% / 82.0% / 4.00% | 85.2% / 89.1% / 2.71% | `+7.1 pp` / `-1.29 pp` |
-| **L0 · 回归护栏** | `benchmark_real_pain` (170) | 81.2% / 81.2% / 10.25% | 85.3% / 85.3% / 7.60% | `+4.1 pp` / `-2.65 pp` |
-| **L0 · 容错护栏** | `benchmark_fluency_v2` (280) | 81.1% (CN-FPR 0.0%) | 87.9% (CN-FPR 0.0%) | `+6.8 pp` |
-| **L0 · 会话/格式** | `sessions` (60) / `formatting` (240) | **60/60 (100%)** / **240/240 (100%)** | 53/60 (88.3%) / **240/240 (100%)** | 统计模式 `7/7` 红线门禁 **PASS** |
-| **L1 · 公开开发集** | `benchmark_wild_blind` (2,000) | 60.8% / 67.6% / 8.89% | 64.5% / 71.6% / 7.71% | `+3.7 pp` / `-1.18 pp` |
-| **L2 · Dim 6 封箱 OOD** | `benchmark_sealed_ood` (3,000) | **58.7% / 63.2% / 9.70%** (CN-FPR 1.0%) | **64.0% / 68.8% / 8.01%** (CN-FPR 0.5%) | **`+5.3 pp` / `-1.69 pp`** |
-| **L2 · Dim 7 动态带噪** | `wild_noisy` (`seed=20261209`, 500) | Noisy **11.5%** (CER 33.27%) · Guard误纠 **0/125** | Noisy **13.6%** (CER 31.22%) · Guard误纠 **0/125** | **`+2.1 pp` / `-2.05 pp`** |
-| **L2 · Dim 8 连续段落** | `benchmark_paragraphs` (149段 / 1,082句) | Real **68.9%** / CI **70.1%** / CER **6.76%** | Real **75.6%** / CI **77.3%** / CER **4.69%** | **`+6.7 pp` / `-2.07 pp`** |
+| **Core · 回归护栏** | `benchmark_all` (296) | 77.0% / 80.4% / 3.71% | 83.4% / 87.2% / 2.72% | `+6.4 pp` / `-0.99 pp` |
+| **Core · 回归护栏** | `benchmark_heldout` (128) | 78.1% / 82.0% / 4.00% | 85.2% / 89.1% / 2.71% | `+7.1 pp` / `-1.29 pp` |
+| **Core · 回归护栏** | `benchmark_real_pain` (170) | 81.2% / 81.2% / 10.25% | 85.3% / 85.3% / 7.60% | `+4.1 pp` / `-2.65 pp` |
+| **Core · 容错护栏** | `benchmark_fluency_v2` (280) | 81.1% (CN-FPR 0.0%) | 87.9% (CN-FPR 0.0%) | `+6.8 pp` |
+| **Core · 会话/格式** | `sessions` (60) / `formatting` (240) | **60/60 (100%)** / **240/240 (100%)** | 53/60 (88.3%) / **240/240 (100%)** | Stat 模式 `7/7` 红线门禁 **PASS** |
+| **Dev · 公开开发集** | `benchmark_wild_blind` (2,000) | 60.8% / 67.6% / 8.89% | 64.5% / 71.6% / 7.71% | `+3.7 pp` / `-1.18 pp` |
+| **Blind · Dim 6 封箱 OOD** | `benchmark_sealed_ood` (3,000) | **58.7% / 63.2% / 9.70%** (CN-FPR 1.0%) | **64.0% / 68.8% / 8.01%** (CN-FPR 0.5%) | **`+5.3 pp` / `-1.69 pp`** |
+| **Blind · Dim 7 动态带噪** | `wild_noisy` (`seed=20261209`, 500) | Noisy **11.5%** (CER 33.27%) · Guard误纠 **0/125** | Noisy **13.6%** (CER 31.22%) · Guard误纠 **0/125** | **`+2.1 pp` / `-2.05 pp`** |
+| **Blind · Dim 8 连续段落** | `benchmark_paragraphs` (149段 / 1,082句) | Real **68.9%** / CI **70.1%** / CER **6.76%** | Real **75.6%** / CI **77.3%** / CER **4.69%** | **`+6.7 pp` / `-2.07 pp`** |
 
-- **流式延迟红线（`benchmark_heldout` 1,961 键）**：统计模式 P50 `85.0 us` / P95 `196.3 us` / P99 `253.5 us`（`100%` Preedit Fidelity、`100%` Monotonicity）；CoreML ANE P50 `2.80 ms` / P95 `4.07 ms` / P99 `5.00 ms`。
+- **流式延迟红线（`benchmark_heldout` 1,961 键）**：Stat 模式 P50 `85.0 us` / P95 `196.3 us` / P99 `253.5 us`（`100%` Preedit Fidelity、`100%` Monotonicity）；CoreML ANE P50 `2.80 ms` / P95 `4.07 ms` / P99 `5.00 ms`。
 
 ### 5.2 Dimension 6 — 封箱跨领域 OOD 分领域明细（3,000 题，零重叠，零热词）
 
@@ -128,6 +128,6 @@
 
 ### 5.5 新基准揭示的真实短板
 
-1. **野生整句模糊纠错远难于手写短句**：L0 `benchmark_fluency_v2` 纠错率 70–80%，但 L2 `Wild-Noisy` 真实长句整句恢复率仅 11.5–13.6%（不过 CER 仍实打实下降了 18–19 个百分点，且 Clean Guard 误纠率为 0.00%）。
-2. **新领域与百科召回（Top-5）天花板**：`wiki_encyclopedia`（Top-5 60.3%）与 `tech_2025_2026`（Top-5 67.3%）的瓶颈主要在上游解码器词库与切分召回，而非重排器（ANE 在 `tech_2025_2026` 上已几乎吃满 Top-5 召回：CI-Top1 66.4% vs Top-5 67.3%）。
+1. **野生整句模糊纠错远难于手写短句**：Core `benchmark_fluency_v2` 纠错率 70–80%，但 Blind `Wild-Noisy` 真实长句整句恢复率仅 11.5–13.6%（不过 CER 仍实打实下降了 18–19 个百分点，且 Clean Guard 误纠率为 0.00%）。
+2. **新领域与百科召回（Top-5）天花板**：`wiki_encyclopedia`（Top-5 60.3%）与 `tech_2025_2026`（Top-5 67.3%）的瓶颈主要在上游解码器词库与切分召回，而非重打分器（ANE 在 `tech_2025_2026` 上已几乎吃满 Top-5 召回：CI-Top1 66.4% vs Top-5 67.3%）。
 3. **现有 CoreML ANE 在未见 OOD 分布上具备扎实泛化**：全 5 个 OOD 领域与 3 个段落领域均实现全线正向提升（`+2.1` 至 `+9.6 pp`），CN-FPR 减半（1.0% → 0.5%）。

@@ -21,9 +21,9 @@ def _build_static_category_breakdown_lines(
     ds_name: str,
     ds_results: Dict[str, StaticSystemMetrics],
 ) -> List[str]:
-    v2_full = ds_results.get("MixedInput V2 (Full)")
-    v2_nf = ds_results.get("MixedInput V2 (No-Fuzzy)")
-    if not v2_full or v2_full.skipped_reason or not v2_full.by_category:
+    bench_full = ds_results.get("MixedInput (Full)")
+    bench_nf = ds_results.get("MixedInput (No-Fuzzy)")
+    if not bench_full or bench_full.skipped_reason or not bench_full.by_category:
         return []
 
     rime_single = ds_results.get("Rime Single-Shot")
@@ -37,18 +37,18 @@ def _build_static_category_breakdown_lines(
     lines: List[str] = [f"#### Per-Category Accuracy Breakdown (`{ds_name}`)", ""]
     if has_rime:
         lines.extend([
-            "| Category | N | Rime Single Top-1 | Rime Oracle Top-1 | V2 (No-Fuzzy) Top-1 | V2 (Full) Top-1 | V2 (Full) Top-5 | KSPC | PrefixReach@7 | CN-FP |",
+            "| Category | N | Rime Single Top-1 | Rime Oracle Top-1 | MixedInput (No-Fuzzy) Top-1 | MixedInput (Full) Top-1 | MixedInput (Full) Top-5 | KSPC | PrefixReach@7 | CN-FP |",
             "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ])
     else:
         lines.extend([
-            "| Category | N | V2 (No-Fuzzy) Top-1 | V2 (Full) Top-1 | V2 (Full) Top-5 | KSPC | PrefixReach@7 | CN-FP |",
+            "| Category | N | MixedInput (No-Fuzzy) Top-1 | MixedInput (Full) Top-1 | MixedInput (Full) Top-5 | KSPC | PrefixReach@7 | CN-FP |",
             "|---|---:|---:|---:|---:|---:|---:|---:|",
         ])
 
-    for cat in sorted(v2_full.by_category.keys()):
-        c_full = v2_full.by_category[cat]
-        c_nf = v2_nf.by_category.get(cat, {}) if (v2_nf and not v2_nf.skipped_reason) else {}
+    for cat in sorted(bench_full.by_category.keys()):
+        c_full = bench_full.by_category[cat]
+        c_nf = bench_nf.by_category.get(cat, {}) if (bench_nf and not bench_nf.skipped_reason) else {}
         n = int(c_full.get("total", 0))
         nf_str = pct_str(int(c_nf.get("top1", 0)), int(c_nf.get("total", 0))) if c_nf else "N/A"
         full_t1 = pct_str(int(c_full.get("top1", 0)), n)
@@ -158,8 +158,8 @@ def build_scorecard_markdown(
     session_summary: Optional[Dict[str, Any]],
     formatting_summary: Optional[Dict[str, Any]],
     noise_mode: str,
-    lexicon_source: str = "SQLite",
-    neural_lm_enabled: bool = False,
+    lexicon_source: str = "lexicon.bin",
+    neural_enabled: bool = False,
     dataset_coverage: Optional[Sequence[Dict[str, Any]]] = None,
     wild_dataset_name: Optional[str] = None,
     multisource_dataset_name: Optional[str] = None,
@@ -177,11 +177,11 @@ def build_scorecard_markdown(
 
     dim_count = 5 + int(bool(sealed_ood_summary)) + int(bool(wild_noisy_summary)) + int(bool(paragraph_summary))
     lines: List[str] = [
-        f"# MixedInput V2 — {dim_count}-Dimension Hard-Standard Scorecard",
+        f"# MixedInput — {dim_count}-Dimension Hard-Standard Scorecard",
         "",
         f"- Generated: `{now_str}`",
         f"- Lexicon mode: `{lexicon_source}`",
-        f"- Neural LM: `{'enabled' if neural_lm_enabled else 'disabled'}`",
+        f"- Neural Engine: `{'enabled' if neural_enabled else 'disabled'}`",
         f"- Noise mode: `{noise_mode}`",
         f"- Hard-Standard Gate Status: **{overall_badge}** (`{passed_count}/{len(gates)}` red-line gates passed)",
         "",
@@ -214,7 +214,7 @@ def build_scorecard_markdown(
 
     # Gate Table
     lines.extend([
-        "## Hard-Standard Red-Line Gates (`MixedInput V2 (Full)`)",
+        "## Hard-Standard Red-Line Gates (`MixedInput (Full)`)",
         "",
         "| Gate | Threshold | Actual | Status |",
         "|---|---|---|---|",
@@ -278,9 +278,9 @@ def build_scorecard_markdown(
                 f"| {pct_val(s.get('candidate_monotonicity'))} "
                 f"| {p50:.3f} / {p95:.3f} / {p99:.3f} ms ({p50 * 1000.0:.0f} / {p95 * 1000.0:.0f} / {p99 * 1000.0:.0f} us) |"
             )
-        full_stream = streaming_results.get("MixedInput V2 (Full)")
+        full_stream = streaming_results.get("MixedInput (Full)")
         if full_stream and full_stream.get("worst_flickers"):
-            lines.extend(["", "### Worst Streaming Flickers (`MixedInput V2 (Full)`)", ""])
+            lines.extend(["", "### Worst Streaming Flickers (`MixedInput (Full)`)", ""])
             lines.extend([
                 "| ID | Category | k | Prefix | Prev Top-1 | Curr Top-1 | Flickers |",
                 "|---|---|---:|---|---|---|---:|",
@@ -318,9 +318,9 @@ def build_scorecard_markdown(
                 f"| {kspc_s} "
                 f"| {p50:.3f} / {p95:.3f} / {p99:.3f} ms ({p50 * 1000.0:.0f} / {p95 * 1000.0:.0f} / {p99 * 1000.0:.0f} us) |"
             )
-        wild_full_stream = wild_streaming_results.get("MixedInput V2 (Full)")
+        wild_full_stream = wild_streaming_results.get("MixedInput (Full)")
         if wild_full_stream and wild_full_stream.get("worst_flickers"):
-            lines.extend(["", "#### Worst Wild Streaming Flickers (`MixedInput V2 (Full)`)", ""])
+            lines.extend(["", "#### Worst Wild Streaming Flickers (`MixedInput (Full)`)", ""])
             lines.extend([
                 "| ID | Category | k | Prefix | Prev Top-1 | Curr Top-1 | Flickers |",
                 "|---|---|---:|---|---|---|---:|",
@@ -336,7 +336,7 @@ def build_scorecard_markdown(
     lines.extend(["## Dimension 3 — Error Tolerance vs False Correction (`No-Fuzzy` vs `Full`)", ""])
     if fluency_no_fuzzy and fluency_full:
         lines.extend([
-            "| Dataset | V2 (No-Fuzzy) Top-1 | V2 (Full) Top-1 | Δ Top-1 | No-Fuzzy CN-FPR | Full CN-FPR |",
+            "| Dataset | MixedInput (No-Fuzzy) Top-1 | MixedInput (Full) Top-1 | Δ Top-1 | No-Fuzzy CN-FPR | Full CN-FPR |",
             "|---|---:|---:|---:|---:|---:|",
         ])
         delta_fl = fluency_full.top1_pct - fluency_no_fuzzy.top1_pct
@@ -456,7 +456,7 @@ def build_scorecard_markdown(
             "| System | Top-1 | CI-Top1 | Top-5 | CER | CN-Hijack FPR | P50 / P95 |",
             "|---|---:|---:|---:|---:|---:|---:|",
         ])
-        for sys_name in ("MixedInput V2 (No-Fuzzy)", "MixedInput V2 (Full)"):
+        for sys_name in ("MixedInput (No-Fuzzy)", "MixedInput (Full)"):
             ov = (sealed_ood_summary.get("overall") or {}).get(sys_name)
             if not ov:
                 continue
@@ -474,7 +474,7 @@ def build_scorecard_markdown(
         if by_dom:
             lines.extend([
                 "",
-                "### Sealed OOD Per-Domain Breakdown (`MixedInput V2 (Full)`)",
+                "### Sealed OOD Per-Domain Breakdown (`MixedInput (Full)`)",
                 "",
                 "| Domain | N | Top-1 | CI-Top1 | Top-5 | CER | CN-FP |",
                 "|---|---:|---:|---:|---:|---:|---:|",
@@ -575,7 +575,7 @@ def build_scorecard_markdown(
 
 def build_json_payload(
     lexicon_bin_path: Path,
-    neural_lm_enabled: bool,
+    neural_enabled: bool,
     wild_dataset_name: Optional[str],
     dataset_coverage: Sequence[Dict[str, Any]],
     gates: Sequence[GateResult],
@@ -613,7 +613,7 @@ def build_json_payload(
         }
     return {
         "lexicon_bin": str(lexicon_bin_path),
-        "neural_lm_enabled": neural_lm_enabled,
+        "neural_enabled": neural_enabled,
         "wild_dataset": wild_dataset_name,
         "dataset_coverage": list(dataset_coverage),
         "gates": [

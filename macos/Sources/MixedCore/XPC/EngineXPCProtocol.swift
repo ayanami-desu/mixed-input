@@ -352,7 +352,7 @@ public final class EngineXPCClient: InputEngine, @unchecked Sendable {
                 text: rawCode,
                 rawCode: rawCode,
                 score: 0.0,
-                source: .l1Lexicon,
+                source: .lexicon,
                 segments: [DecodedSegment(rawSlice: rawCode, text: rawCode, isEnglish: true)],
                 consumedCodeLength: rawCode.count
             )

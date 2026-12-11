@@ -1,4 +1,4 @@
-"""Compact zero-copy binary lexicon compiler (`lexicon.bin` / Spec A) and verifier.
+"""Compact zero-copy binary lexicon compiler (`lexicon.bin` / Lexicon Binary v1 (MXLEX01)) and verifier.
 
 Binary layout (Little-Endian, all sections 8-byte aligned):
   Header (64B)
@@ -15,7 +15,6 @@ Binary layout (Little-Endian, all sections 8-byte aligned):
 
 from __future__ import annotations
 
-import json
 import math
 import os
 import struct
@@ -23,7 +22,7 @@ import zlib
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from mixed_ml.shuangpin import ShuangpinScheme
 
@@ -47,23 +46,9 @@ FLAG_IS_LOW_FREQ_TITLE_CASE_4 = 1 << 6
 FLAG_IS_KNOWN_TECH_3 = 1 << 7
 FLAG_IS_FUZZY_ELIGIBLE = 1 << 8
 FLAG_IS_ENGLISH = 1 << 9
-CLASS_ID_SHIFT = 12
-CLASS_ID_MASK = 0xF << CLASS_ID_SHIFT
+# Bits 12..15 in EntryFlags (UInt16) are reserved/zeroed in MXLEX01 layout.
 
-# Mirrors CrossLingualClass in macos/Sources/MixedCore/Lexicon/CrossLingualClassLM.swift
-CLASS_NAME_TO_ID: Dict[str, int] = {
-    "none": 0,
-    "llm": 1,
-    "aiConcept": 2,
-    "programmingLang": 3,
-    "frameworkUI": 4,
-    "devOpsInfra": 5,
-    "databaseStorage": 6,
-    "genericTechEn": 7,
-    "genericProseEn": 8,
-}
-
-# Pre-encoded decoder symptom-patch sets (migrated from MixedLatticeDecoder.swift)
+# Pre-encoded English lexical conflict and ambiguity sets.
 HIGH_CONFLICT_SHORT_TOKENS = frozenset(
     {
         "ui", "ts", "go", "ai", "js", "os", "pr",
@@ -107,8 +92,6 @@ AMBIGUOUS_TECH_THREE_LETTER_TOKENS = frozenset(
 
 CN_PARTICLE_CHARS = frozenset("了的吧吗啊呢里上中和把着过地得嘛么")
 
-DEFAULT_CLASS_LM_PATH = Path(__file__).resolve().parents[3] / "config" / "class_lm.json"
-
 
 def score_to_score_q(weight: float, score_offset: float = 0.0) -> int:
     """Convert raw weight into fixed-point Q10 log-probability `Int16`."""
@@ -127,24 +110,6 @@ def score_q_to_score(score_q: int) -> float:
 
 def score_q_to_weight(score_q: int) -> float:
     return max(1.0, math.exp(score_q_to_score(score_q) + LOG_NORM) - 1.0)
-
-
-def load_class_token_map(class_lm_path: Optional[Path] = DEFAULT_CLASS_LM_PATH) -> Dict[str, int]:
-    """Load lowercase English token -> 4-bit classID mapping from `config/class_lm.json`."""
-    mapping: Dict[str, int] = {}
-    if class_lm_path is None or not class_lm_path.exists():
-        return mapping
-    data = json.loads(class_lm_path.read_text(encoding="utf-8"))
-    for cls_name, tokens in data.get("tokens", {}).items():
-        cid = CLASS_NAME_TO_ID.get(cls_name, 0)
-        if cid == 0:
-            continue
-        for tok in tokens:
-            mapping[tok.lower()] = cid
-    generic_cid = CLASS_NAME_TO_ID["genericTechEn"]
-    for tok in data.get("genericTechTokens", []):
-        mapping.setdefault(tok.lower(), generic_cid)
-    return mapping
 
 
 def compute_cn_flags(
@@ -183,7 +148,6 @@ def compute_en_flags(
     is_proper: int,
     *,
     is_tech: bool = False,
-    class_map: Optional[Dict[str, int]] = None,
 ) -> int:
     """Compute compile-time `EntryFlags: UInt16` for an English entry."""
     flags = FLAG_IS_ENGLISH
@@ -209,12 +173,6 @@ def compute_en_flags(
         flags |= FLAG_IS_LOW_FREQ_TITLE_CASE_4
     if is_ascii_fuzzy_token(canonical):
         flags |= FLAG_IS_FUZZY_ELIGIBLE
-
-    if class_map:
-        cid = class_map.get(lower_key) or class_map.get(canonical.lower()) or 0
-        if cid:
-            flags |= (cid & 0xF) << CLASS_ID_SHIFT
-            flags |= FLAG_IS_TECH
     return flags
 
 
@@ -253,7 +211,7 @@ def build_shuangpin_bitmap(scheme: ShuangpinScheme) -> bytes:
 
 
 class DartsCloneBuilder:
-    """Pure-Python Darts-clone Double-Array Trie builder matching `RimeGramLM.swift` units."""
+    """Pure-Python Darts-clone Double-Array Trie builder matching `MmapLexicon.swift` units."""
 
     def __init__(self) -> None:
         self._units: List[int] = [0] * 256
@@ -425,7 +383,7 @@ class DartsCloneBuilder:
 
 
 def dat_exact_lookup(units: Sequence[int], key_bytes: bytes) -> Optional[int]:
-    """Lookup exact key in Darts-clone `uint32_t` array (mirrors `RimeGramLM.swift`)."""
+    """Lookup exact key in Darts-clone `uint32_t` array (mirrors `MmapLexicon.swift`)."""
     n = len(units)
     if n == 0 or not key_bytes:
         return None
@@ -474,7 +432,7 @@ def write_lexicon_bin(
     *,
     max_symspell_words: Optional[int] = 35_000,
 ) -> Dict[str, int]:
-    """Compile and atomically write Spec A `lexicon.bin`.
+    """Compile and atomically write Lexicon Binary v1 (MXLEX01) `lexicon.bin`.
 
     Parameters
     ----------

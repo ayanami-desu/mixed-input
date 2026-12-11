@@ -4,7 +4,7 @@ import os
 
 /// Out-of-process decoding runtime hosted exclusively inside `MixedInputEngine.xpc`.
 ///
-/// Isolates all heavy, crash-prone, and frequently iterated components (CoreML G1.5 Pass 1/2,
+/// Isolates all heavy, crash-prone, and frequently iterated components (CoreML neural decoder & rescorer,
 /// MmapLexicon, SQLite UserMemory, LexiconFallbackDecoder, WorkspaceHotwordService)
 /// away from the thin `IMKServer` shell (`MixedInputApp`).
 final class EngineRuntime: @unchecked Sendable {
@@ -138,15 +138,15 @@ final class EngineRuntime: @unchecked Sendable {
         let snap = stateLock.withLock { settings }
         let formatter = MixedTextFormatter(settings: snap.formattingSettings)
 
-        let g15Dir = SettingsStore.g15ModelsDirectoryURL
+        let neuralDir = SettingsStore.neuralModelsDirectoryURL
         let prefs = UserDefaults(suiteName: "io.mixedinput.preferences")
-        let disableG15 = (prefs?.bool(forKey: "DisableG15Engine") ?? false)
-            || UserDefaults.standard.bool(forKey: "DisableG15Engine")
-        let hasG15Pass1 = FileManager.default.fileExists(
-            atPath: g15Dir.appendingPathComponent("g15_pass1.mlmodelc").path
+        let disableNeural = (prefs?.bool(forKey: "DisableNeuralEngine") ?? false)
+            || UserDefaults.standard.bool(forKey: "DisableNeuralEngine")
+        let hasNeuralDecoder = FileManager.default.fileExists(
+            atPath: neuralDir.appendingPathComponent("decoder.mlmodelc").path
         )
 
-        let fallbackEngine = MixedEngine(
+        let fallbackEngine = LexiconEngine(
             scheme: scheme,
             lexicon: lexicon,
             mmapLexicon: mmapLexicon,
@@ -157,17 +157,17 @@ final class EngineRuntime: @unchecked Sendable {
 
         let builtEngine: any InputEngine
         let kind: String
-        if !disableG15, hasG15Pass1,
-           let g15 = G15NeuralEngine(
-               modelDirectory: g15Dir,
+        if !disableNeural, hasNeuralDecoder,
+           let neural = NeuralEngine(
+               modelDirectory: neuralDir,
                fallback: fallbackEngine,
                userMemory: userMemory
            ) {
-            builtEngine = g15
-            kind = "g15_neural"
+            builtEngine = neural
+            kind = "neural"
         } else {
             builtEngine = fallbackEngine
-            kind = "lexicon_fallback"
+            kind = "lexicon"
         }
 
         stateLock.withLock {
@@ -178,7 +178,7 @@ final class EngineRuntime: @unchecked Sendable {
 
     private func invalidateFallbackCache() {
         let current = stateLock.withLock { activeEngine }
-        ((current as? G15NeuralEngine)?.fallback ?? (current as? MixedEngine))?.decoder.invalidateCache()
+        ((current as? NeuralEngine)?.fallback ?? (current as? LexiconEngine))?.decoder.invalidateCache()
     }
 
     private func waitUntilReady(timeout: TimeInterval = 4.0) -> (any InputEngine)? {
@@ -209,10 +209,10 @@ final class EngineRuntime: @unchecked Sendable {
         }
 
         let ctx: TypingContext
-        if request.context.workspaceTier2Tokens.isEmpty,
-           let tier2 = workspaceService?.currentSnapshot().tier2Tokens,
-           !tier2.isEmpty {
-            ctx = request.context.withWorkspaceTier2(tier2)
+        if request.context.workspaceCollidingTokens.isEmpty,
+           let colliding = workspaceService?.currentSnapshot().collidingTokens,
+           !colliding.isEmpty {
+            ctx = request.context.withWorkspaceColliding(colliding)
         } else {
             ctx = request.context
         }
@@ -302,10 +302,10 @@ final class EngineRuntime: @unchecked Sendable {
             _ = self.bootstrapGroup.wait(timeout: .now() + 4.0)
             guard let ws = self.workspaceService, let lex = self.lexicon else { return }
             let snap = ws.refreshFromEnvironment()
-            lex.setWorkspaceTier1Overlay(snap.tier1Tokens)
+            lex.setWorkspaceSafeOverlay(snap.safeTokens)
             self.invalidateFallbackCache()
 
-            let currentTokens = Set(snap.tier1Tokens.values).union(snap.tier2Tokens)
+            let currentTokens = Set(snap.safeTokens.values).union(snap.collidingTokens)
             let newTokens = currentTokens.subtracting(self.lastObservedWorkspaceTokens)
             self.lastObservedWorkspaceTokens = currentTokens
             if !newTokens.isEmpty {
@@ -321,7 +321,7 @@ final class EngineRuntime: @unchecked Sendable {
             _ = self.bootstrapGroup.wait(timeout: .now() + 4.0)
             guard let ws = self.workspaceService, let lex = self.lexicon else { return }
             let snap = ws.ingestText(text)
-            lex.setWorkspaceTier1Overlay(snap.tier1Tokens)
+            lex.setWorkspaceSafeOverlay(snap.safeTokens)
             self.stateLock.withLock { self.activeEngine }?.observeTopicText(text)
         }
     }

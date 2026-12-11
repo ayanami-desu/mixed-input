@@ -3,13 +3,13 @@ import Foundation
 import CoreML
 #endif
 
-/// Synchronous Apple Neural Engine (`CPU_AND_NE`) neural language model scorer for Top-K reranking.
+/// Synchronous Apple Neural Engine (`CPU_AND_NE`) neural language model rescorer for Top-K rescoring.
 ///
-/// Loads an optional compiled CoreML model (`neural_lm.mlmodelc`) alongside its compact ByteLevel BPE
-/// tokenizer (`neural_lm_tokenizer.json`), auto-detects its compiled `(batchSize, seqLen)` tensor shape,
+/// Loads an optional compiled CoreML model (`rescorer.mlmodelc`) alongside its compact ByteLevel BPE
+/// tokenizer (`rescorer_tokenizer.json`), auto-detects its compiled `(batchSize, seqLen)` tensor shape,
 /// and computes exact conditional joint log-probabilities (`sum_logp`) in ~2.4–3.2 ms on Apple Silicon
 /// with zero GPU wake-up and reusable input buffers.
-public final class CoreMLNeuralLM: @unchecked Sendable {
+public final class NeuralRescorer: @unchecked Sendable {
     public let batchSize: Int
     public let seqLen: Int
     public let tokenizer: ByteLevelBPETokenizer
@@ -72,7 +72,7 @@ public final class CoreMLNeuralLM: @unchecked Sendable {
         let count = min(candidates.count, batchSize)
 
         // Cap preceding context conservatively so candidates are never truncated inside `seqLen`.
-        // When exported with L>=60 (e.g. G1.5 v2.1 Pass 2 L=64), allow up to 32 chars of left context.
+        // When exported with L>=60 (e.g. NeuralRescorer L=64), allow up to 32 chars of left context.
         let maxCandChars = candidates.prefix(count).map(\.count).max() ?? 1
         let ctxCap = seqLen >= 60 ? 32 : 16
         let maxCtxChars = max(0, min(ctxCap, seqLen - maxCandChars - 4))

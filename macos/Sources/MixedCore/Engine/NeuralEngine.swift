@@ -3,11 +3,11 @@ import Foundation
 import CoreML
 #endif
 
-/// End-to-end G1.5 Streaming Neural IME Engine (Pass 1 ANE 27.3M + Bigram-Coupled 4-State FSA + Pass 2 ANE 26M).
+/// End-to-end Streaming Neural IME Engine (Neural Decoder ANE + Bigram-Coupled 4-State FSA + Neural Rescorer ANE).
 ///
-/// Conforms to `InputEngine` as a minimal drop-in upgrade on top of `MixedInput`, reusing `CoreMLNeuralLM`
-/// for Pass 2 rescoring and `UserMemory` / `MixedEngine` for 1-shot user adaptation and >64-char fallback.
-public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
+/// Conforms to `InputEngine` as a drop-in neural decoder, reusing `NeuralRescorer`
+/// for Stage 2 rescoring and `UserMemory` / `LexiconEngine` for 1-shot user adaptation and >64-char fallback.
+public final class NeuralEngine: InputEngine, @unchecked Sendable {
     private static let maxCtx = 40
     private static let maxKeys = 64
     private static let encLen = 105
@@ -158,7 +158,7 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
 
     private struct FsaCandidate {
         let text: String
-        let p1Score: Double
+        let decoderScore: Double
         let lexScore: Double
         let hasEn: Bool
         let nSwitches: Int
@@ -170,7 +170,7 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
 
         init(
             text: String,
-            p1Score: Double,
+            decoderScore: Double,
             lexScore: Double,
             hasEn: Bool,
             nSwitches: Int,
@@ -181,7 +181,7 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
             bypassHijackGuard: Bool = false
         ) {
             self.text = text
-            self.p1Score = p1Score
+            self.decoderScore = decoderScore
             self.lexScore = lexScore
             self.hasEn = hasEn
             self.nSwitches = nSwitches
@@ -193,9 +193,9 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
         }
     }
 
-    public let fallback: MixedEngine
+    public let fallback: LexiconEngine
     public let userMemory: UserMemory
-    public let pass2LM: CoreMLNeuralLM?
+    public let rescorer: NeuralRescorer?
 
     private let idToTok: [String]
     private let idToFirstScalar: [UInt32]
@@ -211,10 +211,10 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
 
     private let calWeights: [Double]
     private let cnHijackMargin: Double
-    private let parallelFallbackQueue = DispatchQueue(label: "io.mixedinput.g15.fallback", qos: .userInteractive)
+    private let parallelFallbackQueue = DispatchQueue(label: "io.mixedinput.neural.fallback", qos: .userInteractive)
 
     #if canImport(CoreML)
-    private let pass1Model: MLModel
+    private let decoderModel: MLModel
     private let encIDsArray: MLMultiArray
     private let shiftIDsArray: MLMultiArray
     private let padBiasArray: MLMultiArray
@@ -222,14 +222,14 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
     private let predictLock = NSLock()
     #endif
 
-    public init?(modelDirectory: URL, fallback: MixedEngine, userMemory: UserMemory) {
+    public init?(modelDirectory: URL, fallback: LexiconEngine, userMemory: UserMemory) {
         #if canImport(CoreML)
-        let pass1URL = modelDirectory.appendingPathComponent("g15_pass1.mlmodelc")
-        let vocabURL = modelDirectory.appendingPathComponent("g15_vocab.json")
-        let lexURL = modelDirectory.appendingPathComponent("g15_lexicon.bin")
-        let calURL = modelDirectory.appendingPathComponent("g15_calibrator.json")
+        let decoderURL = modelDirectory.appendingPathComponent("decoder.mlmodelc")
+        let vocabURL = modelDirectory.appendingPathComponent("decoder_vocab.json")
+        let lexURL = modelDirectory.appendingPathComponent("decoder_lexicon.bin")
+        let calURL = modelDirectory.appendingPathComponent("calibrator.json")
 
-        guard FileManager.default.fileExists(atPath: pass1URL.path),
+        guard FileManager.default.fileExists(atPath: decoderURL.path),
               let vocabData = try? Data(contentsOf: vocabURL),
               let vocabFile = try? JSONDecoder().decode(VocabFile.self, from: vocabData) else {
             return nil
@@ -237,7 +237,7 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
 
         let cfg = MLModelConfiguration()
         cfg.computeUnits = .cpuAndNeuralEngine
-        guard let loadedPass1 = try? MLModel(contentsOf: pass1URL, configuration: cfg) else {
+        guard let loadedDecoder = try? MLModel(contentsOf: decoderURL, configuration: cfg) else {
             return nil
         }
 
@@ -305,7 +305,7 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
 
         self.fallback = fallback
         self.userMemory = userMemory
-        self.pass1Model = loadedPass1
+        self.decoderModel = loadedDecoder
         self.encIDsArray = encArr
         self.shiftIDsArray = shArr
         self.padBiasArray = pbArr
@@ -331,9 +331,9 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
             self.cnHijackMargin = -2.0
         }
 
-        let p2ModelURL = modelDirectory.appendingPathComponent("neural_lm.mlmodelc")
-        let p2TokURL = modelDirectory.appendingPathComponent("neural_lm_tokenizer.json")
-        self.pass2LM = CoreMLNeuralLM(modelURL: p2ModelURL, tokenizerURL: p2TokURL)
+        let rescorerModelURL = modelDirectory.appendingPathComponent("rescorer.mlmodelc")
+        let rescorerTokenizerURL = modelDirectory.appendingPathComponent("rescorer_tokenizer.json")
+        self.rescorer = NeuralRescorer(modelURL: rescorerModelURL, tokenizerURL: rescorerTokenizerURL)
 
         warmup()
         #else
@@ -342,7 +342,7 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
     }
 
     #if canImport(CoreML)
-    private init?(sharing base: G15NeuralEngine, fallback: MixedEngine, userMemory: UserMemory) {
+    private init?(sharing base: NeuralEngine, fallback: LexiconEngine, userMemory: UserMemory) {
         guard let encArr = try? MLMultiArray(shape: [1, NSNumber(value: Self.encLen)], dataType: .int32),
               let shArr = try? MLMultiArray(shape: [1, NSNumber(value: Self.encLen)], dataType: .int32),
               let pbArr = try? MLMultiArray(shape: [1, 1, 1, NSNumber(value: Self.encLen)], dataType: .float32),
@@ -355,7 +355,7 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
         }
         self.fallback = fallback
         self.userMemory = userMemory
-        self.pass2LM = base.pass2LM
+        self.rescorer = base.rescorer
         self.idToTok = base.idToTok
         self.idToFirstScalar = base.idToFirstScalar
         self.tokToID = base.tokToID
@@ -368,7 +368,7 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
         self.phraseTrie = base.phraseTrie
         self.calWeights = base.calWeights
         self.cnHijackMargin = base.cnHijackMargin
-        self.pass1Model = base.pass1Model
+        self.decoderModel = base.decoderModel
         self.encIDsArray = encArr
         self.shiftIDsArray = shArr
         self.padBiasArray = pbArr
@@ -377,9 +377,9 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
     #endif
 
     /// Lightweight thread-safe rebind sharing loaded CoreML weights/vocab/lexicon with a fresh fallback and UserMemory.
-    public func rebinding(fallback: MixedEngine, userMemory: UserMemory) -> G15NeuralEngine {
+    public func rebinding(fallback: LexiconEngine, userMemory: UserMemory) -> NeuralEngine {
         #if canImport(CoreML)
-        return G15NeuralEngine(sharing: self, fallback: fallback, userMemory: userMemory) ?? self
+        return NeuralEngine(sharing: self, fallback: fallback, userMemory: userMemory) ?? self
         #else
         return self
         #endif
@@ -396,12 +396,12 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
         }
 
         // Fast-path single keystroke (`L == 1`): use frequency-ranked MmapLexicon + UserMemory from fallback,
-        // and optionally apply context-aware Pass 2 rescoring when preceding text is present.
+        // and optionally apply context-aware rescoring when preceding text is present.
         if rawCode.count == 1 {
             return decodeSingleKey(rawCode: rawCode, context: context, limit: limit)
         }
 
-        // Overlap lightweight LexiconFallbackDecoder (~0.15-0.47ms) with Pass 1 ANE inference (~2.46ms)
+        // Overlap lightweight LexiconFallbackDecoder (~0.15-0.47ms) with Stage 1 ANE inference (~2.46ms)
         // so fallback decode incurs zero wall-clock latency on the critical path.
         final class FallbackBox: @unchecked Sendable {
             var result: [Candidate] = []
@@ -420,7 +420,7 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
             fbGroup.leave()
         }
 
-        let fsaCands = runPass1AndFSA(rawCode: rawCode, context: context.precedingText, beamSize: 20)
+        let fsaCands = runDecoderAndFSA(rawCode: rawCode, context: context.precedingText, beamSize: 20)
         fbGroup.wait()
 
         guard !fsaCands.isEmpty else {
@@ -446,14 +446,14 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
         let hasUserMargins = memSnap.hasUserMargins
         let isOddLong = (rawCode.count >= 3 && rawCode.count % 2 == 1)
 
-        // Compute Pass 1 EN vs CN margin for Hard CN-Hijack Guard
-        let bestCnP1 = fsaCands.first(where: { !$0.hasEn })?.p1Score ?? -1e9
-        let bestEnP1 = fsaCands.first(where: { $0.hasEn })?.p1Score ?? -1e9
-        let p1EnMargin = bestEnP1 - bestCnP1
+        // Compute Stage 1 EN vs CN margin for Hard CN-Hijack Guard
+        let bestCnDecoder = fsaCands.first(where: { !$0.hasEn })?.decoderScore ?? -1e9
+        let bestEnDecoder = fsaCands.first(where: { $0.hasEn })?.decoderScore ?? -1e9
+        let decoderEnMargin = bestEnDecoder - bestCnDecoder
         let top1IsPureCn = !fsaCands[0].hasEn
         let top1HasOovEn = fsaCands[0].hasEn && cachedHasUnknownEn(fsaCands[0].text)
-        let top1LowConfidence = (fsaCands[0].p1Score / Double(max(1, rawCode.count))) < -2.2
-        // High-precision fuzzy trigger: MixedEngine's fallback only ranks a fuzzy repair at #1 when
+        let top1LowConfidence = (fsaCands[0].decoderScore / Double(max(1, rawCode.count))) < -2.2
+        // High-precision fuzzy trigger: LexiconEngine's fallback only ranks a fuzzy repair at #1 when
         // no clean exact parse exists (0% false positive on clean_cn_fuzzy_guard).
         let fallbackTopIsFuzzy = (fallbackFullSpan.first?.fuzzyPenalty ?? 0.0) < -0.01
         let hasFallbackFuzzy = fallbackTopIsFuzzy || fallbackFullSpan.prefix(4).contains(where: { $0.fuzzyPenalty < -0.01 })
@@ -462,9 +462,9 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
         })
         let enableTypoRescue = fallbackTopIsFuzzy || (hasFallbackFuzzy && (top1HasOovEn || top1LowConfidence)) || hasCleanFallbackForOov
 
-        // Build Pass 2 candidate pool: keep Pass 1 Top-4/5 intact while promoting or injecting high-value
-        // fallback candidates into the Pass 2 batch (batchSize=8).
-        // CRITICAL: if a candidate already exists later in `fsaCands`, preserve its TRUE `p1Score`
+        // Build rescorer candidate pool: keep decoder Top-4/5 intact while promoting or injecting high-value
+        // fallback candidates into the rescorer batch (batchSize=8).
+        // CRITICAL: if a candidate already exists later in `fsaCands`, preserve its TRUE `decoderScore`
         // (never overwrite it with a synthetic floor or `-1e9` sentinel!).
         var existingFsaByText: [String: FsaCandidate] = [:]
         existingFsaByText.reserveCapacity(fsaCands.count)
@@ -476,17 +476,17 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
         let headKeep = enableTypoRescue ? min(4, fsaCands.count) : min(5, fsaCands.count)
         var headSeen = Set(fsaCands.prefix(headKeep).map(\.text))
         var injected: [FsaCandidate] = []
-        let maxInject = min(4, max(2, (pass2LM?.batchSize ?? 8) - headKeep))
+        let maxInject = min(4, max(2, (rescorer?.batchSize ?? 8) - headKeep))
 
         func safeAnchor(forHasEn fbHasEn: Bool, fallbackOffset: Double) -> Double {
-            let matching = fbHasEn ? bestEnP1 : bestCnP1
+            let matching = fbHasEn ? bestEnDecoder : bestCnDecoder
             if matching > -1e8 { return matching - fallbackOffset }
-            return fsaCands[0].p1Score - fallbackOffset
+            return fsaCands[0].decoderScore - fallbackOffset
         }
 
         func makeInjectedFsa(
             from fb: Candidate,
-            p1Score: Double,
+            decoderScore: Double,
             lexScore: Double,
             isTypoRescue: Bool = false,
             bypassHijackGuard: Bool = false
@@ -494,7 +494,7 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
             if let existing = existingFsaByText[fb.text] {
                 return FsaCandidate(
                     text: existing.text,
-                    p1Score: max(existing.p1Score, p1Score),
+                    decoderScore: max(existing.decoderScore, decoderScore),
                     lexScore: existing.lexScore,
                     hasEn: existing.hasEn,
                     nSwitches: existing.nSwitches,
@@ -522,7 +522,7 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
             let nSpaces = fb.text.filter { $0 == " " }.count
             return FsaCandidate(
                 text: fb.text,
-                p1Score: p1Score,
+                decoderScore: decoderScore,
                 lexScore: lexScore,
                 hasEn: hasEn,
                 nSwitches: switches,
@@ -534,18 +534,18 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
             )
         }
 
-        // Priority 1: Typo / transpose / English SymSpell rescues when Pass 1 emitted OOV gibberish
-        // or MixedEngine lattice itself chose a fuzzy repair at #1
+        // Priority 1: Typo / transpose / English SymSpell rescues when decoder emitted OOV gibberish
+        // or LexiconEngine itself chose a fuzzy repair at #1
         if enableTypoRescue {
             var typoCount = 0
             for fb in fallbackFullSpan.prefix(6) where !fb.isPartial {
                 guard !cachedHasUnknownEn(fb.text) else { continue }
                 guard headSeen.insert(fb.text).inserted else { continue }
                 let fuzzyAdj = fb.fuzzyPenalty < -0.01 ? (0.10 * max(fb.fuzzyPenalty, -6.0)) : 0.0
-                let baseP1 = fsaCands[0].p1Score - (top1HasOovEn ? 0.25 : 0.55) + fuzzyAdj - Double(typoCount) * 0.20
+                let baseDecoderScore = fsaCands[0].decoderScore - (top1HasOovEn ? 0.25 : 0.55) + fuzzyAdj - Double(typoCount) * 0.20
                 injected.append(makeInjectedFsa(
                     from: fb,
-                    p1Score: baseP1,
+                    decoderScore: baseDecoderScore,
                     lexScore: 0.6,
                     isTypoRescue: true,
                     bypassHijackGuard: true
@@ -555,7 +555,7 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
             }
         }
 
-        // Priority 2: User-memory / TopicCache / englishHeavy short-EN hits missing from Pass 1 head
+        // Priority 2: User-memory / TopicCache / englishHeavy short-EN hits missing from decoder head
         if injected.count < maxInject {
             let headMaxCache: Double = hasActiveTopics
                 ? (fsaCands.prefix(headKeep).map {
@@ -581,10 +581,10 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
 
                 if uMargin > 0.25 || isBetterTopicHit || isEnHeavyMatch || hasUserFreq {
                     guard headSeen.insert(fb.text).inserted else { continue }
-                    let refP1 = safeAnchor(forHasEn: fbHasEn, fallbackOffset: 0.55)
+                    let refDecoderScore = safeAnchor(forHasEn: fbHasEn, fallbackOffset: 0.55)
                     injected.append(makeInjectedFsa(
                         from: fb,
-                        p1Score: refP1 - Double(injected.count) * 0.15,
+                        decoderScore: refDecoderScore - Double(injected.count) * 0.15,
                         lexScore: 0.5,
                         isTypoRescue: false,
                         bypassHijackGuard: true
@@ -602,7 +602,7 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
                 guard headSeen.insert(fb.text).inserted else { continue }
                 injected.append(makeInjectedFsa(
                     from: fb,
-                    p1Score: cnAnchor - Double(oddCount) * 0.18,
+                    decoderScore: cnAnchor - Double(oddCount) * 0.18,
                     lexScore: 0.7,
                     isTypoRescue: false,
                     bypassHijackGuard: false
@@ -618,11 +618,11 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
             for fb in fallbackFullSpan where !fb.isPartial && fb.text.contains(where: MixedTextFormatter.isCJK) {
                 guard headSeen.insert(fb.text).inserted else { continue }
                 let fbHasEn = fb.text.contains(where: { $0.isASCII && $0.isLetter })
-                let matchingScores = fsaCands.prefix(6).filter { $0.hasEn == fbHasEn }.map(\.p1Score)
-                let p1Floor = (matchingScores.min() ?? safeAnchor(forHasEn: fbHasEn, fallbackOffset: 0.0)) - 0.75
+                let matchingScores = fsaCands.prefix(6).filter { $0.hasEn == fbHasEn }.map(\.decoderScore)
+                let decoderFloor = (matchingScores.min() ?? safeAnchor(forHasEn: fbHasEn, fallbackOffset: 0.0)) - 0.75
                 injected.append(makeInjectedFsa(
                     from: fb,
-                    p1Score: p1Floor - Double(backupCount) * 0.25,
+                    decoderScore: decoderFloor - Double(backupCount) * 0.25,
                     lexScore: 0.5,
                     isTypoRescue: false,
                     bypassHijackGuard: false
@@ -640,7 +640,7 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
         }
 
         // First-principles key consumption: if full-span candidates consuming all `L` keys exist,
-        // keep them ahead of suspended `L-1` tail candidates so Pass 2 devotes all batch slots to
+        // keep them ahead of suspended `L-1` tail candidates so the rescorer devotes all batch slots to
         // comparing complete hypotheses and never drops the user's last keystroke.
         let hasFullSpanCandidate = mergedFsa.contains(where: { $0.consumedCodeLength >= rawCode.count })
             || fallbackFullSpan.contains(where: { !$0.isPartial && $0.consumedCodeLength >= rawCode.count })
@@ -652,12 +652,12 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
             }
         }
 
-        // Pass 2 ANE Rescoring (CoreMLNeuralLM) for >=3 keystrokes, or 2-key single-char when preceding context exists
-        var p2Scores: [Double]? = nil
-        let allowPass2 = rawCode.count >= 3 || (rawCode.count == 2 && !context.precedingText.isEmpty)
-        if let pass2LM, allowPass2, mergedFsa.count >= 2 {
-            let scoreN = min(mergedFsa.count, pass2LM.batchSize)
-            p2Scores = pass2LM.scoreCandidates(
+        // Stage 2 ANE Rescoring (NeuralRescorer) for >=3 keystrokes, or 2-key single-char when preceding context exists
+        var rescorerScores: [Double]? = nil
+        let allowRescorer = rawCode.count >= 3 || (rawCode.count == 2 && !context.precedingText.isEmpty)
+        if let rescorer, allowRescorer, mergedFsa.count >= 2 {
+            let scoreN = min(mergedFsa.count, rescorer.batchSize)
+            rescorerScores = rescorer.scoreCandidates(
                 context: context.precedingText,
                 candidates: mergedFsa.prefix(scoreN).map(\.text)
             )
@@ -667,28 +667,28 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
         var scored: [(cand: Candidate, finalScore: Double, forgotten: Bool, incompleteTail: Bool, origIdx: Int)] = []
         scored.reserveCapacity(mergedFsa.count + fallbackFullSpan.count + 4)
 
-        let p2Count = p2Scores?.count ?? 0
-        let p2Min = p2Scores?.min() ?? 0.0
+        let rescorerCount = rescorerScores?.count ?? 0
+        let rescorerMin = rescorerScores?.min() ?? 0.0
 
         for (idx, fc) in mergedFsa.enumerated() {
             let segs = Self.buildSegments(text: fc.text, rawCode: rawCode)
             let isKnownCleanEn = fc.hasEn && !cachedHasUnknownEn(fc.text)
 
             var score: Double
-            if let p2s = p2Scores, idx < p2Count {
-                let p2LP = p2s[idx]
-                score = w[0] * fc.p1Score
-                    + w[1] * p2LP
+            if let rScores = rescorerScores, idx < rescorerCount {
+                let rescorerLP = rScores[idx]
+                score = w[0] * fc.decoderScore
+                    + w[1] * rescorerLP
                     + w[2] * fc.lexScore
                     + w[3] * (fc.hasEn ? 1.0 : 0.0)
                     + w[4] * Double(fc.nSwitches)
                     + w[5] * Double(fc.nSpaces)
                     + w[6] * Double(fc.text.count)
                     + w[7] * fc.cnRatio
-            } else if p2Scores != nil {
-                score = w[0] * fc.p1Score + w[1] * (p2Min - 4.0) + w[2] * fc.lexScore
+            } else if rescorerScores != nil {
+                score = w[0] * fc.decoderScore + w[1] * (rescorerMin - 4.0) + w[2] * fc.lexScore
             } else {
-                score = fc.p1Score
+                score = fc.decoderScore
             }
 
             // OOV gibberish penalty ONLY when fallback actually produced a clean fuzzy/CJK rescue
@@ -706,7 +706,7 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
                 : 0.0
 
             // Hard CN-Hijack Guard (with explicit exemptions for user-preferred / topic-cached / englishHeavy / typo-rescued EN)
-            if p2Scores != nil, idx < p2Count, top1IsPureCn, fc.hasEn, p1EnMargin < cnHijackMargin {
+            if rescorerScores != nil, idx < rescorerCount, top1IsPureCn, fc.hasEn, decoderEnMargin < cnHijackMargin {
                 let exempt = fc.bypassHijackGuard
                     || marginScore > 0.4
                     || cacheScore > 0.4
@@ -754,7 +754,7 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
                 text: fc.text,
                 rawCode: rawCode,
                 score: score,
-                source: p2Scores != nil ? .disambiguator : .l1Lexicon,
+                source: rescorerScores != nil ? .neuralRescorer : .neuralDecoder,
                 segments: segs,
                 consumedCodeLength: fc.consumedCodeLength
             )
@@ -764,8 +764,8 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
 
         // Append remaining full-span dictionary candidates for rich paging BEFORE single-char prefixes
         // so common words (e.g. 实际 / 世纪 / 时机) always appear in full-word pages and never vanish.
-        // High-value UserMemory / TopicCache hits were already promoted into Pass 2 in Priority 2 above,
-        // so tail paging items must stay strictly below Pass-2-scored candidates.
+        // High-value UserMemory / TopicCache hits were already promoted into Stage 2 in Priority 2 above,
+        // so tail paging items must stay strictly below rescored candidates.
         var existingTexts = Set(scored.map { $0.cand.text })
         let tailBaseScore = (scored.map(\.finalScore).min() ?? 0.0) - 0.5
         for (fbIdx, fb) in fallbackFullSpan.enumerated() where existingTexts.insert(fb.text).inserted {
@@ -785,7 +785,7 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
                 text: uText,
                 rawCode: rawCode,
                 score: uScore,
-                source: .l1Lexicon,
+                source: .lexicon,
                 segments: Self.buildSegments(text: uText, rawCode: rawCode),
                 consumedCodeLength: rawCode.count
             )
@@ -825,11 +825,11 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
         guard base.count >= 2 else { return Array(base.prefix(limit)) }
 
         let trimmedCtx = context.precedingText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedCtx.isEmpty, let pass2LM else {
+        guard !trimmedCtx.isEmpty, let rescorer else {
             return Array(base.prefix(limit))
         }
 
-        // Only rescore single-char CJK candidates with Pass 2 when context exists, while strictly respecting
+        // Only rescore single-char CJK candidates with the neural rescorer when context exists, while strictly respecting
         // explicit user memory preferences so 1-shot single-key corrections are never overridden.
         let memSnap = userMemory.snapshot()
         let rawLower = rawCode.lowercased()
@@ -840,8 +840,8 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
             return Array(base.prefix(limit))
         }
 
-        let scoreN = min(base.count, pass2LM.batchSize)
-        guard let lmScores = pass2LM.scoreCandidates(
+        let scoreN = min(base.count, rescorer.batchSize)
+        guard let lmScores = rescorer.scoreCandidates(
             context: trimmedCtx,
             candidates: base.prefix(scoreN).map(\.text)
         ), lmScores.count == scoreN, let maxLM = lmScores.max() else {
@@ -849,8 +849,8 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
         }
 
         let baseTop = base[0].score
-        var reranked: [(cand: Candidate, score: Double, forgotten: Bool, idx: Int)] = []
-        reranked.reserveCapacity(base.count)
+        var rescored: [(cand: Candidate, score: Double, forgotten: Bool, idx: Int)] = []
+        rescored.reserveCapacity(base.count)
         for (i, c) in base.enumerated() {
             let forgotten = hasForgotten && memSnap.isForgotten(rawCode: rawLower, text: c.text)
             let priorNorm = c.score - baseTop // <= 0
@@ -864,14 +864,14 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
                 combined = priorNorm - 6.0
             }
             if forgotten { combined -= 50.0 }
-            reranked.append((c, combined, forgotten, i))
+            rescored.append((c, combined, forgotten, i))
         }
-        reranked.sort {
+        rescored.sort {
             if $0.forgotten != $1.forgotten { return !$0.forgotten }
             if $0.score != $1.score { return $0.score > $1.score }
             return $0.idx < $1.idx
         }
-        return Array(reranked.prefix(limit).map(\.cand))
+        return Array(rescored.prefix(limit).map(\.cand))
     }
 
     /// Check whether `text` contains any multi-character ASCII alphabetic token unknown to English lexicons/hotwords.
@@ -1004,10 +1004,10 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
         fallback.observeTopicText(text)
     }
 
-    // MARK: - Pass 1 ANE Forward + Zero-Centered Bigram-Coupled 4-State FSA
+    // MARK: - Stage 1 Neural Decoder ANE Forward + Zero-Centered Bigram-Coupled 4-State FSA
 
     #if canImport(CoreML)
-    private func runPass1AndFSA(rawCode: String, context: String, beamSize: Int) -> [FsaCandidate] {
+    private func runDecoderAndFSA(rawCode: String, context: String, beamSize: Int) -> [FsaCandidate] {
         let rawChars = Array(rawCode.prefix(Self.maxKeys))
         let L = rawChars.count
         let ctxChars = Array(context.suffix(Self.maxCtx))
@@ -1054,7 +1054,7 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
         }
 
         let copied: (modeBuf: [Float32], spaceBuf: [Float32], cnIsFP16: Bool, cnFP16Buf: [Float16], cnFP32Buf: [Float32])? = autoreleasepool {
-            guard let out = try? pass1Model.prediction(from: inputProvider),
+            guard let out = try? decoderModel.prediction(from: inputProvider),
                   let modeArr = out.featureValue(for: "mode_logp")?.multiArrayValue,
                   let spaceArr = out.featureValue(for: "space_logp")?.multiArrayValue,
                   let cnArr = out.featureValue(for: "cn_delta")?.multiArrayValue else {
@@ -1279,7 +1279,7 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
                         ))
 
                         // 1b. Tail 1-key jianpin CN_EMIT (odd-length prefixes like dvl -> 对了, nihkw -> 你好我).
-                        // Pass 1's cn_delta is only supervised on even CN_EMIT steps, so score trailing 1-key
+                        // Neural decoder's cn_delta is only supervised on even CN_EMIT steps, so score trailing 1-key
                         // completions using lexicon bigram/phrase continuity + corpus frequency rank instead of noisy cn_delta.
                         if isLast {
                             let jpBase = b.score + mCnCont + spLP + tailJianpinPenalty
@@ -1515,7 +1515,7 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
             let consumed = (b.inCnCont && L > 1) ? (L - 1) : L
             return FsaCandidate(
                 text: txt,
-                p1Score: b.score,
+                decoderScore: b.score,
                 lexScore: b.lexScore,
                 hasEn: b.hasEn,
                 nSwitches: b.nSwitches,
@@ -1534,7 +1534,7 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
     }
 
     private func warmup() {
-        _ = runPass1AndFSA(rawCode: "nihk", context: "", beamSize: 4)
+        _ = runDecoderAndFSA(rawCode: "nihk", context: "", beamSize: 4)
     }
     #endif
 
@@ -1574,6 +1574,7 @@ public final class G15NeuralEngine: InputEngine, @unchecked Sendable {
             return (-8.5, [:], [:])
         }
         return data.withUnsafeBytes { raw -> (Double, [UInt32: Float], [String: Float]) in
+            // Prebuilt decoder_lexicon.bin on disk uses the "G15L" binary format magic header.
             guard let base = raw.baseAddress,
                   raw[0] == UInt8(ascii: "G"), raw[1] == UInt8(ascii: "1"),
                   raw[2] == UInt8(ascii: "5"), raw[3] == UInt8(ascii: "L") else {

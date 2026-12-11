@@ -165,9 +165,9 @@ public final class SettingsStore: @unchecked Sendable {
         appSupportDirectory.appendingPathComponent("user.sqlite")
     }
 
-    /// Primary G1.5 neural streaming IME model directory (`models/g15`).
-    public static var g15ModelsDirectoryURL: URL {
-        appSupportDirectory.appendingPathComponent("models/g15", isDirectory: true)
+    /// Primary neural streaming IME model directory (`models/neural`).
+    public static var neuralModelsDirectoryURL: URL {
+        appSupportDirectory.appendingPathComponent("models/neural", isDirectory: true)
     }
 
     public static var userHotwordsURL: URL {

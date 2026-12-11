@@ -7,41 +7,38 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-V2_ROOT = Path(__file__).resolve().parents[4]
+BENCH_ROOT = Path(__file__).resolve().parents[4]
 
-DEFAULT_RIME_BIN = V2_ROOT / "ml" / "build" / "rime_eval"
-DEFAULT_ORACLE_SCRIPT = V2_ROOT / "ml" / "tools" / "make_oracle.py"
-DEFAULT_RIME_SHARED = V2_ROOT / "ml" / "build" / "rime-ice"
+DEFAULT_RIME_BIN = BENCH_ROOT / "ml" / "build" / "rime_eval"
+DEFAULT_ORACLE_SCRIPT = BENCH_ROOT / "ml" / "tools" / "make_oracle.py"
+DEFAULT_RIME_SHARED = BENCH_ROOT / "ml" / "build" / "rime-ice"
 DEFAULT_RIME_USER = Path("/tmp/rime-eval-user")
 
-DEFAULT_V2_BIN = V2_ROOT / "macos" / ".build" / "release" / "mixed-bench"
+DEFAULT_BENCH_BIN = BENCH_ROOT / "macos" / ".build" / "release" / "mixed-bench"
 
 DEFAULT_APP_SUPPORT = Path.home() / "Library" / "Application Support" / "MixedInput"
 DEFAULT_LEXICON_BIN = DEFAULT_APP_SUPPORT / "lexicon.bin"
-DEFAULT_G15_DIR = DEFAULT_APP_SUPPORT / "models" / "g15"
-DEFAULT_GRAM = DEFAULT_APP_SUPPORT / "wanxiang-lts-zh-hans.gram"
-DEFAULT_EN_LM = DEFAULT_APP_SUPPORT / "en_lm.bin"
-DEFAULT_NEURAL_LM = DEFAULT_APP_SUPPORT / "models" / "neural_lm.mlmodelc"
-DEFAULT_SCHEME = V2_ROOT / "config" / "shuangpin" / "xiaohe.json"
-DEFAULT_HOTWORDS = V2_ROOT / "config" / "user_hotwords.example.yaml"
-DEFAULT_NOISE = V2_ROOT / "ml" / "data" / "workspace_noise_500.txt"
+DEFAULT_MODELS_DIR = DEFAULT_APP_SUPPORT / "models" / "neural"
+DEFAULT_SCHEME = BENCH_ROOT / "config" / "shuangpin" / "xiaohe.json"
+DEFAULT_HOTWORDS = BENCH_ROOT / "config" / "user_hotwords.example.yaml"
+DEFAULT_NOISE = BENCH_ROOT / "ml" / "data" / "workspace_noise_500.txt"
 
 DEFAULT_STATIC_DATASETS: List[Tuple[str, Path]] = [
-    ("benchmark_all", V2_ROOT / "ml" / "data" / "benchmark_all.jsonl"),
-    ("benchmark_heldout", V2_ROOT / "ml" / "data" / "benchmark_heldout.jsonl"),
-    ("benchmark_real_pain", V2_ROOT / "ml" / "data" / "benchmark_real_pain.jsonl"),
+    ("benchmark_all", BENCH_ROOT / "ml" / "data" / "benchmark_all.jsonl"),
+    ("benchmark_heldout", BENCH_ROOT / "ml" / "data" / "benchmark_heldout.jsonl"),
+    ("benchmark_real_pain", BENCH_ROOT / "ml" / "data" / "benchmark_real_pain.jsonl"),
 ]
-DEFAULT_WILD_DATASET = V2_ROOT / "ml" / "data" / "benchmark_wild_blind.jsonl"
-DEFAULT_MULTISOURCE_DATASET = V2_ROOT / "ml" / "data" / "real_multisource_heldout.jsonl"
+DEFAULT_WILD_DATASET = BENCH_ROOT / "ml" / "data" / "benchmark_wild_blind.jsonl"
+DEFAULT_MULTISOURCE_DATASET = BENCH_ROOT / "ml" / "data" / "real_multisource_heldout.jsonl"
 if DEFAULT_WILD_DATASET.exists():
     DEFAULT_STATIC_DATASETS.append(("benchmark_wild_blind", DEFAULT_WILD_DATASET))
 
-DEFAULT_FLUENCY_DATASET = V2_ROOT / "ml" / "data" / "benchmark_fluency_v2.jsonl"
-DEFAULT_STREAMING_DATASET = V2_ROOT / "ml" / "data" / "benchmark_heldout.jsonl"
-DEFAULT_SESSIONS_DATASET = V2_ROOT / "ml" / "data" / "benchmark_sessions.jsonl"
-DEFAULT_FORMATTING_DATASET = V2_ROOT / "ml" / "data" / "benchmark_formatting.jsonl"
-DEFAULT_SEALED_OOD_DATASET = V2_ROOT / "ml" / "data" / "benchmark_sealed_ood.jsonl"
-DEFAULT_PARAGRAPHS_DATASET = V2_ROOT / "ml" / "data" / "benchmark_paragraphs.jsonl"
+DEFAULT_FLUENCY_DATASET = BENCH_ROOT / "ml" / "data" / "benchmark_fluency_v2.jsonl"
+DEFAULT_STREAMING_DATASET = BENCH_ROOT / "ml" / "data" / "benchmark_heldout.jsonl"
+DEFAULT_SESSIONS_DATASET = BENCH_ROOT / "ml" / "data" / "benchmark_sessions.jsonl"
+DEFAULT_FORMATTING_DATASET = BENCH_ROOT / "ml" / "data" / "benchmark_formatting.jsonl"
+DEFAULT_SEALED_OOD_DATASET = BENCH_ROOT / "ml" / "data" / "benchmark_sealed_ood.jsonl"
+DEFAULT_PARAGRAPHS_DATASET = BENCH_ROOT / "ml" / "data" / "benchmark_paragraphs.jsonl"
 DEFAULT_STREAMING_WILD_LIMIT = 500
 DEFAULT_WILD_NOISY_LIMIT = 500
 

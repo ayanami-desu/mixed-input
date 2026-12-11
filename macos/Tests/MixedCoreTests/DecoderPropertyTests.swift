@@ -2,25 +2,25 @@ import Foundation
 import XCTest
 @testable import MixedCore
 
-/// Property-based and invariant regression tests for the decoding, ranking, and lattice engine.
+/// Property-based and invariant regression tests for the decoding and ranking engine.
 final class DecoderPropertyTests: XCTestCase {
-    // MARK: - Prop 1: Workspace Tier-2 Collision Guard & Canonical Casing Preservation
+    // MARK: - Prop 1: Workspace Colliding-Token Guard & Canonical Casing Preservation
     // Guards against: lowercase 2-4 char tokens hijacking Chinese syllables or downgrading proper nouns (`PyTorch` -> `pytorch`).
 
-    func testProp01_WorkspaceTier2CollisionAndCanonicalCasing() throws {
+    func testProp01_WorkspaceCollisionAndCanonicalCasing() throws {
         let scheme = try PropertyTestHelpers.loadXiaoheScheme()
         let lowerLetters = Array("abcdefghijklmnopqrstuvwxyz")
         let upperLetters = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
 
         // Exhaustive over ALL 676 2-letter lowercase AND ALL 676 2-letter uppercase tokens:
-        // NO 2-letter pure-letter token may EVER enter Tier-1.
+        // NO 2-letter pure-letter token may EVER enter safe overlay.
         for a in lowerLetters {
             for b in lowerLetters {
                 let token = String([a, b])
                 XCTAssertNotEqual(
                     WorkspaceIdentifierClassifier.classify(token, scheme: scheme),
-                    .tier1Safe,
-                    "2-letter lowercase token '\(token)' must never be promoted to Tier-1"
+                    .safe,
+                    "2-letter lowercase token '\(token)' must never be promoted to safe"
                 )
             }
         }
@@ -29,13 +29,13 @@ final class DecoderPropertyTests: XCTestCase {
                 let token = String([a, b])
                 XCTAssertNotEqual(
                     WorkspaceIdentifierClassifier.classify(token, scheme: scheme),
-                    .tier1Safe,
-                    "2-letter uppercase token '\(token)' must never be promoted to Tier-1 (lookup is case-insensitive)"
+                    .safe,
+                    "2-letter uppercase token '\(token)' must never be promoted to safe (lookup is case-insensitive)"
                 )
             }
         }
 
-        // All 3-4 char lowercase pure-letter words must never enter Tier-1.
+        // All 3-4 char lowercase pure-letter words must never enter safe overlay.
         let shortLowerSamples = [
             "api", "log", "key", "bug", "git", "sql", "cpu", "gpu", "llm", "rag",
             "http", "json", "yaml", "code", "data", "make", "push", "pull", "sync",
@@ -44,8 +44,8 @@ final class DecoderPropertyTests: XCTestCase {
         for token in shortLowerSamples {
             XCTAssertEqual(
                 WorkspaceIdentifierClassifier.classify(token, scheme: scheme),
-                .tier2Colliding,
-                "Short lowercase token '\(token)' must stay in Tier-2"
+                .colliding,
+                "Short lowercase token '\(token)' must stay in colliding"
             )
         }
 
@@ -67,7 +67,7 @@ final class DecoderPropertyTests: XCTestCase {
             )
         }
 
-        // Canonical proper-noun casing must be preserved across both persistent and transient Tier-1 overlays.
+        // Canonical proper-noun casing must be preserved across both persistent and transient safe overlays.
         let properNouns = [
             "PyTorch", "FastAPI", "SwiftUI", "GraphQL", "TypeScript",
             "TensorRT", "WebRTC", "MetalKit", "Kubernetes", "PostgreSQL",
@@ -76,7 +76,7 @@ final class DecoderPropertyTests: XCTestCase {
         for pn in properNouns {
             lexicon.addEnglishEntry(key: pn.lowercased(), canonical: pn, weight: 12_000, isProperNoun: true)
         }
-        lexicon.loadWorkspaceIdentifiers(properNouns.map { $0.lowercased() }, scheme: scheme, enforceCollisionTiering: true)
+        lexicon.loadWorkspaceIdentifiers(properNouns.map { $0.lowercased() }, scheme: scheme, enforceCollisionFilter: true)
         for pn in properNouns {
             XCTAssertEqual(
                 lexicon.lookupEnglish(key: pn.lowercased(), limit: 1).first?.text,
@@ -86,12 +86,12 @@ final class DecoderPropertyTests: XCTestCase {
         }
         var overlay: [String: String] = [:]
         for pn in properNouns { overlay[pn.lowercased()] = pn.lowercased() }
-        lexicon.setWorkspaceTier1Overlay(overlay)
+        lexicon.setWorkspaceSafeOverlay(overlay)
         for pn in properNouns {
             XCTAssertEqual(
                 lexicon.lookupEnglish(key: pn.lowercased(), limit: 1).first?.text,
                 pn,
-                "Transient Tier-1 overlay must not downgrade canonical casing of '\(pn)'"
+                "Transient safe overlay must not downgrade canonical casing of '\(pn)'"
             )
         }
     }
@@ -235,7 +235,7 @@ final class DecoderPropertyTests: XCTestCase {
     }
 
     // MARK: - Prop 6: Candidate Richness & No Hard 10-Candidate Truncation
-    // Guards against: `MixedEngine.decode` hard-capping candidates at 10 and narrow `lookupLimit` dropping 5th-ranked words like `只留`.
+    // Guards against: `LexiconEngine.decode` hard-capping candidates at 10 and narrow `lookupLimit` dropping 5th-ranked words like `只留`.
 
     func testProp06_CandidateRichnessAndNoHardTenCap() throws {
         let scheme = try PropertyTestHelpers.loadXiaoheScheme()
@@ -252,7 +252,7 @@ final class DecoderPropertyTests: XCTestCase {
             lexicon.addChineseEntry(spCode: "yz", text: String(ch), weight: 10_000_000 - idx * 100_000)
         }
 
-        // Seed `vilq` with `只留` at rank #5 (must NOT be truncated out of multi-word lattice!).
+        // Seed `vilq` with `只留` at rank #5 (must NOT be truncated out of multi-word decode!).
         lexicon.addChineseEntry(spCode: "veyh", text: "这样", weight: 500_000)
         lexicon.addChineseEntry(spCode: "vilq", text: "直流", weight: 106_065)
         lexicon.addChineseEntry(spCode: "vilq", text: "滞留", weight: 46_180)
@@ -260,7 +260,7 @@ final class DecoderPropertyTests: XCTestCase {
         lexicon.addChineseEntry(spCode: "vilq", text: "之流", weight: 25_355)
         lexicon.addChineseEntry(spCode: "vilq", text: "只留", weight: 23_855)
 
-        let engine = MixedEngine(scheme: scheme, lexicon: lexicon)
+        let engine = LexiconEngine(scheme: scheme, lexicon: lexicon)
 
         // Property 6a: Requesting limit 45 returns 45 distinct candidates (never capped at 10!).
         for requestedLimit in [15, 30, 45] {
@@ -305,7 +305,7 @@ final class DecoderPropertyTests: XCTestCase {
         }
         lexicon.addEnglishEntry(key: "pytorch", canonical: "PyTorch", weight: 100_000, isProperNoun: true)
 
-        let engine = MixedEngine(scheme: scheme, lexicon: lexicon)
+        let engine = LexiconEngine(scheme: scheme, lexicon: lexicon)
 
         for raw in ["mofaucnvxnyr", "mofaucnv", "mofa", "pytorchmofa"] {
             let cands = engine.decode(rawCode: raw, context: TypingContext(), limit: 45, includePrefixes: true)

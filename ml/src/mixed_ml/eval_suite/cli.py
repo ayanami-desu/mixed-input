@@ -14,8 +14,8 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 from . import models
 from .gates import build_coverage_entry, evaluate_gates
 from .models import (
+    BENCH_ROOT,
     StaticSystemMetrics,
-    V2_ROOT,
     compute_static_from_predictions,
     contains_ascii_letter,
     load_jsonl,
@@ -29,9 +29,9 @@ from .runners import (
 )
 from .scorecard import build_json_payload, build_scorecard_markdown
 
-V2_VARIANTS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
-    ("MixedInput V2 (No-Fuzzy)", ("--no-fuzzy",)),
-    ("MixedInput V2 (Full)", ()),
+BENCH_VARIANTS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
+    ("MixedInput (No-Fuzzy)", ("--no-fuzzy",)),
+    ("MixedInput (Full)", ()),
 )
 
 
@@ -39,35 +39,31 @@ V2_VARIANTS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
 class EvalContext:
     args: argparse.Namespace
     lexicon_bin_path: Path
-    gram_path: Optional[Path]
-    en_lm_path: Optional[Path]
+    models_dir: Optional[Path]
     hotwords_path: Optional[Path]
     noise_path: Optional[Path]
-    v2_flags: Set[str]
-    use_neural_lm: bool
+    bench_flags: Set[str]
+    use_neural: bool
     rime_single_ok: bool
     work_dir: Path
 
 
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Unified 5-Dimension Hard-Standard Evaluator & Multi-Baseline Scorecard."
+        description="Unified Multi-Dimension Hard-Standard Evaluator & Multi-Baseline Scorecard."
     )
-    parser.add_argument("--v2-bin", type=Path, default=models.DEFAULT_V2_BIN, help="Path to V2 mixed-bench binary")
+    parser.add_argument("--bench-bin", type=Path, default=models.DEFAULT_BENCH_BIN, help="Path to mixed-bench binary")
     parser.add_argument("--rime-bin", type=Path, default=models.DEFAULT_RIME_BIN, help="Path to rime_eval binary")
     parser.add_argument("--rime-shared", type=Path, default=models.DEFAULT_RIME_SHARED, help="Rime shared data dir")
     parser.add_argument("--rime-user", type=Path, default=models.DEFAULT_RIME_USER, help="Rime user data dir")
     parser.add_argument("--oracle-script", type=Path, default=models.DEFAULT_ORACLE_SCRIPT, help="Path to make_oracle.py")
-    parser.add_argument("--lexicon-bin", type=Path, default=models.DEFAULT_LEXICON_BIN, help="Path to Spec A zero-copy lexicon.bin")
-    parser.add_argument("--no-neural-lm", action="store_true", help="Disable CoreML Neural LM even if present in Application Support")
+    parser.add_argument("--lexicon-bin", type=Path, default=models.DEFAULT_LEXICON_BIN, help="Path to Lexicon Binary v1 (MXLEX01) lexicon.bin")
+    parser.add_argument("--models-dir", type=Path, default=models.DEFAULT_MODELS_DIR, help="Path to neural models directory (models/neural)")
+    parser.add_argument("--no-neural", action="store_true", help="Disable neural engine (run lexicon-only) even if --models-dir exists")
     parser.add_argument("--scheme", type=Path, default=models.DEFAULT_SCHEME, help="Path to xiaohe.json")
     parser.add_argument("--hotwords", type=Path, default=models.DEFAULT_HOTWORDS, help="Path to hotwords YAML")
-    parser.add_argument("--gram", type=Path, default=models.DEFAULT_GRAM, help="Path to Rime .gram")
-    parser.add_argument("--no-gram", action="store_true", help="Disable Rime .gram")
-    parser.add_argument("--en-lm", type=Path, default=models.DEFAULT_EN_LM, help="Path to English statistical LM (en_lm.bin)")
-    parser.add_argument("--no-en-lm", action="store_true", help="Disable English statistical LM even if present")
     parser.add_argument("--workspace-noise", type=Path, default=models.DEFAULT_NOISE, help="Path to workspace_noise_500.txt")
-    parser.add_argument("--noise-mode", choices=["tiered", "naive"], default="tiered")
+    parser.add_argument("--noise-mode", choices=["filtered", "naive"], default="filtered")
     parser.add_argument("--streaming-dataset", type=Path, default=models.DEFAULT_STREAMING_DATASET)
     parser.add_argument(
         "--wild-dataset",
@@ -95,14 +91,14 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--paragraphs-dataset", type=Path, default=models.DEFAULT_PARAGRAPHS_DATASET)
     parser.add_argument("--local-replay", type=Path, default=None, help="Optional local-only replay JSONL (evaluated cold-start against static lexicon.bin)")
     parser.add_argument("--skip-rime", action="store_true", help="Skip Rime baselines")
-    parser.add_argument("--v2-only", action="store_true", help="Run only MixedInput V2 (No-Fuzzy & Full)")
+    parser.add_argument("--bench-only", action="store_true", help="Run only MixedInput (No-Fuzzy & Full)")
     parser.add_argument("--strict", action="store_true", help="Exit 1 if any red-line gate fails")
     parser.add_argument("--output", "-o", type=Path, default=None, help="Write Markdown scorecard to path")
     parser.add_argument("--json-output", type=Path, default=None, help="Write machine-readable scorecard JSON")
     return parser.parse_args(argv)
 
 
-def _run_v2(
+def _run_bench(
     ctx: EvalContext,
     mode: str,
     dataset_path: Path,
@@ -111,21 +107,20 @@ def _run_v2(
     summary_json: Optional[Path],
 ) -> Tuple[Optional[List[Dict[str, Any]]], Optional[Dict[str, Any]]]:
     return run_mixed_bench(
-        ctx.args.v2_bin,
-        ctx.v2_flags,
+        ctx.args.bench_bin,
+        ctx.bench_flags,
         mode,
         dataset_path,
         ctx.lexicon_bin_path,
         ctx.args.scheme,
         ctx.hotwords_path,
-        ctx.gram_path,
         ctx.noise_path,
         ctx.args.noise_mode,
         extra_args,
         out_jsonl,
         summary_json,
-        use_neural_lm=ctx.use_neural_lm,
-        en_lm_path=ctx.en_lm_path,
+        models_dir=ctx.models_dir,
+        use_neural=ctx.use_neural,
     )
 
 
@@ -212,11 +207,11 @@ def _run_dim1_static(
                 )
 
         safe_ds = re.sub(r"[^a-zA-Z0-9_]+", "_", ds_name)
-        for sys_label, extra in V2_VARIANTS:
+        for sys_label, extra in BENCH_VARIANTS:
             tag = "nofuzzy" if extra else "full"
-            out_p = ctx.work_dir / f"v2_{tag}_{safe_ds}.jsonl"
-            sum_p = ctx.work_dir / f"v2_{tag}_{safe_ds}_summary.json"
-            rows, sum_json = _run_v2(ctx, "static", ds_path, extra, out_p, sum_p)
+            out_p = ctx.work_dir / f"bench_{tag}_{safe_ds}.jsonl"
+            sum_p = ctx.work_dir / f"bench_{tag}_{safe_ds}_summary.json"
+            rows, sum_json = _run_bench(ctx, "static", ds_path, extra, out_p, sum_p)
             preds = {str(r["id"]): r for r in (rows or [])}
             ds_map[sys_label] = compute_static_from_predictions(sys_label, ds_name, cases, preds, sum_json)
 
@@ -247,10 +242,10 @@ def _run_dim2_streaming(
             )
             if rime_stream:
                 streaming_results["Rime Single-Shot"] = rime_stream
-        for sys_label, extra in V2_VARIANTS:
+        for sys_label, extra in BENCH_VARIANTS:
             tag = "nofuzzy" if extra else "full"
-            sum_p = ctx.work_dir / f"v2_{tag}_streaming_summary.json"
-            _, sum_json = _run_v2(ctx, "streaming", ctx.args.streaming_dataset, extra, None, sum_p)
+            sum_p = ctx.work_dir / f"bench_{tag}_streaming_summary.json"
+            _, sum_json = _run_bench(ctx, "streaming", ctx.args.streaming_dataset, extra, None, sum_p)
             if sum_json:
                 streaming_results[sys_label] = sum_json
     return streaming_results, streaming_dataset_name
@@ -296,18 +291,18 @@ def _run_dim2b_wild_streaming(
         if rime_wild_stream:
             wild_streaming_results["Rime Single-Shot"] = rime_wild_stream
 
-    for sys_label, extra in V2_VARIANTS:
+    for sys_label, extra in BENCH_VARIANTS:
         tag = "nofuzzy" if extra else "full"
-        sum_p = ctx.work_dir / f"v2_{tag}_wild_streaming_summary.json"
-        _, sum_json = _run_v2(ctx, "streaming", wild_stream_path, extra, None, sum_p)
+        sum_p = ctx.work_dir / f"bench_{tag}_wild_streaming_summary.json"
+        _, sum_json = _run_bench(ctx, "streaming", wild_stream_path, extra, None, sum_p)
         if sum_json:
             if is_full_wild:
                 static_metric = static_results.get(wild_dataset_name, {}).get(sys_label)
                 if static_metric and static_metric.kspc is not None:
                     sum_json["kspc"] = static_metric.kspc
             else:
-                kspc_sum_p = ctx.work_dir / f"v2_{tag}_wild_streaming_static_kspc.json"
-                _, kspc_sum = _run_v2(ctx, "static", wild_stream_path, extra, None, kspc_sum_p)
+                kspc_sum_p = ctx.work_dir / f"bench_{tag}_wild_streaming_static_kspc.json"
+                _, kspc_sum = _run_bench(ctx, "static", wild_stream_path, extra, None, kspc_sum_p)
                 if kspc_sum and "kspc" in kspc_sum:
                     sum_json["kspc"] = float(kspc_sum["kspc"])
             wild_streaming_results[sys_label] = sum_json
@@ -326,11 +321,11 @@ def _run_dim3_fluency(
         dataset_coverage.append(
             build_coverage_entry(ctx.args.fluency_dataset.stem, "Dim 3 (Error Tolerance)", fl_cases, kind="decoding")
         )
-        for sys_label, extra in V2_VARIANTS:
+        for sys_label, extra in BENCH_VARIANTS:
             tag = "nofuzzy" if extra else "full"
-            out_p = ctx.work_dir / f"v2_{tag}_fluency.jsonl"
-            sum_p = ctx.work_dir / f"v2_{tag}_fluency_summary.json"
-            rows, sum_json = _run_v2(ctx, "static", ctx.args.fluency_dataset, extra, out_p, sum_p)
+            out_p = ctx.work_dir / f"bench_{tag}_fluency.jsonl"
+            sum_p = ctx.work_dir / f"bench_{tag}_fluency_summary.json"
+            rows, sum_json = _run_bench(ctx, "static", ctx.args.fluency_dataset, extra, out_p, sum_p)
             preds = {str(r["id"]): r for r in (rows or [])}
             m = compute_static_from_predictions(sys_label, "benchmark_fluency_v2", fl_cases, preds, sum_json)
             if extra:
@@ -344,8 +339,8 @@ def _run_dim4_sessions(ctx: EvalContext, dataset_coverage: List[Dict[str, Any]])
     if not ctx.args.sessions_dataset.exists():
         return None
     sess_cases = load_jsonl(ctx.args.sessions_dataset)
-    sum_p = ctx.work_dir / "v2_session_summary.json"
-    _, session_summary = _run_v2(ctx, "session", ctx.args.sessions_dataset, [], None, sum_p)
+    sum_p = ctx.work_dir / "bench_session_summary.json"
+    _, session_summary = _run_bench(ctx, "session", ctx.args.sessions_dataset, [], None, sum_p)
     sess_steps = sum(len(c.get("steps") or []) for c in sess_cases)
     sess_vol = (
         f"{sess_steps:,} steps ({session_summary.get('assertions_total', 0)} assertions)"
@@ -371,8 +366,8 @@ def _run_dim5_formatting(ctx: EvalContext, dataset_coverage: List[Dict[str, Any]
     dataset_coverage.append(
         build_coverage_entry(ctx.args.formatting_dataset.stem, "Dim 5 (Formatting)", fmt_cases, kind="formatting")
     )
-    sum_p = ctx.work_dir / "v2_formatting_summary.json"
-    _, formatting_summary = _run_v2(ctx, "formatting", ctx.args.formatting_dataset, [], None, sum_p)
+    sum_p = ctx.work_dir / "bench_formatting_summary.json"
+    _, formatting_summary = _run_bench(ctx, "formatting", ctx.args.formatting_dataset, [], None, sum_p)
     return formatting_summary
 
 
@@ -384,10 +379,10 @@ def _run_dim6_sealed_ood(ctx: EvalContext, dataset_coverage: List[Dict[str, Any]
         build_coverage_entry(ctx.args.sealed_dataset.stem, "Dim 6 (Sealed OOD)", sealed_cases, kind="decoding")
     )
     sealed_overall: Dict[str, Any] = {}
-    for sys_label, extra in V2_VARIANTS:
+    for sys_label, extra in BENCH_VARIANTS:
         tag = "nofuzzy" if extra else "full"
-        sum_p = ctx.work_dir / f"v2_{tag}_sealed_summary.json"
-        _, sum_json = _run_v2(ctx, "static", ctx.args.sealed_dataset, [*extra, "--sealed"], None, sum_p)
+        sum_p = ctx.work_dir / f"bench_{tag}_sealed_summary.json"
+        _, sum_json = _run_bench(ctx, "static", ctx.args.sealed_dataset, [*extra, "--sealed"], None, sum_p)
         if sum_json:
             sealed_overall[sys_label] = sum_json
 
@@ -399,7 +394,7 @@ def _run_dim6_sealed_ood(ctx: EvalContext, dataset_coverage: List[Dict[str, Any]
         dom_path = ctx.work_dir / f"sealed_dom_{dom}.jsonl"
         dom_path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in dom_rows) + "\n", encoding="utf-8")
         dom_sum_p = ctx.work_dir / f"sealed_dom_{dom}_summary.json"
-        _, dom_sum = _run_v2(ctx, "static", dom_path, ["--sealed"], None, dom_sum_p)
+        _, dom_sum = _run_bench(ctx, "static", dom_path, ["--sealed"], None, dom_sum_p)
         if dom_sum:
             sealed_by_domain[dom] = dom_sum
     return {"dataset": ctx.args.sealed_dataset.stem, "overall": sealed_overall, "by_domain": sealed_by_domain}
@@ -408,7 +403,7 @@ def _run_dim6_sealed_ood(ctx: EvalContext, dataset_coverage: List[Dict[str, Any]
 def _run_dim7_wild_noisy(ctx: EvalContext, dataset_coverage: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     if not (ctx.args.wild_noisy_seed is not None and ctx.args.wild_noisy_source.exists()):
         return None
-    ml_src = str(V2_ROOT / "ml" / "src")
+    ml_src = str(BENCH_ROOT / "ml" / "src")
     if ml_src not in sys.path:
         sys.path.insert(0, ml_src)
     from mixed_ml.wild_noisy import generate_wild_noisy_dataset
@@ -426,9 +421,9 @@ def _run_dim7_wild_noisy(ctx: EvalContext, dataset_coverage: List[Dict[str, Any]
     )
     wn_preds: Dict[str, Dict[str, Dict[str, Any]]] = {}
     for sys_label, extra in (("no_fuzzy", ["--no-fuzzy"]), ("full", [])):
-        out_p = ctx.work_dir / f"v2_{sys_label}_wild_noisy.jsonl"
-        sum_p = ctx.work_dir / f"v2_{sys_label}_wild_noisy_sum.json"
-        rows, _ = _run_v2(ctx, "static", noisy_path, extra, out_p, sum_p)
+        out_p = ctx.work_dir / f"bench_{sys_label}_wild_noisy.jsonl"
+        sum_p = ctx.work_dir / f"bench_{sys_label}_wild_noisy_sum.json"
+        rows, _ = _run_bench(ctx, "static", noisy_path, extra, out_p, sum_p)
         wn_preds[sys_label] = {str(r["id"]): r for r in (rows or [])}
 
     slices_out: Dict[str, Any] = {}
@@ -467,7 +462,7 @@ def _run_dim7_wild_noisy(ctx: EvalContext, dataset_coverage: List[Dict[str, Any]
 
 
 def _run_dim8_paragraphs(ctx: EvalContext, dataset_coverage: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    if not (ctx.args.include_paragraphs and ctx.args.paragraphs_dataset.exists() and "--sealed" in ctx.v2_flags):
+    if not (ctx.args.include_paragraphs and ctx.args.paragraphs_dataset.exists() and "--sealed" in ctx.bench_flags):
         return None
     para_cases = load_jsonl(ctx.args.paragraphs_dataset)
     total_para_sents = sum(len(p.get("sentences") or []) for p in para_cases)
@@ -486,16 +481,16 @@ def _run_dim8_paragraphs(ctx: EvalContext, dataset_coverage: List[Dict[str, Any]
             "pure_cn_count": len(para_cases) - mixed_paras,
         }
     )
-    sum_p = ctx.work_dir / "v2_paragraph_summary.json"
-    _, paragraph_summary = _run_v2(ctx, "paragraph", ctx.args.paragraphs_dataset, ["--sealed"], None, sum_p)
+    sum_p = ctx.work_dir / "bench_paragraph_summary.json"
+    _, paragraph_summary = _run_bench(ctx, "paragraph", ctx.args.paragraphs_dataset, ["--sealed"], None, sum_p)
     return paragraph_summary
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
 
-    if not args.v2_bin.exists():
-        print(f"Error: V2 mixed-bench binary not found at {args.v2_bin}", file=sys.stderr)
+    if not args.bench_bin.exists():
+        print(f"Error: mixed-bench binary not found at {args.bench_bin}", file=sys.stderr)
         return 2
     lexicon_bin_path = args.lexicon_bin
     if not lexicon_bin_path.exists():
@@ -505,21 +500,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"Error: Xiaohe scheme not found at {args.scheme}", file=sys.stderr)
         return 2
 
-    gram_path: Optional[Path] = None if args.no_gram else (args.gram if args.gram.exists() else None)
-    en_lm_path: Optional[Path] = None if args.no_en_lm else (args.en_lm if args.en_lm.exists() else None)
     hotwords_path: Optional[Path] = args.hotwords if args.hotwords.exists() else None
     noise_path: Optional[Path] = args.workspace_noise if args.workspace_noise.exists() else None
 
-    v2_flags = inspect_supported_flags(args.v2_bin)
-    use_neural_lm = not args.no_neural_lm
-    neural_lm_active = use_neural_lm and models.DEFAULT_NEURAL_LM.exists() and ("--neural-lm" in v2_flags)
-    enforce_statistical_latency_gate = not neural_lm_active
+    bench_flags = inspect_supported_flags(args.bench_bin)
+    use_neural = not args.no_neural
+    models_dir: Optional[Path] = args.models_dir if (use_neural and args.models_dir.exists()) else None
+    neural_active = (models_dir is not None) and ("--models-dir" in bench_flags)
+    enforce_lexicon_latency_gate = not neural_active
 
-    run_rime = (not args.v2_only) and (not args.skip_rime)
+    run_rime = (not args.bench_only) and (not args.skip_rime)
     rime_single_ok = run_rime and args.rime_bin.exists() and args.rime_shared.exists()
 
     skipped_baselines: Dict[str, str] = {}
-    if not args.v2_only:
+    if not args.bench_only:
         if args.skip_rime:
             reason = "disabled via --skip-rime"
         elif not args.rime_bin.exists():
@@ -535,8 +529,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     system_order = [
         "Rime Single-Shot",
         "Rime Oracle-Seg",
-        "MixedInput V2 (No-Fuzzy)",
-        "MixedInput V2 (Full)",
+        "MixedInput (No-Fuzzy)",
+        "MixedInput (Full)",
     ]
 
     try:
@@ -548,12 +542,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ctx = EvalContext(
             args=args,
             lexicon_bin_path=lexicon_bin_path,
-            gram_path=gram_path,
-            en_lm_path=en_lm_path,
+            models_dir=models_dir,
             hotwords_path=hotwords_path,
             noise_path=noise_path,
-            v2_flags=v2_flags,
-            use_neural_lm=use_neural_lm,
+            bench_flags=bench_flags,
+            use_neural=use_neural,
             rime_single_ok=rime_single_ok,
             work_dir=Path(tmp_str),
         )
@@ -573,17 +566,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         wild_noisy_summary = _run_dim7_wild_noisy(ctx, dataset_coverage)
         paragraph_summary = _run_dim8_paragraphs(ctx, dataset_coverage)
 
-    heldout_v2 = static_results.get("benchmark_heldout", {}).get("MixedInput V2 (Full)")
-    all_no_fuzzy = static_results.get("benchmark_all", {}).get("MixedInput V2 (No-Fuzzy)")
-    all_full = static_results.get("benchmark_all", {}).get("MixedInput V2 (Full)")
-    streaming_v2 = streaming_results.get("MixedInput V2 (Full)")
+    heldout_bench = static_results.get("benchmark_heldout", {}).get("MixedInput (Full)")
+    all_no_fuzzy = static_results.get("benchmark_all", {}).get("MixedInput (No-Fuzzy)")
+    all_full = static_results.get("benchmark_all", {}).get("MixedInput (Full)")
+    streaming_bench = streaming_results.get("MixedInput (Full)")
 
     gates = evaluate_gates(
-        heldout_v2,
-        streaming_v2,
+        heldout_bench,
+        streaming_bench,
         session_summary,
         formatting_summary,
-        enforce_statistical_latency_gate=enforce_statistical_latency_gate,
+        enforce_lexicon_latency_gate=enforce_lexicon_latency_gate,
     )
     report_md = build_scorecard_markdown(
         gates=gates,
@@ -600,7 +593,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         formatting_summary=formatting_summary,
         noise_mode=args.noise_mode,
         lexicon_source=f"lexicon.bin ({lexicon_bin_path})",
-        neural_lm_enabled=neural_lm_active,
+        neural_enabled=neural_active,
         dataset_coverage=dataset_coverage,
         wild_dataset_name=wild_dataset_name,
         multisource_dataset_name=multisource_dataset_name,
@@ -613,17 +606,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         paragraph_summary=paragraph_summary,
     )
 
+    dim_count = 5 + int(bool(sealed_ood_summary)) + int(bool(wild_noisy_summary)) + int(bool(paragraph_summary))
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(report_md, encoding="utf-8")
-        print(f"Wrote 5-dimension scorecard -> {args.output}")
+        print(f"Wrote {dim_count}-dimension scorecard -> {args.output}")
     else:
         print(report_md)
 
     if args.json_output:
         payload = build_json_payload(
             lexicon_bin_path=lexicon_bin_path,
-            neural_lm_enabled=neural_lm_active,
+            neural_enabled=neural_active,
             wild_dataset_name=wild_dataset_name,
             dataset_coverage=dataset_coverage,
             gates=gates,
