@@ -2,7 +2,7 @@
 """Export local friction_log.jsonl into a clean, deduplicated local-only replay benchmark.
 
 Keeps personal typing data strictly outside the Git repository (default output:
-~/.config/mixed-input/personal_replay.jsonl) while producing JSONL compatible with
+~/Library/Application Support/MixedInput/personal_replay.jsonl) while producing JSONL compatible with
 `mixed-bench` and `scripts/eval_suite.py --local-replay`.
 
 Usage:
@@ -29,13 +29,14 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_LOG = Path.home() / ".config" / "mixed-input" / "friction_log.jsonl"
-DEFAULT_OUT = Path.home() / ".config" / "mixed-input" / "personal_replay.jsonl"
-DEFAULT_HELDOUT_OUT = Path.home() / ".config" / "mixed-input" / "personal_heldout.jsonl"
-DEFAULT_LEXICON_BIN = Path.home() / "Library" / "Application Support" / "MixedInput" / "lexicon.bin"
-DEFAULT_MODELS_DIR = Path.home() / "Library" / "Application Support" / "MixedInput" / "models" / "neural"
+APP_SUPPORT = Path.home() / "Library" / "Application Support" / "MixedInput"
+DEFAULT_LOG = APP_SUPPORT / "friction_log.jsonl"
+DEFAULT_OUT = APP_SUPPORT / "personal_replay.jsonl"
+DEFAULT_HELDOUT_OUT = APP_SUPPORT / "personal_heldout.jsonl"
+DEFAULT_LEXICON_BIN = APP_SUPPORT / "lexicon.bin"
+DEFAULT_MODELS_DIR = APP_SUPPORT / "models" / "neural"
 DEFAULT_SCHEME = REPO_ROOT / "config" / "shuangpin" / "xiaohe.json"
-DEFAULT_HOTWORDS = Path.home() / ".config" / "mixed-input" / "hotwords.yaml"
+DEFAULT_HOTWORDS = APP_SUPPORT / "hotwords.yaml"
 DEFAULT_BENCH_BIN = REPO_ROOT / "macos" / ".build" / "release" / "mixed-bench"
 
 ALLOWED_EVENT_TYPES = {"non_top1_select", "backspace_retype", "multi_step_compose"}

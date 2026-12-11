@@ -208,17 +208,14 @@ public final class SettingsStore: @unchecked Sendable {
     }
 
     public static var userHotwordsURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".config/mixed-input/hotwords.yaml")
+        appSupportDirectory.appendingPathComponent("hotwords.yaml")
     }
 
     public static var workspaceSymbolsURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".config/mixed-input/workspace_symbols.txt")
+        appSupportDirectory.appendingPathComponent("workspace_symbols.txt")
     }
 
     public static var frictionLogURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".config/mixed-input/friction_log.jsonl")
+        appSupportDirectory.appendingPathComponent("friction_log.jsonl")
     }
 }

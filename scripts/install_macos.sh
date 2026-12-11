@@ -6,7 +6,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_SUPPORT="${HOME}/Library/Application Support/MixedInput"
-HOTWORDS_DST="${HOME}/.config/mixed-input/hotwords.yaml"
+HOTWORDS_DST="${APP_SUPPORT}/hotwords.yaml"
 IME_INSTALL_DIR="${HOME}/Library/Input Methods"
 RIME_ICE_DIR="${REPO_ROOT}/ml/build/rime-ice"
 RIME_WANXIANG_DIR="${REPO_ROOT}/ml/build/rime-wanxiang"

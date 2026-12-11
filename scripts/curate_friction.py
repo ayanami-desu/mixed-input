@@ -18,10 +18,11 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Set
 
-DEFAULT_LOG = Path.home() / ".config" / "mixed-input" / "friction_log.jsonl"
+APP_SUPPORT = Path.home() / "Library" / "Application Support" / "MixedInput"
+DEFAULT_LOG = APP_SUPPORT / "friction_log.jsonl"
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PAIN = REPO_ROOT / "ml" / "data" / "benchmark_real_pain.jsonl"
-DEFAULT_REVIEWED = Path.home() / ".config" / "mixed-input" / "friction_reviewed.json"
+DEFAULT_REVIEWED = APP_SUPPORT / "friction_reviewed.json"
 
 
 def load_events(path: Path) -> List[Dict[str, object]]:
