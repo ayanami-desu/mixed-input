@@ -408,7 +408,9 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
         }
         let fbBox = FallbackBox()
         let fbGroup = DispatchGroup()
-        let fbLimit = min(max(limit, 16), 24)
+        // For 2-key single syllables and 4-key 2-char words, let fallback fetch the full paging `limit`
+        // (zero-copy MmapLexicon slice takes <0.02 ms) so deep homophone pages never truncate at 24.
+        let fbLimit = (rawCode.count <= 4) ? max(limit, 24) : min(max(limit, 16), 24)
         fbGroup.enter()
         parallelFallbackQueue.async { [fallback] in
             fbBox.result = fallback.decode(
@@ -420,14 +422,32 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
             fbGroup.leave()
         }
 
-        let fsaCands = runDecoderAndFSA(rawCode: rawCode, context: context.precedingText, beamSize: 20)
+        let rawFsaCands = runDecoderAndFSA(rawCode: rawCode, context: context.precedingText, beamSize: 20)
         fbGroup.wait()
 
-        guard !fsaCands.isEmpty else {
+        guard !rawFsaCands.isEmpty else {
             return fallback.decode(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes)
         }
 
+        // Layer 1: Filter malformed mixed-case English permutations (e.g. `JsON`, `HTtP`, `ShADCN`)
+        // and deduplicate case-variants (at most 2 valid casing forms per lowercased hypothesis)
+        // so neither Stage 2 rescoring slots nor full-span display slots are wasted on casing spam.
+        let fsaCands = sanitizeAndDeduplicateFsaCandidates(rawFsaCands, rawCode: rawCode)
         let fallbackFullSpan = fbBox.result
+
+        // Build exact single-entry verified lexicon set (e.g. all 136 single chars for `yi`,
+        // all 30 real 2-char words for `uiji`, exact 2-letter EN words like `UI`/`AI`/`Go`).
+        var verifiedLexiconFullSpan = Set<String>()
+        verifiedLexiconFullSpan.reserveCapacity(fallbackFullSpan.count)
+        for fb in fallbackFullSpan where !fb.isPartial
+            && fb.consumedCodeLength >= rawCode.count
+            && fb.segments.count == 1
+            && fb.fuzzyPenalty >= -0.01
+            && !fb.text.isEmpty
+            && fb.text != rawCode
+        {
+            verifiedLexiconFullSpan.insert(fb.text)
+        }
 
         var unknownEnCache: [String: Bool] = [:]
         @inline(__always)
@@ -473,10 +493,16 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
         }
 
         var mergedFsa = fsaCands
-        let headKeep = enableTypoRescue ? min(4, fsaCands.count) : min(5, fsaCands.count)
+        let isDenseFourKey = (rawCode.count == 4 && verifiedLexiconFullSpan.count >= 3 && !enableTypoRescue)
+        let headKeep = isDenseFourKey
+            ? min(3, fsaCands.count)
+            : (enableTypoRescue ? min(4, fsaCands.count) : min(5, fsaCands.count))
         var headSeen = Set(fsaCands.prefix(headKeep).map(\.text))
         var injected: [FsaCandidate] = []
-        let maxInject = min(4, max(2, (rescorer?.batchSize ?? 8) - headKeep))
+        let rescorerBudget = rescorer?.batchSize ?? 8
+        let maxInject = isDenseFourKey
+            ? min(5, max(2, rescorerBudget - headKeep))
+            : min(4, max(2, rescorerBudget - headKeep))
 
         func safeAnchor(forHasEn fbHasEn: Bool, fallbackOffset: Double) -> Double {
             let matching = fbHasEn ? bestEnDecoder : bestCnDecoder
@@ -612,10 +638,12 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
             }
         }
 
-        // Priority 4: Standard high-frequency full-span CJK/Mixed dictionary backup (e.g. 实际 / 世纪 / PyTorch 训练)
+        // Priority 4: Standard high-frequency full-span CJK/Mixed dictionary backup (e.g. 实际 / 世纪 / 时机 / PyTorch 训练)
         if injected.count < maxInject && rawCode.count >= 2 {
+            let maxBackup = isDenseFourKey ? (maxInject - injected.count) : 2
             var backupCount = 0
             for fb in fallbackFullSpan where !fb.isPartial && fb.text.contains(where: MixedTextFormatter.isCJK) {
+                if isDenseFourKey && !verifiedLexiconFullSpan.contains(fb.text) { continue }
                 guard headSeen.insert(fb.text).inserted else { continue }
                 let fbHasEn = fb.text.contains(where: { $0.isASCII && $0.isLetter })
                 let matchingScores = fsaCands.prefix(6).filter { $0.hasEn == fbHasEn }.map(\.decoderScore)
@@ -628,7 +656,7 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
                     bypassHijackGuard: false
                 ))
                 backupCount += 1
-                if backupCount >= 2 || injected.count >= maxInject { break }
+                if backupCount >= maxBackup || injected.count >= maxInject { break }
             }
         }
 
@@ -664,15 +692,25 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
         }
 
         let w = calWeights
-        var scored: [(cand: Candidate, finalScore: Double, forgotten: Bool, incompleteTail: Bool, origIdx: Int)] = []
+        // Layer 2: Explicit 5-tier candidate quality hierarchy so verified dictionary words
+        // strictly outrank unrescored synthetic FSA splices without fragile score-offset hacks:
+        //   0 = explicit user memory
+        //   1 = Stage-2 neural-rescored head (or verified 2-key neural head when rescorer skipped)
+        //   2 = exact single-entry verified lexicon full-span words/chars
+        //   3 = unrescored synthetic FSA / multi-segment fallback tail
+        //   4 = incomplete tail / forgotten
+        var scored: [(cand: Candidate, tier: Int, finalScore: Double, forgotten: Bool, incompleteTail: Bool, origIdx: Int)] = []
         scored.reserveCapacity(mergedFsa.count + fallbackFullSpan.count + 4)
 
         let rescorerCount = rescorerScores?.count ?? 0
         let rescorerMin = rescorerScores?.min() ?? 0.0
+        let isTwoKey = (rawCode.count == 2)
 
         for (idx, fc) in mergedFsa.enumerated() {
             let segs = Self.buildSegments(text: fc.text, rawCode: rawCode)
             let isKnownCleanEn = fc.hasEn && !cachedHasUnknownEn(fc.text)
+            let isVerifiedLex = verifiedLexiconFullSpan.contains(fc.text)
+            let isRescored = (rescorerScores != nil && idx < rescorerCount)
 
             var score: Double
             if let rScores = rescorerScores, idx < rescorerCount {
@@ -754,25 +792,50 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
                 text: fc.text,
                 rawCode: rawCode,
                 score: score,
-                source: rescorerScores != nil ? .neuralRescorer : .neuralDecoder,
+                source: isRescored ? .neuralRescorer : .neuralDecoder,
                 segments: segs,
                 consumedCodeLength: fc.consumedCodeLength
             )
             let isIncomplete = hasFullSpanCandidate && fc.consumedCodeLength < rawCode.count
-            scored.append((cand, score, forgotten, isIncomplete, idx))
+            let tier: Int
+            if forgotten || isIncomplete {
+                tier = 4
+            } else if isRescored {
+                // Keep Stage-2 rescored candidates in Tier 1 (except hijack-guarded EN penalized by -100)
+                tier = (score < -80.0) ? 3 : 1
+            } else if isTwoKey {
+                // On 2-key single syllables without rescorer, verified chars/EN stay in Tier 1; synthetic junk drops to Tier 3.
+                tier = (isVerifiedLex || isKnownCleanEn) ? 1 : 3
+            } else if isVerifiedLex {
+                tier = 2
+            } else {
+                tier = 3
+            }
+            scored.append((cand, tier, score, forgotten, isIncomplete, idx))
         }
 
-        // Append remaining full-span dictionary candidates for rich paging BEFORE single-char prefixes
-        // so common words (e.g. 实际 / 世纪 / 时机) always appear in full-word pages and never vanish.
-        // High-value UserMemory / TopicCache hits were already promoted into Stage 2 in Priority 2 above,
-        // so tail paging items must stay strictly below rescored candidates.
+        // Append remaining full-span dictionary candidates for rich paging BEFORE single-char prefixes:
+        // Verified exact dictionary entries enter Tier 2 (strictly ahead of unrescored synthetic FSA splices in Tier 3),
+        // preserving their corpus frequency + UserMemory order (`fb.score`).
         var existingTexts = Set(scored.map { $0.cand.text })
         let tailBaseScore = (scored.map(\.finalScore).min() ?? 0.0) - 0.5
         for (fbIdx, fb) in fallbackFullSpan.enumerated() where existingTexts.insert(fb.text).inserted {
             let forgotten = hasForgotten && memSnap.isForgotten(rawCode: rawLower, text: fb.text)
-            let fbScore = (tailBaseScore - Double(fbIdx) * 0.15) - (forgotten ? 50.0 : 0.0)
             let isIncomplete = hasFullSpanCandidate && fb.consumedCodeLength < rawCode.count
-            scored.append((fb, fbScore, forgotten, isIncomplete, 1000 + fbIdx))
+            let isVerifiedLex = verifiedLexiconFullSpan.contains(fb.text)
+            let tier: Int
+            let fbScore: Double
+            if forgotten || isIncomplete {
+                tier = 4
+                fbScore = (tailBaseScore - Double(fbIdx) * 0.15) - (forgotten ? 50.0 : 0.0)
+            } else if isVerifiedLex {
+                tier = 2
+                fbScore = fb.score
+            } else {
+                tier = 3
+                fbScore = tailBaseScore - Double(fbIdx) * 0.15
+            }
+            scored.append((fb, tier, fbScore, forgotten, isIncomplete, 1000 + fbIdx))
         }
 
         // Inject explicit 1-shot user-memorized phrase (or app-scoped positive margin entry) if not already present
@@ -789,21 +852,22 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
                 segments: Self.buildSegments(text: uText, rawCode: rawCode),
                 consumedCodeLength: rawCode.count
             )
-            scored.append((cand, uScore, false, false, -1))
+            scored.append((cand, 0, uScore, false, false, -1))
             seenTexts.insert(uText)
         }
 
         scored.sort {
             if $0.forgotten != $1.forgotten { return !$0.forgotten }
             if $0.incompleteTail != $1.incompleteTail { return !$0.incompleteTail }
+            if $0.tier != $1.tier { return $0.tier < $1.tier }
             if $0.finalScore != $1.finalScore { return $0.finalScore > $1.finalScore }
             return $0.origIdx < $1.origIdx
         }
 
         let result = Array(scored.prefix(limit).map(\.cand))
 
-        // Preserve partial-prefix selection UX when typing long clauses in IMKit
-        if includePrefixes, rawCode.count >= 4, result.count < limit {
+        // Preserve partial-prefix & deep single-char homophone paging UX when typing 3+ key inputs in IMKit
+        if includePrefixes, rawCode.count >= 3 {
             let prefixFallback = fallback.decoder.interleavePrefixCandidates(
                 rawCode: rawCode,
                 context: context,
@@ -872,6 +936,132 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
             return $0.idx < $1.idx
         }
         return Array(rescored.prefix(limit).map(\.cand))
+    }
+
+    /// Layer 1 helper: reject malformed mixed-case English permutations (e.g. `JsON`, `jSON`, `HTtP`, `ShADCN`)
+    /// while preserving all-lower, TitleCase, ALL-CAPS, explicit user Shift typing, and exact canonical lexicon spellings
+    /// (e.g. `PyTorch`, `SwiftUI`, `JavaScript`, `macOS`, `iOS`, `ShadCN`).
+    private func hasMalformedEnglishCasing(_ text: String, rawCode: String) -> Bool {
+        func isValidTokenCasing(_ w: String) -> Bool {
+            guard w.count >= 2 else { return true }
+            var allLower = true
+            var allUpper = true
+            var isTitle = true
+            for (idx, ch) in w.enumerated() {
+                if ch.isUppercase {
+                    allLower = false
+                    if idx > 0 { isTitle = false }
+                } else if ch.isLowercase {
+                    allUpper = false
+                    if idx == 0 { isTitle = false }
+                } else {
+                    allLower = false
+                    allUpper = false
+                    isTitle = false
+                }
+            }
+            if allLower || allUpper || isTitle { return true }
+            if rawCode.contains(w) { return true }
+            let lower = w.lowercased()
+            if let mmap = fallback.mmapLexicon {
+                for e in mmap.lookupEnglish(key: lower, limit: 6) where e.text == w {
+                    return true
+                }
+            }
+            if let lex = fallback.lexicon {
+                for e in lex.lookupEnglish(key: lower, limit: 6) where e.text == w {
+                    return true
+                }
+            }
+            // Allow valid PascalCase/camelCase compounds of 2+ known words (e.g. SwiftUI -> Swift + UI, CoreML -> Core + ML)
+            // while rejecting malformed 1-2 char splits like `jSON`, `HtTP`, `ShAdCN`.
+            var parts: [String] = []
+            var cur = ""
+            var prevWasLower = false
+            for ch in w {
+                if ch.isUppercase && prevWasLower && !cur.isEmpty {
+                    parts.append(cur)
+                    cur = String(ch)
+                } else {
+                    cur.append(ch)
+                }
+                prevWasLower = ch.isLowercase
+            }
+            if !cur.isEmpty { parts.append(cur) }
+            if parts.count >= 2 && parts[0].count >= 3 && parts.enumerated().allSatisfy({ idx, p in
+                let pAllLower = p.allSatisfy(\.isLowercase)
+                let pAllUpper = p.allSatisfy(\.isUppercase)
+                let pTitle = p.first?.isUppercase == true && p.dropFirst().allSatisfy(\.isLowercase)
+                guard pAllLower || pAllUpper || pTitle else { return false }
+                let pl = p.lowercased()
+                let isKnownEn = !(fallback.mmapLexicon?.lookupEnglish(key: pl, limit: 1).isEmpty ?? true)
+                    || !(fallback.lexicon?.lookupEnglish(key: pl, limit: 1).isEmpty ?? true)
+                if idx > 0 && p.count == 2 && pAllUpper && isKnownEn {
+                    return true
+                }
+                return p.count >= 3 && isKnownEn
+            }) {
+                return true
+            }
+            return false
+        }
+
+        var token = ""
+        for ch in text {
+            if ch.isASCII && ch.isLetter {
+                token.append(ch)
+            } else if !token.isEmpty {
+                if !isValidTokenCasing(token) { return true }
+                token.removeAll(keepingCapacity: true)
+            }
+        }
+        if !token.isEmpty && !isValidTokenCasing(token) { return true }
+        return false
+    }
+
+    /// Filter malformed mixed-case English beams and cap case-variants of the same lowercased hypothesis
+    /// at 2 forms so Stage 2 rescorer slots & display slots evaluate distinct semantic hypotheses.
+    private func sanitizeAndDeduplicateFsaCandidates(_ cands: [FsaCandidate], rawCode: String) -> [FsaCandidate] {
+        var cleaned: [FsaCandidate] = []
+        cleaned.reserveCapacity(cands.count)
+        var caseGroupCounts: [String: Int] = [:]
+        for fc in cands {
+            if fc.hasEn && hasMalformedEnglishCasing(fc.text, rawCode: rawCode) {
+                continue
+            }
+            // Reject dangling `CJK + single isolated ASCII letter` tails (e.g. `对L`, `按N`, `按n` on all-lowercase odd codes)
+            // unless the user explicitly typed uppercase in `rawCode`.
+            if fc.hasEn && !rawCode.contains(where: \.isUppercase)
+                && fc.text.contains(where: MixedTextFormatter.isCJK)
+                && Self.endsWithIsolatedSingleAsciiLetter(fc.text)
+            {
+                continue
+            }
+            let key = fc.hasEn ? fc.text.lowercased() : fc.text
+            let count = caseGroupCounts[key, default: 0]
+            if fc.hasEn && count >= 2 {
+                continue
+            }
+            caseGroupCounts[key] = count + 1
+            cleaned.append(fc)
+        }
+        return cleaned.isEmpty ? cands : cleaned
+    }
+
+    /// Returns true if `text` ends with a single isolated ASCII letter (e.g. `"y"`, `"L"`, `"B "`),
+    /// preventing FSA tail 1-key jianpin from creating garbage hybrid fragments like `y成`, `L 下`, `B个`.
+    private static func endsWithIsolatedSingleAsciiLetter(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return false }
+        var asciiRun = 0
+        for ch in trimmed.reversed() {
+            if ch.isASCII && ch.isLetter {
+                asciiRun += 1
+            } else {
+                break
+            }
+        }
+        return asciiRun == 1
     }
 
     /// Check whether `text` contains any multi-character ASCII alphabetic token unknown to English lexicons/hotwords.
@@ -1320,9 +1510,9 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
                                         lastScript: 1
                                     ))
                                 }
-                            } else {
-                                // Leading single-key or first Chinese initial right after an English/punct span (e.g. "PyTorch x"):
-                                // use frequency-ranked initials from MmapLexicon so the trailing key always emits a real char.
+                            } else if !Self.endsWithIsolatedSingleAsciiLetter(b.text) {
+                                // Leading single-key or first Chinese initial right after a valid English/punct span (e.g. "PyTorch x"):
+                                // forbid after an isolated 1-letter ASCII fragment (`y`, `L`, `B`) to eliminate `y成`/`L 下`/`B个` junk.
                                 let maxChars = (L == 1) ? 8 : 3
                                 let initChar = Character(UnicodeScalar(bCh))
                                 let lexInitials = fallback.mmapLexicon?.lookupChineseInitial(initial: initChar, limit: maxChars) ?? []

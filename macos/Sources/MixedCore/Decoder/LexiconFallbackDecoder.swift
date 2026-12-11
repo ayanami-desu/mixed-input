@@ -468,28 +468,71 @@ public final class LexiconFallbackDecoder: @unchecked Sendable {
     }
 
     /// Interleave shorter dictionary prefix candidates into long-clause candidate lists for IMKit partial selection.
-    /// Keeps Top-3 full-span candidates untouched at slots 0..2, surfaces top-3 longest prefix phrases on page 1
-    /// (slots 3..5) for quick partial commit, and appends remaining full-span + prefix items for paging.
+    /// Preserves strict `consumedCodeLength` monotonicity: full-span candidates first, then multi-char prefixes
+    /// (descending length), and finally rich leading single-character homophones (`plen == 2`) filling up to `limit`
+    /// so uncommon single characters (e.g. `拟` in `ni'yi'ge'bn`) are always reachable via paging.
     public func interleavePrefixCandidates(
         rawCode: String,
         context: TypingContext,
         fullSpanCandidates: [Candidate],
         limit: Int
     ) -> [Candidate] {
-        guard rawCode.count >= 4, limit > 0 else {
+        guard rawCode.count >= 3, limit > 0 else {
             return Array(fullSpanCandidates.prefix(limit))
         }
         let memSnap = userMemory.snapshot()
         let lower = rawCode.lowercased()
         let lowerBytes = Array(lower.utf8)
 
-        var seen = Set(fullSpanCandidates.prefix(3).map(\.text))
+        // Layer 3: Semantic full-span retention instead of blind fixed truncation:
+        // - 3-key odd codes (e.g. `niy`, `uij`, `ann`): keep up to 6 full-span completions, then all `plen=2` chars.
+        // - 4-key 2-char words (e.g. `uiji`, `jiyi`, `niyi`): retain ALL verified dictionary words (up to 48)
+        //   while capping unverified synthetic 1+1 splices at 3 so dense codes never drop real words and sparse codes
+        //   surface single-char prefixes immediately on Page 1–2.
+        // - 5+ key clauses (e.g. `niyigebn`): retain up to 6 full-span sentences so #5/#6 valid hypotheses survive
+        //   while keeping leading prefixes within Page 1–2.
+        var out: [Candidate] = []
+        if rawCode.count == 4 {
+            let verified4 = Set(lookupChineseMerged(code: lower, memSnap: memSnap, limit: max(limit, 64)).map(\.text))
+            var synthCount = 0
+            let maxSynth = verified4.isEmpty ? 6 : 3
+            for cand in fullSpanCandidates {
+                if out.count >= 48 { break }
+                let isVerified = verified4.contains(cand.text)
+                    || (cand.segments.count == 1 && cand.segments[0].isEnglish)
+                if isVerified {
+                    out.append(cand)
+                } else if synthCount < maxSynth {
+                    out.append(cand)
+                    synthCount += 1
+                }
+            }
+            if out.isEmpty {
+                out = Array(fullSpanCandidates.prefix(min(fullSpanCandidates.count, 6)))
+            }
+        } else if rawCode.count == 3 {
+            out = Array(fullSpanCandidates.prefix(min(fullSpanCandidates.count, 6)))
+        } else {
+            out = Array(fullSpanCandidates.prefix(min(fullSpanCandidates.count, 6)))
+        }
+        var seen = Set(out.map(\.text))
+
         var prefixes: [Candidate] = []
-        let maxPrefLen = min(rawCode.count - 2, 10)
+        let maxPrefLen = min(rawCode.count - 1, 10)
         var plen = maxPrefLen - (maxPrefLen % 2)
-        while plen >= 2 && prefixes.count < 12 {
+        if plen >= rawCode.count { plen -= 2 }
+        while plen >= 2 {
             let slice = String(lower.prefix(plen))
-            let hits = lookupChineseMerged(code: slice, memSnap: memSnap, limit: 3)
+            let perLenLimit: Int
+            if plen == 2 {
+                // Fill remaining paging budget with all matching single-char homophones from lexicon.bin.
+                perLenLimit = max(24, limit)
+            } else if plen == 4 {
+                perLenLimit = 6
+            } else {
+                perLenLimit = 4
+            }
+            let hits = lookupChineseMerged(code: slice, memSnap: memSnap, limit: perLenLimit)
             for entry in hits where seen.insert(entry.text).inserted {
                 prefixes.append(Candidate(
                     text: entry.text,
@@ -540,13 +583,12 @@ public final class LexiconFallbackDecoder: @unchecked Sendable {
         }
 
         // Preserve strict candidate monotonicity (`consumedCodeLength` non-increasing):
-        // full-span candidates first (at least Top-3), then longest prefixes sorted by descending consumedCodeLength.
+        // full-span candidates first, then longest prefixes sorted by descending consumedCodeLength.
         prefixes.sort {
             if $0.consumedCodeLength != $1.consumedCodeLength { return $0.consumedCodeLength > $1.consumedCodeLength }
             return $0.score > $1.score
         }
 
-        var out = Array(fullSpanCandidates.prefix(4))
         var outSeen = Set(out.map(\.text))
         for p in prefixes where outSeen.insert(p.text).inserted {
             out.append(p)
