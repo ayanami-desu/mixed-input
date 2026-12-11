@@ -40,11 +40,44 @@ public struct AppSettingsSnapshot: Sendable, Equatable, Codable {
     }
 }
 
+/// Minimal backing store abstraction for `SettingsStore` (`UserDefaults` in production, in-memory in tests).
+public protocol SettingsBackingStore: AnyObject {
+    func register(defaults registrationDictionary: [String: Any])
+    func bool(forKey defaultName: String) -> Bool
+    func set(_ value: Bool, forKey defaultName: String)
+}
+
+extension UserDefaults: SettingsBackingStore {}
+
+/// Pure in-memory backing store for unit tests so tests never write plists into `~/Library/Preferences/`.
+public final class InMemorySettingsBackingStore: SettingsBackingStore {
+    private var defaults: [String: Bool] = [:]
+    private var values: [String: Bool] = [:]
+
+    public init() {}
+
+    public func register(defaults registrationDictionary: [String: Any]) {
+        for (key, value) in registrationDictionary {
+            if let boolValue = value as? Bool {
+                defaults[key] = boolValue
+            }
+        }
+    }
+
+    public func bool(forKey defaultName: String) -> Bool {
+        values[defaultName] ?? defaults[defaultName] ?? false
+    }
+
+    public func set(_ value: Bool, forKey defaultName: String) {
+        values[defaultName] = value
+    }
+}
+
 /// User-configurable preferences persisted via `UserDefaults` and served from an atomic in-memory snapshot.
 public final class SettingsStore: @unchecked Sendable {
     public static let shared = SettingsStore()
 
-    private let defaults: UserDefaults
+    private let defaults: any SettingsBackingStore
     #if canImport(os)
     private let stateLock: OSAllocatedUnfairLock<AppSettingsSnapshot>
     #else
@@ -62,9 +95,13 @@ public final class SettingsStore: @unchecked Sendable {
         static let enableFrictionLogging = "mixedinput.enableFrictionLogging"
     }
 
-    public init(suiteName: String? = "io.mixedinput.preferences") {
+    public convenience init(suiteName: String? = "io.mixedinput.preferences") {
         let resolvedDefaults = suiteName.flatMap { UserDefaults(suiteName: $0) } ?? .standard
-        resolvedDefaults.register(defaults: [
+        self.init(backingStore: resolvedDefaults)
+    }
+
+    public init(backingStore: any SettingsBackingStore) {
+        backingStore.register(defaults: [
             Keys.enablePanguSpacing: true,
             Keys.enableSmartAutoSpace: true,
             Keys.enableContextPunctuation: true,
@@ -73,15 +110,15 @@ public final class SettingsStore: @unchecked Sendable {
             Keys.enablePunctuationTapFlip: true,
             Keys.enableFrictionLogging: false,
         ])
-        self.defaults = resolvedDefaults
+        self.defaults = backingStore
         let initial = AppSettingsSnapshot(
-            enablePanguSpacing: resolvedDefaults.bool(forKey: Keys.enablePanguSpacing),
-            enableSmartAutoSpace: resolvedDefaults.bool(forKey: Keys.enableSmartAutoSpace),
-            enableContextPunctuation: resolvedDefaults.bool(forKey: Keys.enableContextPunctuation),
-            enableShiftToggleEnglish: resolvedDefaults.bool(forKey: Keys.enableShiftToggleEnglish),
-            enableFuzzyTyping: resolvedDefaults.bool(forKey: Keys.enableFuzzyTyping),
-            enablePunctuationTapFlip: resolvedDefaults.bool(forKey: Keys.enablePunctuationTapFlip),
-            enableFrictionLogging: resolvedDefaults.bool(forKey: Keys.enableFrictionLogging)
+            enablePanguSpacing: backingStore.bool(forKey: Keys.enablePanguSpacing),
+            enableSmartAutoSpace: backingStore.bool(forKey: Keys.enableSmartAutoSpace),
+            enableContextPunctuation: backingStore.bool(forKey: Keys.enableContextPunctuation),
+            enableShiftToggleEnglish: backingStore.bool(forKey: Keys.enableShiftToggleEnglish),
+            enableFuzzyTyping: backingStore.bool(forKey: Keys.enableFuzzyTyping),
+            enablePunctuationTapFlip: backingStore.bool(forKey: Keys.enablePunctuationTapFlip),
+            enableFrictionLogging: backingStore.bool(forKey: Keys.enableFrictionLogging)
         )
         #if canImport(os)
         self.stateLock = OSAllocatedUnfairLock(initialState: initial)

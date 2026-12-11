@@ -12,14 +12,13 @@ committing any third-party raw data into this repository:
        1,476 syntactically matched pure-Chinese control sentences
        (`11152019_two_entropies_appended_input_R_v4.csv`)
 
-Raw datasets are cloned or read from a local cache directory outside git
-(default: ~/.cache/mixed-input/external_benchmarks) and converted on the fly
+Raw datasets are cloned or read from a local gitignored cache directory
+(default: ml/cache/external_benchmarks) and converted on the fly
 inside a temporary directory before invoking `mixed-bench --mode static`.
 """
 
 from __future__ import annotations
 
-import argparse
 import collections
 import csv
 import json
@@ -27,9 +26,7 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
@@ -54,7 +51,7 @@ LFANG_REPO_URL = "https://github.com/lfang1/CodeSwitchingResearch.git"
 CHIENG_REL_JSON = Path("data/mcp/mcp_collection_annotated_1706.json")
 LFANG_REL_CSV = Path("11152019_two_entropies_appended_input_R_v4.csv")
 
-DEFAULT_CACHE_DIR = Path.home() / ".cache" / "mixed-input" / "external_benchmarks"
+DEFAULT_CACHE_DIR = REPO_ROOT / "ml" / "cache" / "external_benchmarks"
 DEFAULT_BENCH_BIN = REPO_ROOT / "macos" / ".build" / "release" / "mixed-bench"
 DEFAULT_SCHEME = REPO_ROOT / "config" / "shuangpin" / "xiaohe.json"
 DEFAULT_MODELS_DIR = Path.home() / "Library" / "Application Support" / "MixedInput" / "models" / "neural"
@@ -413,7 +410,7 @@ def resolve_repo_dir(
         tried = ", ".join(str(c) for c in candidates)
         raise FileNotFoundError(
             f"External dataset '{repo_name}' not found (checked: {tried}). "
-            f"Pass --fetch to shallow-clone into {cache_dir / repo_name}, "
+            f"Pass --fetch-external to shallow-clone into {cache_dir / repo_name}, "
             f"or clone {repo_url} manually."
         )
 
@@ -476,267 +473,124 @@ def run_mixed_bench_static(
     return json.loads(summary_json_path.read_text(encoding="utf-8"))
 
 
-def _pct(num: int, den: int) -> str:
-    if den <= 0:
-        return "0/0 (0.0%)"
-    return f"{num}/{den} ({100.0 * num / den:.1f}%)"
-
-
-def render_markdown_report(
-    stats_list: Sequence[ConversionStats],
-    results_by_dataset: Dict[str, Dict[str, Dict[str, Any]]],
-    engine_labels: Sequence[str],
-) -> str:
-    now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-    lines: List[str] = [
-        "# External Chinese-English Code-Switching Benchmark Scorecard",
-        "",
-        f"- Generated: `{now_str}`",
-        "- External sources (kept out of git): `LingLing0117/ChiEngMixBench` (1,706) + `lfang1/CodeSwitchingResearch` (1,476 CS + 1,476 Non-CS)",
-        "- Evaluation discipline: `hotwords: []`, zero OOV cherry-picking, aggregate-only (`--sealed`)",
-        "",
-        "## Conversion Yield Summary",
-        "",
-        "| Benchmark Slice | Source Rows | Converted Clauses | Contains OOV EN | Skipped Adj-EN | Skipped Other/Dup |",
-        "|---|---:|---:|---:|---:|---:|",
-    ]
-    for st in stats_list:
-        other_skip = st.skipped_no_valid_clause + st.skipped_encode_fail + st.skipped_duplicate
-        lines.append(
-            f"| `{st.name}` | {st.source_rows:,} | {st.converted:,} | {st.oov_en_cases:,} "
-            f"| {st.skipped_adjacent_en:,} | {other_skip:,} |"
-        )
-    lines.append("")
-
-    lines.extend([
-        "## Aggregate Accuracy & Latency",
-        "",
-        "| Benchmark Slice | Engine | N | Top-1 | CI-Top1 | Top-5 | CER | CN-Hijack FPR | P50 / P95 |",
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|",
-    ])
-    for st in stats_list:
-        ds_res = results_by_dataset.get(st.name, {})
-        for label in engine_labels:
-            s = ds_res.get(label)
-            if not s:
-                continue
-            total = int(s.get("total", 0))
-            t1 = int(s.get("top1", 0))
-            ci1 = int(s.get("case_insensitive_top1", t1))
-            t5 = int(s.get("top5", 0))
-            cer = float(s.get("cer", 0.0)) * 100.0
-            cn_tot = int(s.get("cn_target_total", 0))
-            cn_fp = int(s.get("cn_hijack_fp", 0))
-            cn_str = _pct(cn_fp, cn_tot) if cn_tot > 0 else "-"
-            p50 = float(s.get("p50_ms", 0.0))
-            p95 = float(s.get("p95_ms", 0.0))
-            lines.append(
-                f"| `{st.name}` | `{label}` | {total:,} | {_pct(t1, total)} | {_pct(ci1, total)} "
-                f"| {_pct(t5, total)} | {cer:.2f}% | {cn_str} | {p50:.3f} / {p95:.3f} ms |"
-            )
-    lines.append("")
-
-    # Per-category breakdown for primary mixed slices
-    primary_label = engine_labels[-1] if engine_labels else ""
-    for st in stats_list:
-        ds_res = results_by_dataset.get(st.name, {})
-        s = ds_res.get(primary_label)
-        if not s:
-            continue
-        by_cat = s.get("categories") or s.get("by_category") or {}
-        if len(by_cat) <= 1:
-            continue
-        lines.extend([
-            f"### Per-Category Breakdown — `{st.name}` (`{primary_label}`)",
-            "",
-            "| Category | N | Top-1 | CI-Top1 | Top-5 | CER | CN-FP |",
-            "|---|---:|---:|---:|---:|---:|---:|",
-        ])
-        for cat_name in sorted(by_cat.keys()):
-            c = by_cat[cat_name]
-            ct = int(c.get("total", 0))
-            c1 = int(c.get("top1", 0))
-            cci = int(c.get("case_insensitive_top1", c1))
-            c5 = int(c.get("top5", 0))
-            ccer = float(c.get("cer", 0.0)) * 100.0
-            ccn_t = int(c.get("cn_target_total", 0))
-            ccn_fp = int(c.get("cn_hijack_fp", 0))
-            ccn_str = _pct(ccn_fp, ccn_t) if ccn_t > 0 else "-"
-            lines.append(
-                f"| `{cat_name}` | {ct:,} | {_pct(c1, ct)} | {_pct(cci, ct)} "
-                f"| {_pct(c5, ct)} | {ccer:.2f}% | {ccn_str} |"
-            )
-        lines.append("")
-
-    return "\n".join(lines).rstrip() + "\n"
-
-
-def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(
-        description="Run MixedInput evaluation on external ChiEngMixBench + lfang1/CodeSwitchingResearch corpora (no raw data in git)."
-    )
-    p.add_argument("--cache-dir", type=Path, default=DEFAULT_CACHE_DIR, help="Local cache dir outside git for cloned repos")
-    p.add_argument("--chieng-dir", type=Path, default=None, help="Existing local clone of LingLing0117/ChiEngMixBench")
-    p.add_argument("--lfang-dir", type=Path, default=None, help="Existing local clone of lfang1/CodeSwitchingResearch")
-    p.add_argument("--fetch", action="store_true", help="Shallow-clone missing external repos into --cache-dir")
-    p.add_argument(
-        "--datasets",
-        choices=("both", "chieng", "lfang"),
-        default="both",
-        help="Which external datasets to evaluate (default: both)",
-    )
-    p.add_argument(
-        "--chieng-split",
-        choices=("all", "strict"),
-        default="all",
-        help="ChiEngMixBench subset: all (1,706) or strict (1,167) (default: all)",
-    )
-    p.add_argument("--no-cn-control", action="store_true", help="Skip pure-CN control slices (sentence_B / non-code-switch)")
-    p.add_argument(
-        "--engine",
-        choices=("lexicon", "neural", "all"),
-        default="all",
-        help="Engine modes to run: lexicon, neural, or all (default: all)",
-    )
-    p.add_argument("--compare-no-fuzzy", action="store_true", help="Also run --no-fuzzy alongside Full")
-    p.add_argument("--bench-bin", type=Path, default=DEFAULT_BENCH_BIN, help="Path to Release mixed-bench binary")
-    p.add_argument("--lexicon-bin", type=Path, default=DEFAULT_LEXICON_BIN, help="Path to lexicon.bin")
-    p.add_argument("--scheme", type=Path, default=DEFAULT_SCHEME, help="Path to xiaohe.json")
-    p.add_argument("--models-dir", type=Path, default=DEFAULT_MODELS_DIR, help="Path to neural models directory (models/neural)")
-    p.add_argument("--output", type=Path, default=None, help="Write Markdown report to this file")
-    p.add_argument("--json-output", type=Path, default=None, help="Write aggregate JSON results to this file")
-    return p.parse_args(argv)
-
-
-def main(argv: Optional[Sequence[str]] = None) -> int:
-    args = parse_args(argv)
-
-    if not args.bench_bin.exists():
-        print(
-            f"[error] mixed-bench binary not found at {args.bench_bin}. "
-            "Build it first with: (cd macos && swift build -c release --product mixed-bench)",
-            file=sys.stderr,
-        )
-        return 2
-    if not args.lexicon_bin.exists():
-        print(f"[error] lexicon.bin not found at {args.lexicon_bin}", file=sys.stderr)
-        return 2
-
+def evaluate_external_cs(
+    *,
+    bench_bin: Path,
+    lexicon_bin: Path,
+    scheme_path: Path,
+    models_dir: Optional[Path],
+    work_dir: Path,
+    cache_dir: Path = DEFAULT_CACHE_DIR,
+    chieng_dir: Optional[Path] = None,
+    lfang_dir: Optional[Path] = None,
+    datasets: str = "both",
+    chieng_split: str = "all",
+    include_cn_control: bool = True,
+    fetch: bool = False,
+    with_no_fuzzy: bool = False,
+) -> Dict[str, Any]:
+    """Run external code-switching benchmarks (Dim 9) and return structured aggregate results."""
     chieng_json: Optional[Path] = None
     lfang_csv: Optional[Path] = None
-    if args.datasets in ("both", "chieng"):
-        chieng_dir = resolve_repo_dir(
-            args.chieng_dir, args.cache_dir, "ChiEngMixBench", CHIENG_REPO_URL, CHIENG_REL_JSON, args.fetch
-        )
-        chieng_json = chieng_dir / CHIENG_REL_JSON
-    if args.datasets in ("both", "lfang"):
-        lfang_dir = resolve_repo_dir(
-            args.lfang_dir, args.cache_dir, "CodeSwitchingResearch", LFANG_REPO_URL, LFANG_REL_CSV, args.fetch
-        )
-        lfang_csv = lfang_dir / LFANG_REL_CSV
+    missing_notes: List[str] = []
 
-    print(f"[init] Loading Xiaohe encoder & EN vocab from {args.lexicon_bin} ...", file=sys.stderr)
-    encoder = build_encoder(args.lexicon_bin)
-    en_known = set(load_canonical_english_map(args.lexicon_bin).keys())
+    if datasets in ("both", "chieng"):
+        try:
+            resolved = resolve_repo_dir(
+                chieng_dir, cache_dir, "ChiEngMixBench", CHIENG_REPO_URL, CHIENG_REL_JSON, fetch
+            )
+            chieng_json = resolved / CHIENG_REL_JSON
+        except FileNotFoundError as exc:
+            missing_notes.append(str(exc))
+
+    if datasets in ("both", "lfang"):
+        try:
+            resolved = resolve_repo_dir(
+                lfang_dir, cache_dir, "CodeSwitchingResearch", LFANG_REPO_URL, LFANG_REL_CSV, fetch
+            )
+            lfang_csv = resolved / LFANG_REL_CSV
+        except FileNotFoundError as exc:
+            missing_notes.append(str(exc))
+
+    if chieng_json is None and lfang_csv is None:
+        return {
+            "skipped_reason": "; ".join(missing_notes) or "no external datasets available",
+            "conversion_stats": [],
+            "results": {},
+            "variants": [],
+        }
+
+    encoder = build_encoder(lexicon_bin)
+    en_known = set(load_canonical_english_map(lexicon_bin).keys())
 
     datasets_to_eval: List[Tuple[ConversionStats, List[Dict[str, Any]]]] = []
-    include_cn = not args.no_cn_control
-
     if chieng_json is not None:
         m_cases, m_stats, cn_cases, cn_stats = convert_chieng_mix(
-            chieng_json, encoder, en_known, split=args.chieng_split, include_cn_control=include_cn
+            chieng_json, encoder, en_known, split=chieng_split, include_cn_control=include_cn_control
         )
         datasets_to_eval.append((m_stats, m_cases))
-        if include_cn and cn_cases:
+        if include_cn_control and cn_cases:
             datasets_to_eval.append((cn_stats, cn_cases))
 
     if lfang_csv is not None:
         cs_cases, cs_stats, non_cases, non_stats = convert_lfang1_corpus(
-            lfang_csv, encoder, en_known, include_non_cs=include_cn
+            lfang_csv, encoder, en_known, include_non_cs=include_cn_control
         )
         datasets_to_eval.append((cs_stats, cs_cases))
-        if include_cn and non_cases:
+        if include_cn_control and non_cases:
             datasets_to_eval.append((non_stats, non_cases))
 
-    engine_specs: List[Tuple[str, Optional[Path], bool]] = []
-    want_lexicon = args.engine in ("all", "lexicon")
-    want_neural = args.engine in ("all", "neural")
-    if want_neural and not args.models_dir.exists():
-        print(f"[warn] Neural models directory not found at {args.models_dir}; skipping neural mode.", file=sys.stderr)
-        want_neural = False
+    variant_specs: List[Tuple[str, bool]] = []
+    if with_no_fuzzy:
+        variant_specs.append(("MixedInput (No-Fuzzy)", True))
+    variant_specs.append(("MixedInput (Full)", False))
 
-    if want_lexicon:
-        if args.compare_no_fuzzy:
-            engine_specs.append(("Lexicon (No-Fuzzy)", None, True))
-        engine_specs.append(("Lexicon (Full)", None, False))
-    if want_neural:
-        if args.compare_no_fuzzy:
-            engine_specs.append(("Neural (No-Fuzzy)", args.models_dir, True))
-        engine_specs.append(("Neural (Full)", args.models_dir, False))
-
-    if not engine_specs:
-        print("[error] No runnable engine configuration selected.", file=sys.stderr)
-        return 2
-
+    ext_dir = work_dir / "external_cs"
+    ext_dir.mkdir(parents=True, exist_ok=True)
     results_by_dataset: Dict[str, Dict[str, Dict[str, Any]]] = {}
-    with tempfile.TemporaryDirectory(prefix="mixed_ext_cs_") as tmpdir_str:
-        tmpdir = Path(tmpdir_str)
-        for st, cases in datasets_to_eval:
-            ds_path = tmpdir / f"{st.name}.jsonl"
-            write_jsonl(ds_path, cases)
-            results_by_dataset[st.name] = {}
-            for label, m_dir, no_fuzzy in engine_specs:
-                safe_lbl = re.sub(r"[^a-zA-Z0-9_]+", "_", label).strip("_")
-                sum_path = tmpdir / f"{st.name}_{safe_lbl}_summary.json"
-                print(f"[eval] {st.name} ({len(cases)} cases) | {label} ...", file=sys.stderr)
-                summary = run_mixed_bench_static(
-                    binary=args.bench_bin,
-                    dataset_path=ds_path,
-                    summary_json_path=sum_path,
-                    lexicon_bin=args.lexicon_bin,
-                    scheme_path=args.scheme,
-                    models_dir=m_dir,
-                    no_fuzzy=no_fuzzy,
-                    sealed=True,
-                )
-                results_by_dataset[st.name][label] = summary
 
-    stats_list = [st for st, _ in datasets_to_eval]
-    engine_labels = [lbl for lbl, _, _ in engine_specs]
-    report_md = render_markdown_report(stats_list, results_by_dataset, engine_labels)
+    for st, cases in datasets_to_eval:
+        ds_path = ext_dir / f"{st.name}.jsonl"
+        write_jsonl(ds_path, cases)
+        results_by_dataset[st.name] = {}
+        for label, no_fuzzy in variant_specs:
+            safe_lbl = re.sub(r"[^a-zA-Z0-9_]+", "_", label).strip("_")
+            sum_path = ext_dir / f"{st.name}_{safe_lbl}_summary.json"
+            summary = run_mixed_bench_static(
+                binary=bench_bin,
+                dataset_path=ds_path,
+                summary_json_path=sum_path,
+                lexicon_bin=lexicon_bin,
+                scheme_path=scheme_path,
+                models_dir=models_dir,
+                no_fuzzy=no_fuzzy,
+                sealed=True,
+            )
+            results_by_dataset[st.name][label] = summary
 
-    if args.output is not None:
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(report_md, encoding="utf-8")
-        print(f"[done] Wrote Markdown report to {args.output}", file=sys.stderr)
-    else:
-        print(report_md)
-
-    if args.json_output is not None:
-        payload = {
-            "generated_utc": datetime.now(timezone.utc).isoformat(),
-            "conversion_stats": [
-                {
-                    "name": st.name,
-                    "source_rows": st.source_rows,
-                    "converted": st.converted,
-                    "oov_en_cases": st.oov_en_cases,
-                    "skipped_adjacent_en": st.skipped_adjacent_en,
-                    "skipped_no_valid_clause": st.skipped_no_valid_clause,
-                    "skipped_encode_fail": st.skipped_encode_fail,
-                    "skipped_duplicate": st.skipped_duplicate,
-                    "by_category": st.by_category,
-                }
-                for st in stats_list
-            ],
-            "results": results_by_dataset,
+    conversion_stats_payload = [
+        {
+            "name": st.name,
+            "source_rows": st.source_rows,
+            "converted": st.converted,
+            "oov_en_cases": st.oov_en_cases,
+            "skipped_adjacent_en": st.skipped_adjacent_en,
+            "skipped_no_valid_clause": st.skipped_no_valid_clause,
+            "skipped_encode_fail": st.skipped_encode_fail,
+            "skipped_duplicate": st.skipped_duplicate,
+            "by_category": st.by_category,
+            "cases": len(cases),
+            "mixed_count": sum(1 for c in cases if any(ch.isascii() and ch.isalpha() for ch in str(c.get("expected", "")))),
+            "total_keystrokes": sum(len(str(c.get("raw_code", ""))) for c in cases),
         }
-        args.json_output.parent.mkdir(parents=True, exist_ok=True)
-        args.json_output.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        print(f"[done] Wrote JSON summary to {args.json_output}", file=sys.stderr)
+        for st, cases in datasets_to_eval
+    ]
 
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+    payload: Dict[str, Any] = {
+        "conversion_stats": conversion_stats_payload,
+        "results": results_by_dataset,
+        "variants": [lbl for lbl, _ in variant_specs],
+    }
+    if missing_notes:
+        payload["warnings"] = missing_notes
+    return payload

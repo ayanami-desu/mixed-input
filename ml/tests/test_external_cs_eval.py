@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for external code-switching benchmark adapter (no external raw data required)."""
+"""Unit tests for external code-switching benchmark adapter (Dim 9, no external raw data required)."""
 
 from __future__ import annotations
 
@@ -13,12 +13,10 @@ from typing import Optional
 from unittest import mock
 
 from mixed_ml.external_cs_eval import (
-    ConversionStats,
     convert_chieng_mix,
     convert_lfang1_corpus,
     detokenize_stanford_zh_en,
-    parse_args,
-    render_markdown_report,
+    evaluate_external_cs,
     run_mixed_bench_static,
 )
 
@@ -154,66 +152,12 @@ class ExternalCSEvalTests(unittest.TestCase):
         self.assertEqual(non_stats.converted, 1)
         self.assertEqual(non_cases[0]["expected"], "房子的照片在附件中")
 
-    def test_render_markdown_report(self) -> None:
-        st = ConversionStats(name="lfang1_cs", source_rows=10, converted=8, oov_en_cases=2)
-        res = {
-            "lfang1_cs": {
-                "Lexicon (Full)": {
-                    "total": 8,
-                    "top1": 5,
-                    "case_insensitive_top1": 6,
-                    "top5": 7,
-                    "cer": 0.12,
-                    "cn_target_total": 0,
-                    "cn_hijack_fp": 0,
-                    "p50_ms": 0.3,
-                    "p95_ms": 0.8,
-                    "categories": {
-                        "cs_regular_en_in_vocab": {
-                            "total": 6,
-                            "top1": 5,
-                            "case_insensitive_top1": 6,
-                            "top5": 6,
-                            "cer": 0.05,
-                            "cn_target_total": 0,
-                            "cn_hijack_fp": 0,
-                        },
-                        "cs_oov": {
-                            "total": 2,
-                            "top1": 0,
-                            "case_insensitive_top1": 0,
-                            "top5": 1,
-                            "cer": 0.35,
-                            "cn_target_total": 0,
-                            "cn_hijack_fp": 0,
-                        },
-                    },
-                }
-            }
-        }
-        md = render_markdown_report([st], res, ["Lexicon (Full)"])
-        self.assertIn("lfang1_cs", md)
-        self.assertIn("62.5%", md)
-        self.assertIn("12.00%", md)
-        self.assertIn("cs_regular_en_in_vocab", md)
-        self.assertIn("cs_oov", md)
-
-    def test_parse_args_uses_models_dir_and_rejects_legacy_flags(self) -> None:
-        args = parse_args(["--engine", "lexicon", "--models-dir", "/tmp/custom_models/neural"])
-        self.assertEqual(args.engine, "lexicon")
-        self.assertEqual(args.models_dir, Path("/tmp/custom_models/neural"))
-
-        for removed_flag in ("--gram", "--en-lm", "--neural-lm", "--g15-dir"):
-            with self.assertRaises(SystemExit):
-                parse_args([removed_flag, "/tmp/x"])
-
     def test_run_mixed_bench_static_passes_models_dir_only_when_requested(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             summary_path = tmp / "sum.json"
             summary_path.write_text('{"total": 1}', encoding="utf-8")
             lexicon_bin = tmp / "lexicon.bin"
-            # Even if models/neural exists next to lexicon.bin, lexicon-only mode must NOT pass --models-dir
             (tmp / "models" / "neural").mkdir(parents=True)
 
             recorded_cmds = []
@@ -245,6 +189,21 @@ class ExternalCSEvalTests(unittest.TestCase):
             self.assertIn("--models-dir", recorded_cmds[1])
             idx = recorded_cmds[1].index("--models-dir")
             self.assertEqual(recorded_cmds[1][idx + 1], str(tmp / "models" / "neural"))
+
+    def test_evaluate_external_cs_reports_skipped_when_cache_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            res = evaluate_external_cs(
+                bench_bin=tmp / "mixed-bench",
+                lexicon_bin=tmp / "lexicon.bin",
+                scheme_path=tmp / "xiaohe.json",
+                models_dir=None,
+                work_dir=tmp / "work",
+                cache_dir=tmp / "empty_cache",
+                fetch=False,
+            )
+            self.assertIn("skipped_reason", res)
+            self.assertIn("--fetch-external", res["skipped_reason"])
 
 
 if __name__ == "__main__":

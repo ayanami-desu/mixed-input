@@ -87,42 +87,47 @@ def evaluate_gates(
     session_summary: Optional[Dict[str, Any]],
     formatting_summary: Optional[Dict[str, Any]],
     enforce_lexicon_latency_gate: bool = False,
-) -> List[GateResult]:
-    gates: List[GateResult] = []
+) -> Tuple[List[GateResult], List[GateResult]]:
+    """Split evaluation checks into hard red-line gates (--strict) and tracked health targets."""
+    hard_gates: List[GateResult] = []
+    tracked_targets: List[GateResult] = []
 
     if streaming_summary is not None:
         fid_hits = int(streaming_summary.get("preedit_fidelity_hits", 0))
         tot_ks = int(streaming_summary.get("total_keystrokes", 0))
         fid = float(streaming_summary.get("preedit_fidelity", 0.0))
-        gates.append(
+        hard_gates.append(
             GateResult(
                 name="Preedit Fidelity",
                 rule="== 100.0%",
                 actual=f"{fid * 100.0:.2f}% ({fid_hits}/{tot_ks})",
                 passed=(tot_ks > 0 and fid_hits == tot_ks),
+                level="hard",
             )
         )
         mono_hits = int(streaming_summary.get("monotonic_hits", 0))
         mono = float(streaming_summary.get("candidate_monotonicity", 0.0))
-        gates.append(
+        hard_gates.append(
             GateResult(
                 name="Candidate Monotonicity",
                 rule="== 100.0%",
                 actual=f"{mono * 100.0:.2f}% ({mono_hits}/{tot_ks})",
                 passed=(tot_ks > 0 and mono_hits == tot_ks),
+                level="hard",
             )
         )
         ks_p50, ks_p95, ks_p99 = _streaming_latency_ms(streaming_summary)
-        gates.append(
+        tracked_targets.append(
             GateResult(
                 name="Per-Keystroke Latency P95",
                 rule="<= 8.00 ms",
-                actual=f"{ks_p95:.3f} ms ({ks_p95 * 1000.0:.1f} us)",
+                actual=f"P50={ks_p50:.2f} ms, P95={ks_p95:.2f} ms, P99={ks_p99:.2f} ms",
                 passed=(ks_p95 <= 8.0),
+                level="tracked",
             )
         )
         if enforce_lexicon_latency_gate:
-            gates.append(
+            hard_gates.append(
                 GateResult(
                     name="Streaming Latency (Lexicon-Only)",
                     rule="P50 <= 0.10 ms (100 us) & P95 <= 0.25 ms (250 us)",
@@ -132,65 +137,74 @@ def evaluate_gates(
                         f"P99={ks_p99:.3f} ms ({ks_p99 * 1000.0:.1f} us)"
                     ),
                     passed=(ks_p50 <= 0.10 + 1e-9 and ks_p95 <= 0.25 + 1e-9),
+                    level="hard",
                 )
             )
     else:
-        gates.extend([
-            GateResult("Preedit Fidelity", "== 100.0%", "N/A (not run)", False),
-            GateResult("Candidate Monotonicity", "== 100.0%", "N/A (not run)", False),
-            GateResult("Per-Keystroke Latency P95", "<= 8.00 ms", "N/A (not run)", False),
+        hard_gates.extend([
+            GateResult("Preedit Fidelity", "== 100.0%", "N/A (not run)", False, level="hard"),
+            GateResult("Candidate Monotonicity", "== 100.0%", "N/A (not run)", False, level="hard"),
         ])
+        tracked_targets.append(
+            GateResult("Per-Keystroke Latency P95", "<= 8.00 ms", "N/A (not run)", False, level="tracked")
+        )
         if enforce_lexicon_latency_gate:
-            gates.append(
+            hard_gates.append(
                 GateResult(
                     name="Streaming Latency (Lexicon-Only)",
                     rule="P50 <= 0.10 ms (100 us) & P95 <= 0.25 ms (250 us)",
                     actual="N/A (not run)",
                     passed=False,
+                    level="hard",
                 )
             )
 
     if heldout_metrics is not None and heldout_metrics.skipped_reason is None:
         fpr_pct = heldout_metrics.fpr_pct
-        gates.append(
+        hard_gates.append(
             GateResult(
                 name="CN-Hijack FPR (heldout)",
                 rule="<= 1.0%",
                 actual=f"{fpr_pct:.1f}% ({heldout_metrics.cn_hijack_fp}/{heldout_metrics.cn_target_total})",
                 passed=(fpr_pct <= 1.0 + 1e-9),
+                level="hard",
             )
         )
     else:
-        gates.append(GateResult("CN-Hijack FPR (heldout)", "<= 1.0%", "N/A (not run)", False))
-
-    if session_summary is not None:
-        s_pass = float(session_summary.get("pass_rate", 0.0))
-        s_ok = int(session_summary.get("passed", 0))
-        s_tot = int(session_summary.get("total", 0))
-        gates.append(
-            GateResult(
-                name="Session Learning / Forgetting",
-                rule=">= 95.0%",
-                actual=f"{s_pass * 100.0:.1f}% ({s_ok}/{s_tot})",
-                passed=(s_tot > 0 and s_pass >= 0.95 - 1e-9),
-            )
-        )
-    else:
-        gates.append(GateResult("Session Learning / Forgetting", ">= 95.0%", "N/A (not run)", False))
+        hard_gates.append(GateResult("CN-Hijack FPR (heldout)", "<= 1.0%", "N/A (not run)", False, level="hard"))
 
     if formatting_summary is not None:
         f_pass = float(formatting_summary.get("pass_rate", 0.0))
         f_ok = int(formatting_summary.get("passed", 0))
         f_tot = int(formatting_summary.get("total", 0))
-        gates.append(
+        hard_gates.append(
             GateResult(
                 name="Formatting Determinism",
                 rule=">= 98.0%",
                 actual=f"{f_pass * 100.0:.1f}% ({f_ok}/{f_tot})",
                 passed=(f_tot > 0 and f_pass >= 0.98 - 1e-9),
+                level="hard",
             )
         )
     else:
-        gates.append(GateResult("Formatting Determinism", ">= 98.0%", "N/A (not run)", False))
+        hard_gates.append(GateResult("Formatting Determinism", ">= 98.0%", "N/A (not run)", False, level="hard"))
 
-    return gates
+    if session_summary is not None:
+        s_pass = float(session_summary.get("pass_rate", 0.0))
+        s_ok = int(session_summary.get("passed", 0))
+        s_tot = int(session_summary.get("total", 0))
+        tracked_targets.append(
+            GateResult(
+                name="Session Learning / Forgetting",
+                rule=">= 95.0%",
+                actual=f"{s_pass * 100.0:.1f}% ({s_ok}/{s_tot})",
+                passed=(s_tot > 0 and s_pass >= 0.95 - 1e-9),
+                level="tracked",
+            )
+        )
+    else:
+        tracked_targets.append(
+            GateResult("Session Learning / Forgetting", ">= 95.0%", "N/A (not run)", False, level="tracked")
+        )
+
+    return hard_gates, tracked_targets

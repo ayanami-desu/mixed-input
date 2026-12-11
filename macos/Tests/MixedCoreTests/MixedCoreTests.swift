@@ -371,9 +371,8 @@ final class MixedCoreTests: XCTestCase {
     }
 
     func testSettingsSnapshotAtomicity() {
-        let suiteName = "io.mixedinput.tests.\(UUID().uuidString)"
-        let settings = SettingsStore(suiteName: suiteName)
-        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+        let backing = InMemorySettingsBackingStore()
+        let settings = SettingsStore(backingStore: backing)
 
         let initialSnap = settings.snapshot
         XCTAssertEqual(initialSnap.enablePanguSpacing, settings.enablePanguSpacing)

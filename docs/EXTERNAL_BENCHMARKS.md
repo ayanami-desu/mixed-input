@@ -1,6 +1,6 @@
 # 外部中英混输公开评测集使用说明（原始数据不入库）
 
-本文档记录如何按需拉取并评测两份外部学术中英混输语料，**所有原始数据均存放在 git 仓库之外的本地缓存目录，严禁提交进本仓库**。
+本文档记录如何按需拉取并评测两份外部学术中英混输语料，**所有原始数据均存放在已纳入 `.gitignore` 的本地缓存目录（`ml/cache/external_benchmarks/`），严禁提交进本仓库**。
 
 ---
 
@@ -21,36 +21,38 @@
 (cd macos && swift build -c release --product mixed-bench)
 ```
 
-### 2. 一键拉取缓存并跑分（`LexiconEngine` + `NeuralEngine`）
+### 2. 一键拉取缓存并跑分（统一入口 `scripts/eval_suite.py`）
 
 ```bash
-# 首次运行加 --fetch，会自动浅拷贝到 ~/.cache/mixed-input/external_benchmarks/
-# 分别评测 Lexicon (Full) 与 Neural (Full)（含 NeuralRescorer 重打分器）
-python3 scripts/eval_external_cs.py --fetch --engine all
+# 首次运行加 --fetch-external，会自动浅拷贝到 ml/cache/external_benchmarks/
+# 仅跑 Dim 9 外部学术双语（默认使用当前生产 NeuralEngine Full 模式）
+python3 scripts/eval_suite.py --profile external --fetch-external
+
+# 或在里程碑验收中连同内部 8 维一次性出完整 9 维总表
+python3 scripts/eval_suite.py --profile milestone --fetch-external
 ```
 
 ### 3. 常用可选参数
 
 ```bash
-# 已有本地副本时直接指定路径，无需联网
-python3 scripts/eval_external_cs.py \
-  --chieng-dir ~/.cache/mixed-input/external_benchmarks/ChiEngMixBench \
-  --lfang-dir ~/.cache/mixed-input/external_benchmarks/CodeSwitchingResearch \
-  --engine all \
-  --output /tmp/external_cs_report.md \
-  --json-output /tmp/external_cs_report.json
+# 已有本地副本时直接指定路径，并对比历史基线 JSON
+python3 scripts/eval_suite.py \
+  --profile external \
+  --chieng-dir ml/cache/external_benchmarks/ChiEngMixBench \
+  --lfang-dir ml/cache/external_benchmarks/CodeSwitchingResearch \
+  --compare ml/artifacts/eval/<baseline>.json
 
 # 仅跑 lfang1（真实日常混输 + 纯中对照），跳过模板化的 ChiEngMixBench
-python3 scripts/eval_external_cs.py --datasets lfang --engine all
+python3 scripts/eval_suite.py --profile external --external-datasets lfang
 
-# 仅跑 ChiEngMixBench 的 1,167 条严格单替换子集，并对比 No-Fuzzy 消融
-python3 scripts/eval_external_cs.py --datasets chieng --chieng-split strict --compare-no-fuzzy
+# 仅跑 ChiEngMixBench 的 1,167 条严格单替换子集，并附加 No-Fuzzy 消融对比
+python3 scripts/eval_suite.py --profile external --external-datasets chieng --chieng-split strict --with-no-fuzzy
 
 # 仅跑纯词典引擎 LexiconEngine（更快）
-python3 scripts/eval_external_cs.py --engine lexicon
+python3 scripts/eval_suite.py --profile external --no-neural
 ```
 
-> 实现代码见 [ml/src/mixed_ml/external_cs_eval.py](../ml/src/mixed_ml/external_cs_eval.py)，入口脚本见 [scripts/eval_external_cs.py](../scripts/eval_external_cs.py)，单测见 [ml/tests/test_external_cs_eval.py](../ml/tests/test_external_cs_eval.py)。
+> 适配器实现见 [ml/src/mixed_ml/external_cs_eval.py](../ml/src/mixed_ml/external_cs_eval.py)，统一入口见 [scripts/eval_suite.py](../scripts/eval_suite.py)，单测见 [ml/tests/test_external_cs_eval.py](../ml/tests/test_external_cs_eval.py)。
 
 ---
 

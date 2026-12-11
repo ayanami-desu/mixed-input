@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from .compare import render_comparison_markdown
 from .gates import _streaming_latency_ms
 from .models import (
     GateResult,
@@ -26,6 +27,7 @@ def _build_static_category_breakdown_lines(
     if not bench_full or bench_full.skipped_reason or not bench_full.by_category:
         return []
 
+    has_nf = bench_nf is not None and not bench_nf.skipped_reason
     rime_single = ds_results.get("Rime Single-Shot")
     if rime_single and rime_single.skipped_reason:
         rime_single = None
@@ -35,24 +37,31 @@ def _build_static_category_breakdown_lines(
     has_rime = (rime_single is not None) or (rime_oracle is not None)
 
     lines: List[str] = [f"#### Per-Category Accuracy Breakdown (`{ds_name}`)", ""]
+    headers = ["Category", "N"]
+    aligns = ["---", "---:"]
     if has_rime:
-        lines.extend([
-            "| Category | N | Rime Single Top-1 | Rime Oracle Top-1 | MixedInput (No-Fuzzy) Top-1 | MixedInput (Full) Top-1 | MixedInput (Full) Top-5 | KSPC | PrefixReach@7 | CN-FP |",
-            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
-        ])
-    else:
-        lines.extend([
-            "| Category | N | MixedInput (No-Fuzzy) Top-1 | MixedInput (Full) Top-1 | MixedInput (Full) Top-5 | KSPC | PrefixReach@7 | CN-FP |",
-            "|---|---:|---:|---:|---:|---:|---:|---:|",
-        ])
+        headers.extend(["Rime Single Top-1", "Rime Oracle Top-1"])
+        aligns.extend(["---:", "---:"])
+    if has_nf:
+        headers.append("No-Fuzzy Top-1")
+        aligns.append("---:")
+    headers.extend(["Full Top-1", "Full Top-5", "KSPC", "PrefixReach@7", "CN-FP"])
+    aligns.extend(["---:", "---:", "---:", "---:", "---:"])
+    lines.append("| " + " | ".join(headers) + " |")
+    lines.append("|" + "|".join(aligns) + "|")
 
     for cat in sorted(bench_full.by_category.keys()):
         c_full = bench_full.by_category[cat]
-        c_nf = bench_nf.by_category.get(cat, {}) if (bench_nf and not bench_nf.skipped_reason) else {}
         n = int(c_full.get("total", 0))
-        nf_str = pct_str(int(c_nf.get("top1", 0)), int(c_nf.get("total", 0))) if c_nf else "N/A"
-        full_t1 = pct_str(int(c_full.get("top1", 0)), n)
-        full_t5 = pct_str(int(c_full.get("top5", 0)), n)
+        row_cells = [f"`{cat}`", str(n)]
+        if has_rime:
+            rs_cat = rime_single.by_category.get(cat, {}) if rime_single else {}
+            ro_cat = rime_oracle.by_category.get(cat, {}) if rime_oracle else {}
+            row_cells.append(pct_str(int(rs_cat.get("top1", 0)), int(rs_cat.get("total", 0))) if rs_cat else "N/A")
+            row_cells.append(pct_str(int(ro_cat.get("top1", 0)), int(ro_cat.get("total", 0))) if ro_cat else "N/A")
+        if has_nf:
+            c_nf = bench_nf.by_category.get(cat, {}) if bench_nf else {}
+            row_cells.append(pct_str(int(c_nf.get("top1", 0)), int(c_nf.get("total", 0))) if c_nf else "N/A")
         kspc_val = c_full.get("kspc")
         kspc_str = f"{float(kspc_val):.3f}" if kspc_val is not None else "N/A"
         pr_hits = c_full.get("prefix_reach_hits")
@@ -61,20 +70,14 @@ def _build_static_category_breakdown_lines(
         cn_tot = int(c_full.get("cn_total", 0))
         cn_fp = int(c_full.get("cn_fp", 0))
         fp_str = pct_str(cn_fp, cn_tot) if cn_tot else "-"
-
-        if has_rime:
-            rs_cat = rime_single.by_category.get(cat, {}) if rime_single else {}
-            ro_cat = rime_oracle.by_category.get(cat, {}) if rime_oracle else {}
-            rs_str = pct_str(int(rs_cat.get("top1", 0)), int(rs_cat.get("total", 0))) if rs_cat else "N/A"
-            ro_str = pct_str(int(ro_cat.get("top1", 0)), int(ro_cat.get("total", 0))) if ro_cat else "N/A"
-            lines.append(
-                f"| `{cat}` | {n} | {rs_str} | {ro_str} | {nf_str} | {full_t1} | {full_t5} "
-                f"| {kspc_str} | {pr_str} | {fp_str} |"
-            )
-        else:
-            lines.append(
-                f"| `{cat}` | {n} | {nf_str} | {full_t1} | {full_t5} | {kspc_str} | {pr_str} | {fp_str} |"
-            )
+        row_cells.extend([
+            pct_str(int(c_full.get("top1", 0)), n),
+            pct_str(int(c_full.get("top5", 0)), n),
+            kspc_str,
+            pr_str,
+            fp_str,
+        ])
+        lines.append("| " + " | ".join(row_cells) + " |")
     lines.append("")
     return lines
 
@@ -144,8 +147,109 @@ def _build_false_correction_audit_lines(
     return lines
 
 
+def _build_external_cs_lines(external_cs_summary: Dict[str, Any]) -> List[str]:
+    lines: List[str] = [
+        "",
+        "## Dimension 9 — External Code-Switching Lockbox (`ChiEngMixBench` + `lfang1`, aggregate-only)",
+        "",
+    ]
+    if external_cs_summary.get("skipped_reason"):
+        lines.append(f"*(skipped — {external_cs_summary['skipped_reason']})*")
+        return lines
+
+    for warn in external_cs_summary.get("warnings") or []:
+        lines.append(f"> Warning: {warn}")
+    if external_cs_summary.get("warnings"):
+        lines.append("")
+
+    conv_stats = external_cs_summary.get("conversion_stats") or []
+    results_by_ds = external_cs_summary.get("results") or {}
+    variants = external_cs_summary.get("variants") or ["MixedInput (Full)"]
+
+    if conv_stats:
+        lines.extend([
+            "### Conversion Yield Summary",
+            "",
+            "| Benchmark Slice | Source Rows | Converted Clauses | Contains OOV EN | Skipped Adj-EN | Skipped Other/Dup |",
+            "|---|---:|---:|---:|---:|---:|",
+        ])
+        for st in conv_stats:
+            other_skip = (
+                int(st.get("skipped_no_valid_clause", 0))
+                + int(st.get("skipped_encode_fail", 0))
+                + int(st.get("skipped_duplicate", 0))
+            )
+            lines.append(
+                f"| `{st['name']}` | {int(st.get('source_rows', 0)):,} | {int(st.get('converted', 0)):,} "
+                f"| {int(st.get('oov_en_cases', 0)):,} | {int(st.get('skipped_adjacent_en', 0)):,} | {other_skip:,} |"
+            )
+        lines.append("")
+
+    lines.extend([
+        "### Aggregate Accuracy & Latency",
+        "",
+        "| Benchmark Slice | System | N | Top-1 | CI-Top1 | Top-5 | CER | CN-Hijack FPR | P50 / P95 |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|",
+    ])
+    for st in conv_stats:
+        ds_name = str(st["name"])
+        ds_res = results_by_ds.get(ds_name, {})
+        for label in variants:
+            s = ds_res.get(label)
+            if not s:
+                continue
+            total = int(s.get("total", 0))
+            t1 = int(s.get("top1", 0))
+            ci1 = int(s.get("case_insensitive_top1", t1))
+            t5 = int(s.get("top5", 0))
+            cer = float(s.get("cer", 0.0)) * 100.0
+            cn_tot = int(s.get("cn_target_total", 0))
+            cn_fp = int(s.get("cn_hijack_fp", 0))
+            cn_str = pct_str(cn_fp, cn_tot) if cn_tot > 0 else "-"
+            p50 = float(s.get("p50_ms", 0.0))
+            p95 = float(s.get("p95_ms", 0.0))
+            lines.append(
+                f"| `{ds_name}` | `{label}` | {total:,} | {pct_str(t1, total)} | {pct_str(ci1, total)} "
+                f"| {pct_str(t5, total)} | {cer:.2f}% | {cn_str} | {p50:.3f} / {p95:.3f} ms |"
+            )
+    lines.append("")
+
+    primary_label = variants[-1] if variants else "MixedInput (Full)"
+    for st in conv_stats:
+        ds_name = str(st["name"])
+        s = (results_by_ds.get(ds_name) or {}).get(primary_label)
+        if not s:
+            continue
+        by_cat = s.get("categories") or s.get("by_category") or {}
+        if len(by_cat) <= 1:
+            continue
+        lines.extend([
+            f"### Per-Category Breakdown — `{ds_name}` (`{primary_label}`)",
+            "",
+            "| Category | N | Top-1 | CI-Top1 | Top-5 | CER | CN-FP |",
+            "|---|---:|---:|---:|---:|---:|---:|",
+        ])
+        for cat_name in sorted(by_cat.keys()):
+            c = by_cat[cat_name]
+            ct = int(c.get("total", 0))
+            c1 = int(c.get("top1", 0))
+            cci = int(c.get("case_insensitive_top1", c1))
+            c5 = int(c.get("top5", 0))
+            ccer = float(c.get("cer", 0.0)) * 100.0
+            ccn_t = int(c.get("cn_target_total", 0))
+            ccn_fp = int(c.get("cn_hijack_fp", 0))
+            ccn_str = pct_str(ccn_fp, ccn_t) if ccn_t > 0 else "-"
+            lines.append(
+                f"| `{cat_name}` | {ct:,} | {pct_str(c1, ct)} | {pct_str(cci, ct)} "
+                f"| {pct_str(c5, ct)} | {ccer:.2f}% | {ccn_str} |"
+            )
+        lines.append("")
+    return lines
+
+
 def build_scorecard_markdown(
-    gates: Sequence[GateResult],
+    hard_gates: Sequence[GateResult],
+    tracked_targets: Sequence[GateResult],
     system_order: Sequence[str],
     static_results: Dict[str, Dict[str, StaticSystemMetrics]],
     skipped_baselines: Dict[str, str],
@@ -158,6 +262,7 @@ def build_scorecard_markdown(
     session_summary: Optional[Dict[str, Any]],
     formatting_summary: Optional[Dict[str, Any]],
     noise_mode: str,
+    profile: str = "dev",
     lexicon_source: str = "lexicon.bin",
     neural_enabled: bool = False,
     dataset_coverage: Optional[Sequence[Dict[str, Any]]] = None,
@@ -170,22 +275,30 @@ def build_scorecard_markdown(
     sealed_ood_summary: Optional[Dict[str, Any]] = None,
     wild_noisy_summary: Optional[Dict[str, Any]] = None,
     paragraph_summary: Optional[Dict[str, Any]] = None,
+    external_cs_summary: Optional[Dict[str, Any]] = None,
+    comparison: Optional[Dict[str, Any]] = None,
 ) -> str:
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-    passed_count = sum(1 for g in gates if g.passed)
-    overall_badge = "PASS" if passed_count == len(gates) and gates else "FAIL"
+    passed_hard = sum(1 for g in hard_gates if g.passed)
+    if hard_gates:
+        gate_summary = f"**{'PASS' if passed_hard == len(hard_gates) else 'FAIL'}** (`{passed_hard}/{len(hard_gates)}` hard red-line gates passed)"
+    else:
+        gate_summary = "`N/A` (external-only profile)"
 
-    dim_count = 5 + int(bool(sealed_ood_summary)) + int(bool(wild_noisy_summary)) + int(bool(paragraph_summary))
     lines: List[str] = [
-        f"# MixedInput — {dim_count}-Dimension Hard-Standard Scorecard",
+        f"# MixedInput — Unified Evaluation Scorecard (`profile: {profile}`)",
         "",
         f"- Generated: `{now_str}`",
+        f"- Profile: `{profile}`",
         f"- Lexicon mode: `{lexicon_source}`",
         f"- Neural Engine: `{'enabled' if neural_enabled else 'disabled'}`",
         f"- Noise mode: `{noise_mode}`",
-        f"- Hard-Standard Gate Status: **{overall_badge}** (`{passed_count}/{len(gates)}` red-line gates passed)",
+        f"- Hard Red-Line Gate Status: {gate_summary}",
         "",
     ]
+
+    if comparison:
+        lines.extend(render_comparison_markdown(comparison))
 
     if skipped_baselines:
         lines.append("### Optional Baselines Status")
@@ -194,7 +307,6 @@ def build_scorecard_markdown(
             lines.append(f"- `{sys_name}`: *(skipped — {reason})*")
         lines.append("")
 
-    # Dataset Scale & Coverage Summary
     if dataset_coverage:
         lines.extend([
             "## Dataset Scale & Coverage Summary",
@@ -212,52 +324,67 @@ def build_scorecard_markdown(
             )
         lines.append("")
 
-    # Gate Table
-    lines.extend([
-        "## Hard-Standard Red-Line Gates (`MixedInput (Full)`)",
-        "",
-        "| Gate | Threshold | Actual | Status |",
-        "|---|---|---|---|",
-    ])
-    for g in gates:
-        badge = "**PASS**" if g.passed else "**FAIL**"
-        lines.append(f"| {g.name} | `{g.rule}` | {g.actual} | {badge} |")
+    if hard_gates:
+        lines.extend([
+            "## Hard Red-Line Gates (`--strict` blocking, `MixedInput (Full)`)",
+            "",
+            "| Gate | Threshold | Actual | Status |",
+            "|---|---|---|---|",
+        ])
+        for g in hard_gates:
+            badge = "**PASS**" if g.passed else "**FAIL**"
+            lines.append(f"| {g.name} | `{g.rule}` | {g.actual} | {badge} |")
+        lines.append("")
+
+    if tracked_targets:
+        lines.extend([
+            "## Tracked Health Targets (non-blocking)",
+            "",
+            "| Indicator | Target | Actual | Status |",
+            "|---|---|---|---|",
+        ])
+        for g in tracked_targets:
+            badge = "ON TARGET" if g.passed else "BELOW TARGET"
+            lines.append(f"| {g.name} | `{g.rule}` | {g.actual} | {badge} |")
+        lines.append("")
 
     # Dimension 1
-    lines.extend(["", "## Dimension 1 — Static Decoding Multi-Baseline Scorecard", ""])
-    for ds_name, ds_results in static_results.items():
-        lines.extend([
-            f"### Dataset: `{ds_name}`",
-            "",
-            "| System | Top-1 | CI-Top1 | Top-5 | CER | KSPC | PrefixReach@7 | CN-Hijack FPR | P50 / P95 |",
-            "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
-        ])
-        for sys_name in system_order:
-            m = ds_results.get(sys_name)
-            if m is None:
-                continue
-            if m.skipped_reason:
-                lines.append(f"| `{sys_name}` | *(skipped: {esc_md(m.skipped_reason)})* | - | - | - | - | - | - | - |")
-                continue
-            ci_s = pct_str(m.case_insensitive_top1, m.total) if m.case_insensitive_top1 is not None else "N/A"
-            cer_s = f"{m.cer * 100.0:.2f}%" if m.cer is not None else "N/A"
-            kspc_s = f"{m.kspc:.3f}" if m.kspc is not None else "N/A"
-            pr_s = (
-                pct_str(m.prefix_reach_hits, m.prefix_reach_total)
-                if m.prefix_reach_hits is not None and m.prefix_reach_total is not None
-                else "N/A"
-            )
-            fpr_s = pct_str(m.cn_hijack_fp, m.cn_target_total) if m.cn_target_total else "N/A"
-            lines.append(
-                f"| `{sys_name}` | {pct_str(m.top1, m.total)} | {ci_s} | {pct_str(m.top5, m.total)} "
-                f"| {cer_s} | {kspc_s} | {pr_s} | {fpr_s} | {m.p50_ms:.3f} / {m.p95_ms:.3f} ms |"
-            )
-        lines.append("")
-        if ds_name in {wild_dataset_name, multisource_dataset_name, "benchmark_wild_blind"}:
-            lines.extend(_build_static_category_breakdown_lines(ds_name, ds_results))
+    if static_results:
+        lines.extend(["## Dimension 1 — Static Decoding Scorecard", ""])
+        for ds_name, ds_results in static_results.items():
+            lines.extend([
+                f"### Dataset: `{ds_name}`",
+                "",
+                "| System | Top-1 | CI-Top1 | Top-5 | CER | KSPC | PrefixReach@7 | CN-Hijack FPR | P50 / P95 |",
+                "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+            ])
+            for sys_name in system_order:
+                m = ds_results.get(sys_name)
+                if m is None:
+                    continue
+                if m.skipped_reason:
+                    lines.append(f"| `{sys_name}` | *(skipped: {esc_md(m.skipped_reason)})* | - | - | - | - | - | - | - |")
+                    continue
+                ci_s = pct_str(m.case_insensitive_top1, m.total) if m.case_insensitive_top1 is not None else "N/A"
+                cer_s = f"{m.cer * 100.0:.2f}%" if m.cer is not None else "N/A"
+                kspc_s = f"{m.kspc:.3f}" if m.kspc is not None else "N/A"
+                pr_s = (
+                    pct_str(m.prefix_reach_hits, m.prefix_reach_total)
+                    if m.prefix_reach_hits is not None and m.prefix_reach_total is not None
+                    else "N/A"
+                )
+                fpr_s = pct_str(m.cn_hijack_fp, m.cn_target_total) if m.cn_target_total else "N/A"
+                lines.append(
+                    f"| `{sys_name}` | {pct_str(m.top1, m.total)} | {ci_s} | {pct_str(m.top5, m.total)} "
+                    f"| {cer_s} | {kspc_s} | {pr_s} | {fpr_s} | {m.p50_ms:.3f} / {m.p95_ms:.3f} ms |"
+                )
+            lines.append("")
+            if ds_name in {wild_dataset_name, multisource_dataset_name, "benchmark_wild_blind"}:
+                lines.extend(_build_static_category_breakdown_lines(ds_name, ds_results))
 
     # Dimension 2
-    lines.extend(["## Dimension 2 — Streaming Keystroke Replay", ""])
+    if streaming_results or wild_streaming_results:
+        lines.extend(["## Dimension 2 — Streaming Keystroke Replay", ""])
     if streaming_results:
         lines.extend([
             f"### Heldout Streaming (`{streaming_dataset_name}`)",
@@ -290,9 +417,7 @@ def build_scorecard_markdown(
                     f"| `{ev['id']}` | `{ev.get('category', '')}` | {ev['k']} | `{esc_md(ev['prefix'])}` "
                     f"| {esc_md(ev['prev_top1'])} | {esc_md(ev['curr_top1'])} | {ev['case_flickers']}/{ev['case_transitions']} |"
                 )
-    else:
-        lines.append("*(No streaming results available)*")
-    lines.append("")
+        lines.append("")
 
     if wild_streaming_results and wild_dataset_name:
         limit_note = f", limit {wild_streaming_limit} stratified/longest clauses" if wild_streaming_limit else ""
@@ -333,77 +458,98 @@ def build_scorecard_markdown(
         lines.append("")
 
     # Dimension 3
-    lines.extend(["## Dimension 3 — Error Tolerance vs False Correction (`No-Fuzzy` vs `Full`)", ""])
-    if fluency_no_fuzzy and fluency_full:
-        lines.extend([
-            "| Dataset | MixedInput (No-Fuzzy) Top-1 | MixedInput (Full) Top-1 | Δ Top-1 | No-Fuzzy CN-FPR | Full CN-FPR |",
-            "|---|---:|---:|---:|---:|---:|",
-        ])
-        delta_fl = fluency_full.top1_pct - fluency_no_fuzzy.top1_pct
-        lines.append(
-            f"| `benchmark_fluency_v2` | {pct_str(fluency_no_fuzzy.top1, fluency_no_fuzzy.total)} "
-            f"| {pct_str(fluency_full.top1, fluency_full.total)} | {delta_fl:+.1f} pp "
-            f"| {pct_str(fluency_no_fuzzy.cn_hijack_fp, fluency_no_fuzzy.cn_target_total)} "
-            f"| {pct_str(fluency_full.cn_hijack_fp, fluency_full.cn_target_total)} |"
-        )
-        if all_no_fuzzy and all_full:
-            delta_all = all_full.top1_pct - all_no_fuzzy.top1_pct
+    if fluency_full is not None:
+        if fluency_no_fuzzy is not None:
+            lines.extend(["## Dimension 3 — Error Tolerance vs False Correction (`No-Fuzzy` vs `Full`)", ""])
+            lines.extend([
+                "| Dataset | MixedInput (No-Fuzzy) Top-1 | MixedInput (Full) Top-1 | Δ Top-1 | No-Fuzzy CN-FPR | Full CN-FPR |",
+                "|---|---:|---:|---:|---:|---:|",
+            ])
+            delta_fl = fluency_full.top1_pct - fluency_no_fuzzy.top1_pct
             lines.append(
-                f"| `benchmark_all` (exact regression check) | {pct_str(all_no_fuzzy.top1, all_no_fuzzy.total)} "
-                f"| {pct_str(all_full.top1, all_full.total)} | {delta_all:+.1f} pp "
-                f"| {pct_str(all_no_fuzzy.cn_hijack_fp, all_no_fuzzy.cn_target_total)} "
-                f"| {pct_str(all_full.cn_hijack_fp, all_full.cn_target_total)} |"
+                f"| `benchmark_fluency_v2` | {pct_str(fluency_no_fuzzy.top1, fluency_no_fuzzy.total)} "
+                f"| {pct_str(fluency_full.top1, fluency_full.total)} | {delta_fl:+.1f} pp "
+                f"| {pct_str(fluency_no_fuzzy.cn_hijack_fp, fluency_no_fuzzy.cn_target_total)} "
+                f"| {pct_str(fluency_full.cn_hijack_fp, fluency_full.cn_target_total)} |"
             )
-
-        # Category breakdown on fluency_v2
-        lines.extend(["", "### `benchmark_fluency_v2` Category Breakdown", ""])
-        lines.extend([
-            "| Category | N | No-Fuzzy Top-1 | Full Top-1 | Δ Top-1 | Full CN-FP |",
-            "|---|---:|---:|---:|---:|---:|",
-        ])
-        cats = sorted(set(fluency_no_fuzzy.by_category.keys()) | set(fluency_full.by_category.keys()))
-        for cat in cats:
-            c0 = fluency_no_fuzzy.by_category.get(cat, {"total": 0, "top1": 0, "top5": 0, "cn_total": 0, "cn_fp": 0})
-            c1 = fluency_full.by_category.get(cat, {"total": 0, "top1": 0, "top5": 0, "cn_total": 0, "cn_fp": 0})
-            n = c1["total"] or c0["total"]
-            p0 = (c0["top1"] * 100.0 / c0["total"]) if c0["total"] else 0.0
-            p1 = (c1["top1"] * 100.0 / c1["total"]) if c1["total"] else 0.0
-            fp_s = f"{c1['cn_fp']}/{c1['cn_total']}" if c1["cn_total"] else "-"
-            lines.append(
-                f"| `{cat}` | {n} | {pct_str(c0['top1'], c0['total'])} | {pct_str(c1['top1'], c1['total'])} "
-                f"| {p1 - p0:+.1f} pp | {fp_s} |"
-            )
-
-        # False-correction audit on clean_cn_fuzzy_guard (if present in benchmark_fluency_v2)
-        if fluency_cases:
-            lines.extend(
-                _build_false_correction_audit_lines(
-                    label="clean_cn_fuzzy_guard",
-                    cases=fluency_cases,
-                    no_fuzzy=fluency_no_fuzzy,
-                    full=fluency_full,
-                    category_filter="clean_cn_fuzzy_guard",
+            if all_no_fuzzy and all_full:
+                delta_all = all_full.top1_pct - all_no_fuzzy.top1_pct
+                lines.append(
+                    f"| `benchmark_all` (exact regression check) | {pct_str(all_no_fuzzy.top1, all_no_fuzzy.total)} "
+                    f"| {pct_str(all_full.top1, all_full.total)} | {delta_all:+.1f} pp "
+                    f"| {pct_str(all_no_fuzzy.cn_hijack_fp, all_no_fuzzy.cn_target_total)} "
+                    f"| {pct_str(all_full.cn_hijack_fp, all_full.cn_target_total)} |"
                 )
-            )
-
-        # False-correction audit on benchmark_all
-        if all_no_fuzzy and all_full:
-            lines.extend(
-                _build_false_correction_audit_lines(
-                    label="benchmark_all",
-                    cases=all_cases,
-                    no_fuzzy=all_no_fuzzy,
-                    full=all_full,
-                    category_filter=None,
+            lines.extend(["", "### `benchmark_fluency_v2` Category Breakdown", ""])
+            lines.extend([
+                "| Category | N | No-Fuzzy Top-1 | Full Top-1 | Δ Top-1 | Full CN-FP |",
+                "|---|---:|---:|---:|---:|---:|",
+            ])
+            cats = sorted(set(fluency_no_fuzzy.by_category.keys()) | set(fluency_full.by_category.keys()))
+            for cat in cats:
+                c0 = fluency_no_fuzzy.by_category.get(cat, {"total": 0, "top1": 0, "top5": 0, "cn_total": 0, "cn_fp": 0})
+                c1 = fluency_full.by_category.get(cat, {"total": 0, "top1": 0, "top5": 0, "cn_total": 0, "cn_fp": 0})
+                n = c1["total"] or c0["total"]
+                p0 = (c0["top1"] * 100.0 / c0["total"]) if c0["total"] else 0.0
+                p1 = (c1["top1"] * 100.0 / c1["total"]) if c1["total"] else 0.0
+                fp_s = f"{c1['cn_fp']}/{c1['cn_total']}" if c1["cn_total"] else "-"
+                lines.append(
+                    f"| `{cat}` | {n} | {pct_str(c0['top1'], c0['total'])} | {pct_str(c1['top1'], c1['total'])} "
+                    f"| {p1 - p0:+.1f} pp | {fp_s} |"
                 )
+            if fluency_cases:
+                lines.extend(
+                    _build_false_correction_audit_lines(
+                        label="clean_cn_fuzzy_guard",
+                        cases=fluency_cases,
+                        no_fuzzy=fluency_no_fuzzy,
+                        full=fluency_full,
+                        category_filter="clean_cn_fuzzy_guard",
+                    )
+                )
+            if all_no_fuzzy and all_full:
+                lines.extend(
+                    _build_false_correction_audit_lines(
+                        label="benchmark_all",
+                        cases=all_cases,
+                        no_fuzzy=all_no_fuzzy,
+                        full=all_full,
+                        category_filter=None,
+                    )
+                )
+        else:
+            lines.extend(["## Dimension 3 — Error Tolerance (`benchmark_fluency_v2`, `MixedInput (Full)`)", ""])
+            ci_s = (
+                pct_str(fluency_full.case_insensitive_top1, fluency_full.total)
+                if fluency_full.case_insensitive_top1 is not None
+                else "N/A"
             )
-    else:
-        lines.append("*(No fluency comparison results available)*")
-    lines.append("")
+            cer_s = f"{fluency_full.cer * 100.0:.2f}%" if fluency_full.cer is not None else "N/A"
+            lines.extend([
+                "| Dataset | Full Top-1 | CI-Top1 | Top-5 | CER | CN-FPR | P50 / P95 |",
+                "|---|---:|---:|---:|---:|---:|---:|",
+                f"| `benchmark_fluency_v2` | {pct_str(fluency_full.top1, fluency_full.total)} | {ci_s} "
+                f"| {pct_str(fluency_full.top5, fluency_full.total)} | {cer_s} "
+                f"| {pct_str(fluency_full.cn_hijack_fp, fluency_full.cn_target_total)} "
+                f"| {fluency_full.p50_ms:.3f} / {fluency_full.p95_ms:.3f} ms |",
+                "",
+                "### `benchmark_fluency_v2` Category Breakdown *(pass `--with-no-fuzzy` for ablation delta)*",
+                "",
+                "| Category | N | Full Top-1 | Full Top-5 | CN-FP |",
+                "|---|---:|---:|---:|---:|",
+            ])
+            for cat in sorted(fluency_full.by_category.keys()):
+                c1 = fluency_full.by_category[cat]
+                n = int(c1.get("total", 0))
+                fp_s = f"{c1['cn_fp']}/{c1['cn_total']}" if c1.get("cn_total") else "-"
+                lines.append(
+                    f"| `{cat}` | {n} | {pct_str(int(c1['top1']), n)} | {pct_str(int(c1['top5']), n)} | {fp_s} |"
+                )
+        lines.append("")
 
     # Dimension 4
-    lines.extend(["## Dimension 4 — Stateful Multi-Turn Sessions (`benchmark_sessions.jsonl`)", ""])
-    if session_summary:
+    if session_summary is not None:
+        lines.extend(["## Dimension 4 — Stateful Multi-Turn Sessions (`benchmark_sessions.jsonl`)", ""])
         lines.append(
             f"- Overall: **{session_summary.get('passed', 0)}/{session_summary.get('total', 0)}** "
             f"({session_summary.get('pass_rate', 0.0) * 100.0:.1f}%) | "
@@ -420,13 +566,11 @@ def build_scorecard_markdown(
             lines.extend(["", "### Session Failures", ""])
             for f in failures[:15]:
                 lines.append(f"- `{f['id']}` (`{f['category']}`, step {f['step_index']}): {f['detail']}")
-    else:
-        lines.append("*(Session evaluation not run)*")
-    lines.append("")
+        lines.append("")
 
     # Dimension 5
-    lines.extend(["## Dimension 5 — Deterministic Formatting & Punctuation (`benchmark_formatting.jsonl`)", ""])
-    if formatting_summary:
+    if formatting_summary is not None:
+        lines.extend(["## Dimension 5 — Deterministic Formatting & Punctuation (`benchmark_formatting.jsonl`)", ""])
         lines.append(
             f"- Overall: **{formatting_summary.get('passed', 0)}/{formatting_summary.get('total', 0)}** "
             f"({formatting_summary.get('pass_rate', 0.0) * 100.0:.1f}%)"
@@ -444,13 +588,11 @@ def build_scorecard_markdown(
                 lines.append(
                     f"- `{f['id']}` (`{f['category']}/{f['kind']}`): expected `{f['expected']}` got `{f['actual']}`"
                 )
-    else:
-        lines.append("*(Formatting evaluation not run)*")
+        lines.append("")
 
     # Dimension 6: Sealed Cross-Domain OOD Lockbox (strictly aggregate-only)
     if sealed_ood_summary:
         lines.extend([
-            "",
             f"## Dimension 6 — Sealed Cross-Domain OOD Lockbox (`{sealed_ood_summary.get('dataset', 'benchmark_sealed_ood')}`, aggregate-only)",
             "",
             "| System | Top-1 | CI-Top1 | Top-5 | CER | CN-Hijack FPR | P50 / P95 |",
@@ -489,11 +631,11 @@ def build_scorecard_markdown(
                     f"| {float(st.get('cer', 0.0)) * 100.0:.2f}% "
                     f"| {pct_str(int(st.get('cn_hijack_fp', 0)), cn_d) if cn_d else '-'} |"
                 )
+        lines.append("")
 
     # Dimension 7: Dynamic Seeded Wild-Noisy Stress
     if wild_noisy_summary:
         lines.extend([
-            "",
             f"## Dimension 7 — Dynamic Seeded Wild-Noisy Stress (seed=`{wild_noisy_summary.get('seed')}`, source=`{wild_noisy_summary.get('source')}`)",
             "",
             "| Slice | N | No-Fuzzy Top-1 | Full Top-1 | Δ Top-1 | No-Fuzzy CER | Full CER |",
@@ -519,11 +661,11 @@ def build_scorecard_markdown(
             lines.append(
                 f"- Clean Control False-Correction Rate (`exact -> wrong`): **{fc_count}/{fc_tot} ({fc_count * 100.0 / fc_tot:.2f}%)**"
             )
+        lines.append("")
 
     # Dimension 8: Multi-Turn Paragraph Continuity
     if paragraph_summary:
         lines.extend([
-            "",
             "## Dimension 8 — Multi-Turn Paragraph Continuity (`benchmark_paragraphs.jsonl`, aggregate-only)",
             "",
         ])
@@ -568,64 +710,91 @@ def build_scorecard_markdown(
                     f"| {pct_str(int(st.get('oracle_top1', 0)), ds_n)} "
                     f"| {float(st.get('oracle_cer', 0.0)) * 100.0:.2f}% |"
                 )
+        lines.append("")
 
-    lines.append("")
-    return "\n".join(lines)
+    # Dimension 9: External Code-Switching Lockbox
+    if external_cs_summary is not None:
+        lines.extend(_build_external_cs_lines(external_cs_summary))
+
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _static_metric_to_dict(m: StaticSystemMetrics) -> Dict[str, Any]:
+    return {
+        "total": m.total,
+        "top1": m.top1,
+        "case_insensitive_top1": m.case_insensitive_top1,
+        "top5": m.top5,
+        "cer": m.cer,
+        "cer_edits": m.cer_edits,
+        "cer_ref_chars": m.cer_ref_chars,
+        "cn_target_total": m.cn_target_total,
+        "cn_hijack_fp": m.cn_hijack_fp,
+        "p50_ms": m.p50_ms,
+        "p95_ms": m.p95_ms,
+        "kspc": m.kspc,
+        "prefix_reach_hits": m.prefix_reach_hits,
+        "prefix_reach_total": m.prefix_reach_total,
+        "by_category": m.by_category,
+        "skipped_reason": m.skipped_reason,
+    }
 
 
 def build_json_payload(
+    profile: str,
     lexicon_bin_path: Path,
     neural_enabled: bool,
     wild_dataset_name: Optional[str],
     dataset_coverage: Sequence[Dict[str, Any]],
-    gates: Sequence[GateResult],
+    hard_gates: Sequence[GateResult],
+    tracked_targets: Sequence[GateResult],
     static_results: Dict[str, Dict[str, StaticSystemMetrics]],
     streaming_results: Dict[str, Dict[str, Any]],
     wild_streaming_results: Dict[str, Dict[str, Any]],
+    fluency_no_fuzzy: Optional[StaticSystemMetrics],
+    fluency_full: Optional[StaticSystemMetrics],
     session_summary: Optional[Dict[str, Any]],
     formatting_summary: Optional[Dict[str, Any]],
     sealed_ood_summary: Optional[Dict[str, Any]],
     wild_noisy_summary: Optional[Dict[str, Any]],
     paragraph_summary: Optional[Dict[str, Any]],
+    external_cs_summary: Optional[Dict[str, Any]] = None,
+    comparison: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    static_json: Dict[str, Dict[str, Any]] = {}
-    for ds_name, ds_map in static_results.items():
-        static_json[ds_name] = {
-            sys_name: {
-                "total": m.total,
-                "top1": m.top1,
-                "case_insensitive_top1": m.case_insensitive_top1,
-                "top5": m.top5,
-                "cer": m.cer,
-                "cer_edits": m.cer_edits,
-                "cer_ref_chars": m.cer_ref_chars,
-                "cn_target_total": m.cn_target_total,
-                "cn_hijack_fp": m.cn_hijack_fp,
-                "p50_ms": m.p50_ms,
-                "p95_ms": m.p95_ms,
-                "kspc": m.kspc,
-                "prefix_reach_hits": m.prefix_reach_hits,
-                "prefix_reach_total": m.prefix_reach_total,
-                "by_category": m.by_category,
-                "skipped_reason": m.skipped_reason,
-            }
-            for sys_name, m in ds_map.items()
-        }
+    static_json: Dict[str, Dict[str, Any]] = {
+        ds_name: {sys_name: _static_metric_to_dict(m) for sys_name, m in ds_map.items()}
+        for ds_name, ds_map in static_results.items()
+    }
+    fluency_json: Dict[str, Any] = {}
+    if fluency_no_fuzzy is not None:
+        fluency_json["MixedInput (No-Fuzzy)"] = _static_metric_to_dict(fluency_no_fuzzy)
+    if fluency_full is not None:
+        fluency_json["MixedInput (Full)"] = _static_metric_to_dict(fluency_full)
+
     return {
+        "generated_utc": datetime.now(timezone.utc).isoformat(),
+        "profile": profile,
         "lexicon_bin": str(lexicon_bin_path),
         "neural_enabled": neural_enabled,
         "wild_dataset": wild_dataset_name,
         "dataset_coverage": list(dataset_coverage),
-        "gates": [
-            {"name": g.name, "rule": g.rule, "actual": g.actual, "passed": g.passed}
-            for g in gates
+        "hard_gates": [
+            {"name": g.name, "rule": g.rule, "actual": g.actual, "passed": g.passed, "level": g.level}
+            for g in hard_gates
+        ],
+        "tracked_targets": [
+            {"name": g.name, "rule": g.rule, "actual": g.actual, "passed": g.passed, "level": g.level}
+            for g in tracked_targets
         ],
         "static": static_json,
         "streaming": streaming_results,
         "streaming_wild": wild_streaming_results,
+        "fluency": fluency_json or None,
         "session": session_summary,
         "formatting": formatting_summary,
         "sealed_ood": sealed_ood_summary,
         "wild_noisy": wild_noisy_summary,
         "paragraph": paragraph_summary,
+        "external_cs": external_cs_summary,
+        "comparison": comparison,
     }

@@ -1,13 +1,16 @@
-"""Unified multi-dimension hard-standard evaluator package for MixedInput."""
+"""Unified multi-dimension evaluator package for MixedInput."""
 
 from __future__ import annotations
 
-from .cli import main, parse_args
+from .cli import PROFILES, main, parse_args
+from .compare import build_comparison, render_comparison_markdown
 from .gates import build_coverage_entry, evaluate_gates
 from .models import (
     BENCH_ROOT,
     DEFAULT_APP_SUPPORT,
+    DEFAULT_ARCHIVE_DIR,
     DEFAULT_BENCH_BIN,
+    DEFAULT_EXTERNAL_CACHE_DIR,
     DEFAULT_FLUENCY_DATASET,
     DEFAULT_FORMATTING_DATASET,
     DEFAULT_HOTWORDS,
@@ -28,6 +31,7 @@ from .models import (
     DEFAULT_STREAMING_WILD_LIMIT,
     DEFAULT_WILD_DATASET,
     DEFAULT_WILD_NOISY_LIMIT,
+    DEFAULT_WILD_NOISY_SEED,
     GateResult,
     StaticSystemMetrics,
     compute_static_from_predictions,
@@ -49,7 +53,9 @@ from .scorecard import build_json_payload, build_scorecard_markdown
 __all__ = [
     "BENCH_ROOT",
     "DEFAULT_APP_SUPPORT",
+    "DEFAULT_ARCHIVE_DIR",
     "DEFAULT_BENCH_BIN",
+    "DEFAULT_EXTERNAL_CACHE_DIR",
     "DEFAULT_FLUENCY_DATASET",
     "DEFAULT_FORMATTING_DATASET",
     "DEFAULT_HOTWORDS",
@@ -70,8 +76,11 @@ __all__ = [
     "DEFAULT_STREAMING_WILD_LIMIT",
     "DEFAULT_WILD_DATASET",
     "DEFAULT_WILD_NOISY_LIMIT",
+    "DEFAULT_WILD_NOISY_SEED",
+    "PROFILES",
     "GateResult",
     "StaticSystemMetrics",
+    "build_comparison",
     "build_coverage_entry",
     "build_json_payload",
     "build_scorecard_markdown",
@@ -85,6 +94,7 @@ __all__ = [
     "parse_args",
     "pct_str",
     "pct_val",
+    "render_comparison_markdown",
     "run_mixed_bench",
     "select_wild_streaming_cases",
     "try_run_rime_static",

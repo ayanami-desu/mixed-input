@@ -246,13 +246,13 @@ final class InputRoutingPropertyTests: XCTestCase {
             .passThrough
         )
 
-        // 5. SettingsStore.enableShiftToggleEnglish defaults to true and toggles persistently in suite.
-        let suiteName = "io.mixedinput.tests.\(UUID().uuidString)"
-        let store = SettingsStore(suiteName: suiteName)
+        // 5. SettingsStore.enableShiftToggleEnglish defaults to true and toggles persistently in backing store.
+        let backing = InMemorySettingsBackingStore()
+        let store = SettingsStore(backingStore: backing)
         XCTAssertTrue(store.enableShiftToggleEnglish)
         store.enableShiftToggleEnglish = false
         XCTAssertFalse(store.enableShiftToggleEnglish)
-        UserDefaults.standard.removePersistentDomain(forName: suiteName)
+        XCTAssertFalse(SettingsStore(backingStore: backing).enableShiftToggleEnglish)
     }
 
     // MARK: - Prop 14: Expandable macOS-Style Candidate Grid Navigation & Windowing Invariants

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Thin CLI entrypoint for the MixedInput unified hard-standard evaluator."""
+"""Unified CLI entrypoint for MixedInput multi-dimension evaluation (profiles: quick/dev/milestone/external)."""
 
 from __future__ import annotations
 

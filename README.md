@@ -22,7 +22,7 @@
 - [config/](config/)：小鹤双拼键位表（`shuangpin/xiaohe.json`）、补充技术词表（`en_dicts/tech_supplement.txt`、`cn_dicts/tech_cn_supplement.txt`）及用户热词示例（`user_hotwords.example.yaml`）。
 - [macos/](macos/)：macOS 原生纯 Swift 工程，包含 `MixedCore` 核心库、`MixedBenchCLI`（`mixed-bench`）离线评测 CLI、`MixedInputApp` IMK 薄外壳、`MixedInputEngine` XPC 独立解码服务、`MixedInputManager` 个人词库管理端与单元测试/属性测试（`MixedCoreTests`）。
 - [ml/](ml/)：Python 离线管线，包含词典清洗与二进制编译（`lexicon_compiler.py`、`lexicon_binary.py`）、小鹤双拼编解码（`shuangpin.py`）与多维/外部双语评测套件（`eval_suite/`、`external_cs_eval.py`、`wild_noisy.py`、`data/`）。
-- [scripts/](scripts/)：一键编译安装脚本（`install_macos.sh`）、外壳全量部署脚本（`deploy_app.sh`）、引擎零断联热更新脚本（`hot_update_engine.sh`）、多维评测套件（`eval_suite.py`）、外部中英混输评测入口（`eval_external_cs.py`）与输入源注册脚本（`register_input_method.swift`）。
+- [scripts/](scripts/)：一键编译安装脚本（`install_macos.sh`）、外壳全量部署脚本（`deploy_app.sh`）、引擎零断联热更新脚本（`hot_update_engine.sh`）、统一 9 维评测套件（`eval_suite.py`）与输入源注册脚本（`register_input_method.swift`）。
 
 ## 快速开始
 
@@ -37,13 +37,19 @@ cd macos
 swift test
 swift build -c release --product mixed-bench
 
-# 运行 NeuralEngine 基准评测
-.build/release/mixed-bench \
-  --mode static \
-  --lexicon-bin "$HOME/Library/Application Support/MixedInput/lexicon.bin" \
-  --scheme ../config/shuangpin/xiaohe.json \
-  --models-dir "$HOME/Library/Application Support/MixedInput/models/neural" \
-  --dataset ../ml/data/real_multisource_heldout.jsonl >/dev/null
+# 统一评测套件（默认归档报告到 ml/artifacts/eval/）
+# 1) 冒烟快检（Core 回归护栏 + Heldout 流式延迟）
+python3 scripts/eval_suite.py --profile quick --strict
+
+# 2) 日常开发/调参（Core + Dev 公开开发集，强隔离不触碰封箱盲测集）
+python3 scripts/eval_suite.py --profile dev
+
+# 3) 里程碑全量验收（含 Dim 6 封箱 OOD + Dim 7 动态带噪 + Dim 8 连续段落 + Dim 9 外部双语）
+python3 scripts/eval_suite.py --profile milestone --fetch-external
+
+# 4) 仅跑 Dim 9 外部学术双语盲测，或对比历史基线 JSON
+python3 scripts/eval_suite.py --profile external
+python3 scripts/eval_suite.py --profile dev --compare ml/artifacts/eval/<baseline>.json
 ```
 
 ### 2. 在 Apple Silicon Mac 上编译与热更新
