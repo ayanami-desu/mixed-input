@@ -1,6 +1,6 @@
 import Foundation
 
-/// Compile-time entry attribute flags packed into `UInt16` inside `lexicon.bin` (`Spec A`).
+/// Compile-time entry attribute flags packed into `UInt16` inside `lexicon.bin` (`Lexicon Binary v1 (MXLEX01)`).
 public struct EntryFlags: OptionSet, Sendable, Equatable {
     public let rawValue: UInt16
     public init(rawValue: UInt16) { self.rawValue = rawValue }
@@ -24,7 +24,7 @@ public struct PackedLexiconHit: Sendable, Equatable {
     @inline(__always) public var weight: Double { max(1.0, exp(score + LexiconEntry.logNorm) - 1.0) }
 }
 
-/// Lock-free, zero-copy `mmap` reader for Spec A `lexicon.bin` (`MXLEX01\0`).
+/// Lock-free, zero-copy `mmap` reader for Lexicon Binary v1 (MXLEX01) `lexicon.bin` (`MXLEX01\0`).
 public final class MmapLexicon: @unchecked Sendable {
     private static let magic: UInt64 = 0x00_31_30_58_45_4C_58_4D, headerSize = 64, entrySize = 12, emptyIndex: UInt32 = 0xFFFF_FFFF
 

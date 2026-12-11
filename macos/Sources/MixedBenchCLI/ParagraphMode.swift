@@ -112,7 +112,7 @@ func runParagraphMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
     var outputRows: [String] = []
 
     let decodeLimit = max(5, opts.topK)
-    var sharedG15Template: G15NeuralEngine? = nil
+    var sharedNeuralTemplate: NeuralEngine? = nil
 
     for line in rawText.components(separatedBy: .newlines) {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -133,9 +133,9 @@ func runParagraphMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
             lexicon: lexicon,
             mmapLexicon: mmapLexicon,
             userMemory: realMemory,
-            sharedG15Template: sharedG15Template
+            sharedNeuralTemplate: sharedNeuralTemplate
         )
-        if sharedG15Template == nil { sharedG15Template = realBuilt.g15 }
+        if sharedNeuralTemplate == nil { sharedNeuralTemplate = realBuilt.neural }
         let realEngine = realBuilt.engine
         realBuilt.base.decoder.invalidateCache()
 
@@ -144,7 +144,7 @@ func runParagraphMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
             lexicon: lexicon,
             mmapLexicon: mmapLexicon,
             userMemory: oracleMemory,
-            sharedG15Template: sharedG15Template
+            sharedNeuralTemplate: sharedNeuralTemplate
         )
         let oracleEngine = oracleBuilt.engine
         oracleBuilt.base.decoder.invalidateCache()
@@ -156,7 +156,7 @@ func runParagraphMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
             let realCtx = TypingContext(
                 precedingText: realPreceding,
                 appPrior: appPrior,
-                workspaceTier2Tokens: config.workspaceTier2Tokens
+                workspaceCollidingTokens: config.workspaceCollidingTokens
             )
             let t0 = DispatchTime.now().uptimeNanoseconds
             let realCands = realEngine.decode(rawCode: sent.raw_code, context: realCtx, limit: decodeLimit)
@@ -174,7 +174,7 @@ func runParagraphMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
             let oracleCtx = TypingContext(
                 precedingText: oraclePreceding,
                 appPrior: appPrior,
-                workspaceTier2Tokens: config.workspaceTier2Tokens
+                workspaceCollidingTokens: config.workspaceCollidingTokens
             )
             let oracleCands = oracleEngine.decode(rawCode: sent.raw_code, context: oracleCtx, limit: decodeLimit)
             let oraclePredicted = oracleCands.first?.text ?? ""

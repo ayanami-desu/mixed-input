@@ -1,4 +1,4 @@
-"""Compile rime-ice YAML dictionaries + English lexicons + hotwords into Spec A binary `lexicon.bin`."""
+"""Compile rime-ice YAML dictionaries + English lexicons + hotwords into Lexicon Binary v1 (MXLEX01) `lexicon.bin`."""
 
 from __future__ import annotations
 
@@ -10,10 +10,8 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from mixed_ml.lexicon_binary import (
-    DEFAULT_CLASS_LM_PATH,
     compute_cn_flags,
     compute_en_flags,
-    load_class_token_map,
     score_to_score_q,
     write_lexicon_bin,
 )
@@ -29,7 +27,6 @@ MAX_CN_CODE_LEN = 16
 # or productive starters like `把` (把关), `可` (可以), `对` (对端), `和` (和平).
 DANGLING_TAIL_CHARS = frozenset("把被的与及或而但")
 DANGLING_HEAD_CHARS = frozenset("的了着过地得吗呢吧啊嘛")
-CN_NUMERAL_CHARS = frozenset("〇零一二三四五六七八九十百千万亿两")
 
 
 def strip_pinyin_tones(syllable: str) -> str:
@@ -316,10 +313,6 @@ def _is_clean_cjk_phrase(text: str) -> bool:
     return all((0x4E00 <= ord(ch) <= 0x9FFF) or ch == "〇" for ch in text)
 
 
-def _is_pure_numeral_phrase(text: str) -> bool:
-    return all(ch in CN_NUMERAL_CHARS for ch in text)
-
-
 def _has_dangling_boundary(text: str) -> bool:
     return len(text) >= 3 and (text[-1] in DANGLING_TAIL_CHARS or text[0] in DANGLING_HEAD_CHARS)
 
@@ -331,20 +324,16 @@ def _should_keep_cleaned_cn_entry(
     weight: int,
     *,
     source_kind: str,
-    gram_scores_fn: Any,
 ) -> bool:
     """Apply principled source-aware hygiene filters to Chinese lexicon entries.
 
     source_kind: '8105' | 'base' | 'ext' | 'tencent'
     - `8105`: keep all valid single-character readings.
-    - `base`: preserve empirical-frequency vocabulary, pruning only ultra-rare encyclopedic /
-      species / game-item tails (`weight < 10/15/30` with no `.gram` backing) and non-BMP / `·` / `len > 8`.
-    - `ext`: preserve curated modern Chinese vocabulary (`len 3..6`), pruning only structural defects,
-      dangling clause boundaries, and unbacked 7–8 char translated titles (never gating modern 3–6 char
-      curated words on the 2015 `.gram` corpus).
-    - `tencent`: strictly clean unannotated web-crawl word2vec dump — drop numeral spam, dangling
-      boundaries, unbacked 3-char fragments (require `.gram >= 7.0`), and unbacked 5–8 char web
-      sentence fragments, while preserving clean 4-char (8-code) compounds whose collision risk is negligible.
+    - `base`: preserve empirical-frequency vocabulary, pruning ultra-rare tail entries
+      (`weight < 10/15/30`) and non-BMP / `·` / `len > 8`.
+    - `ext`: preserve curated modern Chinese vocabulary (`len 2..8`), pruning structural defects
+      and dangling clause boundaries.
+    - `tencent`: keep 2-char entries and drop unannotated web-crawl phrases of length >= 3.
     """
     if not sp_code or not sp_code.isascii() or len(sp_code) > MAX_CN_CODE_LEN:
         return False
@@ -361,46 +350,15 @@ def _should_keep_cleaned_cn_entry(
 
     if source_kind == "base":
         min_w = 10 if char_len == 3 else (15 if char_len == 4 else 30)
-        if weight >= min_w:
-            return True
-        if gram_scores_fn is None:
-            return False
-        ex, re_s = gram_scores_fn(text)
-        return (re_s is not None) or (ex is not None and ex >= 7.0)
+        return weight >= min_w
 
     if source_kind == "ext":
         if not _is_clean_cjk_phrase(text):
             return False
-        if _has_dangling_boundary(text):
-            if gram_scores_fn is None:
-                return False
-            _, re_s = gram_scores_fn(text)
-            return re_s is not None
-        if char_len <= 6 or gram_scores_fn is None:
-            return True
-        ex, re_s = gram_scores_fn(text)
-        return (re_s is not None) or (ex is not None and ex >= 7.5)
+        return not _has_dangling_boundary(text)
 
     if source_kind == "tencent":
-        if not _is_clean_cjk_phrase(text) or _is_pure_numeral_phrase(text):
-            return False
-        if _has_dangling_boundary(text):
-            if gram_scores_fn is None:
-                return False
-            _, re_s = gram_scores_fn(text)
-            return re_s is not None
-        if gram_scores_fn is None:
-            return False
-        ex, re_s = gram_scores_fn(text)
-        if char_len == 3:
-            return (re_s is not None) or (ex is not None and ex >= 7.0)
-        if char_len == 4:
-            # Clean 4-char (8-code) compounds have negligible accidental collision risk and include
-            # modern tech/daily compounds absent from the 2015 `.gram` corpus; calibrated to weight 80.
-            return True
-        if char_len <= 6:
-            return (re_s is not None) or (ex is not None and ex >= 7.5)
-        return (re_s is not None) or (ex is not None and ex >= 9.0)
+        return False
 
     return True
 
@@ -441,8 +399,6 @@ def _collect_lexicon_entries(
     kept_by_source: Counter[str] = Counter()
     kept_by_source_len: Dict[str, Counter[int]] = defaultdict(Counter)
 
-    gram_scores_fn = None
-
     for dict_path in rime_dicts or []:
         parsed_rows = list(parse_rime_dict_yaml(dict_path))
         is_flat_curated = (
@@ -470,7 +426,6 @@ def _collect_lexicon_entries(
                 sp_code,
                 weight,
                 source_kind=src_kind,
-                gram_scores_fn=gram_scores_fn,
             ):
                 cn_skipped += 1
                 continue
@@ -498,7 +453,6 @@ def _collect_lexicon_entries(
                 sp_code,
                 weight,
                 source_kind="tencent",
-                gram_scores_fn=gram_scores_fn,
             ):
                 cn_skipped += 1
                 continue
@@ -584,7 +538,7 @@ def _collect_lexicon_entries(
                 if len(lk) < 5 or not lk.isalpha():
                     gen_skipped += 1
                     continue
-                # Exclude ultra-rare web-typo/surname tail (handled by en_lm.bin 5-gram char LM instead)
+                # Exclude ultra-rare web-typo/surname tail below min_general_en_weight
                 if w < min_general_en_weight:
                     gen_skipped += 1
                     continue
@@ -627,13 +581,11 @@ def compile_binary_lexicon(
     general_en_dicts: Optional[List[Path]] = None,
     min_general_en_weight: int = 5,
     hotwords_yaml: Optional[Path] = None,
-    class_lm_path: Optional[Path] = DEFAULT_CLASS_LM_PATH,
     clean_noise: bool = True,
     max_symspell_words: Optional[int] = 35_000,
 ) -> Dict[str, Any]:
-    """Compile cleaned dictionaries into Spec A zero-copy `lexicon.bin`."""
+    """Compile cleaned dictionaries into Lexicon Binary v1 (MXLEX01) zero-copy `lexicon.bin`."""
     scheme = ShuangpinScheme.from_json(scheme_path)
-    class_map = load_class_token_map(class_lm_path)
 
     collected = _collect_lexicon_entries(
         scheme=scheme,
@@ -678,7 +630,7 @@ def compile_binary_lexicon(
     # Build EnEntryPool (English + mixed CN-EN)
     en_entries_by_key: Dict[str, List[Tuple[str, int, int]]] = defaultdict(list)
     for (lk, can), (w, prop, is_tech) in collected["en_best"].items():
-        flags = compute_en_flags(lk, can, w, prop, is_tech=is_tech, class_map=class_map)
+        flags = compute_en_flags(lk, can, w, prop, is_tech=is_tech)
         # Rare non-tech general English tail (w < 20, rank ~55k-150k) carries a modest -3.0 prior
         # offset so 1-edit SymSpell corrections of high-frequency tech/common words win over rare
         # web-typo homographs (e.g. `claud`/`reids` vs `Claude`/`Redis`) while genuine rare words
@@ -726,13 +678,13 @@ def compile_binary_lexicon(
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Compile rime-ice YAML + English/Hotwords into Spec A zero-copy lexicon.bin."
+        description="Compile rime-ice YAML + English/Hotwords into Lexicon Binary v1 (MXLEX01) zero-copy lexicon.bin."
     )
     parser.add_argument(
         "--binary-output",
         required=True,
         type=Path,
-        help="Output Spec A zero-copy binary lexicon path (e.g. lexicon.bin)",
+        help="Output Lexicon Binary v1 (MXLEX01) zero-copy binary lexicon path (e.g. lexicon.bin)",
     )
     parser.add_argument("--scheme", type=Path, default=DEFAULT_XIAOHE_PATH)
     parser.add_argument("--rime-dict", type=Path, action="append", default=[])
@@ -770,12 +722,6 @@ def main() -> None:
         help="Cap SymSpellDelete1Table indexing to top-N highest-weight English words (always keeping tech words; default: 35000).",
     )
     parser.add_argument("--hotwords", type=Path, default=None)
-    parser.add_argument(
-        "--class-lm",
-        type=Path,
-        default=DEFAULT_CLASS_LM_PATH,
-        help="Optional class token map JSON used to tag 4-bit classID in EntryFlags.",
-    )
     args = parser.parse_args()
 
     bin_stats = compile_binary_lexicon(
@@ -790,7 +736,6 @@ def main() -> None:
         general_en_dicts=args.general_en_dict,
         min_general_en_weight=args.min_general_en_weight,
         hotwords_yaml=args.hotwords,
-        class_lm_path=args.class_lm,
         clean_noise=True,
         max_symspell_words=args.max_symspell_words,
     )

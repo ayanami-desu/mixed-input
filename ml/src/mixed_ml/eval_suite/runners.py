@@ -10,8 +10,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from .models import (
-    DEFAULT_G15_DIR,
-    DEFAULT_NEURAL_LM,
+    DEFAULT_MODELS_DIR,
     StaticSystemMetrics,
     compute_static_from_predictions,
     load_jsonl,
@@ -37,14 +36,13 @@ def run_mixed_bench(
     lexicon_bin_path: Path,
     scheme_path: Path,
     hotwords_path: Optional[Path],
-    gram_path: Optional[Path],
     noise_path: Optional[Path],
     noise_mode: str,
     extra_args: Sequence[str],
     out_jsonl: Optional[Path],
     summary_json: Optional[Path],
-    use_neural_lm: bool = True,
-    en_lm_path: Optional[Path] = None,
+    models_dir: Optional[Path] = DEFAULT_MODELS_DIR,
+    use_neural: bool = True,
 ) -> Tuple[Optional[List[Dict[str, Any]]], Optional[Dict[str, Any]]]:
     cmd: List[str] = [str(binary), "--mode", mode]
 
@@ -57,30 +55,14 @@ def run_mixed_bench(
     if mode != "formatting":
         if hotwords_path and hotwords_path.exists() and "--hotwords" in supported_flags:
             cmd.extend(["--hotwords", str(hotwords_path)])
-        if gram_path and gram_path.exists() and "--gram" in supported_flags:
-            cmd.extend(["--gram", str(gram_path)])
         if (
-            en_lm_path
-            and en_lm_path.exists()
-            and "--en-lm" in supported_flags
-            and "--en-lm" not in extra_args
+            use_neural
+            and models_dir is not None
+            and models_dir.exists()
+            and "--models-dir" in supported_flags
+            and "--models-dir" not in extra_args
         ):
-            cmd.extend(["--en-lm", str(en_lm_path)])
-        if (
-            use_neural_lm
-            and DEFAULT_G15_DIR.exists()
-            and "--g15-dir" in supported_flags
-            and "--g15-dir" not in extra_args
-        ):
-            cmd.extend(["--g15-dir", str(DEFAULT_G15_DIR)])
-        if (
-            use_neural_lm
-            and DEFAULT_NEURAL_LM.exists()
-            and "--neural-lm" in supported_flags
-            and "--neural-lm" not in extra_args
-            and "--no-neural-lm" not in extra_args
-        ):
-            cmd.extend(["--neural-lm", str(DEFAULT_NEURAL_LM)])
+            cmd.extend(["--models-dir", str(models_dir)])
         if noise_path and noise_path.exists() and "--workspace-noise" in supported_flags:
             cmd.extend(["--workspace-noise", str(noise_path)])
             if "--noise-mode" in supported_flags:

@@ -21,11 +21,12 @@
 (cd macos && swift build -c release --product mixed-bench)
 ```
 
-### 2. 一键拉取缓存并跑分（Stat + CoreML ANE）
+### 2. 一键拉取缓存并跑分（`LexiconEngine` + `NeuralEngine`）
 
 ```bash
 # 首次运行加 --fetch，会自动浅拷贝到 ~/.cache/mixed-input/external_benchmarks/
-python3 scripts/eval_external_cs.py --fetch --engine both
+# 分别评测 Lexicon (Full) 与 Neural (Full)（含 NeuralRescorer 重打分器）
+python3 scripts/eval_external_cs.py --fetch --engine all
 ```
 
 ### 3. 常用可选参数
@@ -35,18 +36,18 @@ python3 scripts/eval_external_cs.py --fetch --engine both
 python3 scripts/eval_external_cs.py \
   --chieng-dir ~/.cache/mixed-input/external_benchmarks/ChiEngMixBench \
   --lfang-dir ~/.cache/mixed-input/external_benchmarks/CodeSwitchingResearch \
-  --engine both \
+  --engine all \
   --output /tmp/external_cs_report.md \
   --json-output /tmp/external_cs_report.json
 
 # 仅跑 lfang1（真实日常混输 + 纯中对照），跳过模板化的 ChiEngMixBench
-python3 scripts/eval_external_cs.py --datasets lfang --engine both
+python3 scripts/eval_external_cs.py --datasets lfang --engine all
 
 # 仅跑 ChiEngMixBench 的 1,167 条严格单替换子集，并对比 No-Fuzzy 消融
 python3 scripts/eval_external_cs.py --datasets chieng --chieng-split strict --compare-no-fuzzy
 
-# 仅跑纯统计底座（更快）
-python3 scripts/eval_external_cs.py --engine stat
+# 仅跑纯词典引擎 LexiconEngine（更快）
+python3 scripts/eval_external_cs.py --engine lexicon
 ```
 
 > 实现代码见 [ml/src/mixed_ml/external_cs_eval.py](../ml/src/mixed_ml/external_cs_eval.py)，入口脚本见 [scripts/eval_external_cs.py](../scripts/eval_external_cs.py)，单测见 [ml/tests/test_external_cs_eval.py](../ml/tests/test_external_cs_eval.py)。
@@ -65,9 +66,9 @@ python3 scripts/eval_external_cs.py --engine stat
 
 ---
 
-## 四、首次基准存档（2026-12-09，聚合指标）
+## 四、首次基准存档（2026-12-09，历史归档基线 · Legacy Lattice 时期，聚合指标）
 
-> 评测配置：Scheme D `lexicon.bin`（`67 MB`）+ `wanxiang-lts-zh-hans.gram`（`366 MiB`）+ `neural_lm.mlmodelc`（`25 MB` CoreML ANE）。
+> **历史归档配置（Legacy Lattice 时期）**：词库二进制格式 v1（`Lexicon Binary v1`，魔数 `MXLEX01`）`lexicon.bin`（`67 MB`）+ `wanxiang-lts-zh-hans.gram`（`366 MiB`）+ 旧版 INT8 CoreML ANE 语境重打分模型（`25 MB`）。表中 `Stat (Full)` 与 `CoreML ANE (Full)` 为该归档时期的引擎标签（现行架构已统一为 `Lexicon (Full)` 与 `Neural (Full)`，由 `NeuralRescorer` 负责二阶段语境重打分）。
 
 ### 4.1 转换覆盖率
 
@@ -111,9 +112,9 @@ python3 scripts/eval_external_cs.py --engine stat
 
 ---
 
-## 五、L1 英文统计 LM（`en_lm.bin`）+ 安全通用英文词库扩容复测存档（2026-12-09）
+## 五、英文统计 LM（`en_lm.bin`）+ 安全通用英文词库扩容复测存档（2026-12-09，历史归档基线 · Legacy Lattice 时期）
 
-> 评测配置：安全扩容 `lexicon.bin`（`72.2 MB`，133,152 英文词条，含 12,301 维基句中真大小写恢复与 35,000 词 SymSpell 上限）+ `wanxiang-lts-zh-hans.gram`（`366 MiB`）+ `en_lm.bin`（`36.0 MB`，337,642 英文 5-gram + 250,000 双拼 5-gram + 863,191 英文词级 Unigram/Bigram）+ `neural_lm.mlmodelc`（`25 MB` CoreML ANE）。
+> **历史归档配置（Legacy Lattice 时期）**：安全扩容 `lexicon.bin`（`72.2 MB`，133,152 英文词条，含 12,301 维基句中真大小写恢复与 35,000 词 SymSpell 上限）+ `wanxiang-lts-zh-hans.gram`（`366 MiB`）+ `en_lm.bin`（`36.0 MB`，337,642 英文 5-gram + 250,000 双拼 5-gram + 863,191 英文词级 Unigram/Bigram）+ 旧版 INT8 CoreML ANE 语境重打分模型（`25 MB`）。
 
 | 切片 | 引擎 | N | Top-1（vs 首次） | CI-Top1（vs 首次） | Top-5 | CER（vs 首次） | CN-Hijack FPR |
 | :--- | :--- | ---: | :---: | :---: | :---: | :---: | :---: |

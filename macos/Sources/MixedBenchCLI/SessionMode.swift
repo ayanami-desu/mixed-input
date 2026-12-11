@@ -81,7 +81,7 @@ func runSessionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: S
 
     let sharedMmap = config.loadMmapLexicon(from: lexiconBinPath)
     let sharedPhoneticMap = sharedMmap.buildSingleCharPhoneticMap()
-    var sharedG15Template: G15NeuralEngine? = nil
+    var sharedNeuralTemplate: NeuralEngine? = nil
 
     var totalScenarios = 0
     var passedScenarios = 0
@@ -116,10 +116,10 @@ func runSessionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: S
                 lexicon: lex,
                 mmapLexicon: sharedMmap,
                 userMemory: um,
-                sharedG15Template: sharedG15Template
+                sharedNeuralTemplate: sharedNeuralTemplate
             )
-            if sharedG15Template == nil {
-                sharedG15Template = built.g15
+            if sharedNeuralTemplate == nil {
+                sharedNeuralTemplate = built.neural
             }
             engine = built.engine
         }
@@ -137,7 +137,7 @@ func runSessionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: S
                 let ctx = TypingContext(
                     precedingText: step.context ?? "",
                     appPrior: parseAppPrior(step.app_prior),
-                    workspaceTier2Tokens: config.workspaceTier2Tokens
+                    workspaceCollidingTokens: config.workspaceCollidingTokens
                 )
                 let cands = eng.decode(rawCode: rawCode, context: ctx, limit: 15)
                 let top1 = cands.first?.text ?? ""

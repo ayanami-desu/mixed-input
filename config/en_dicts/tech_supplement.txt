@@ -1,6 +1,6 @@
 # 技术补充词表：rime-ice 未收录的现代开发工具与技术名词
 # 格式：canonical [weight]（制表符或逗号分隔）
-# 由 ml/tools 的基准评测发现缺失，覆盖 benchmark_all.jsonl 中出现的名词
+# 由 eval_suite 基准评测发现缺失，覆盖 benchmark_all.jsonl 中出现的名词
 # 编译：python -m mixed_ml.lexicon_compiler ... --en-dict config/en_dicts/tech_supplement.txt
 
 # --- 运行时 / 包管理 ---

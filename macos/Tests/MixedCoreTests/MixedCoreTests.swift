@@ -28,7 +28,7 @@ final class MixedCoreTests: XCTestCase {
         XCTAssertEqual(scheme.encodeSyllable("ang"), "ah")
     }
 
-    func testMixedLatticeDecodesXiaoheAndEnglish() throws {
+    func testLexiconDecoderDecodesXiaoheAndEnglish() throws {
         let scheme = try loadXiaoheScheme()
         let lexicon = LexiconStore()
         lexicon.addChineseEntry(spCode: "wo", text: "我", weight: 5000)
@@ -68,7 +68,7 @@ final class MixedCoreTests: XCTestCase {
         XCTAssertEqual(formatter.formatPunctuation("\"", precedingText: "hello", quoteState: &quotes), "\"")
     }
 
-    func testMixedEngineProtocolDecode() throws {
+    func testLexiconEngineProtocolDecode() throws {
         let scheme = try loadXiaoheScheme()
         let lexicon = LexiconStore()
         lexicon.addChineseEntry(spCode: "wo", text: "我", weight: 5000)
@@ -77,33 +77,33 @@ final class MixedCoreTests: XCTestCase {
         lexicon.addChineseEntry(spCode: "ddma", text: "代码", weight: 4500)
         lexicon.loadHotwords([UserHotword(canonical: "PyTorch", aliases: ["pytorch"], weight: 200)])
 
-        let engine: any InputEngine = MixedEngine(scheme: scheme, lexicon: lexicon)
+        let engine: any InputEngine = LexiconEngine(scheme: scheme, lexicon: lexicon)
         let candidates = engine.decode(rawCode: "woyspytorchxpddma", context: TypingContext(), limit: 5)
         XCTAssertEqual(candidates.first?.text, "我用 PyTorch 写代码")
     }
 
-    func testWorkspaceIdentifierCollisionTiering() throws {
+    func testWorkspaceIdentifierCollisionFiltering() throws {
         let scheme = try loadXiaoheScheme()
         // High-collision 2–4 char lowercase tokens (direct syllables, boundary hazards, lowercase acronyms)
         for colliding in ["ui", "ts", "go", "ai", "db", "api", "log", "http", "json", "code", "data", "make", "push", "sync", "time"] {
             XCTAssertEqual(
                 WorkspaceIdentifierClassifier.classify(colliding, scheme: scheme),
-                .tier2Colliding,
-                "Expected \(colliding) to be classified as tier2Colliding"
+                .colliding,
+                "Expected \(colliding) to be classified as colliding"
             )
         }
-        // Safe OOV/long/CamelCase/digit/symbol tokens are Tier-1
-        for safe in ["MixedLatticeDecoder", "AXUIElement", "k8s", "vLLM", "HTTP", "API", "sha256", "user_id", "traefik", "flyway", "vitest"] {
+        // Safe OOV/long/CamelCase/digit/symbol tokens are safe
+        for safe in ["MixedInputDecoder", "AXUIElement", "k8s", "vLLM", "HTTP", "API", "sha256", "user_id", "traefik", "flyway", "vitest"] {
             XCTAssertEqual(
                 WorkspaceIdentifierClassifier.classify(safe, scheme: scheme),
-                .tier1Safe,
-                "Expected \(safe) to be classified as tier1Safe"
+                .safe,
+                "Expected \(safe) to be classified as safe"
             )
         }
-        // Lowercase Tier-1 workspace token must preserve existing canonical proper-noun casing
+        // Lowercase safe workspace token must preserve existing canonical proper-noun casing
         let lexicon = LexiconStore()
         lexicon.addEnglishEntry(key: "pytorch", canonical: "PyTorch", weight: 12_000, isProperNoun: true)
-        lexicon.loadWorkspaceIdentifiers(["pytorch"], scheme: scheme, enforceCollisionTiering: true, weight: 60_000)
+        lexicon.loadWorkspaceIdentifiers(["pytorch"], scheme: scheme, enforceCollisionFilter: true, weight: 60_000)
         XCTAssertEqual(lexicon.lookupEnglish(key: "pytorch", limit: 1).first?.text, "PyTorch")
         // Secrets and single-char tokens must be ignored
         for ignored in ["a", "sk-1234567890abcdef", "ghp_secretTokenValue12345", "deadbeef0123456789abcdef"] {
@@ -149,7 +149,7 @@ final class MixedCoreTests: XCTestCase {
         XCTAssertEqual(candidates.first?.text, "只放 5 percent 流量")
     }
 
-    func testWorkspaceHotwordServiceTieringAndTTL() throws {
+    func testWorkspaceHotwordServiceFilteringAndTTL() throws {
         let scheme = try loadXiaoheScheme()
         let service = WorkspaceHotwordService(
             scheme: scheme,
@@ -157,22 +157,22 @@ final class MixedCoreTests: XCTestCase {
         )
         let t0 = Date(timeIntervalSince1970: 1_000)
         let snap = service.ingestText(
-            "Fixing MixedLatticeDecoder.swift with UI and ts plus sk-1234567890abcdef",
+            "Fixing MixedInputDecoder.swift with UI and ts plus sk-1234567890abcdef",
             now: t0
         )
-        XCTAssertEqual(snap.tier1Tokens["mixedlatticedecoder"], "MixedLatticeDecoder")
-        // High-collision short codes must stay in Tier-2, never Tier-1
-        XCTAssertNil(snap.tier1Tokens["ui"])
-        XCTAssertNil(snap.tier1Tokens["ts"])
-        XCTAssertTrue(snap.tier2Tokens.contains("ui"))
-        XCTAssertTrue(snap.tier2Tokens.contains("ts"))
+        XCTAssertEqual(snap.safeTokens["mixedinputdecoder"], "MixedInputDecoder")
+        // High-collision short codes must stay in collidingTokens, never safeTokens
+        XCTAssertNil(snap.safeTokens["ui"])
+        XCTAssertNil(snap.safeTokens["ts"])
+        XCTAssertTrue(snap.collidingTokens.contains("ui"))
+        XCTAssertTrue(snap.collidingTokens.contains("ts"))
         // Secrets must be completely dropped
-        XCTAssertNil(snap.tier1Tokens["sk-1234567890abcdef"])
+        XCTAssertNil(snap.safeTokens["sk-1234567890abcdef"])
 
         // After TTL expiry, snapshot must cleanly prune transient tokens
         let expiredSnap = service.currentSnapshot(now: t0.addingTimeInterval(61))
-        XCTAssertTrue(expiredSnap.tier1Tokens.isEmpty)
-        XCTAssertTrue(expiredSnap.tier2Tokens.isEmpty)
+        XCTAssertTrue(expiredSnap.safeTokens.isEmpty)
+        XCTAssertTrue(expiredSnap.collidingTokens.isEmpty)
     }
 
     func testTrailingIncompleteXiaohePrefixCompletion() throws {
@@ -214,7 +214,7 @@ final class MixedCoreTests: XCTestCase {
             text: "逗号分开很不习惯",
             rawCode: "dzhcffkdhfbuxigr",
             score: -10,
-            source: .l1Lexicon,
+            source: .lexicon,
             segments: [
                 DecodedSegment(rawSlice: "dzhc", text: "逗号", isEnglish: false),
                 DecodedSegment(rawSlice: "ffkd", text: "分开", isEnglish: false),
@@ -233,7 +233,7 @@ final class MixedCoreTests: XCTestCase {
             text: "我用 PyTorch 写代码",
             rawCode: "woyspytorchxpddma",
             score: -10,
-            source: .l1Lexicon,
+            source: .lexicon,
             segments: [
                 DecodedSegment(rawSlice: "wo", text: "我", isEnglish: false),
                 DecodedSegment(rawSlice: "ys", text: "用", isEnglish: false),
@@ -252,7 +252,7 @@ final class MixedCoreTests: XCTestCase {
             text: "什么样子",
             rawCode: "ufmeyhz",
             score: -10,
-            source: .l1Lexicon,
+            source: .lexicon,
             segments: [
                 DecodedSegment(rawSlice: "ufmeyh", text: "什么样", isEnglish: false),
                 DecodedSegment(rawSlice: "z", text: "子", isEnglish: false),
@@ -286,8 +286,8 @@ final class MixedCoreTests: XCTestCase {
         // Base lexicon entry must remain intact after hotword removal
         XCTAssertEqual(lexicon.lookupEnglish(key: "fastapi", limit: 1).first?.text, "fastapi")
 
-        // Workspace Tier-1 lowercase overlay must preserve canonical proper-noun casing from hotwordMemory
-        lexicon.setWorkspaceTier1Overlay(["newtool": "newtool"])
+        // Safe workspace lowercase overlay must preserve canonical proper-noun casing from hotwordMemory
+        lexicon.setWorkspaceSafeOverlay(["newtool": "newtool"])
         XCTAssertEqual(lexicon.lookupEnglish(key: "newtool", limit: 1).first?.text, "NewTool")
     }
 

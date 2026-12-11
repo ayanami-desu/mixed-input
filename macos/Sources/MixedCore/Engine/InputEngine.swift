@@ -41,17 +41,16 @@ public extension InputEngine {
 
 public struct DecodeStageTimings: Sendable {
     public var dpNs: UInt64 = 0
-    public var rerankNs: UInt64 = 0
     public var prefixNs: UInt64 = 0
-    public var totalNs: UInt64 { dpNs &+ rerankNs &+ prefixNs }
+    public var totalNs: UInt64 { dpNs &+ prefixNs }
     public init() {}
 }
 
 /// Lightweight dictionary + fuzzy-typo fallback engine backed by `LexiconFallbackDecoder`,
 /// zero-copy `MmapLexicon`, `LexiconStore` overlay, and unified `UserMemory`.
-/// Primary decoding in production is handled by `G15NeuralEngine`, which uses `MixedEngine`
+/// Primary decoding in production is handled by `NeuralEngine`, which uses `LexiconEngine`
 /// solely for sub-millisecond single-key, typo rescue, dictionary paging, and prefix interleaving.
-public final class MixedEngine: InputEngine, @unchecked Sendable {
+public final class LexiconEngine: InputEngine, @unchecked Sendable {
     public let lexicon: LexiconStore?
     public let mmapLexicon: MmapLexicon?
     public let userMemory: UserMemory

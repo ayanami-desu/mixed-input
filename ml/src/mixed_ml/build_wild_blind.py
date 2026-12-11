@@ -667,7 +667,7 @@ def stratify_select(
 
     sources = sorted(candidates_by_source.keys())
 
-    # Pass 1: fill each category (smallest-first) round-robin across under-represented sources
+    # Stage 1: fill each category (smallest-first) round-robin across under-represented sources
     cat_order = (
         "short_code_disambig_en",
         "mixed_multi_en",
@@ -702,7 +702,7 @@ def stratify_select(
             if not progressed:
                 break
 
-    # Pass 2: if any category fell short (e.g. a mixed category), top up from same super-group
+    # Stage 2: if any category fell short (e.g. a mixed category), top up from same super-group
     # (mixed vs CN) or remaining pools while keeping 45-55% mixed balance
     mixed_cats = ("proper_noun_casing", "mixed_single_en", "mixed_multi_en", "short_code_disambig_en")
     cn_cats = ("pure_chinese", "short_code_disambig_cn")

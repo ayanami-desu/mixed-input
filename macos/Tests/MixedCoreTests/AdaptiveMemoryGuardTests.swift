@@ -6,7 +6,7 @@ import XCTest
 /// Regression and property tests guarding against:
 /// 1. P0-1: Single-character `user_freq` × `user_context_margin` double-boosting shattering 2-char phrases
 ///    (`实现`, `开始`, `措施`, `提示`, `重试`, `使用`, `同时`, `正式`, `尝试`, `延时`, `针对`, `对于`,
-///    `除了`, `合格`, `日期`, `优先`, `坏的`, `中的`) or swamping `RimeGramLM` (`把/吧`).
+///    `除了`, `合格`, `日期`, `优先`, `坏的`, `中的`) or swamping phrase ranking (`把/吧`).
 /// 2. P1-1: Single initial `l` defaulting to `了` (`dvl` -> `对了`), low-frequency/non-tech 3-letter
 ///    English tokens (`soy`, `Ann`, `TCL`, `nil`) not outranking high-frequency 4-code Chinese incomplete
 ///    prefixes (`所有`/`所以`, `按钮`, `讨论`, `你来`) in balanced/chineseHeavy modes, and high-frequency
@@ -81,7 +81,7 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
 
         let dbURL = tempDir.appendingPathComponent("user.sqlite")
         let (lexicon, memory) = makeRealisticLexiconAndMemory(dbURL: dbURL)
-        let engine = MixedEngine(scheme: scheme, lexicon: lexicon, userMemory: memory)
+        let engine = LexiconEngine(scheme: scheme, lexicon: lexicon, userMemory: memory)
 
         // Simulate 1+ days of heavy single-char selections (20x routine commits + mistake-driven corrections).
         let singleCharHabits: [(code: String, chosen: String, skipped: [String], count: Int)] = [
@@ -197,7 +197,7 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
             accuracy: 1e-9
         )
 
-        let engine = MixedEngine(scheme: scheme, lexicon: lexicon, userMemory: memory)
+        let engine = LexiconEngine(scheme: scheme, lexicon: lexicon, userMemory: memory)
         XCTAssertEqual(engine.decode(rawCode: "vsde", context: TypingContext(), limit: 5).first?.text, "中的")
         XCTAssertEqual(engine.decode(rawCode: "riqi", context: TypingContext(), limit: 5).first?.text, "日期")
         XCTAssertEqual(engine.decode(rawCode: "uixm", context: TypingContext(), limit: 5).first?.text, "实现")
@@ -280,7 +280,7 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
     func testSingleCharCorrectionAndParticleLDefault() throws {
         let scheme = try loadXiaoheScheme()
         let (lexicon, memory) = makeRealisticLexiconAndMemory()
-        let engine = MixedEngine(scheme: scheme, lexicon: lexicon, userMemory: memory)
+        let engine = LexiconEngine(scheme: scheme, lexicon: lexicon, userMemory: memory)
 
         // P1-1: `l` defaults to `了`, `dvl` prefers `对了`, and trailing-`l` odd code `wouzdsujiul` prefers `了` over `来`.
         XCTAssertEqual(engine.decode(rawCode: "l", context: TypingContext(), limit: 5).first?.text, "了")
@@ -289,7 +289,7 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
         XCTAssertTrue(trailingL.hasSuffix("了"), "Trailing-l odd code should end with '了', got '\(trailingL)'")
         XCTAssertFalse(trailingL.hasSuffix("来"), "Trailing-l odd code must not misfire as '来', got '\(trailingL)'")
 
-        // User correction on single char (`l` -> `来` -> `了`, and `ba` -> `吧`) works cleanly even with RimeGramLM.
+        // User correction on single char (`l` -> `来` -> `了`, and `ba` -> `吧`) works cleanly across contexts.
         engine.recordSelectionWithFeedback(
             rawCode: "l",
             chosenText: "来",
@@ -324,7 +324,7 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
     func testThreeLetterNonTechEnglishVsHighFreqChineseAndTechEnglish() throws {
         let scheme = try loadXiaoheScheme()
         let (lexicon, _) = makeRealisticLexiconAndMemory()
-        let engine = MixedEngine(scheme: scheme, lexicon: lexicon)
+        let engine = LexiconEngine(scheme: scheme, lexicon: lexicon)
 
         // Low-freq / non-tech lowercase 3-letter English must NOT beat high-freq 4-code Chinese prefixes in balanced/chineseHeavy.
         for prior in [AppLanguagePrior.balanced, .chineseHeavy] {
@@ -381,7 +381,7 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
         lexicon.addEnglishEntry(key: "bun", canonical: "Bun", weight: 12_000, isProperNoun: true)
         memory.setPhoneticMap(lexicon.phoneticMap())
 
-        let engine = MixedEngine(scheme: scheme, lexicon: lexicon, userMemory: memory)
+        let engine = LexiconEngine(scheme: scheme, lexicon: lexicon, userMemory: memory)
 
         // 1. Selecting a rare 2-char single homophone once (or a few times) must NEVER hijack 10x+ base-weight defaults (`的`/`是`/`会`/`就`).
         engine.recordSelectionWithFeedback(rawCode: "de", chosenText: "得", skippedTopTexts: ["的"], precedingText: "我觉", appPrior: .balanced)
@@ -467,7 +467,7 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
         lexicon.addChineseEntry(spCode: "gg", text: "更", weight: 4_000_000)
         lexicon.addChineseEntry(spCode: "wf", text: "稳", weight: 800_000)
 
-        let engine = MixedEngine(scheme: scheme, lexicon: lexicon)
+        let engine = LexiconEngine(scheme: scheme, lexicon: lexicon)
 
         XCTAssertEqual(
             engine.decode(rawCode: "errorcodebudv", context: TypingContext(), limit: 5).first?.text,
@@ -506,7 +506,7 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
         lexicon.addEnglishEntry(key: "vitest", canonical: "Vitest", weight: 13_000, isProperNoun: true)
         lexicon.addChineseEntry(spCode: "hrig", text: "换成", weight: 300_000)
 
-        let engine = MixedEngine(
+        let engine = LexiconEngine(
             scheme: scheme,
             lexicon: lexicon
         )
@@ -520,9 +520,9 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
         XCTAssertEqual(jest.first?.text, "把 Jest 换成 Vitest")
     }
 
-    func testP11CoreMLNeuralLMAndByteLevelBPETokenizer() throws {
-        let modelURL = SettingsStore.g15ModelsDirectoryURL.appendingPathComponent("neural_lm.mlmodelc")
-        let tokURL = SettingsStore.g15ModelsDirectoryURL.appendingPathComponent("neural_lm_tokenizer.json")
+    func testP11NeuralRescorerAndByteLevelBPETokenizer() throws {
+        let modelURL = SettingsStore.neuralModelsDirectoryURL.appendingPathComponent("rescorer.mlmodelc")
+        let tokURL = SettingsStore.neuralModelsDirectoryURL.appendingPathComponent("rescorer_tokenizer.json")
         guard FileManager.default.fileExists(atPath: modelURL.path),
               FileManager.default.fileExists(atPath: tokURL.path) else {
             return
@@ -534,15 +534,15 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
         XCTAssertFalse(ids.isEmpty)
         XCTAssertEqual(ids, tokenizer.encode("\n用 Rust 写高并发服务"), "BPE encoding must be deterministic")
 
-        let neuralLM = try XCTUnwrap(CoreMLNeuralLM(modelURL: modelURL, tokenizerURL: tokURL))
-        XCTAssertGreaterThanOrEqual(neuralLM.batchSize, 5)
-        XCTAssertGreaterThanOrEqual(neuralLM.seqLen, 32)
+        let rescorer = try XCTUnwrap(NeuralRescorer(modelURL: modelURL, tokenizerURL: tokURL))
+        XCTAssertGreaterThanOrEqual(rescorer.batchSize, 5)
+        XCTAssertGreaterThanOrEqual(rescorer.seqLen, 32)
 
-        let memScores = try XCTUnwrap(neuralLM.scoreCandidates(context: "", candidates: ["memory cache 没释放", "memory cache 美食坊"]))
-        XCTAssertGreaterThan(memScores[0], memScores[1], "Neural LM should prefer memory cache 没释放 over 美食坊")
+        let memScores = try XCTUnwrap(rescorer.scoreCandidates(context: "", candidates: ["memory cache 没释放", "memory cache 美食坊"]))
+        XCTAssertGreaterThan(memScores[0], memScores[1], "NeuralRescorer should prefer memory cache 没释放 over 美食坊")
 
-        let slackScores = try XCTUnwrap(neuralLM.scoreCandidates(context: "", candidates: ["把告警推到 Slack 频道", "把告警推倒 Slack 频道"]))
-        XCTAssertGreaterThan(slackScores[0], slackScores[1], "Neural LM should prefer 推到 over 推倒")
+        let slackScores = try XCTUnwrap(rescorer.scoreCandidates(context: "", candidates: ["把告警推到 Slack 频道", "把告警推倒 Slack 频道"]))
+        XCTAssertGreaterThan(slackScores[0], slackScores[1], "NeuralRescorer should prefer 推到 over 推倒")
     }
 
     func testOptionDigitRoutingAndDecoderGluing() throws {
@@ -565,7 +565,7 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
         lexicon.addEnglishEntry(key: "vue", canonical: "Vue", weight: 25_000, isProperNoun: true)
         lexicon.addEnglishEntry(key: "utf", canonical: "UTF", weight: 15_000, isProperNoun: true)
 
-        let engine = MixedEngine(scheme: scheme, lexicon: lexicon)
+        let engine = LexiconEngine(scheme: scheme, lexicon: lexicon)
 
         // 1. Unmodified digits 1..7 ALWAYS select candidates regardless of English/Chinese tail
         //    (e.g. `pro` + `1` selects candidate #1; `make` + `2` selects candidate #2).
@@ -673,7 +673,7 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
         lexicon.addChineseEntry(spCode: "coui", text: "错失", weight: 200_000)
         memory.setPhoneticMap(lexicon.phoneticMap())
 
-        let engine = MixedEngine(
+        let engine = LexiconEngine(
             scheme: scheme,
             lexicon: lexicon,
             userMemory: memory

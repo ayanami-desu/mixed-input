@@ -52,7 +52,6 @@ private struct StreamingSummary: Codable {
     let keystroke_p95_us: Double
     let keystroke_p99_us: Double
     let stage_dp_p50_us: Double
-    let stage_rerank_p50_us: Double
     let stage_prefix_p50_us: Double
     let worst_flickers: [StreamingFlickerEvent]
 }
@@ -80,7 +79,6 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
     var monotonicHits = 0
     var allLatencies: [Double] = []
     var dpUsSamples: [Double] = []
-    var rerankUsSamples: [Double] = []
     var prefixUsSamples: [Double] = []
     var caseOutputs: [String] = []
     var caseFlickers: [(flickers: Int, transitions: Int, firstEvent: StreamingFlickerEvent)] = []
@@ -106,7 +104,7 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
         let ctx = TypingContext(
             precedingText: preceding,
             appPrior: appPrior,
-            workspaceTier2Tokens: config.workspaceTier2Tokens
+            workspaceCollidingTokens: config.workspaceCollidingTokens
         )
 
         totalCases += 1
@@ -128,8 +126,8 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
             let t0 = DispatchTime.now().uptimeNanoseconds
             let cands: [Candidate]
             let stageTimings: DecodeStageTimings
-            if let mixed = activeEngine as? MixedEngine {
-                (cands, stageTimings) = mixed.decodeWithTimings(rawCode: prefix, context: ctx, limit: 63, includePrefixes: true)
+            if let lexiconEngine = activeEngine as? LexiconEngine {
+                (cands, stageTimings) = lexiconEngine.decodeWithTimings(rawCode: prefix, context: ctx, limit: 63, includePrefixes: true)
             } else {
                 cands = activeEngine.decode(rawCode: prefix, context: ctx, limit: 63, includePrefixes: true)
                 stageTimings = DecodeStageTimings()
@@ -138,7 +136,6 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
             let elapsedMs = Double(t1 &- t0) / 1_000_000.0
             allLatencies.append(elapsedMs)
             dpUsSamples.append(Double(stageTimings.dpNs) / 1_000.0)
-            rerankUsSamples.append(Double(stageTimings.rerankNs) / 1_000.0)
             prefixUsSamples.append(Double(stageTimings.prefixNs) / 1_000.0)
             if elapsedMs > caseMaxLat { caseMaxLat = elapsedMs }
 
@@ -266,7 +263,6 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
     let p95Us = p95 * 1_000.0
     let p99Us = p99 * 1_000.0
     let dpP50Us = percentile(dpUsSamples.sorted(), 0.50)
-    let rerankP50Us = percentile(rerankUsSamples.sorted(), 0.50)
     let prefixP50Us = percentile(prefixUsSamples.sorted(), 0.50)
 
     let fidelity = totalKeystrokes > 0 ? Double(preeditFidelityHits) / Double(totalKeystrokes) : 1.0
@@ -285,12 +281,12 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
 
     fputs(
         String(
-            format: "[MixedBenchCLI] Streaming: cases=%d keystrokes=%d | PreeditFidelity: %.2f%% (%d/%d) | PrefixStability: %.2f%% (Even->Odd: %.2f%%) | Monotonicity: %.2f%% | P50: %.3f ms (%.1f us) | P95: %.3f ms (%.1f us) | P99: %.3f ms (%.1f us) | Stages P50: dp=%.1f us, rerank=%.1f us, prefix=%.1f us\n",
+            format: "[MixedBenchCLI] Streaming: cases=%d keystrokes=%d | PreeditFidelity: %.2f%% (%d/%d) | PrefixStability: %.2f%% (Even->Odd: %.2f%%) | Monotonicity: %.2f%% | P50: %.3f ms (%.1f us) | P95: %.3f ms (%.1f us) | P99: %.3f ms (%.1f us) | Stages P50: dp=%.1f us, prefix=%.1f us\n",
             totalCases, totalKeystrokes,
             fidelity * 100.0, preeditFidelityHits, totalKeystrokes,
             stability * 100.0, evenOddStability * 100.0,
             monotonicity * 100.0,
-            p50, p50Us, p95, p95Us, p99, p99Us, dpP50Us, rerankP50Us, prefixP50Us
+            p50, p50Us, p95, p95Us, p99, p99Us, dpP50Us, prefixP50Us
         ),
         stderr
     )
@@ -328,7 +324,6 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
             keystroke_p95_us: roundTo(p95Us, decimals: 2),
             keystroke_p99_us: roundTo(p99Us, decimals: 2),
             stage_dp_p50_us: roundTo(dpP50Us, decimals: 2),
-            stage_rerank_p50_us: roundTo(rerankP50Us, decimals: 2),
             stage_prefix_p50_us: roundTo(prefixP50Us, decimals: 2),
             worst_flickers: opts.sealed ? [] : Array(worst8)
         )

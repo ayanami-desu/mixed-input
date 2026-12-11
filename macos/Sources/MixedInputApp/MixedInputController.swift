@@ -6,7 +6,7 @@ import MixedCore
 /// - Xiaohe Shuangpin + English no-switch input
 /// - Instant Chinese/Mixed <-> Pure English mode switching (Shift tap, Caps Lock pass-through, menu bar)
 /// - Space smart auto-space (`git` + Space + `status` -> `git status`)
-/// - Pagination (`↑`/`↓`/`←`/`→`, `Tab`, `-`/`=`, `PageUp`/`PageDown`, `1~5`, mouse click)
+/// - Pagination (`↑`/`↓`/`←`/`→`, `Tab`, `-`/`=`, `PageUp`/`PageDown`, `1~7`, mouse click)
 /// - Full context-aware Chinese/English punctuation with paired quotes
 /// - Native macOS input method menu bar preferences (`menu()`)
 @objc(MixedInputController)

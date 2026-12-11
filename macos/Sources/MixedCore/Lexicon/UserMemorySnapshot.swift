@@ -74,8 +74,8 @@ public struct UserMemoryMigrationResult: Sendable, Equatable {
 
 /// Immutable point-in-time snapshot of all dynamic user memory (`user_freq`, `userPhraseMemory`,
 /// `user_context_margin`, `user_forgotten`, and sliding topic cache).
-/// Decoders (`G15NeuralEngine` / `LexiconFallbackDecoder`) grab one snapshot reference per keystroke via `userMemory.snapshot()`
-/// and performs ZERO locks across the entire lattice + rerank pass.
+/// Decoders (`NeuralEngine` / `LexiconFallbackDecoder`) grab one snapshot reference per keystroke via `userMemory.snapshot()`
+/// and perform ZERO locks across the entire decode pass.
 public final class UserMemorySnapshot: @unchecked Sendable {
     public struct MarginKey: Hashable, Sendable {
         public let appScope, prevToken, rawCode, text: String

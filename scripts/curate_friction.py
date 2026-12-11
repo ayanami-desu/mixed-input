@@ -45,7 +45,7 @@ def event_key(ev: Dict[str, object]) -> str:
 
 def print_stats(events: List[Dict[str, object]]) -> None:
     if not events:
-        print("No friction events recorded yet. Enable '采集纠错样本（仅本地）' in the menu bar.")
+        print("No friction events recorded yet. Enable '记录本地纠错日志' in the menu bar.")
         return
     by_type = collections.Counter(str(e.get("type", "unknown")) for e in events)
     by_app = collections.Counter(str(e.get("app_prior", "balanced")) for e in events)

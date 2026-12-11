@@ -82,18 +82,18 @@ def _streaming_latency_ms(summary: Dict[str, Any]) -> Tuple[float, float, float]
 
 
 def evaluate_gates(
-    heldout_v2: Optional[StaticSystemMetrics],
-    streaming_v2: Optional[Dict[str, Any]],
-    session_v2: Optional[Dict[str, Any]],
-    formatting_v2: Optional[Dict[str, Any]],
-    enforce_statistical_latency_gate: bool = False,
+    heldout_metrics: Optional[StaticSystemMetrics],
+    streaming_summary: Optional[Dict[str, Any]],
+    session_summary: Optional[Dict[str, Any]],
+    formatting_summary: Optional[Dict[str, Any]],
+    enforce_lexicon_latency_gate: bool = False,
 ) -> List[GateResult]:
     gates: List[GateResult] = []
 
-    if streaming_v2 is not None:
-        fid_hits = int(streaming_v2.get("preedit_fidelity_hits", 0))
-        tot_ks = int(streaming_v2.get("total_keystrokes", 0))
-        fid = float(streaming_v2.get("preedit_fidelity", 0.0))
+    if streaming_summary is not None:
+        fid_hits = int(streaming_summary.get("preedit_fidelity_hits", 0))
+        tot_ks = int(streaming_summary.get("total_keystrokes", 0))
+        fid = float(streaming_summary.get("preedit_fidelity", 0.0))
         gates.append(
             GateResult(
                 name="Preedit Fidelity",
@@ -102,8 +102,8 @@ def evaluate_gates(
                 passed=(tot_ks > 0 and fid_hits == tot_ks),
             )
         )
-        mono_hits = int(streaming_v2.get("monotonic_hits", 0))
-        mono = float(streaming_v2.get("candidate_monotonicity", 0.0))
+        mono_hits = int(streaming_summary.get("monotonic_hits", 0))
+        mono = float(streaming_summary.get("candidate_monotonicity", 0.0))
         gates.append(
             GateResult(
                 name="Candidate Monotonicity",
@@ -112,7 +112,7 @@ def evaluate_gates(
                 passed=(tot_ks > 0 and mono_hits == tot_ks),
             )
         )
-        ks_p50, ks_p95, ks_p99 = _streaming_latency_ms(streaming_v2)
+        ks_p50, ks_p95, ks_p99 = _streaming_latency_ms(streaming_summary)
         gates.append(
             GateResult(
                 name="Per-Keystroke Latency P95",
@@ -121,10 +121,10 @@ def evaluate_gates(
                 passed=(ks_p95 <= 8.0),
             )
         )
-        if enforce_statistical_latency_gate:
+        if enforce_lexicon_latency_gate:
             gates.append(
                 GateResult(
-                    name="Streaming Latency (Statistical lexicon.bin)",
+                    name="Streaming Latency (Lexicon-Only)",
                     rule="P50 <= 0.10 ms (100 us) & P95 <= 0.25 ms (250 us)",
                     actual=(
                         f"P50={ks_p50:.3f} ms ({ks_p50 * 1000.0:.1f} us), "
@@ -140,33 +140,33 @@ def evaluate_gates(
             GateResult("Candidate Monotonicity", "== 100.0%", "N/A (not run)", False),
             GateResult("Per-Keystroke Latency P95", "<= 8.00 ms", "N/A (not run)", False),
         ])
-        if enforce_statistical_latency_gate:
+        if enforce_lexicon_latency_gate:
             gates.append(
                 GateResult(
-                    name="Streaming Latency (Statistical lexicon.bin)",
+                    name="Streaming Latency (Lexicon-Only)",
                     rule="P50 <= 0.10 ms (100 us) & P95 <= 0.25 ms (250 us)",
                     actual="N/A (not run)",
                     passed=False,
                 )
             )
 
-    if heldout_v2 is not None and heldout_v2.skipped_reason is None:
-        fpr_pct = heldout_v2.fpr_pct
+    if heldout_metrics is not None and heldout_metrics.skipped_reason is None:
+        fpr_pct = heldout_metrics.fpr_pct
         gates.append(
             GateResult(
                 name="CN-Hijack FPR (heldout)",
                 rule="<= 1.0%",
-                actual=f"{fpr_pct:.1f}% ({heldout_v2.cn_hijack_fp}/{heldout_v2.cn_target_total})",
+                actual=f"{fpr_pct:.1f}% ({heldout_metrics.cn_hijack_fp}/{heldout_metrics.cn_target_total})",
                 passed=(fpr_pct <= 1.0 + 1e-9),
             )
         )
     else:
         gates.append(GateResult("CN-Hijack FPR (heldout)", "<= 1.0%", "N/A (not run)", False))
 
-    if session_v2 is not None:
-        s_pass = float(session_v2.get("pass_rate", 0.0))
-        s_ok = int(session_v2.get("passed", 0))
-        s_tot = int(session_v2.get("total", 0))
+    if session_summary is not None:
+        s_pass = float(session_summary.get("pass_rate", 0.0))
+        s_ok = int(session_summary.get("passed", 0))
+        s_tot = int(session_summary.get("total", 0))
         gates.append(
             GateResult(
                 name="Session Learning / Forgetting",
@@ -178,10 +178,10 @@ def evaluate_gates(
     else:
         gates.append(GateResult("Session Learning / Forgetting", ">= 95.0%", "N/A (not run)", False))
 
-    if formatting_v2 is not None:
-        f_pass = float(formatting_v2.get("pass_rate", 0.0))
-        f_ok = int(formatting_v2.get("passed", 0))
-        f_tot = int(formatting_v2.get("total", 0))
+    if formatting_summary is not None:
+        f_pass = float(formatting_summary.get("pass_rate", 0.0))
+        f_ok = int(formatting_summary.get("passed", 0))
+        f_tot = int(formatting_summary.get("total", 0))
         gates.append(
             GateResult(
                 name="Formatting Determinism",

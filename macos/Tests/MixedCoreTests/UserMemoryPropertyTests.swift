@@ -36,7 +36,7 @@ final class UserMemoryPropertyTests: XCTestCase {
         do {
             let lexicon = makeTestLexicon()
             let memory = UserMemory(sqliteURL: userDBURL, hanziToCodes: lexicon.phoneticMap())
-            let engine = MixedEngine(scheme: scheme, lexicon: lexicon, userMemory: memory)
+            let engine = LexiconEngine(scheme: scheme, lexicon: lexicon, userMemory: memory)
 
             XCTAssertEqual(engine.decode(rawCode: "l", context: TypingContext(), limit: 5).first?.text, "了")
 
@@ -69,7 +69,7 @@ final class UserMemoryPropertyTests: XCTestCase {
         do {
             let restartedLexicon = makeTestLexicon()
             let restartedMemory = UserMemory(sqliteURL: userDBURL, hanziToCodes: restartedLexicon.phoneticMap())
-            let restartedEngine = MixedEngine(scheme: scheme, lexicon: restartedLexicon, userMemory: restartedMemory)
+            let restartedEngine = LexiconEngine(scheme: scheme, lexicon: restartedLexicon, userMemory: restartedMemory)
 
             XCTAssertEqual(
                 restartedEngine.decode(rawCode: "l", context: TypingContext(), limit: 5).first?.text,
@@ -105,7 +105,7 @@ final class UserMemoryPropertyTests: XCTestCase {
         lexicon.addChineseEntry(spCode: "uuru", text: "输入", weight: 500_844)
         lexicon.addChineseEntry(spCode: "cizu", text: "词组", weight: 49_350)
 
-        let engine = MixedEngine(scheme: scheme, lexicon: lexicon)
+        let engine = LexiconEngine(scheme: scheme, lexicon: lexicon)
         let formatter = MixedTextFormatter()
 
         // 1. With `includePrefixes: true`, Page 1/2 must include prefix candidates (`在` / `在输入`) alongside full sentences.

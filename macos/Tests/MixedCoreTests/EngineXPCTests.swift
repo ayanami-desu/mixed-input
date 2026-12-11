@@ -8,7 +8,7 @@ final class EngineXPCTests: XCTestCase {
             frontmostBundleID: "com.microsoft.VSCode",
             appPrior: .englishHeavy,
             isSecureField: false,
-            workspaceTier2Tokens: ["api", "xpc"]
+            workspaceCollidingTokens: ["api", "xpc"]
         )
         let req = EngineDecodeRequest(
             rawCode: "yu",
@@ -24,7 +24,7 @@ final class EngineXPCTests: XCTestCase {
             text: "雨",
             rawCode: "yu",
             score: -1.25,
-            source: .disambiguator,
+            source: .neuralRescorer,
             segments: [DecodedSegment(rawSlice: "yu", text: "雨", isEnglish: false)],
             consumedCodeLength: 2
         )
@@ -50,7 +50,7 @@ final class EngineXPCTests: XCTestCase {
         let status = EngineStatusResponse(
             pid: 4242,
             protocolVersion: MixedInputEngineXPC.protocolVersion,
-            engineKind: "g15_neural",
+            engineKind: "neural",
             isReady: true
         )
         let stData = try JSONEncoder().encode(status)

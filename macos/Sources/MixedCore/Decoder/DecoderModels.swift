@@ -15,8 +15,9 @@ public struct DecodedSegment: Sendable, Equatable, Codable {
 }
 
 public enum CandidateSource: String, Sendable, Equatable, Codable {
-    case l1Lexicon
-    case disambiguator
+    case lexicon
+    case neuralDecoder
+    case neuralRescorer
 }
 
 public struct Candidate: Sendable, Equatable, Codable {

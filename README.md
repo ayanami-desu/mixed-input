@@ -1,16 +1,16 @@
 # MixedInput
 
-面向 macOS（Apple Silicon）的原生无切换中英混输输入法，默认内置**小鹤双拼**，基于 **薄外壳 + XPC 独立引擎隔离 + CoreML ANE 两阶段神经流式解码（G1.5 Pass 1 + Pass 2）+ 轻量词典兜底（`LexiconFallbackDecoder`）** 架构。
+面向 macOS（Apple Silicon）的原生无切换中英混输输入法，默认内置**小鹤双拼**，基于 **薄外壳 + XPC 独立引擎隔离 + CoreML ANE 端侧两阶段神经流式引擎（`NeuralEngine`）+ 轻量词典兜底（`LexiconEngine` / `LexiconFallbackDecoder`）** 架构。
 
-> 历史归档：旧版 V2 联合词图（`MixedLatticeDecoder` + 万象 `.gram` + `en_lm.bin` + `CandidateReranker`）完整快照已保留在 Git Tag `v2-lattice-archive`。
+> 历史归档：旧版单进程词图架构（Legacy Lattice，含原词图解码器、万象 `.gram`、`en_lm.bin` 与 `CandidateReranker`）完整快照已保留在 Git Tag `v2-lattice-archive`。
 
 ## 核心特性
 
 - **无切换中英混输**：小鹤双拼直接连打中英混合句子（如 `woyspythonxpddma` → `我用 Python 写代码`）；纯英文词空格上屏后智能自动补空，支持直接连打 `git status`；点按 `Shift` 可在 `中`/`英` 模式间切换并弹出轻量 HUD。
 - **进程隔离与零断联热更新**：
   - `MixedInputApp`（薄外壳）仅负责 IMK 协议、候选窗、快捷键与前台上下文采集，不承载任何重型词库或模型，崩溃率趋近于零；
-  - `MixedInputEngine.xpc`（独立引擎进程）承载 `G15NeuralEngine`、零拷贝 `MmapLexicon`（`lexicon.bin`）与 `UserMemory`（`user.sqlite`），支持 `bash scripts/hot_update_engine.sh` 零断联热更新（外壳不断联、无需重启浏览器/IDE）；
-  - `G15NeuralEngine` 结合 Pass 1 流式神经模型与 Pass 2（`MiniMind2-26M` CoreML INT8 ANE）上下文重排，配合 ~580 行轻量 `LexiconFallbackDecoder` 处理单键声母、拼写纠错、奇数前缀与翻页补全。
+  - `MixedInputEngine.xpc`（独立引擎进程）承载 `NeuralEngine`、零拷贝 `MmapLexicon`（`lexicon.bin`）与 `UserMemory`（`user.sqlite`），支持 `bash scripts/hot_update_engine.sh` 零断联热更新（外壳不断联、无需重启浏览器/IDE）；
+  - `NeuralEngine` 结合一阶段流式解码器（模型 `decoder.mlmodelc`）与二阶段语境重打分器（`NeuralRescorer`，模型 `rescorer.mlmodelc`，底模为 `MiniMind2-26M` CoreML INT8 ANE），配合轻量 `LexiconEngine`（内部使用 `LexiconFallbackDecoder`）处理单键声母、拼写纠错、奇数前缀与翻页补全。
 - **熟词记忆与渐进式前缀选词**：
   - `UserMemory`（`user.sqlite`）持久化记录个人词频、上下文边际与遗忘列表，单次改选即刻生效，自动记忆 2–8 字用户自造词，后台串行异步写盘零阻塞；
   - 长串输入严格按消耗编码长度降序展示候选（完整句 → 长前缀 → 短前缀 → 单字），流式单调性 100%，支持逐段选词。
@@ -37,12 +37,12 @@ cd macos
 swift test
 swift build -c release --product mixed-bench
 
-# 运行 G1.5 基准评测
+# 运行 NeuralEngine 基准评测
 .build/release/mixed-bench \
   --mode static \
   --lexicon-bin "$HOME/Library/Application Support/MixedInput/lexicon.bin" \
   --scheme ../config/shuangpin/xiaohe.json \
-  --g15-dir "$HOME/Library/Application Support/MixedInput/models/g15" \
+  --models-dir "$HOME/Library/Application Support/MixedInput/models/neural" \
   --dataset ../ml/data/real_multisource_heldout.jsonl >/dev/null
 ```
 

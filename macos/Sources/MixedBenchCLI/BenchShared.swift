@@ -61,7 +61,7 @@ struct BenchCLIOptions {
     let lexiconBinPath: String?
     let schemePath: String?
     let datasetPath: String
-    let g15DirPath: String?
+    let modelsDirPath: String?
     let topK: Int
     let hotwordsPath: String?
     let workspaceNoisePath: String?
@@ -144,9 +144,9 @@ struct BenchEngineConfig {
     let scheme: ShuangpinScheme
     let hotwords: [UserHotword]
     let workspaceIdentifiers: [String]
-    let workspaceTier2Tokens: Set<String>
+    let workspaceCollidingTokens: Set<String>
     let noiseMode: String
-    let g15DirPath: String?
+    let modelsDirPath: String?
     let enableFuzzyTyping: Bool
 
     static func load(from opts: BenchCLIOptions, schemePath: String) throws -> BenchEngineConfig {
@@ -158,10 +158,10 @@ struct BenchEngineConfig {
         }
 
         var identifiers: [String] = []
-        var tier2Tokens: Set<String> = []
+        var collidingTokens: Set<String> = []
         if let noisePath = opts.workspaceNoisePath {
-            guard opts.noiseMode == "tiered" || opts.noiseMode == "naive" else {
-                fputs("Error: --noise-mode must be 'tiered' or 'naive'\n", stderr)
+            guard opts.noiseMode == "filtered" || opts.noiseMode == "naive" else {
+                fputs("Error: --noise-mode must be 'filtered' or 'naive'\n", stderr)
                 exit(2)
             }
             let noiseRaw = try String(contentsOfFile: noisePath, encoding: .utf8)
@@ -169,10 +169,10 @@ struct BenchEngineConfig {
                 .components(separatedBy: .newlines)
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty && !$0.hasPrefix("#") }
-            if opts.noiseMode == "tiered" {
+            if opts.noiseMode == "filtered" {
                 for id in identifiers {
-                    if WorkspaceIdentifierClassifier.classify(id, scheme: scheme) == .tier2Colliding {
-                        tier2Tokens.insert(id.lowercased())
+                    if WorkspaceIdentifierClassifier.classify(id, scheme: scheme) == .colliding {
+                        collidingTokens.insert(id.lowercased())
                     }
                 }
             }
@@ -182,9 +182,9 @@ struct BenchEngineConfig {
             scheme: scheme,
             hotwords: hotwords,
             workspaceIdentifiers: identifiers,
-            workspaceTier2Tokens: tier2Tokens,
+            workspaceCollidingTokens: collidingTokens,
             noiseMode: opts.noiseMode,
-            g15DirPath: opts.g15DirPath,
+            modelsDirPath: opts.modelsDirPath,
             enableFuzzyTyping: opts.enableFuzzyTyping
         )
     }
@@ -198,11 +198,11 @@ struct BenchEngineConfig {
             let stats = lexicon.loadWorkspaceIdentifiers(
                 workspaceIdentifiers,
                 scheme: scheme,
-                enforceCollisionTiering: (noiseMode == "tiered")
+                enforceCollisionFilter: (noiseMode == "filtered")
             )
             if logNoiseStats {
                 fputs(
-                    "[MixedBenchCLI] Workspace noise (\(noiseMode)): total=\(stats.total) injected=\(stats.injectedTier1) withheld_tier2=\(stats.withheldTier2) ignored=\(stats.ignored)\n",
+                    "[MixedBenchCLI] Workspace noise (\(noiseMode)): total=\(stats.total) injected=\(stats.injectedSafe) withheld_colliding=\(stats.withheldColliding) ignored=\(stats.ignored)\n",
                     stderr
                 )
             }
@@ -231,34 +231,34 @@ struct BenchEngineConfig {
         lexicon: LexiconStore,
         mmapLexicon: MmapLexicon,
         userMemory: UserMemory,
-        sharedG15Template: G15NeuralEngine? = nil
-    ) -> (engine: any InputEngine, base: MixedEngine, g15: G15NeuralEngine?) {
+        sharedNeuralTemplate: NeuralEngine? = nil
+    ) -> (engine: any InputEngine, base: LexiconEngine, neural: NeuralEngine?) {
         let base = makeEngine(lexicon: lexicon, mmapLexicon: mmapLexicon, userMemory: userMemory)
-        guard let g15DirPath else {
+        guard let modelsDirPath else {
             return (base, base, nil)
         }
-        if let tmpl = sharedG15Template {
+        if let tmpl = sharedNeuralTemplate {
             let rebound = tmpl.rebinding(fallback: base, userMemory: userMemory)
             return (rebound, base, rebound)
         }
-        guard let g15 = G15NeuralEngine(
-            modelDirectory: URL(fileURLWithPath: g15DirPath, isDirectory: true),
+        guard let neural = NeuralEngine(
+            modelDirectory: URL(fileURLWithPath: modelsDirPath, isDirectory: true),
             fallback: base,
             userMemory: userMemory
         ) else {
-            fputs("Error: failed to load G15NeuralEngine from \(g15DirPath)\n", stderr)
+            fputs("Error: failed to load NeuralEngine from \(modelsDirPath)\n", stderr)
             exit(1)
         }
-        fputs("[MixedBenchCLI] Loaded G15NeuralEngine from \(g15DirPath)\n", stderr)
-        return (g15, base, g15)
+        fputs("[MixedBenchCLI] Loaded NeuralEngine from \(modelsDirPath)\n", stderr)
+        return (neural, base, neural)
     }
 
     func makeEngine(
         lexicon: LexiconStore,
         mmapLexicon: MmapLexicon,
         userMemory: UserMemory
-    ) -> MixedEngine {
-        MixedEngine(
+    ) -> LexiconEngine {
+        LexiconEngine(
             scheme: scheme,
             lexicon: lexicon,
             mmapLexicon: mmapLexicon,
