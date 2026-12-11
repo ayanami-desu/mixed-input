@@ -134,6 +134,9 @@ extension NeuralEngine {
         let consumedCodeLength: Int
         let isTypoRescue: Bool
         let bypassHijackGuard: Bool
+        let isUserHotword: Bool
+        let isExactUserHotword: Bool
+        let isWorkspaceSafe: Bool
 
         init(
             text: String,
@@ -145,7 +148,10 @@ extension NeuralEngine {
             cnRatio: Double,
             consumedCodeLength: Int,
             isTypoRescue: Bool = false,
-            bypassHijackGuard: Bool = false
+            bypassHijackGuard: Bool = false,
+            isUserHotword: Bool = false,
+            isExactUserHotword: Bool = false,
+            isWorkspaceSafe: Bool = false
         ) {
             self.text = text
             self.decoderScore = decoderScore
@@ -157,6 +163,9 @@ extension NeuralEngine {
             self.consumedCodeLength = consumedCodeLength
             self.isTypoRescue = isTypoRescue
             self.bypassHijackGuard = bypassHijackGuard
+            self.isUserHotword = isUserHotword
+            self.isExactUserHotword = isExactUserHotword
+            self.isWorkspaceSafe = isWorkspaceSafe
         }
     }
 }

@@ -78,17 +78,17 @@ struct CustomHotwordsManagerView: View {
         VStack(spacing: 14) {
             // Friendly intro + quick add bar
             VStack(alignment: .leading, spacing: 10) {
-                Text("为常用的专有名词、大小写写法或个人短语添加固定词条（例如 PyTorch、sing-box）。保存后会自动生效，无需重启或重载。")
+                Text("为常用的专有名词、中文短语或中英混合词条添加固定词条（如 PyTorch、小鹤双拼、Claude模型）。中文/混合词条留空触发码时会自动按小鹤双拼触发，保存后立即生效。")
                     .font(.callout)
                     .foregroundStyle(.secondary)
 
                 HStack(spacing: 10) {
-                    TextField("词条（如 PyTorch、sing-box）", text: $newWordText)
+                    TextField("词条（如 PyTorch、小鹤双拼、Claude模型）", text: $newWordText)
                         .textFieldStyle(.roundedBorder)
-                        .frame(width: 220)
+                        .frame(width: 240)
                         .onSubmit { submitNewHotword() }
 
-                    TextField("快捷触发码（可选，留空默认按小写触发，多个用逗号分隔）", text: $newAliasesText)
+                    TextField("自定义触发码（可选，留空自动按小写/小鹤双拼触发，多个用逗号分隔）", text: $newAliasesText)
                         .textFieldStyle(.roundedBorder)
                         .onSubmit { submitNewHotword() }
 
@@ -285,7 +285,11 @@ struct HotwordTableRow: View {
                 .frame(width: 220, alignment: .leading)
 
             AliasFlowLayout(horizontalSpacing: 6, verticalSpacing: 5) {
-                let displayed = item.aliases.isEmpty ? [item.text.lowercased()] : item.aliases
+                let hasCJK = item.text.contains(where: MixedTextFormatter.isCJK)
+                let displayed: [String] = {
+                    if !item.aliases.isEmpty { return item.aliases }
+                    return hasCJK ? ["自动小鹤双拼"] : [item.text.lowercased()]
+                }()
                 ForEach(displayed, id: \.self) { alias in
                     Text(alias)
                         .font(.system(size: 12, design: .monospaced))

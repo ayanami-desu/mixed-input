@@ -296,22 +296,6 @@ extension MixedInputController {
         "\(rawCode.lowercased())\u{0}\(text)"
     }
 
-    func joinWithSpacing(_ left: String, _ right: String) -> String {
-        if left.isEmpty { return right }
-        if right.isEmpty { return left }
-        return needsSegmentBoundarySpace(left, right) ? (left + " " + right) : (left + right)
-    }
-
-    func needsSegmentBoundarySpace(_ left: String, _ right: String) -> Bool {
-        guard let l = left.last, let r = right.first else { return false }
-        if MixedTextFormatter.isASCIIAlphaNum(l) && MixedTextFormatter.isASCIIAlphaNum(r) {
-            return true
-        }
-        guard SharedRuntime.shared.settings.enablePanguSpacing else { return false }
-        return (MixedTextFormatter.isCJK(l) && MixedTextFormatter.isASCIIAlphaNum(r))
-            || (MixedTextFormatter.isASCIIAlphaNum(l) && MixedTextFormatter.isCJK(r))
-    }
-
     func forgetHighlightedCandidate(client: IMKTextInput) {
         guard session.isComposing, let chosen = normalPanel.activeCandidate else { return }
         let consumedLen = min(max(chosen.consumedCodeLength, 1), session.remainingRawCode.count)

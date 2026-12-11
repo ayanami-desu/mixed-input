@@ -5,12 +5,37 @@ public struct DecodedSegment: Sendable, Equatable, Codable {
     public let text: String
     public let isEnglish: Bool
     public let isProperNoun: Bool
+    public let isUserHotword: Bool
+    public let isWorkspaceSafe: Bool
 
-    public init(rawSlice: String, text: String, isEnglish: Bool, isProperNoun: Bool = false) {
+    public init(
+        rawSlice: String,
+        text: String,
+        isEnglish: Bool,
+        isProperNoun: Bool = false,
+        isUserHotword: Bool = false,
+        isWorkspaceSafe: Bool = false
+    ) {
         self.rawSlice = rawSlice
         self.text = text
         self.isEnglish = isEnglish
         self.isProperNoun = isProperNoun
+        self.isUserHotword = isUserHotword
+        self.isWorkspaceSafe = isWorkspaceSafe
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case rawSlice, text, isEnglish, isProperNoun, isUserHotword, isWorkspaceSafe
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.rawSlice = try c.decode(String.self, forKey: .rawSlice)
+        self.text = try c.decode(String.self, forKey: .text)
+        self.isEnglish = try c.decode(Bool.self, forKey: .isEnglish)
+        self.isProperNoun = try c.decodeIfPresent(Bool.self, forKey: .isProperNoun) ?? false
+        self.isUserHotword = try c.decodeIfPresent(Bool.self, forKey: .isUserHotword) ?? false
+        self.isWorkspaceSafe = try c.decodeIfPresent(Bool.self, forKey: .isWorkspaceSafe) ?? false
     }
 }
 
@@ -34,6 +59,14 @@ public struct Candidate: Sendable, Equatable, Codable {
 
     public var isPartial: Bool {
         consumedCodeLength < rawCode.count
+    }
+
+    public var hasUserHotword: Bool {
+        segments.contains(where: \.isUserHotword)
+    }
+
+    public var hasWorkspaceSafe: Bool {
+        segments.contains(where: \.isWorkspaceSafe)
     }
 
     public init(

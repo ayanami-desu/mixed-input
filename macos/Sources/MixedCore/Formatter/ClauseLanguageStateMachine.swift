@@ -18,7 +18,13 @@ public struct ClauseLanguageAnalyzer: Sendable {
     private static let codeSyntaxChars: Set<Character> = [
         ".", "/", "\\", ":", "_", "@", "=", "+", "*", "&", "|", "#", "$", "%", "~", "<", ">", "(", ")", "[", "]", "{", "}"
     ]
-    private static let clauseLevelPunctuation: Set<Character> = [",", "?", "!", ";"]
+    private static let clauseLevelPunctuation: Set<Character> = [",", "?", "!", ";", "^"]
+    private static let closedNonContinuationSuffixChars: Set<Character> = ["%", "*", ")", "+", "#", "]", "}"]
+
+    public enum ClosingDelimiterOverride: Sendable, Equatable {
+        case halfWidth
+        case fullWidth(String)
+    }
 
     public init() {}
 
@@ -91,10 +97,98 @@ public struct ClauseLanguageAnalyzer: Sendable {
         return precedingText
     }
 
+    /// When `key` is a closing bracket/guillemet/quote, match the nearest unclosed opener in the current clause
+    /// so wrappers like `“Python”`, `（macOS 15）`, `【v2.3.1】`, `《GPT-4o》`, and `(hello world)` always close symmetrically.
+    public static func matchedClosingOverride(for key: Character, in precedingText: String) -> ClosingDelimiterOverride? {
+        let clause = extractCurrentClause(from: precedingText)
+        guard !clause.isEmpty else { return nil }
+
+        switch key {
+        case ")":
+            return nearestUnclosedBracket(in: clause, fullOpen: "（", fullClose: "）", asciiOpen: "(", asciiClose: ")")
+        case "]":
+            return nearestUnclosedBracket(in: clause, fullOpen: "【", fullClose: "】", asciiOpen: "[", asciiClose: "]")
+        case ">":
+            return nearestUnclosedBracket(in: clause, fullOpen: "《", fullClose: "》", asciiOpen: "<", asciiClose: ">")
+        case "\"":
+            return nearestUnclosedQuote(in: clause, fullOpen: "“", fullClose: "”", asciiQuote: "\"")
+        case "'":
+            return nearestUnclosedQuote(in: clause, fullOpen: "‘", fullClose: "’", asciiQuote: "'")
+        default:
+            return nil
+        }
+    }
+
+    private static func nearestUnclosedBracket(
+        in clause: String,
+        fullOpen: Character,
+        fullClose: Character,
+        asciiOpen: Character,
+        asciiClose: Character
+    ) -> ClosingDelimiterOverride? {
+        var fullDepth = 0
+        var asciiDepth = 0
+        for ch in clause.reversed() {
+            if ch == fullClose {
+                fullDepth += 1
+            } else if ch == fullOpen {
+                if fullDepth == 0 { return .fullWidth(String(fullClose)) }
+                fullDepth -= 1
+            } else if ch == asciiClose {
+                asciiDepth += 1
+            } else if ch == asciiOpen {
+                if asciiDepth == 0 { return .halfWidth }
+                asciiDepth -= 1
+            }
+        }
+        return nil
+    }
+
+    private static func nearestUnclosedQuote(
+        in clause: String,
+        fullOpen: Character,
+        fullClose: Character,
+        asciiQuote: Character
+    ) -> ClosingDelimiterOverride? {
+        let chars = Array(clause)
+        var fullOpenPositions: [Int] = []
+        var asciiOpenPositions: [Int] = []
+        for (i, ch) in chars.enumerated() {
+            if ch == fullOpen {
+                fullOpenPositions.append(i)
+            } else if ch == fullClose {
+                if !fullOpenPositions.isEmpty { fullOpenPositions.removeLast() }
+            } else if ch == asciiQuote {
+                // Skip apostrophes embedded in English contractions like `don't` / `it's`.
+                if asciiQuote == "'",
+                   i > 0, i + 1 < chars.count,
+                   chars[i - 1].isASCII && chars[i - 1].isLetter,
+                   chars[i + 1].isASCII && chars[i + 1].isLetter {
+                    continue
+                }
+                if asciiOpenPositions.isEmpty {
+                    asciiOpenPositions.append(i)
+                } else {
+                    asciiOpenPositions.removeLast()
+                }
+            }
+        }
+        switch (fullOpenPositions.last, asciiOpenPositions.last) {
+        case let (f?, a?):
+            return f > a ? .fullWidth(String(fullClose)) : .halfWidth
+        case (.some, nil):
+            return .fullWidth(String(fullClose))
+        case (nil, .some):
+            return .halfWidth
+        case (nil, nil):
+            return nil
+        }
+    }
+
     /// Recommend whether a punctuation key should emit half-width ASCII punctuation in the inferred state.
     /// Inside a Chinese clause (`clauseContainsCJK(clause)`) with empty `activeRawCode`, clause-level punctuation
-    /// (`,`, `?`, `!`, `;`) after a path, domain, number, or alphanumeric token stays full-width (`，`, `？`, `！`, `；`),
-    /// while continuation/syntax punctuation (`.`, `:`, `/`, `\`, etc.) stays half-width.
+    /// (`,`, `?`, `!`, `;`, `^`) stays full-width, while continuation punctuation (`.`, `:`, `\`, etc.) stays half-width
+    /// only when the trailing token genuinely admits continuation (paths, URLs, decimals, times, identifiers).
     public static func shouldUseHalfWidthPunctuation(
         for key: Character,
         state: ClauseLanguageState,
@@ -113,7 +207,32 @@ public struct ClauseLanguageAnalyzer: Sendable {
             }
             let clause = extractCurrentClause(from: precedingText)
             if clauseContainsCJK(clause) {
-                return !clauseLevelPunctuation.contains(key)
+                if clauseLevelPunctuation.contains(key) {
+                    return false
+                }
+                let trailingToken = trailingNonWhitespaceToken(in: clause)
+                if key == "\\" {
+                    guard let token = trailingToken else { return false }
+                    return token.contains("\\") || (token.count >= 2 && token.contains(":") && token.first?.isASCII == true && token.first?.isLetter == true)
+                }
+                if key == "." || key == ":" {
+                    if let token = trailingToken, let lastCh = token.last, closedNonContinuationSuffixChars.contains(lastCh) {
+                        return false
+                    }
+                    if key == ".",
+                       let token = trailingToken,
+                       let lastCh = token.last,
+                       token.contains("-"),
+                       !lastCh.isNumber,
+                       !token.contains("."),
+                       !token.contains("/"),
+                       !token.contains("\\"),
+                       !token.contains("_"),
+                       !token.contains(":") {
+                        return false
+                    }
+                }
+                return true
             }
             return true
         }
@@ -125,6 +244,11 @@ public struct ClauseLanguageAnalyzer: Sendable {
 
     private static func trailingNonWhitespaceToken(in text: String) -> String? {
         guard let lastNonSpace = text.lastIndex(where: { !$0.isWhitespace }) else {
+            return nil
+        }
+        // If the clause ends with a CJK character (e.g. `中/英`, `50%的`, `花了100元`, `打开/usr/bin了`),
+        // do not merge it backward into the preceding ASCII/symbol token.
+        if MixedTextFormatter.isCJK(text[lastNonSpace]) {
             return nil
         }
         var start = lastNonSpace

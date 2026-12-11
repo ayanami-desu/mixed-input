@@ -145,34 +145,33 @@ final class MixedInputController: IMKInputController {
         switch action {
         case .passThrough:
             punctuationFlipState.reset()
-            if event.keyCode == 51 {
+            let effect = CompositionKeyRouter.passThroughEffect(
+                keyCode: event.keyCode,
+                characters: chars,
+                hasCommand: hasCommand,
+                hasControl: hasControl,
+                hasOption: hasOption
+            )
+            if effect.clearsPendingEnglishAutoSpace {
                 pendingEnglishAutoSpace = false
+            }
+            if effect.triggersBackspaceUndo {
                 handlePostCommitBackspaceUndo()
-                if hasCommand || hasOption {
-                    SharedRuntime.shared.contextProvider.clearSessionBuffer()
-                } else {
-                    SharedRuntime.shared.contextProvider.deleteLastCharacters(1)
-                }
-            } else if event.keyCode == 49 && !hasCommand && !hasControl && !hasOption {
-                pendingEnglishAutoSpace = false
-                lastLearnedCommit = nil
-                SharedRuntime.shared.contextProvider.appendCommittedText(" ")
-            } else if event.keyCode == 36
-                || event.keyCode == 48
-                || event.keyCode == 53
-                || event.keyCode == 115
-                || event.keyCode == 117
-                || event.keyCode == 119
-                || (123...126).contains(event.keyCode)
-                || hasCommand {
-                pendingEnglishAutoSpace = false
-                lastLearnedCommit = nil
-                if event.keyCode == 36 {
-                    quoteState.reset()
-                }
-                SharedRuntime.shared.contextProvider.clearSessionBuffer()
             } else {
                 lastLearnedCommit = nil
+            }
+            if effect.resetsQuoteState {
+                quoteState.reset()
+            }
+            switch effect.sessionBufferUpdate {
+            case .none:
+                break
+            case .clear:
+                SharedRuntime.shared.contextProvider.clearSessionBuffer()
+            case .deleteLast(let count):
+                SharedRuntime.shared.contextProvider.deleteLastCharacters(count)
+            case .append(let text):
+                SharedRuntime.shared.contextProvider.appendCommittedText(text)
             }
             return false
 
@@ -501,6 +500,7 @@ final class MixedInputController: IMKInputController {
         pendingEnglishAutoSpace = false
         quoteState.reset()
         punctuationFlipState.reset()
+        SharedRuntime.shared.contextProvider.clearSessionBuffer()
 
         if mode == .english {
             Task { @MainActor in

@@ -82,13 +82,18 @@ extension NeuralEngine {
         let hasUserMargins = memSnap.hasUserMargins
         let isOddLong = (rawCode.count >= 3 && rawCode.count % 2 == 1)
 
-        // Compute Stage 1 EN vs CN margin for Hard CN-Hijack Guard
-        let bestCnDecoder = fsaCands.first(where: { !$0.hasEn })?.decoderScore ?? -1e9
-        let bestEnDecoder = fsaCands.first(where: { $0.hasEn })?.decoderScore ?? -1e9
+        // Compute Stage 1 EN vs CN margin for Hard CN-Hijack Guard, excluding explicitly forgotten candidates
+        // so forgetting a dominant CN reading (e.g. `name` -> `那么`) does not keep hijacking the EN reading.
+        let isNotForgotten: (FsaCandidate) -> Bool = { fc in
+            !(hasForgotten && memSnap.isForgotten(rawCode: rawLower, text: fc.text))
+        }
+        let bestCnDecoder = fsaCands.first(where: { !$0.hasEn && isNotForgotten($0) })?.decoderScore ?? -1e9
+        let bestEnDecoder = fsaCands.first(where: { $0.hasEn && isNotForgotten($0) })?.decoderScore ?? -1e9
         let decoderEnMargin = bestEnDecoder - bestCnDecoder
-        let top1IsPureCn = !fsaCands[0].hasEn
-        let top1HasOovEn = fsaCands[0].hasEn && cachedHasUnknownEn(fsaCands[0].text)
-        let top1LowConfidence = (fsaCands[0].decoderScore / Double(max(1, rawCode.count))) < -2.2
+        let topNonForgotten = fsaCands.first(where: isNotForgotten) ?? fsaCands[0]
+        let top1IsPureCn = !topNonForgotten.hasEn && isNotForgotten(topNonForgotten)
+        let top1HasOovEn = topNonForgotten.hasEn && cachedHasUnknownEn(topNonForgotten.text)
+        let top1LowConfidence = (topNonForgotten.decoderScore / Double(max(1, rawCode.count))) < -2.2
         // High-precision fuzzy trigger: LexiconEngine's fallback only ranks a fuzzy repair at #1 when
         // no clean exact parse exists (0% false positive on clean_cn_fuzzy_guard).
         let fallbackTopIsFuzzy = (fallbackFullSpan.first?.fuzzyPenalty ?? 0.0) < -0.01
@@ -112,11 +117,11 @@ extension NeuralEngine {
         let isDenseFourKey = (rawCode.count == 4 && verifiedLexiconFullSpan.count >= 3 && !enableTypoRescue)
         let headKeep = isDenseFourKey
             ? min(3, fsaCands.count)
-            : (enableTypoRescue ? min(4, fsaCands.count) : min(5, fsaCands.count))
+            : (enableTypoRescue ? min(3, fsaCands.count) : min(5, fsaCands.count))
         var headSeen = Set(fsaCands.prefix(headKeep).map(\.text))
         var injected: [FsaCandidate] = []
         let rescorerBudget = rescorer?.batchSize ?? 8
-        let maxInject = isDenseFourKey
+        let maxInject = (isDenseFourKey || enableTypoRescue)
             ? min(5, max(2, rescorerBudget - headKeep))
             : min(4, max(2, rescorerBudget - headKeep))
 
@@ -131,7 +136,10 @@ extension NeuralEngine {
             decoderScore: Double,
             lexScore: Double,
             isTypoRescue: Bool = false,
-            bypassHijackGuard: Bool = false
+            bypassHijackGuard: Bool = false,
+            isUserHotword: Bool = false,
+            isExactUserHotword: Bool = false,
+            isWorkspaceSafe: Bool = false
         ) -> FsaCandidate {
             if let existing = existingFsaByText[fb.text] {
                 return FsaCandidate(
@@ -144,7 +152,10 @@ extension NeuralEngine {
                     cnRatio: existing.cnRatio,
                     consumedCodeLength: existing.consumedCodeLength,
                     isTypoRescue: isTypoRescue || existing.isTypoRescue,
-                    bypassHijackGuard: bypassHijackGuard || existing.bypassHijackGuard
+                    bypassHijackGuard: bypassHijackGuard || existing.bypassHijackGuard,
+                    isUserHotword: isUserHotword || existing.isUserHotword,
+                    isExactUserHotword: isExactUserHotword || existing.isExactUserHotword,
+                    isWorkspaceSafe: isWorkspaceSafe || existing.isWorkspaceSafe
                 )
             }
             let cjkCount = fb.text.filter(MixedTextFormatter.isCJK).count
@@ -172,7 +183,10 @@ extension NeuralEngine {
                 cnRatio: cnRatio,
                 consumedCodeLength: fb.consumedCodeLength,
                 isTypoRescue: isTypoRescue,
-                bypassHijackGuard: bypassHijackGuard
+                bypassHijackGuard: bypassHijackGuard,
+                isUserHotword: isUserHotword,
+                isExactUserHotword: isExactUserHotword,
+                isWorkspaceSafe: isWorkspaceSafe
             )
         }
 
@@ -180,20 +194,60 @@ extension NeuralEngine {
         // or LexiconEngine itself chose a fuzzy repair at #1
         if enableTypoRescue {
             var typoCount = 0
-            for fb in fallbackFullSpan.prefix(6) where !fb.isPartial {
+            for fb in fallbackFullSpan.prefix(8) where !fb.isPartial {
                 guard !cachedHasUnknownEn(fb.text) else { continue }
                 guard headSeen.insert(fb.text).inserted else { continue }
                 let fuzzyAdj = fb.fuzzyPenalty < -0.01 ? (0.10 * max(fb.fuzzyPenalty, -6.0)) : 0.0
-                let baseDecoderScore = fsaCands[0].decoderScore - (top1HasOovEn ? 0.25 : 0.55) + fuzzyAdj - Double(typoCount) * 0.20
+                let baseDecoderScore = topNonForgotten.decoderScore - (top1HasOovEn ? 0.25 : 0.55) + fuzzyAdj - Double(typoCount) * 0.20
                 injected.append(makeInjectedFsa(
                     from: fb,
                     decoderScore: baseDecoderScore,
                     lexScore: 0.6,
                     isTypoRescue: true,
-                    bypassHijackGuard: true
+                    bypassHijackGuard: true,
+                    isUserHotword: fb.hasUserHotword,
+                    isExactUserHotword: fb.segments.count == 1 && fb.hasUserHotword && fb.consumedCodeLength >= rawCode.count,
+                    isWorkspaceSafe: fb.hasWorkspaceSafe
                 ))
                 typoCount += 1
-                if typoCount >= 3 || injected.count >= maxInject { break }
+                if typoCount >= 4 || injected.count >= maxInject { break }
+            }
+        }
+
+        // Priority 1.5: First-class user hotwords (pure-EN, aliases, pure-CN, mixed CN-EN) & safe workspace identifiers
+        let fallbackHotwordByText: [String: (isUserHotword: Bool, isExactUserHotword: Bool, isWorkspaceSafe: Bool)] = {
+            var map: [String: (Bool, Bool, Bool)] = [:]
+            for fb in fallbackFullSpan where !fb.isPartial && (fb.hasUserHotword || fb.hasWorkspaceSafe) {
+                let exactHW = fb.segments.count == 1 && fb.hasUserHotword && fb.consumedCodeLength >= rawCode.count
+                if let prev = map[fb.text] {
+                    map[fb.text] = (prev.0 || fb.hasUserHotword, prev.1 || exactHW, prev.2 || fb.hasWorkspaceSafe)
+                } else {
+                    map[fb.text] = (fb.hasUserHotword, exactHW, fb.hasWorkspaceSafe)
+                }
+            }
+            return map
+        }()
+        if injected.count < maxInject {
+            var hwInjected = 0
+            for fb in fallbackFullSpan.prefix(12) where !fb.isPartial && (fb.hasUserHotword || fb.hasWorkspaceSafe) {
+                guard injected.count < maxInject else { break }
+                guard headSeen.insert(fb.text).inserted else { continue }
+                let isExactHW = fb.segments.count == 1 && fb.hasUserHotword && fb.consumedCodeLength >= rawCode.count
+                let anchor = fb.hasUserHotword
+                    ? (topNonForgotten.decoderScore - 0.15 - Double(hwInjected) * 0.12)
+                    : (topNonForgotten.decoderScore - 0.45 - Double(hwInjected) * 0.12)
+                injected.append(makeInjectedFsa(
+                    from: fb,
+                    decoderScore: anchor,
+                    lexScore: 0.8,
+                    isTypoRescue: false,
+                    bypassHijackGuard: true,
+                    isUserHotword: fb.hasUserHotword,
+                    isExactUserHotword: isExactHW,
+                    isWorkspaceSafe: fb.hasWorkspaceSafe
+                ))
+                hwInjected += 1
+                if hwInjected >= 3 { break }
             }
         }
 
@@ -204,7 +258,7 @@ extension NeuralEngine {
                     memSnap.cacheBonus(forCandidateText: $0.text, segments: Self.buildSegments(text: $0.text, rawCode: rawCode))
                 }.max() ?? 0.0)
                 : 0.0
-            for (fbRank, fb) in fallbackFullSpan.prefix(10).enumerated() where !fb.isPartial {
+            for (fbRank, fb) in fallbackFullSpan.prefix(14).enumerated() where !fb.isPartial {
                 guard injected.count < maxInject else { break }
                 let fbSegs = fb.segments.isEmpty ? Self.buildSegments(text: fb.text, rawCode: rawCode) : fb.segments
                 let uMargin = hasUserMargins
@@ -219,17 +273,25 @@ extension NeuralEngine {
                     && fbHasEn
                     && !cachedHasUnknownEn(fb.text)
                 let hasUserFreq = userBoosts[fb.text] != nil
-                let isBetterTopicHit = tCache > 0.25 && (tCache > headMaxCache + 0.05 || fbRank < 3)
+                let isBetterTopicHit = tCache > 0.25 && (tCache > headMaxCache + 0.05 || fbRank < 4)
 
                 if uMargin > 0.25 || isBetterTopicHit || isEnHeavyMatch || hasUserFreq {
                     guard headSeen.insert(fb.text).inserted else { continue }
-                    let refDecoderScore = safeAnchor(forHasEn: fbHasEn, fallbackOffset: 0.55)
+                    // Anchor explicit UserMemory/Topic hits near the active decoder head instead of a deeply penalized
+                    // `bestEnDecoder` (~-17 on 2-key Shuangpin codes), so app-scoped user margins can reliably win.
+                    let isStrongMemoryHit = (uMargin > 0.25 || hasUserFreq)
+                    let refDecoderScore = isStrongMemoryHit
+                        ? (topNonForgotten.decoderScore - 0.35)
+                        : safeAnchor(forHasEn: fbHasEn, fallbackOffset: 0.55)
                     injected.append(makeInjectedFsa(
                         from: fb,
                         decoderScore: refDecoderScore - Double(injected.count) * 0.15,
                         lexScore: 0.5,
                         isTypoRescue: false,
-                        bypassHijackGuard: true
+                        bypassHijackGuard: true,
+                        isUserHotword: fb.hasUserHotword,
+                        isExactUserHotword: fb.segments.count == 1 && fb.hasUserHotword && fb.consumedCodeLength >= rawCode.count,
+                        isWorkspaceSafe: fb.hasWorkspaceSafe
                     ))
                 }
             }
@@ -254,22 +316,26 @@ extension NeuralEngine {
             }
         }
 
-        // Priority 4: Standard high-frequency full-span CJK/Mixed dictionary backup (e.g. 实际 / 世纪 / 时机 / PyTorch 训练)
+        // Priority 4: Verified dictionary full-span backup (including exact single-entry English words like `name` / `key`)
         if injected.count < maxInject && rawCode.count >= 2 {
             let maxBackup = isDenseFourKey ? (maxInject - injected.count) : 2
             var backupCount = 0
-            for fb in fallbackFullSpan where !fb.isPartial && fb.text.contains(where: MixedTextFormatter.isCJK) {
-                if isDenseFourKey && !verifiedLexiconFullSpan.contains(fb.text) { continue }
+            for fb in fallbackFullSpan where !fb.isPartial {
+                let hasCJK = fb.text.contains(where: MixedTextFormatter.isCJK)
+                let isVerifiedExact = verifiedLexiconFullSpan.contains(fb.text)
+                guard hasCJK || isVerifiedExact else { continue }
+                if isDenseFourKey && !isVerifiedExact { continue }
                 guard headSeen.insert(fb.text).inserted else { continue }
                 let fbHasEn = fb.text.contains(where: { $0.isASCII && $0.isLetter })
-                let matchingScores = fsaCands.prefix(6).filter { $0.hasEn == fbHasEn }.map(\.decoderScore)
+                let matchingScores = fsaCands.prefix(6).filter { $0.hasEn == fbHasEn && isNotForgotten($0) }.map(\.decoderScore)
                 let decoderFloor = (matchingScores.min() ?? safeAnchor(forHasEn: fbHasEn, fallbackOffset: 0.0)) - 0.75
+                let topWasForgotten = hasForgotten && memSnap.isForgotten(rawCode: rawLower, text: fsaCands[0].text)
                 injected.append(makeInjectedFsa(
                     from: fb,
                     decoderScore: decoderFloor - Double(backupCount) * 0.25,
                     lexScore: 0.5,
                     isTypoRescue: false,
-                    bypassHijackGuard: false
+                    bypassHijackGuard: topWasForgotten && isVerifiedExact
                 ))
                 backupCount += 1
                 if backupCount >= maxBackup || injected.count >= maxInject { break }
@@ -327,6 +393,10 @@ extension NeuralEngine {
             let isKnownCleanEn = fc.hasEn && !cachedHasUnknownEn(fc.text)
             let isVerifiedLex = verifiedLexiconFullSpan.contains(fc.text)
             let isRescored = (rescorerScores != nil && idx < rescorerCount)
+            let hwFlags = fallbackHotwordByText[fc.text]
+            let isUserHotword = fc.isUserHotword || (hwFlags?.isUserHotword ?? false)
+            let isExactUserHotword = fc.isExactUserHotword || (hwFlags?.isExactUserHotword ?? false)
+            let isWorkspaceSafe = fc.isWorkspaceSafe || (hwFlags?.isWorkspaceSafe ?? false)
 
             var score: Double
             if let rScores = rescorerScores, idx < rescorerCount {
@@ -346,7 +416,7 @@ extension NeuralEngine {
             }
 
             // OOV gibberish penalty ONLY when fallback actually produced a clean fuzzy/CJK rescue
-            if enableTypoRescue && fc.hasEn && !isKnownCleanEn {
+            if enableTypoRescue && fc.hasEn && !isKnownCleanEn && !isUserHotword && !isWorkspaceSafe {
                 score -= 3.2
             }
 
@@ -359,9 +429,11 @@ extension NeuralEngine {
                 ? memSnap.cacheBonus(forCandidateText: fc.text, segments: segs)
                 : 0.0
 
-            // Hard CN-Hijack Guard (with explicit exemptions for user-preferred / topic-cached / englishHeavy / typo-rescued EN)
+            // Hard CN-Hijack Guard (with explicit exemptions for user hotwords / workspace safe / user memory / topic / englishHeavy / typo rescue)
             if rescorerScores != nil, idx < rescorerCount, top1IsPureCn, fc.hasEn, decoderEnMargin < cnHijackMargin {
                 let exempt = fc.bypassHijackGuard
+                    || isUserHotword
+                    || isWorkspaceSafe
                     || marginScore > 0.4
                     || cacheScore > 0.4
                     || (context.appPrior == .englishHeavy && isKnownCleanEn)
@@ -379,18 +451,34 @@ extension NeuralEngine {
             } else if context.appPrior == .chineseHeavy {
                 if !fc.hasEn {
                     score += 0.9
-                } else if rawCode.count <= 5 && marginScore <= 0.0 {
+                } else if rawCode.count <= 5 && marginScore <= 0.0 && !isUserHotword {
                     score -= 1.2
+                }
+            }
+
+            // First-class user hotwords & dynamic workspace signals
+            if !forgotten {
+                if isExactUserHotword && marginScore >= 0.0 {
+                    score += 8.5
+                } else if isUserHotword && marginScore >= 0.0 {
+                    score += 3.2
+                } else if isWorkspaceSafe && marginScore >= 0.0 {
+                    score += 2.2
+                }
+                if !context.workspaceCollidingTokens.isEmpty && fc.hasEn && (context.appPrior == .englishHeavy || context.precedingText.last?.isASCII == true) {
+                    if segs.contains(where: { $0.isEnglish && context.workspaceCollidingTokens.contains($0.text.lowercased()) }) {
+                        score += 1.5
+                    }
                 }
             }
 
             // Apply UserMemory signals cleanly without letting global userFreq override negative feedback or app isolation
             if !forgotten {
                 if marginScore != 0.0 {
-                    score += marginScore * 3.5
+                    score += marginScore * 5.2
                 }
                 if cacheScore > 0.0 {
-                    score += cacheScore * 4.8
+                    score += cacheScore * 6.5
                 }
                 if let boostRec = userBoosts[fc.text], boostRec.count > 0 {
                     if marginScore >= 0.0 {
@@ -413,15 +501,32 @@ extension NeuralEngine {
                 consumedCodeLength: fc.consumedCodeLength
             )
             let isIncomplete = hasFullSpanCandidate && fc.consumedCodeLength < rawCode.count
+            let isPureKnownEn = (fc.cnRatio == 0.0 && isKnownCleanEn)
+            let isUnverifiedShortSplice = rawCode.count <= 4
+                && !isVerifiedLex
+                && !isPureKnownEn
+                && !isUserHotword
+                && !isWorkspaceSafe
+                && !fc.isTypoRescue
+                && marginScore <= 0.0
+                && cacheScore <= 0.0
+                && userBoosts[fc.text] == nil
             let tier: Int
             if forgotten || isIncomplete {
                 tier = 4
+            } else if isExactUserHotword && marginScore >= 0.0 {
+                tier = 0
             } else if isRescored {
-                // Keep Stage-2 rescored candidates in Tier 1 (except hijack-guarded EN penalized by -100)
-                tier = (score < -80.0) ? 3 : 1
+                if score < -80.0 {
+                    tier = 3
+                } else if isUnverifiedShortSplice {
+                    tier = 2
+                } else {
+                    tier = 1
+                }
             } else if isTwoKey {
                 // On 2-key single syllables without rescorer, verified chars/EN stay in Tier 1; synthetic junk drops to Tier 3.
-                tier = (isVerifiedLex || isKnownCleanEn) ? 1 : 3
+                tier = (isVerifiedLex || isKnownCleanEn || isUserHotword) ? 1 : 3
             } else if isVerifiedLex {
                 tier = 2
             } else {
@@ -439,11 +544,18 @@ extension NeuralEngine {
             let forgotten = hasForgotten && memSnap.isForgotten(rawCode: rawLower, text: fb.text)
             let isIncomplete = hasFullSpanCandidate && fb.consumedCodeLength < rawCode.count
             let isVerifiedLex = verifiedLexiconFullSpan.contains(fb.text)
+            let isExactHW = !fb.isPartial && fb.segments.count == 1 && fb.hasUserHotword && fb.consumedCodeLength >= rawCode.count
+            let fbMargin = (!forgotten && hasUserMargins)
+                ? userContextMargin(rawCode: rawLower, candidateText: fb.text, segments: fb.segments, context: context, snapshot: memSnap)
+                : 0.0
             let tier: Int
             let fbScore: Double
             if forgotten || isIncomplete {
                 tier = 4
                 fbScore = (tailBaseScore - Double(fbIdx) * 0.15) - (forgotten ? 50.0 : 0.0)
+            } else if isExactHW && fbMargin >= 0.0 {
+                tier = 0
+                fbScore = (scored.map(\.finalScore).max() ?? 0.0) + 1.5
             } else if isVerifiedLex {
                 tier = 2
                 fbScore = fb.score
@@ -454,10 +566,15 @@ extension NeuralEngine {
             scored.append((fb, tier, fbScore, forgotten, isIncomplete, 1000 + fbIdx))
         }
 
-        // Inject explicit 1-shot user-memorized phrase (or app-scoped positive margin entry) if not already present
+        // Inject explicit 1-shot user-memorized phrase if not already present (respecting app-scoped negative feedback)
         var seenTexts = Set(scored.map { $0.cand.text })
         for (uText, uRec) in userBoosts where uRec.count > 0 && !seenTexts.contains(uText) {
             if hasForgotten && memSnap.isForgotten(rawCode: rawLower, text: uText) { continue }
+            let uSegs = Self.buildSegments(text: uText, rawCode: rawCode)
+            let uMargin = hasUserMargins
+                ? userContextMargin(rawCode: rawLower, candidateText: uText, segments: uSegs, context: context, snapshot: memSnap)
+                : 0.0
+            if uMargin < 0.0 { continue }
             let topScore = scored.map(\.finalScore).max() ?? 0.0
             let uScore = topScore + 2.0 + log1p(Double(uRec.count))
             let cand = Candidate(
@@ -465,7 +582,7 @@ extension NeuralEngine {
                 rawCode: rawCode,
                 score: uScore,
                 source: .lexicon,
-                segments: Self.buildSegments(text: uText, rawCode: rawCode),
+                segments: uSegs,
                 consumedCodeLength: rawCode.count
             )
             scored.append((cand, 0, uScore, false, false, -1))
