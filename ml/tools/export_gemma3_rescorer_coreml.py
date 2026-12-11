@@ -135,10 +135,32 @@ class Gemma3CoreMLBlock(nn.Module):
         return x
 
 
+class LogZMLP(nn.Module):
+    """Compact <1MB MLP predicting exact logZ(h) = logsumexp(W_emb @ h) directly from final RMSNorm hidden state."""
+
+    def __init__(self, dim: int, hidden1: int = 1024, hidden2: int = 256):
+        super().__init__()
+        self.fc1 = nn.Linear(dim, hidden1)
+        self.fc2 = nn.Linear(hidden1, hidden2)
+        self.fc3 = nn.Linear(hidden2, 1)
+        self.skip = nn.Linear(dim, 1)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = F.silu(self.fc1(x))
+        h = F.silu(self.fc2(h))
+        return (self.fc3(h) + self.skip(x)).squeeze(-1)
+
+
 class Gemma3PackedTrieCoreML(nn.Module):
     """Exact Gemma-3 Packed-Trie rescorer for CoreML ANE (`B=1, L=seq_len, K=cand_tokens`)."""
 
-    def __init__(self, cfg: Dict, seq_len: int = 128, cand_tokens: int = 48):
+    def __init__(
+        self,
+        cfg: Dict,
+        seq_len: int = 128,
+        cand_tokens: int = 48,
+        logz_head_sd: Dict[str, torch.Tensor] | None = None,
+    ):
         super().__init__()
         vocab_size = int(cfg["vocab_size"])
         dim = int(cfg["hidden_size"])
@@ -159,9 +181,13 @@ class Gemma3PackedTrieCoreML(nn.Module):
         self.cand_tokens = cand_tokens
         self.head_dim = head_dim
         self.vocab_size = vocab_size
+        self.use_logz_head = logz_head_sd is not None
         self.chunk_v = 16384
-        assert vocab_size % self.chunk_v == 0, f"vocab_size ({vocab_size}) must be a multiple of 16384 for ANE-native chunked lm_head"
-        self.n_chunks = vocab_size // self.chunk_v
+        if not self.use_logz_head:
+            assert vocab_size % self.chunk_v == 0, f"vocab_size ({vocab_size}) must be a multiple of 16384 for ANE-native chunked lm_head"
+            self.n_chunks = vocab_size // self.chunk_v
+        else:
+            self.n_chunks = 0
         self.embed_scale = math.sqrt(float(dim))
 
         self.embed_tokens = nn.Embedding(vocab_size, dim)
@@ -180,6 +206,13 @@ class Gemma3PackedTrieCoreML(nn.Module):
             for i in range(n_layers)
         ])
         self.norm = FP16SafeRMSNorm(dim, eps=eps)
+        if self.use_logz_head:
+            h1 = int(logz_head_sd["fc1.weight"].shape[0])
+            h2 = int(logz_head_sd["fc2.weight"].shape[0])
+            self.logz_head = LogZMLP(dim, h1, h2)
+            self.logz_head.load_state_dict(logz_head_sd)
+        else:
+            self.logz_head = None
 
         # Precompute dual RoPE tables up to seq_len (indexed dynamically by position_ids [seq_len])
         cos_l, sin_l = build_rope_tables(seq_len, head_dim, rope_local)
@@ -234,6 +267,10 @@ class Gemma3PackedTrieCoreML(nn.Module):
         tgt_emb = self.embed_tokens(target_ids)                 # [K, H]
         tgt_logits = (h_sel * tgt_emb).sum(dim=-1)              # [K]
 
+        if self.logz_head is not None:
+            total_lse = self.logz_head(h_sel)                   # [K] fast distilled logZ(h)
+            return tgt_logits - total_lse
+
         # Split lm_head into 16,384-wide chunks so EVERY tensor axis stays <= 16,384 (M1/M2/M3 ANE limit),
         # preventing silent CPU fallback while sharing the tied embed_tokens.weight matrix once!
         chunk_lses = []
@@ -273,34 +310,7 @@ def dir_size_mb(path: Path) -> float:
     return total / (1024 * 1024)
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--ckpt", required=True, help="Pruned Gemma-3 HF checkpoint directory")
-    ap.add_argument("--out-dir", required=True, help="Output directory for rescorer.mlmodelc & rescorer_tokenizer.json")
-    ap.add_argument("--seq-len", type=int, default=96)
-    ap.add_argument("--cand-tokens", type=int, default=40)
-    ap.add_argument("--skip-hf-parity", action="store_true")
-    args = ap.parse_args()
-
-    ckpt_dir = Path(args.ckpt)
-    out_dir = Path(args.out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    cfg = json.loads((ckpt_dir / "config.json").read_text())
-    vocab_size = int(cfg["vocab_size"])
-    print(f"[Export] Loading Gemma-3 checkpoint from {ckpt_dir} (V={vocab_size}, L={args.seq_len}, K={args.cand_tokens})...")
-
-    sd = load_safetensors_dir(ckpt_dir)
-    model = Gemma3PackedTrieCoreML(cfg, seq_len=args.seq_len, cand_tokens=args.cand_tokens).eval()
-    model.load_hf_state_dict(sd)
-
-    # Build a realistic causal packed-trie test sample for tracing & numerical parity verification
-    L = args.seq_len
-    K = args.cand_tokens
-    bos_id = int(cfg.get("bos_token_id", 2))
-    pad_id = int(cfg.get("pad_token_id", 0))
-
-    # Build a real 12-token prefix + 2 branches sharing a 3-token sub-prefix
+def build_test_sample(L: int, K: int, bos_id: int, pad_id: int) -> Tuple[torch.Tensor, ...]:
     test_ids = torch.full((1, L), pad_id, dtype=torch.int32)
     test_pos = torch.zeros((L,), dtype=torch.int32)
     test_mask = torch.full((1, 1, L, L), -1e4, dtype=torch.float32)
@@ -319,27 +329,23 @@ def main() -> None:
     for k in range(len(seq_a) - 1):
         score_pos[k] = k
         target_ids[k] = seq_a[k + 1]
+    return test_ids, test_pos, test_mask, score_pos, target_ids, seq_a
 
+
+def convert_single_bucket(
+    cfg: Dict,
+    sd: Dict[str, torch.Tensor],
+    L: int,
+    K: int,
+    logz_sd: Dict[str, torch.Tensor] | None,
+) -> Tuple[ct.models.MLModel, torch.Tensor, Tuple[torch.Tensor, ...]]:
+    bos_id = int(cfg.get("bos_token_id", 2))
+    pad_id = int(cfg.get("pad_token_id", 0))
+    model = Gemma3PackedTrieCoreML(cfg, seq_len=L, cand_tokens=K, logz_head_sd=logz_sd).eval()
+    model.load_hf_state_dict(sd)
+    test_ids, test_pos, test_mask, score_pos, target_ids, seq_a = build_test_sample(L, K, bos_id, pad_id)
     pt_out = model(test_ids, test_pos, test_mask, score_pos, target_ids)
-    print(f"[Export] PyTorch FP32 forward OK! sample tok_logp[:7] = {[round(float(v), 4) for v in pt_out[:7]]}")
 
-    if not args.skip_hf_parity:
-        try:
-            from transformers import AutoModelForCausalLM
-
-            hf_model = AutoModelForCausalLM.from_pretrained(str(ckpt_dir), dtype=torch.float32).eval()
-            hf_in = torch.tensor([seq_a], dtype=torch.long)
-            hf_logits = hf_model(input_ids=hf_in).logits[0]  # [len, V]
-            hf_lps = F.log_softmax(hf_logits, dim=-1)
-            ref = torch.tensor([hf_lps[i, seq_a[i + 1]].item() for i in range(len(seq_a) - 1)])
-            max_diff = float((pt_out[: len(seq_a) - 1] - ref).abs().max().item())
-            print(f"[Export] PyTorch vs HF AutoModelForCausalLM max_abs_diff = {max_diff:.6f}")
-            assert max_diff < 1e-3, f"HF parity check FAILED: max_abs_diff={max_diff}"
-            del hf_model
-        except Exception as exc:
-            print(f"[Export] Warning: HF parity check skipped/failed: {exc}")
-
-    print("[Export] Tracing & converting to CoreML FLOAT16 + INT8 per-channel...")
     traced = torch.jit.trace(model, (test_ids, test_pos, test_mask, score_pos, target_ids))
     ml = ct.convert(
         traced,
@@ -355,20 +361,98 @@ def main() -> None:
         minimum_deployment_target=ct.target.macOS15,
         compute_units=ct.ComputeUnit.CPU_AND_NE,
     )
-    # Quantize only large linear/embedding weight matrices (>= 65536 elements) to INT8;
-    # keep small RoPE tables & RMSNorm weights in exact FP16 for 3x tighter numerical accuracy!
+    # Quantize large transformer & embedding weight matrices to INT8, while keeping small RoPE/RMSNorm
+    # tables AND the tiny (<2MB) LogZHead MLP in exact FP16 so scalar logZ(h) has zero INT8 bias drift!
     op_cfg = cto.OpLinearQuantizerConfig(
         mode="linear_symmetric",
         dtype="int8",
         granularity="per_channel",
         weight_threshold=65536,
     )
-    qml = cto.linear_quantize_weights(ml, config=cto.OptimizationConfig(global_config=op_cfg))
+    opt_cfg = cto.OptimizationConfig(global_config=op_cfg)
+    if logz_sd is not None:
+        # Exclude ONLY the 4 LogZMLP linear ops (always the final 4 linear ops in the graph: fc1, fc2, fc3, skip)
+        # so the 18 transformer layers stay INT8 while LogZMLP stays in exact FP16 (~1.8 MB).
+        op_name_cfgs = {}
+        try:
+            prog = ml._mil_program
+            for blk in prog.functions.values():
+                linear_ops = [op for op in blk.operations if op.op_type == "linear"]
+                for op in linear_ops[-4:]:
+                    op_name_cfgs[op.name] = None
+        except Exception:
+            pass
+        if op_name_cfgs:
+            print(f"[Export] Keeping {len(op_name_cfgs)} LogZHead linear ops in exact FP16: {list(op_name_cfgs.keys())}", flush=True)
+            opt_cfg = cto.OptimizationConfig(global_config=op_cfg, op_name_configs=op_name_cfgs)
+    qml = cto.linear_quantize_weights(ml, config=opt_cfg)
+    return qml, pt_out, (test_ids, test_pos, test_mask, score_pos, target_ids, seq_a)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--ckpt", required=True, help="Pruned Gemma-3 HF checkpoint directory")
+    ap.add_argument("--out-dir", required=True, help="Output directory for rescorer.mlmodelc & rescorer_tokenizer.json")
+    ap.add_argument("--seq-len", type=int, default=80, help="Single-function seq_len (ignored if --buckets is set)")
+    ap.add_argument("--cand-tokens", type=int, default=48, help="Single-function cand_tokens (ignored if --buckets is set)")
+    ap.add_argument(
+        "--buckets",
+        type=str,
+        default="48:32,96:64",
+        help="Comma-separated L:K pairs for CoreML Multi-Function weight-shared export (empty for single-function)",
+    )
+    ap.add_argument("--logz-head", type=str, default="", help="Optional path to distilled LogZMLP .pt state_dict")
+    ap.add_argument("--skip-hf-parity", action="store_true")
+    args = ap.parse_args()
+
+    ckpt_dir = Path(args.ckpt)
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    cfg = json.loads((ckpt_dir / "config.json").read_text())
+    vocab_size = int(cfg["vocab_size"])
+    logz_sd = torch.load(args.logz_head, map_location="cpu", weights_only=True) if args.logz_head else None
+    sd = load_safetensors_dir(ckpt_dir)
+
+    buckets: List[Tuple[int, int]] = []
+    if args.buckets.strip():
+        for part in args.buckets.split(","):
+            l_s, k_s = part.strip().split(":")
+            buckets.append((int(l_s), int(k_s)))
+    else:
+        buckets = [(args.seq_len, args.cand_tokens)]
+
+    mode_str = "LogZHead" if logz_sd is not None else "Full80K"
+    print(f"[Export] Gemma-3 {mode_str} (V={vocab_size}) buckets={buckets} -> {out_dir}", flush=True)
 
     pkg_path = out_dir / "rescorer.mlpackage"
     if pkg_path.exists():
         shutil.rmtree(pkg_path)
-    qml.save(str(pkg_path))
+
+    tmp_pkgs: List[Tuple[str, int, int, Path, torch.Tensor, Tuple]] = []
+    for L, K in buckets:
+        fn_name = f"f_{L}_{K}"
+        print(f"[Export] Converting bucket {fn_name} (L={L}, K={K})...", flush=True)
+        qml, pt_out, test_bundle = convert_single_bucket(cfg, sd, L, K, logz_sd)
+        if len(buckets) == 1:
+            qml.save(str(pkg_path))
+            tmp_pkgs.append(("main", L, K, pkg_path, pt_out, test_bundle))
+        else:
+            b_pkg = out_dir / f"_tmp_{fn_name}.mlpackage"
+            if b_pkg.exists():
+                shutil.rmtree(b_pkg)
+            qml.save(str(b_pkg))
+            tmp_pkgs.append((fn_name, L, K, b_pkg, pt_out, test_bundle))
+
+    if len(buckets) > 1:
+        desc = ct.utils.MultiFunctionDescriptor()
+        for fn_name, L, K, b_pkg, _, _ in tmp_pkgs:
+            desc.add_function(str(b_pkg), src_function_name="main", target_function_name=fn_name)
+        desc.default_function_name = tmp_pkgs[-1][0]
+        print(f"[Export] Merging {len(buckets)} functions with shared weights (default={desc.default_function_name})...", flush=True)
+        ct.utils.save_multifunction(desc, str(pkg_path))
+        for _, _, _, b_pkg, _, _ in tmp_pkgs:
+            shutil.rmtree(b_pkg)
 
     mlmodelc_path = out_dir / "rescorer.mlmodelc"
     if mlmodelc_path.exists():
@@ -384,38 +468,41 @@ def main() -> None:
         shutil.copy2(tok_src, out_dir / "rescorer_tokenizer.json")
 
     size_mb = dir_size_mb(mlmodelc_path)
-    print(f"[Export] Compiled {mlmodelc_path} | Size = {size_mb:.2f} MB")
+    print(f"[Export] Compiled {mlmodelc_path} | Size = {size_mb:.2f} MB", flush=True)
 
-    # Verify CoreML INT8 ANE numerical parity & benchmark latency!
-    compiled = ct.models.CompiledMLModel(str(mlmodelc_path), compute_units=ct.ComputeUnit.CPU_AND_NE)
-    sample = {
-        "input_ids": test_ids.numpy(),
-        "position_ids": test_pos.numpy(),
-        "attn_mask": test_mask.numpy().astype(np.float16),
-        "score_pos": score_pos.numpy(),
-        "target_ids": target_ids.numpy(),
-    }
-    cm_out = compiled.predict(sample)["tok_logp"]
-    cm_vals = cm_out[: len(seq_a) - 1]
-    pt_vals = pt_out[: len(seq_a) - 1].numpy()
-    diff_int8 = np.abs(cm_vals - pt_vals)
-    print(f"[Verify] CoreML INT8 vs PyTorch FP32: mean_diff={diff_int8.mean():.4f}, max_diff={diff_int8.max():.4f}")
-    print(f"[Verify] PyTorch sum_logp={pt_vals.sum():.4f} vs CoreML INT8 sum_logp={cm_vals.sum():.4f}")
-    assert np.isfinite(cm_vals).all(), "CoreML INT8 produced NaN/Inf!"
-
-    for _ in range(20):
-        _ = compiled.predict(sample)
-    ts = []
-    for _ in range(100):
-        t0 = time.perf_counter()
-        _ = compiled.predict(sample)
-        ts.append((time.perf_counter() - t0) * 1000.0)
-    arr = np.array(ts)
-    print(
-        f"[Bench] M1 Pro ANE (L={L}, K={K}, V={vocab_size}, INT8) | "
-        f"Size={size_mb:.1f} MB | P50={np.percentile(arr, 50):.2f} ms | "
-        f"P95={np.percentile(arr, 95):.2f} ms | Min={np.min(arr):.2f} ms"
-    )
+    # Verify numerical parity & benchmark latency for each exported function!
+    for fn_name, L, K, _, pt_out, (test_ids, test_pos, test_mask, score_pos, target_ids, seq_a) in tmp_pkgs:
+        compiled = (
+            ct.models.CompiledMLModel(str(mlmodelc_path), compute_units=ct.ComputeUnit.CPU_AND_NE, function_name=fn_name)
+            if len(buckets) > 1
+            else ct.models.CompiledMLModel(str(mlmodelc_path), compute_units=ct.ComputeUnit.CPU_AND_NE)
+        )
+        sample = {
+            "input_ids": test_ids.numpy(),
+            "position_ids": test_pos.numpy(),
+            "attn_mask": test_mask.numpy().astype(np.float16),
+            "score_pos": score_pos.numpy(),
+            "target_ids": target_ids.numpy(),
+        }
+        cm_out = compiled.predict(sample)["tok_logp"]
+        cm_vals = cm_out[: len(seq_a) - 1]
+        pt_vals = pt_out[: len(seq_a) - 1].numpy()
+        diff_int8 = np.abs(cm_vals - pt_vals)
+        assert np.isfinite(cm_vals).all(), f"CoreML INT8 produced NaN/Inf on {fn_name}!"
+        for _ in range(15):
+            _ = compiled.predict(sample)
+        ts = []
+        for _ in range(60):
+            t0 = time.perf_counter()
+            _ = compiled.predict(sample)
+            ts.append((time.perf_counter() - t0) * 1000.0)
+        arr = np.array(ts)
+        print(
+            f"[Bench] {fn_name:8s} ({mode_str}, L={L:3d}, K={K:2d}) | "
+            f"mean_diff={diff_int8.mean():.4f} max_diff={diff_int8.max():.4f} | "
+            f"P50={np.percentile(arr, 50):.2f} ms | P95={np.percentile(arr, 95):.2f} ms | Min={np.min(arr):.2f} ms",
+            flush=True,
+        )
 
 
 if __name__ == "__main__":

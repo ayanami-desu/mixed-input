@@ -1,0 +1,567 @@
+import Foundation
+#if canImport(CoreML)
+import CoreML
+#endif
+
+// MARK: - Neural Decoder ANE Forward + Bigram-Coupled Beam Search
+
+extension NeuralEngine {
+    #if canImport(CoreML)
+    func runDecoderAndFSA(rawCode: String, context: String, beamSize: Int) -> [FsaCandidate] {
+        let rawChars = Array(rawCode.prefix(Self.maxKeys))
+        let L = rawChars.count
+        let ctxChars = Array(context.suffix(Self.maxCtx))
+        let ctxPad = Self.maxCtx - ctxChars.count
+
+        predictLock.lock()
+
+        let encPtr = encIDsArray.dataPointer.bindMemory(to: Int32.self, capacity: Self.encLen)
+        let shPtr = shiftIDsArray.dataPointer.bindMemory(to: Int32.self, capacity: Self.encLen)
+        let pbPtr = padBiasArray.dataPointer.bindMemory(to: Float32.self, capacity: Self.encLen)
+
+        for i in 0..<Self.maxCtx {
+            if i < ctxPad {
+                encPtr[i] = Self.padID
+                pbPtr[i] = -10000.0
+            } else {
+                let ch = ctxChars[i - ctxPad]
+                encPtr[i] = tokToID[ch] ?? Self.unkID
+                pbPtr[i] = 0.0
+            }
+            shPtr[i] = 0
+        }
+        encPtr[Self.maxCtx] = Self.sepID
+        shPtr[Self.maxCtx] = 0
+        pbPtr[Self.maxCtx] = 0.0
+
+        var lowerBytes = [UInt8]()
+        lowerBytes.reserveCapacity(L)
+        for i in 0..<Self.maxKeys {
+            let slot = Self.maxCtx + 1 + i
+            if i < L {
+                let ch = rawChars[i]
+                let isUpper = ch.isASCII && ch.isUppercase
+                let lowCh = isUpper ? Character(ch.lowercased()) : ch
+                encPtr[slot] = tokToID[lowCh] ?? Self.unkID
+                shPtr[slot] = isUpper ? 1 : 0
+                pbPtr[slot] = 0.0
+                lowerBytes.append(lowCh.asciiValue ?? UInt8(ascii: "?"))
+            } else {
+                encPtr[slot] = Self.padID
+                shPtr[slot] = 0
+                pbPtr[slot] = -10000.0
+            }
+        }
+
+        let copied: (modeBuf: [Float32], spaceBuf: [Float32], cnIsFP16: Bool, cnFP16Buf: [Float16], cnFP32Buf: [Float32])? = autoreleasepool {
+            guard let out = try? decoderModel.prediction(from: inputProvider),
+                  let modeArr = out.featureValue(for: "mode_logp")?.multiArrayValue,
+                  let spaceArr = out.featureValue(for: "space_logp")?.multiArrayValue,
+                  let cnArr = out.featureValue(for: "cn_delta")?.multiArrayValue else {
+                return nil
+            }
+
+            // Copy only active [L, ...] slices and immediately release CoreML E5 IOSurface buffers
+            let modePtr = modeArr.dataPointer.bindMemory(to: Float32.self, capacity: Self.maxKeys * 6)
+            let spacePtr = spaceArr.dataPointer.bindMemory(to: Float32.self, capacity: Self.maxKeys * 2)
+            let modeBuf = Array(UnsafeBufferPointer(start: modePtr, count: L * 6))
+            let spaceBuf = Array(UnsafeBufferPointer(start: spacePtr, count: L * 2))
+
+            let cnIsFP16 = (cnArr.dataType == .float16)
+            let cnFP16Buf: [Float16]
+            let cnFP32Buf: [Float32]
+            if cnIsFP16 {
+                let ptr = cnArr.dataPointer.bindMemory(to: Float16.self, capacity: Self.maxKeys * vocabSize)
+                cnFP16Buf = Array(UnsafeBufferPointer(start: ptr, count: L * vocabSize))
+                cnFP32Buf = []
+            } else {
+                let ptr = cnArr.dataPointer.bindMemory(to: Float32.self, capacity: Self.maxKeys * vocabSize)
+                cnFP16Buf = []
+                cnFP32Buf = Array(UnsafeBufferPointer(start: ptr, count: L * vocabSize))
+            }
+            return (modeBuf, spaceBuf, cnIsFP16, cnFP16Buf, cnFP32Buf)
+        }
+        predictLock.unlock()
+
+        guard let copied else { return [] }
+        let modeBuf = copied.modeBuf
+        let spaceBuf = copied.spaceBuf
+        let cnIsFP16 = copied.cnIsFP16
+        let cnFP16Buf = copied.cnFP16Buf
+        let cnFP32Buf = copied.cnFP32Buf
+
+        @inline(__always)
+        func cnDelta(_ t: Int, _ tid: Int) -> Double {
+            let idx = t * vocabSize + tid
+            return cnIsFP16 ? Double(cnFP16Buf[idx]) : Double(cnFP32Buf[idx])
+        }
+
+        return fsaBeamDecode(
+            lowerBytes: lowerBytes,
+            modeBuf: modeBuf,
+            spaceBuf: spaceBuf,
+            cnDelta: cnDelta,
+            beamSize: beamSize
+        )
+    }
+
+    private func fsaBeamDecode(
+        lowerBytes: [UInt8],
+        modeBuf: [Float32],
+        spaceBuf: [Float32],
+        cnDelta: (Int, Int) -> Double,
+        beamSize: Int
+    ) -> [FsaCandidate] {
+        let L = lowerBytes.count
+        let perSylTopK = (L <= 2) ? 16 : (L <= 4 ? 8 : 6)
+        let lexBgWeight = 0.18
+        let lexPhWeight = 0.45
+        let tailJianpinPenalty = -0.45
+
+        var beams: [BeamHyp] = [
+            BeamHyp(
+                score: 0.0, text: "", inCnCont: false, pendingInit: 0,
+                lastCjkID: 0, tailCjk: TailScalars(), hasEn: false, nSwitches: 0,
+                nSpaces: 0, lexScore: 0.0, lastScript: 0
+            )
+        ]
+
+        // Reusable per-step cache of top-K CN candidates keyed by `(pendingInit << 8) | bCh`.
+        // All ~20 beams at step `t` typically share 1-2 spKeys, avoiding 20x redundant sorting!
+        var stepCnCache: [UInt16: [(Int, Double)]] = [:]
+        stepCnCache.reserveCapacity(8)
+
+        struct BeamKey: Hashable {
+            let text: String
+            let inCnCont: Bool
+            let pendingInit: UInt8
+        }
+        var nextBeams: [BeamHyp] = []
+        nextBeams.reserveCapacity(beamSize * 8)
+        var bestMap: [BeamKey: BeamHyp] = [:]
+        bestMap.reserveCapacity(beamSize * 6)
+        var selected: [BeamHyp] = []
+        selected.reserveCapacity(beamSize)
+
+        for t in 0..<L {
+            let bCh = lowerBytes[t]
+            let isLast = (t == L - 1)
+            let isAlpha = (bCh >= UInt8(ascii: "a") && bCh <= UInt8(ascii: "z"))
+            let mBase = t * 6
+            let sBase = t * 2
+
+            let mCnCont = Double(modeBuf[mBase + Self.modeCnCont])
+            let mCnEmit = Double(modeBuf[mBase + Self.modeCnEmit])
+            let mEnLower = Double(modeBuf[mBase + Self.modeEnLower])
+            let mEnUpper = Double(modeBuf[mBase + Self.modeEnUpper])
+            let mCnPunct = Double(modeBuf[mBase + Self.modeCnPunct])
+            let mSkip = Double(modeBuf[mBase + Self.modeSkip])
+
+            let spOptions: [(Int, Double)]
+            if t == 0 {
+                spOptions = [(0, 0.0)]
+            } else {
+                let sp0 = Double(spaceBuf[sBase])
+                let sp1 = Double(spaceBuf[sBase + 1])
+                if abs(sp0 - sp1) < 2.5 {
+                    spOptions = [(0, sp0), (1, sp1)]
+                } else if sp0 >= sp1 {
+                    spOptions = [(0, sp0)]
+                } else {
+                    spOptions = [(1, sp1)]
+                }
+            }
+
+            stepCnCache.removeAll(keepingCapacity: true)
+            nextBeams.removeAll(keepingCapacity: true)
+
+            for b in beams {
+                if b.inCnCont {
+                    let key: UInt16 = (UInt16(b.pendingInit) << 8) | UInt16(bCh)
+                    let candCjk: [(Int, Double)]
+                    if let cached = stepCnCache[key] {
+                        candCjk = cached
+                    } else {
+                        var built: [(Int, Double)] = []
+                        built.reserveCapacity(perSylTopK + 3)
+                        if let exactIDs = spToIDsByKey[key], !exactIDs.isEmpty {
+                            // O(M) top-K insertion without allocating/sorting full homophone array
+                            for tid in exactIDs {
+                                let sc = cnDelta(t, tid)
+                                if built.count < perSylTopK {
+                                    built.append((tid, sc))
+                                    var idx = built.count - 1
+                                    while idx > 0 && built[idx].1 > built[idx - 1].1 {
+                                        built.swapAt(idx, idx - 1)
+                                        idx -= 1
+                                    }
+                                } else if sc > built[perSylTopK - 1].1 {
+                                    built[perSylTopK - 1] = (tid, sc)
+                                    var idx = perSylTopK - 1
+                                    while idx > 0 && built[idx].1 > built[idx - 1].1 {
+                                        built.swapAt(idx, idx - 1)
+                                        idx -= 1
+                                    }
+                                }
+                            }
+                        }
+                        if built.count < 3 || (built.first.map { $0.1 < -2.5 } ?? true) {
+                            var seen = Set(built.map(\.0))
+                            var softTop: [(Int, Double)] = []
+                            softTop.reserveCapacity(3)
+                            if let nbs = softNeighborsByKey[key] {
+                                for nb in nbs {
+                                    if let nbIDs = spToIDsByKey[nb.nbKey] {
+                                        for tid in nbIDs where seen.insert(tid).inserted {
+                                            let sc = cnDelta(t, tid) + nb.geoPenalty
+                                            if softTop.count < 3 {
+                                                softTop.append((tid, sc))
+                                                var idx = softTop.count - 1
+                                                while idx > 0 && softTop[idx].1 > softTop[idx - 1].1 {
+                                                    softTop.swapAt(idx, idx - 1)
+                                                    idx -= 1
+                                                }
+                                            } else if sc > softTop[2].1 {
+                                                softTop[2] = (tid, sc)
+                                                var idx = 2
+                                                while idx > 0 && softTop[idx].1 > softTop[idx - 1].1 {
+                                                    softTop.swapAt(idx, idx - 1)
+                                                    idx -= 1
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            built.append(contentsOf: softTop)
+                        }
+                        stepCnCache[key] = built
+                        candCjk = built
+                    }
+
+                    let emitBase = b.score + mCnEmit
+                    for (tid, deltaLP) in candCjk {
+                        let hanzi = idToTok[tid]
+                        var newTail = b.tailCjk
+                        let sc = idToFirstScalar[tid]
+                        if sc != 0 {
+                            newTail.append(sc)
+                        }
+                        let bgS = b.lastCjkID > 0 ? bigramLift(b.lastCjkID, tid) : 0.0
+                        let phS = phraseTrie.longestSuffixBonus(newTail)
+                        let stepLex = lexBgWeight * bgS + lexPhWeight * phS
+                        nextBeams.append(BeamHyp(
+                            score: emitBase + deltaLP + stepLex,
+                            text: b.text + hanzi,
+                            inCnCont: false,
+                            pendingInit: 0,
+                            lastCjkID: tid,
+                            tailCjk: newTail,
+                            hasEn: b.hasEn,
+                            nSwitches: b.nSwitches,
+                            nSpaces: b.nSpaces,
+                            lexScore: b.lexScore + stepLex,
+                            lastScript: 1
+                        ))
+                    }
+                    continue
+                }
+
+                for (spFlag, spLP) in spOptions {
+                    let addSpace = (spFlag == 1 && !b.text.isEmpty)
+                    let prefixText = addSpace ? (b.text + " ") : b.text
+                    let nextSpaces = b.nSpaces + (addSpace ? 1 : 0)
+
+                    // 1. CN_CONT (never insert space between adjacent CN characters!)
+                    if isAlpha, let initIDs = initToIDs[bCh], !(spFlag == 1 && b.lastScript == 1) {
+                        let sw = b.nSwitches + (b.lastScript == 2 ? 1 : 0)
+                        nextBeams.append(BeamHyp(
+                            score: b.score + mCnCont + spLP,
+                            text: prefixText,
+                            inCnCont: true,
+                            pendingInit: bCh,
+                            lastCjkID: spFlag == 0 ? b.lastCjkID : 0,
+                            tailCjk: spFlag == 0 ? b.tailCjk : TailScalars(),
+                            hasEn: b.hasEn,
+                            nSwitches: sw,
+                            nSpaces: nextSpaces,
+                            lexScore: b.lexScore,
+                            lastScript: 1
+                        ))
+
+                        // 1b. Tail 1-key jianpin CN_EMIT (odd-length prefixes like dvl -> 对了, nihkw -> 你好我).
+                        // Neural decoder's cn_delta is only supervised on even CN_EMIT steps, so score trailing 1-key
+                        // completions using lexicon bigram/phrase continuity + corpus frequency rank instead of noisy cn_delta.
+                        if isLast {
+                            let jpBase = b.score + mCnCont + spLP + tailJianpinPenalty
+                            if b.lastCjkID > 0 {
+                                var scoredTail: [(tid: Int, stepLex: Double, sortScore: Double, newTail: TailScalars)] = []
+                                scoredTail.reserveCapacity(16)
+                                let maxScan = min(initIDs.count, 160)
+                                for rank in 0..<maxScan {
+                                    let tid = initIDs[rank]
+                                    let sc = idToFirstScalar[tid]
+                                    guard sc != 0 else { continue }
+                                    var newTail = b.tailCjk
+                                    newTail.append(sc)
+                                    let bgS = bigramLift(b.lastCjkID, tid)
+                                    let phS = phraseTrie.longestSuffixBonus(newTail)
+                                    let hasLexSupport = (phS > 0.0 || bgS >= 0.6)
+                                    if !hasLexSupport && rank >= 2 { continue }
+                                    let stepLex = lexBgWeight * bgS + lexPhWeight * phS
+                                    let freqPrior = -0.28 * log1p(Double(rank))
+                                    let supportPenalty = hasLexSupport ? 0.0 : -1.8
+                                    let sortScore = stepLex + freqPrior + supportPenalty
+                                    scoredTail.append((tid, stepLex, sortScore, newTail))
+                                }
+                                scoredTail.sort { $0.sortScore > $1.sortScore }
+                                for item in scoredTail.prefix(4) {
+                                    let hanzi = idToTok[item.tid]
+                                    nextBeams.append(BeamHyp(
+                                        score: jpBase + item.sortScore,
+                                        text: prefixText + hanzi,
+                                        inCnCont: false,
+                                        pendingInit: 0,
+                                        lastCjkID: item.tid,
+                                        tailCjk: item.newTail,
+                                        hasEn: b.hasEn,
+                                        nSwitches: sw,
+                                        nSpaces: nextSpaces,
+                                        lexScore: b.lexScore + item.stepLex,
+                                        lastScript: 1
+                                    ))
+                                }
+                            } else if !Self.endsWithIsolatedSingleAsciiLetter(b.text) {
+                                // Leading single-key or first Chinese initial right after a valid English/punct span (e.g. "PyTorch x"):
+                                // forbid after an isolated 1-letter ASCII fragment (`y`, `L`, `B`) to eliminate `y成`/`L 下`/`B个` junk.
+                                let maxChars = (L == 1) ? 8 : 3
+                                let initChar = Character(UnicodeScalar(bCh))
+                                let lexInitials = fallback.mmapLexicon?.lookupChineseInitial(initial: initChar, limit: maxChars) ?? []
+                                if !lexInitials.isEmpty {
+                                    for (rank, entry) in lexInitials.enumerated() {
+                                        guard let ch = entry.text.first, let sc = entry.text.unicodeScalars.first?.value else { continue }
+                                        let tid = Int(tokToID[ch] ?? 0)
+                                        let freqPrior = -0.25 * log1p(Double(rank))
+                                        var ts = TailScalars()
+                                        ts.append(sc)
+                                        nextBeams.append(BeamHyp(
+                                            score: (L == 1 ? (b.score + mCnCont + spLP - 0.10) : jpBase) + freqPrior,
+                                            text: prefixText + entry.text,
+                                            inCnCont: false,
+                                            pendingInit: 0,
+                                            lastCjkID: tid,
+                                            tailCjk: ts,
+                                            hasEn: b.hasEn,
+                                            nSwitches: sw,
+                                            nSpaces: nextSpaces,
+                                            lexScore: b.lexScore,
+                                            lastScript: 1
+                                        ))
+                                    }
+                                } else {
+                                    for rank in 0..<min(initIDs.count, maxChars) {
+                                        let tid = initIDs[rank]
+                                        let hanzi = idToTok[tid]
+                                        let sc = idToFirstScalar[tid]
+                                        guard sc != 0 else { continue }
+                                        let freqPrior = -0.25 * log1p(Double(rank))
+                                        var ts = TailScalars()
+                                        ts.append(sc)
+                                        nextBeams.append(BeamHyp(
+                                            score: (L == 1 ? (b.score + mCnCont + spLP - 0.10) : jpBase) + freqPrior,
+                                            text: prefixText + hanzi,
+                                            inCnCont: false,
+                                            pendingInit: 0,
+                                            lastCjkID: tid,
+                                            tailCjk: ts,
+                                            hasEn: b.hasEn,
+                                            nSwitches: sw,
+                                            nSpaces: nextSpaces,
+                                            lexScore: b.lexScore,
+                                            lastScript: 1
+                                        ))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. EN_LOWER (exact hard copy)
+                    let swEn = b.nSwitches + (b.lastScript == 1 ? 1 : 0)
+                    let lowChar = String(UnicodeScalar(bCh))
+                    nextBeams.append(BeamHyp(
+                        score: b.score + mEnLower + spLP,
+                        text: prefixText + lowChar,
+                        inCnCont: false,
+                        pendingInit: 0,
+                        lastCjkID: 0,
+                        tailCjk: TailScalars(),
+                        hasEn: true,
+                        nSwitches: swEn,
+                        nSpaces: nextSpaces,
+                        lexScore: b.lexScore,
+                        lastScript: 2
+                    ))
+
+                    // 3. EN_UPPER (exact hard copy uppercase)
+                    if isAlpha, mEnUpper > -5.0 {
+                        let upChar = String(UnicodeScalar(bCh - 32))
+                        nextBeams.append(BeamHyp(
+                            score: b.score + mEnUpper + spLP,
+                            text: prefixText + upChar,
+                            inCnCont: false,
+                            pendingInit: 0,
+                            lastCjkID: 0,
+                            tailCjk: TailScalars(),
+                            hasEn: true,
+                            nSwitches: swEn,
+                            nSpaces: nextSpaces,
+                            lexScore: b.lexScore,
+                            lastScript: 2
+                        ))
+                    }
+
+                    // 4. CN_PUNCT
+                    if let cnP = Self.asciiToCnPunct[bCh], mCnPunct > -4.5 {
+                        nextBeams.append(BeamHyp(
+                            score: b.score + mCnPunct + spLP,
+                            text: prefixText + cnP,
+                            inCnCont: false,
+                            pendingInit: 0,
+                            lastCjkID: 0,
+                            tailCjk: TailScalars(),
+                            hasEn: b.hasEn,
+                            nSwitches: b.nSwitches,
+                            nSpaces: nextSpaces,
+                            lexScore: b.lexScore,
+                            lastScript: 1
+                        ))
+                    }
+
+                    // 5. SKIP
+                    if mSkip > -2.5 {
+                        nextBeams.append(BeamHyp(
+                            score: b.score + mSkip,
+                            text: b.text,
+                            inCnCont: false,
+                            pendingInit: 0,
+                            lastCjkID: b.lastCjkID,
+                            tailCjk: b.tailCjk,
+                            hasEn: b.hasEn,
+                            nSwitches: b.nSwitches,
+                            nSpaces: b.nSpaces,
+                            lexScore: b.lexScore,
+                            lastScript: b.lastScript
+                        ))
+                    }
+                }
+            }
+
+            if nextBeams.isEmpty { break }
+
+            // Deduplicate by (text, inCnCont, pendingInit) reusing pre-allocated map
+            bestMap.removeAll(keepingCapacity: true)
+            for h in nextBeams {
+                let k = BeamKey(text: h.text, inCnCont: h.inCnCont, pendingInit: h.pendingInit)
+                if let prev = bestMap[k] {
+                    if h.score > prev.score { bestMap[k] = h }
+                } else {
+                    bestMap[k] = h
+                }
+            }
+
+            // `sortedAll` already has unique `BeamKey`s; track selection via O(1) index array instead of a 2nd hash set.
+            let sortedAll = bestMap.values.sorted { $0.score > $1.score }
+            selected.removeAll(keepingCapacity: true)
+            var taken = Array(repeating: false, count: sortedAll.count)
+
+            // Mode-stratified beam reservation (at least 8 pure-CN + 4 EN/Mixed)
+            var cnQ = 0
+            for i in 0..<sortedAll.count where !sortedAll[i].hasEn {
+                taken[i] = true
+                selected.append(sortedAll[i])
+                cnQ += 1
+                if cnQ >= 8 { break }
+            }
+            var enQ = 0
+            for i in 0..<sortedAll.count where sortedAll[i].hasEn {
+                taken[i] = true
+                selected.append(sortedAll[i])
+                enQ += 1
+                if enQ >= 4 { break }
+            }
+            for i in 0..<sortedAll.count where !taken[i] {
+                if selected.count >= beamSize { break }
+                selected.append(sortedAll[i])
+            }
+            swap(&beams, &selected)
+        }
+
+        @inline(__always)
+        func trimSpaces(_ s: String) -> String {
+            var start = s.startIndex
+            var end = s.endIndex
+            while start < end && s[start] == " " {
+                start = s.index(after: start)
+            }
+            while end > start {
+                let prev = s.index(before: end)
+                if s[prev] == " " {
+                    end = prev
+                } else {
+                    break
+                }
+            }
+            return (start == s.startIndex && end == s.endIndex) ? s : String(s[start..<end])
+        }
+
+        // Final text merge
+        var finalMap: [String: (text: String, hyp: BeamHyp)] = [:]
+        finalMap.reserveCapacity(beams.count)
+        for b in beams {
+            let txt = trimSpaces(b.text)
+            guard !txt.isEmpty else { continue }
+            if let prev = finalMap[txt] {
+                if b.score > prev.hyp.score { finalMap[txt] = (txt, b) }
+            } else {
+                finalMap[txt] = (txt, b)
+            }
+        }
+
+        return finalMap.values.sorted { $0.hyp.score > $1.hyp.score }.prefix(beamSize).map { entry in
+            let txt = entry.text
+            let b = entry.hyp
+            var cjkCount = 0
+            var totalCount = 0
+            for ch in txt {
+                totalCount += 1
+                if MixedTextFormatter.isCJK(ch) { cjkCount += 1 }
+            }
+            let cnRatio = Double(cjkCount) / Double(max(1, totalCount))
+            // A beam ending in `inCnCont` has an uncommitted trailing initial key, so it consumes `L - 1` keys.
+            let consumed = (b.inCnCont && L > 1) ? (L - 1) : L
+            return FsaCandidate(
+                text: txt,
+                decoderScore: b.score,
+                lexScore: b.lexScore,
+                hasEn: b.hasEn,
+                nSwitches: b.nSwitches,
+                nSpaces: b.nSpaces,
+                cnRatio: cnRatio,
+                consumedCodeLength: consumed
+            )
+        }
+    }
+
+    @inline(__always)
+    private func bigramLift(_ prevID: Int, _ currID: Int) -> Double {
+        let key = (UInt32(prevID) << 16) | UInt32(currID)
+        guard let lp = bigramLP[key] else { return 0.0 }
+        return max(0.0, Double(lp) - defaultBgLP)
+    }
+
+    func warmup() {
+        _ = runDecoderAndFSA(rawCode: "nihk", context: "", beamSize: 4)
+    }
+    #endif
+}
