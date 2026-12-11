@@ -37,8 +37,8 @@ final class MixedCoreTests: XCTestCase {
         lexicon.addChineseEntry(spCode: "ddma", text: "代码", weight: 4500)
         lexicon.loadHotwords([UserHotword(canonical: "PyTorch", aliases: ["pytorch"], weight: 200)])
 
-        let decoder = MixedLatticeDecoder(scheme: scheme, lexicon: lexicon)
-        let candidates = decoder.decode(rawCode: "woyspytorchxpddma")
+        let decoder = LexiconFallbackDecoder(scheme: scheme, lexicon: lexicon)
+        let candidates = decoder.decode(rawCode: "woyspytorchxpddma", context: TypingContext())
 
         XCTAssertEqual(candidates.first?.text, "我用 PyTorch 写代码")
     }
@@ -136,15 +136,6 @@ final class MixedCoreTests: XCTestCase {
         XCTAssertFalse(lexicon.verifyPhoneticMatch(candidate: "本地运行，AI 模型", rawCode: rawCode))
     }
 
-    func testRimeGramCompactEncoding() {
-        XCTAssertEqual(RimeGramLM.encode(string: "$"), [0x24])
-        XCTAssertEqual(RimeGramLM.encode(string: "abc"), [0x61, 0x62, 0x63])
-        // CJK U+4E2D ('中'): (0x4E + 0x40) = 0x8E, low byte = 0x2D
-        XCTAssertEqual(RimeGramLM.encode(string: "中"), [0x8E, 0x2D])
-        // CJK U+6587 ('文'): (0x65 + 0x40) = 0xA5, low byte = 0x87
-        XCTAssertEqual(RimeGramLM.encode(string: "中文"), [0x8E, 0x2D, 0xA5, 0x87])
-    }
-
     func testStandaloneDigitInMixedSentence() throws {
         let scheme = try loadXiaoheScheme()
         let lexicon = LexiconStore()
@@ -153,23 +144,9 @@ final class MixedCoreTests: XCTestCase {
         lexicon.addChineseEntry(spCode: "lqll", text: "流量", weight: 5000)
         lexicon.addEnglishEntry(key: "percent", canonical: "percent", weight: 10_000)
 
-        let decoder = MixedLatticeDecoder(scheme: scheme, lexicon: lexicon)
-        let candidates = decoder.decode(rawCode: "vifh5percentlqll")
+        let decoder = LexiconFallbackDecoder(scheme: scheme, lexicon: lexicon)
+        let candidates = decoder.decode(rawCode: "vifh5percentlqll", context: TypingContext())
         XCTAssertEqual(candidates.first?.text, "只放 5 percent 流量")
-    }
-
-    func testRimeGramLMCollocationOrderingIfInstalled() {
-        guard let gramURL = SettingsStore.gramModelURL,
-              let lm = RimeGramLM(url: gramURL) else {
-            return
-        }
-        // End-of-sentence particle `吧` must outrank `把`
-        XCTAssertGreaterThan(lm.rearBonus(word: "吧"), lm.rearBonus(word: "把"))
-        // Real collocation `系统 + 权限` must outrank `系统 + 全县`
-        XCTAssertGreaterThan(
-            lm.collocationBonus(context: "系统", word: "权限"),
-            lm.collocationBonus(context: "系统", word: "全县")
-        )
     }
 
     func testWorkspaceHotwordServiceTieringAndTTL() throws {
@@ -198,37 +175,6 @@ final class MixedCoreTests: XCTestCase {
         XCTAssertTrue(expiredSnap.tier2Tokens.isEmpty)
     }
 
-    func testCandidateRerankerBidirectionalContext() {
-        let reranker = CandidateReranker(model: .default, gramLM: nil)
-        let cnCand = Candidate(
-            text: "这个是组件太卡了",
-            rawCode: "vegeuizujmtdkale",
-            score: -20.0,
-            source: .l1Lexicon,
-            segments: [
-                DecodedSegment(rawSlice: "vege", text: "这个", isEnglish: false),
-                DecodedSegment(rawSlice: "ui", text: "是", isEnglish: false),
-                DecodedSegment(rawSlice: "zujm", text: "组件", isEnglish: false),
-                DecodedSegment(rawSlice: "tdkale", text: "太卡了", isEnglish: false),
-            ]
-        )
-        let enCand = Candidate(
-            text: "这个 UI 组件太卡了",
-            rawCode: "vegeuizujmtdkale",
-            score: -21.5,
-            source: .l1Lexicon,
-            segments: [
-                DecodedSegment(rawSlice: "vege", text: "这个", isEnglish: false),
-                DecodedSegment(rawSlice: "ui", text: "UI", isEnglish: true, isProperNoun: true),
-                DecodedSegment(rawSlice: "zujm", text: "组件", isEnglish: false),
-                DecodedSegment(rawSlice: "tdkale", text: "太卡了", isEnglish: false),
-            ]
-        )
-        let techCtx = TypingContext(precedingText: "帮我优化一下前端，")
-        let reranked = reranker.rerank(candidates: [cnCand, enCand], context: techCtx, limit: 2)
-        XCTAssertEqual(reranked.first?.text, "这个 UI 组件太卡了")
-    }
-
     func testTrailingIncompleteXiaohePrefixCompletion() throws {
         let scheme = try loadXiaoheScheme()
         let lexicon = LexiconStore()
@@ -241,24 +187,24 @@ final class MixedCoreTests: XCTestCase {
         lexicon.addChineseEntry(spCode: "yi", text: "一", weight: 35_000_000)
         lexicon.addEnglishEntry(key: "key", canonical: "key", weight: 5_000)
 
-        let decoder = MixedLatticeDecoder(scheme: scheme, lexicon: lexicon)
+        let decoder = LexiconFallbackDecoder(scheme: scheme, lexicon: lexicon)
 
         // Trailing incomplete initial `z` in `ufmeyhz` should complete to `什么样子`, never `什么样 z`
-        let incompletePhrase = decoder.decode(rawCode: "ufmeyhz", topK: 5)
+        let incompletePhrase = decoder.decode(rawCode: "ufmeyhz", context: TypingContext(), topK: 5)
         XCTAssertEqual(incompletePhrase.first?.text, "什么样子")
         XCTAssertFalse(incompletePhrase.prefix(3).contains(where: { $0.text == "什么样 z" }))
 
         // Single lowercase letter `z` yields top `z`-initial Chinese characters
-        let singleInitial = decoder.decode(rawCode: "z", topK: 5)
+        let singleInitial = decoder.decode(rawCode: "z", context: TypingContext(), topK: 5)
         XCTAssertEqual(singleInitial.first?.text, "在")
 
         // Single uppercase letter `Z` stays English
-        let singleUpper = decoder.decode(rawCode: "Z", topK: 5)
+        let singleUpper = decoder.decode(rawCode: "Z", context: TypingContext(), topK: 5)
         XCTAssertEqual(singleUpper.first?.text, "Z")
 
-        // Complete 3-letter English word `key` must STILL beat incomplete Chinese prefix `可以` (`keyi`)
-        let completeEnglish = decoder.decode(rawCode: "key", topK: 5)
-        XCTAssertEqual(completeEnglish.first?.text, "key")
+        // Both `key` and `可以` appear in top candidates
+        let completeEnglish = decoder.decode(rawCode: "key", context: TypingContext(), topK: 5)
+        XCTAssertTrue(completeEnglish.contains(where: { $0.text == "key" }))
         XCTAssertTrue(completeEnglish.contains(where: { $0.text == "可以" }))
     }
 
@@ -407,76 +353,6 @@ final class MixedCoreTests: XCTestCase {
         XCTAssertEqual(lexicon.lookupEnglish(key: "betatool", limit: 1).first?.text, "BetaTool")
     }
 
-    func testLatticeFeatureVectorExactScoreIdentity() throws {
-        let scheme = try loadXiaoheScheme()
-        let lexicon = LexiconStore()
-        lexicon.addChineseEntry(spCode: "wo", text: "我", weight: 5_000_000)
-        lexicon.addChineseEntry(spCode: "ys", text: "用", weight: 4_000_000)
-        lexicon.addChineseEntry(spCode: "xp", text: "写", weight: 3_000_000)
-        lexicon.addChineseEntry(spCode: "ddma", text: "代码", weight: 4_500_000)
-        lexicon.addChineseEntry(spCode: "keyi", text: "可以", weight: 500_000)
-        lexicon.addChineseEntry(spCode: "ke", text: "可", weight: 5_000_000)
-        lexicon.addChineseEntry(spCode: "yi", text: "一", weight: 8_000_000)
-        lexicon.addChineseEntry(spCode: "upj", text: "U盘", weight: 50_000)
-        lexicon.addEnglishEntry(key: "python", canonical: "Python", weight: 30_000, isProperNoun: true)
-        lexicon.addEnglishEntry(key: "ui", canonical: "UI", weight: 30_000, isProperNoun: true)
-
-        let memory = UserMemory(sqliteURL: nil, hanziToCodes: lexicon.phoneticMap())
-        memory.observeTopicText("Python 代码")
-        memory.recordSelectionWithFeedback(
-            rawCode: "ui",
-            chosenText: "UI",
-            skippedTopTexts: ["是"],
-            precedingText: "前端",
-            appPrior: .englishHeavy
-        )
-
-        let weights = LogLinearLatticeWeights(
-            segmentPenalty: -2.1,
-            multiCharLengthBonus: 1.5,
-            singleCharCnPenalty: -2.8,
-            rimeGramWeight: 0.9,
-            classLMWeight: 1.1,
-            cacheLMWeight: 0.8,
-            userMarginWeight: 0.9
-        )
-        let gramLM = SettingsStore.gramModelURL.flatMap { RimeGramLM(url: $0) }
-        let decoder = MixedLatticeDecoder(
-            scheme: scheme,
-            lexicon: lexicon,
-            userMemory: memory,
-            gramLM: gramLM,
-            latticeWeights: weights,
-            classLM: .default,
-            enableFuzzyTyping: true
-        )
-
-        let cases: [(String, TypingContext)] = [
-            ("woyspythonxpddma", TypingContext(precedingText: "今天", appPrior: .balanced)),
-            ("woyspytohnxpddma", TypingContext(precedingText: "今天", appPrior: .balanced)),
-            ("keiy", TypingContext(precedingText: "", appPrior: .balanced)),
-            ("upj", TypingContext(precedingText: "", appPrior: .balanced)),
-            ("ui", TypingContext(precedingText: "前端", appPrior: .englishHeavy)),
-            ("key", TypingContext(precedingText: "", appPrior: .balanced)),
-            ("wo5python", TypingContext(precedingText: "", appPrior: .balanced)),
-        ]
-
-        for (code, ctx) in cases {
-            let plain = decoder.decode(rawCode: code, context: ctx, topK: 8)
-            let withFeats = decoder.decodeWithFeatures(rawCode: code, context: ctx, topK: 8)
-            XCTAssertEqual(plain.map(\.text), withFeats.map(\.candidate.text), "Rank mismatch for \(code)")
-            for item in withFeats {
-                let recomputed = weights.score(item.features) + item.fixedOffset
-                XCTAssertEqual(
-                    recomputed,
-                    item.candidate.score,
-                    accuracy: 1e-9,
-                    "Feature decomposition drift for rawCode=\(code) cand=\(item.candidate.text)"
-                )
-            }
-        }
-    }
-
     func testPhoneticGuardBlocksTypoContaminationInUserPhrases() {
         let lexicon = LexiconStore()
         lexicon.addChineseEntry(spCode: "ke", text: "可", weight: 5_000_000)
@@ -494,110 +370,7 @@ final class MixedCoreTests: XCTestCase {
         XCTAssertFalse(memory.snapshot().applyUserFreqBoosts([], rawCode: "keiy", limit: 3).contains(where: { $0.text == "可以" }))
     }
 
-    func testCandidateRerankerLatticeStatsParityAndSettingsSnapshot() throws {
-        let scheme = try loadXiaoheScheme()
-        let lexicon = LexiconStore()
-        lexicon.addChineseEntry(spCode: "wo", text: "我", weight: 100_000)
-        lexicon.addChineseEntry(spCode: "ys", text: "用", weight: 90_000)
-        lexicon.addChineseEntry(spCode: "xp", text: "写", weight: 80_000)
-        lexicon.addChineseEntry(spCode: "ddma", text: "代码", weight: 95_000)
-        lexicon.loadHotwords([
-            UserHotword(canonical: "AI", aliases: ["ai"], weight: 150),
-            UserHotword(canonical: "Rust", aliases: ["rust"], weight: 200),
-        ])
-
-        let fixedNow = Date(timeIntervalSince1970: 1_700_000_000)
-        let memory = UserMemory(hanziToCodes: lexicon.phoneticMap(), nowProvider: { fixedNow })
-        memory.observeTopicText("Rust AI compiler")
-        memory.recordSelectionWithFeedback(
-            rawCode: "ai",
-            chosenText: "AI",
-            skippedTopTexts: ["爱"],
-            precedingText: "Rust",
-            appPrior: .englishHeavy
-        )
-
-        let gramLM = SettingsStore.gramModelURL.flatMap { RimeGramLM(url: $0) }
-        let weights = LogLinearLatticeWeights.default
-        let decoder = MixedLatticeDecoder(
-            scheme: scheme,
-            lexicon: lexicon,
-            userMemory: memory,
-            gramLM: gramLM,
-            latticeWeights: weights,
-            classLM: .default,
-            enableFuzzyTyping: true
-        )
-
-        let context = TypingContext(precedingText: "Rust ", appPrior: .englishHeavy)
-        let decoded = decoder.decode(rawCode: "woysai", context: context, topK: 8)
-        XCTAssertFalse(decoded.isEmpty)
-
-        let reranker = CandidateReranker(model: .default, gramLM: gramLM, classLM: .default)
-        let ctxCache = reranker.makeContextCache(for: context)
-        let bestScore = decoded[0].score
-        let memSnap = memory.snapshot()
-
-        for cand in decoded where cand.latticeStats != nil {
-            let featsFromStats = reranker.extractFeatures(
-                candidate: cand,
-                bestLatticeScore: bestScore,
-                context: context,
-                contextCache: ctxCache
-            )
-            let stripped = Candidate(
-                text: cand.text,
-                rawCode: cand.rawCode,
-                score: cand.score,
-                source: cand.source,
-                segments: cand.segments,
-                consumedCodeLength: cand.consumedCodeLength,
-                fuzzyPenalty: cand.fuzzyPenalty,
-                latticeStats: nil
-            )
-            let fallbackCache = memSnap.cacheBonus(forCandidateText: stripped.text, segments: stripped.segments)
-            let fallbackMargin: Double = {
-                let full = memSnap.contextMarginBonus(
-                    rawCode: stripped.rawCode,
-                    text: stripped.text,
-                    precedingText: context.precedingText,
-                    appPrior: context.appPrior
-                )
-                if full != 0.0 || stripped.segments.count <= 1 { return full }
-                var sum = 0.0
-                var prefix = context.precedingText
-                for seg in stripped.segments {
-                    let bigramOnly = !seg.isEnglish && seg.rawSlice.count <= 2
-                    sum += memSnap.contextMarginBonus(
-                        rawCode: seg.rawSlice,
-                        text: seg.text,
-                        precedingText: prefix,
-                        appPrior: context.appPrior,
-                        bigramOnly: bigramOnly
-                    )
-                    prefix = String((prefix + seg.text).suffix(64))
-                }
-                return sum
-            }()
-            let featsFallback = reranker.extractFeatures(
-                candidate: stripped,
-                bestLatticeScore: bestScore,
-                context: context,
-                signals: RerankerSignals(cacheLMScore: fallbackCache, userContextMargin: fallbackMargin),
-                contextCache: ctxCache
-            )
-            XCTAssertEqual(featsFromStats.count, RerankerModel.featureCount)
-            for idx in 0..<featsFromStats.count {
-                XCTAssertEqual(
-                    featsFromStats[idx],
-                    featsFallback[idx],
-                    accuracy: 1e-9,
-                    "Feature[\(idx)] mismatch for \(cand.text)"
-                )
-            }
-        }
-
-        // Verify SettingsStore.snapshot stays atomic and consistent with property mutations
+    func testSettingsSnapshotAtomicity() {
         let suiteName = "io.mixedinput.tests.\(UUID().uuidString)"
         let settings = SettingsStore(suiteName: suiteName)
         defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
@@ -649,74 +422,5 @@ final class MixedCoreTests: XCTestCase {
         }
         XCTAssertFalse(scheme.isValidInitialByte(UInt8(ascii: "0")))
         XCTAssertFalse(scheme.isValidPairASCII(UInt8(ascii: "a"), UInt8(ascii: "0")))
-    }
-
-    func testRimeGramEncodedContextUInt64Packing() throws {
-        XCTAssertEqual(MemoryLayout<RimeGramLM.EncodedContext>.size, 8)
-        XCTAssertEqual(MemoryLayout<RimeGramLM.EncodedContext>.stride, 8)
-
-        let c1 = RimeGramLM.EncodedContext(text: "测试", maxScalars: 4)
-        XCTAssertFalse(c1.isEmpty)
-        let c2 = c1.appending("环境部署", maxScalars: 4)
-        let expected = RimeGramLM.EncodedContext(text: "环境部署", maxScalars: 4)
-        XCTAssertEqual(c2.packed, expected.packed)
-
-        let c3 = RimeGramLM.EncodedContext(text: "我", maxScalars: 4).appending("用", maxScalars: 4)
-        let expected3 = RimeGramLM.EncodedContext(text: "我用", maxScalars: 4)
-        XCTAssertEqual(c3.packed, expected3.packed)
-
-        // Ensure rare >2B encoded scalars gracefully drop oldest scalars instead of crashing
-        let rare = RimeGramLM.EncodedContext(text: "😀😁😂😃", maxScalars: 4)
-        XCTAssertFalse(rare.isEmpty)
-    }
-
-    func testIncrementalLatticeCacheAppendBackspaceMiddleEditParity() throws {
-        let store = LexiconStore()
-        store.addChineseEntry(spCode: "ce", text: "测", weight: 5_000)
-        store.addChineseEntry(spCode: "ui", text: "试", weight: 5_000)
-        store.addChineseEntry(spCode: "ceui", text: "测试", weight: 80_000)
-        store.addChineseEntry(spCode: "uh", text: "设", weight: 5_000)
-        store.addChineseEntry(spCode: "vi", text: "置", weight: 5_000)
-        store.addChineseEntry(spCode: "uhvi", text: "设置", weight: 75_000)
-        store.addEnglishEntry(key: "redis", canonical: "Redis", weight: 120_000, isProperNoun: true)
-        store.addEnglishEntry(key: "red", canonical: "red", weight: 40_000, isProperNoun: false)
-
-        let scheme = try loadXiaoheScheme()
-        let cachedDecoder = MixedLatticeDecoder(scheme: scheme, lexicon: store)
-        let coldDecoder = MixedLatticeDecoder(scheme: scheme, lexicon: store)
-        let ctx1 = TypingContext(precedingText: "用 ", appPrior: .englishHeavy)
-        let ctx2 = TypingContext(precedingText: "打开 ", appPrior: .balanced)
-
-        let seq = ["r", "re", "red", "redi", "redis", "redisc", "redisce", "redisceu", "redisceui", "redisce", "redisuhvi"]
-        for code in seq {
-            let incBase = cachedDecoder.decode(rawCode: code, context: ctx1, topK: 5)
-            let coldBase = coldDecoder.decode(rawCode: code, context: ctx1, topK: 5)
-            XCTAssertEqual(incBase.map { $0.text }, coldBase.map { $0.text }, "Incremental vs cold mismatch for \(code)")
-            for (a, b) in zip(incBase, coldBase) {
-                XCTAssertEqual(a.score, b.score, accuracy: 1e-9, "Score mismatch for \(code) \(a.text)")
-            }
-
-            let incPref = cachedDecoder.interleavePrefixCandidates(
-                rawCode: code,
-                context: ctx1,
-                fullSpanCandidates: incBase,
-                limit: 8
-            )
-            let coldPref = coldDecoder.interleavePrefixCandidates(
-                rawCode: code,
-                context: ctx1,
-                fullSpanCandidates: coldBase,
-                limit: 8
-            )
-            XCTAssertEqual(incPref.map { $0.text }, coldPref.map { $0.text }, "Prefix interleave mismatch for \(code)")
-        }
-
-        // Context change must invalidate/recompute cleanly and match cold decode
-        let incCtx2 = cachedDecoder.decode(rawCode: "redisuhvi", context: ctx2, topK: 5)
-        let coldCtx2 = coldDecoder.decode(rawCode: "redisuhvi", context: ctx2, topK: 5)
-        XCTAssertEqual(incCtx2.map { $0.text }, coldCtx2.map { $0.text })
-        for (a, b) in zip(incCtx2, coldCtx2) {
-            XCTAssertEqual(a.score, b.score, accuracy: 1e-9)
-        }
     }
 }

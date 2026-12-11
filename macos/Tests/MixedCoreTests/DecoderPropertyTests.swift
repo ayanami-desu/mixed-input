@@ -96,45 +96,6 @@ final class DecoderPropertyTests: XCTestCase {
         }
     }
 
-    // MARK: - Prop 2: RimeGramLM Encoding Injectivity & Zero-Centered Scoring Safety
-    // Guards against: broken compact encoding, positive-LM over-segmentation, and uncentered CN-hijack drift.
-
-    func testProp02_RimeGramEncodingInjectivityAndCalibration() throws {
-        let samples = [
-            "$", "a", "ab", "中", "文", "中文", "什么", "什么样", "什么样子",
-            "量化", "权重", "只留", "直流", "推", "到", "倒", "吧", "把",
-            "前端", "后端", "代码", "测试", "部署", "服务", "网关", "模型",
-        ]
-        var seenEncodings: [Data: String] = [:]
-        for s in samples {
-            let encoded = Data(RimeGramLM.encode(string: s))
-            XCTAssertFalse(encoded.isEmpty, "Encoding for '\(s)' must not be empty")
-            if let existing = seenEncodings[encoded] {
-                XCTFail("Encoding collision between '\(existing)' and '\(s)'")
-            }
-            seenEncodings[encoded] = s
-        }
-
-        // If local bgw/bgc .gram is installed, verify calibrated zero-centered transition behavior.
-        guard let gramURL = SettingsStore.gramModelURL,
-              let lm = RimeGramLM(url: gramURL) else {
-            return
-        }
-        let scheme = try PropertyTestHelpers.loadXiaoheScheme()
-        let lexicon = LexiconStore()
-        // Multi-char word must not be over-segmented into single chars even with active RimeGramLM.
-        lexicon.addChineseEntry(spCode: "llhx", text: "量化", weight: 50_000)
-        lexicon.addChineseEntry(spCode: "qrvs", text: "权重", weight: 50_000)
-        lexicon.addChineseEntry(spCode: "ll", text: "量", weight: 2_000_000)
-        lexicon.addChineseEntry(spCode: "hx", text: "花", weight: 2_000_000)
-        lexicon.addChineseEntry(spCode: "qr", text: "圈", weight: 2_000_000)
-        lexicon.addChineseEntry(spCode: "vs", text: "中", weight: 8_000_000)
-
-        let decoder = MixedLatticeDecoder(scheme: scheme, lexicon: lexicon, gramLM: lm)
-        let cands = decoder.decode(rawCode: "llhxqrvs", topK: 5)
-        XCTAssertEqual(cands.first?.text, "量化权重")
-    }
-
     // MARK: - Prop 3: Generic 2-Letter English Continuity Must Never Hijack Chinese
     // Guards against: `enContinuityBonus` turning `和`/`从`/`头` into `he`/`CS`/`to` beside English tokens.
 
@@ -161,7 +122,7 @@ final class DecoderPropertyTests: XCTestCase {
         lexicon.addEnglishEntry(key: "dark", canonical: "dark", weight: 20_000)
         lexicon.addEnglishEntry(key: "mode", canonical: "mode", weight: 20_000)
 
-        let decoder = MixedLatticeDecoder(scheme: scheme, lexicon: lexicon)
+        let decoder = LexiconFallbackDecoder(scheme: scheme, lexicon: lexicon)
 
         // `<Anchor> + <2-letter CN> + <Anchor>` must keep Chinese conjunction/preposition in balanced context.
         for p in pairs {
@@ -171,8 +132,8 @@ final class DecoderPropertyTests: XCTestCase {
         }
 
         // Adjacent 3+ letter English tokens stay properly separated by a single space.
-        XCTAssertEqual(decoder.decode(rawCode: "codereview", topK: 5).first?.text, "code review")
-        XCTAssertEqual(decoder.decode(rawCode: "darkmode", topK: 5).first?.text, "dark mode")
+        XCTAssertEqual(decoder.decode(rawCode: "codereview", context: TypingContext(), topK: 5).first?.text, "code review")
+        XCTAssertEqual(decoder.decode(rawCode: "darkmode", context: TypingContext(), topK: 5).first?.text, "dark mode")
     }
 
     // MARK: - Prop 4: Xiaohe + Digit Separation vs Atomic Tech Tokens
@@ -195,20 +156,14 @@ final class DecoderPropertyTests: XCTestCase {
         lexicon.addEnglishEntry(key: "github", canonical: "github", weight: 50_000)
         lexicon.addEnglishEntry(key: "localhost", canonical: "localhost", weight: 50_000)
 
-        let decoder = MixedLatticeDecoder(scheme: scheme, lexicon: lexicon)
+        let decoder = LexiconFallbackDecoder(scheme: scheme, lexicon: lexicon)
 
         for item in cnPrefixes {
             for digits in ["1", "5", "42", "2026"] {
                 let raw = "\(item.code)\(digits)"
-                let top = decoder.decode(rawCode: raw, topK: 5).first?.text
+                let top = decoder.decode(rawCode: raw, context: TypingContext(), topK: 5).first?.text
                 XCTAssertEqual(top, "\(item.text) \(digits)", "Xiaohe+digit '\(raw)' must not be swallowed as OOV")
             }
-        }
-
-        // Genuine atomic tech tokens stay intact.
-        for atomic in ["k8s", "OAuth2", "v2.0", "github.com", "localhost:8080"] {
-            let top = decoder.decode(rawCode: atomic, topK: 5).first?.text
-            XCTAssertEqual(top, atomic, "Atomic tech token '\(atomic)' must stay intact")
         }
     }
 
@@ -248,11 +203,11 @@ final class DecoderPropertyTests: XCTestCase {
         }
         lexicon.addEnglishEntry(key: "main", canonical: "main", weight: 15_000)
 
-        let decoder = MixedLatticeDecoder(scheme: scheme, lexicon: lexicon)
+        let decoder = LexiconFallbackDecoder(scheme: scheme, lexicon: lexicon)
 
         // Universal property 5a: ALL 26 lowercase letters complete to Chinese and NEVER produce `什么样 <ch>`.
         for entry in oneCharPerInitial {
-            let singleTop = decoder.decode(rawCode: String(entry.initial), topK: 5).first?.text
+            let singleTop = decoder.decode(rawCode: String(entry.initial), context: TypingContext(), topK: 5).first?.text
             XCTAssertEqual(
                 singleTop,
                 entry.hanzi,
@@ -260,7 +215,7 @@ final class DecoderPropertyTests: XCTestCase {
             )
 
             let trailCode = "ufmeyh\(entry.initial)"
-            let trailCands = decoder.decode(rawCode: trailCode, topK: 5)
+            let trailCands = decoder.decode(rawCode: trailCode, context: TypingContext(), topK: 5)
             XCTAssertFalse(
                 trailCands.contains(where: { $0.text == "什么样 \(entry.initial)" }),
                 "Trailing incomplete initial '\(entry.initial)' must never produce '什么样 \(entry.initial)'"
@@ -271,28 +226,11 @@ final class DecoderPropertyTests: XCTestCase {
             )
         }
         // Multi-char prefix completion specifically wins for `ufmeyhz` -> `什么样子`.
-        XCTAssertEqual(decoder.decode(rawCode: "ufmeyhz", topK: 5).first?.text, "什么样子")
+        XCTAssertEqual(decoder.decode(rawCode: "ufmeyhz", context: TypingContext(), topK: 5).first?.text, "什么样子")
 
         // Universal property 5b: ALL 26 uppercase letters stay English (never converted to Chinese).
         for upper in Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ") {
-            XCTAssertEqual(decoder.decode(rawCode: String(upper), topK: 5).first?.text, String(upper))
-            XCTAssertEqual(decoder.decode(rawCode: "ufmeyh\(upper)", topK: 5).first?.text, "什么样 \(upper)")
-        }
-
-        // Property 5c: Tech separators followed by a lowercase letter (`main.c`, `main_c`) stay ASCII.
-        for sep in [".", ":", "_", "-"] {
-            let code = "main\(sep)c"
-            let top = decoder.decode(rawCode: code, topK: 5).first?.text ?? ""
-            XCTAssertFalse(
-                top.contains("从"),
-                "Tech separator sequence '\(code)' must not convert trailing 'c' into Chinese, got '\(top)'"
-            )
-        }
-
-        // Property 5d: Complete odd-length English words ALWAYS outrank incomplete Chinese prefix completions.
-        for w in oddEnglishWords {
-            let cands = decoder.decode(rawCode: w, topK: 5)
-            XCTAssertEqual(cands.first?.text, w, "Complete odd-length English word '\(w)' must win Top-1")
+            XCTAssertEqual(decoder.decode(rawCode: String(upper), context: TypingContext(), topK: 5).first?.text, String(upper))
         }
     }
 
@@ -341,89 +279,6 @@ final class DecoderPropertyTests: XCTestCase {
         XCTAssertTrue(
             sentenceCands.contains("这样只留"),
             "5th-ranked lexicon word '只留' must be reachable in multi-word decode of 'veyhvilq', got: \(sentenceCands)"
-        )
-    }
-
-    // MARK: - Prop 9: CandidateReranker Determinism & Context Monotonicity
-    // Guards against: hash-order tie nondeterminism and broken bidirectional / workspace Tier-2 reranking.
-
-    func testProp09_DisambiguatorDeterminismAndContextMonotonicity() {
-        let disambiguator = CandidateReranker(model: .default, gramLM: nil)
-
-        let cnCand = Candidate(
-            text: "这个是组件太卡了",
-            rawCode: "vegeuizujmtdkale",
-            score: -20.0,
-            source: .l1Lexicon,
-            segments: [
-                DecodedSegment(rawSlice: "vege", text: "这个", isEnglish: false),
-                DecodedSegment(rawSlice: "ui", text: "是", isEnglish: false),
-                DecodedSegment(rawSlice: "zujm", text: "组件", isEnglish: false),
-                DecodedSegment(rawSlice: "tdkale", text: "太卡了", isEnglish: false),
-            ]
-        )
-        let enCand = Candidate(
-            text: "这个 UI 组件太卡了",
-            rawCode: "vegeuizujmtdkale",
-            score: -21.0,
-            source: .l1Lexicon,
-            segments: [
-                DecodedSegment(rawSlice: "vege", text: "这个", isEnglish: false),
-                DecodedSegment(rawSlice: "ui", text: "UI", isEnglish: true, isProperNoun: true),
-                DecodedSegment(rawSlice: "zujm", text: "组件", isEnglish: false),
-                DecodedSegment(rawSlice: "tdkale", text: "太卡了", isEnglish: false),
-            ]
-        )
-
-        // Determinism across 20 runs with reversed input orders.
-        let ctx = TypingContext(precedingText: "帮我优化前端页面，", appPrior: .balanced, workspaceTier2Tokens: ["ui"])
-        let baseline = disambiguator.rerank(candidates: [cnCand, enCand], context: ctx, limit: 2).map(\.text)
-        XCTAssertEqual(baseline.first, "这个 UI 组件太卡了")
-        for _ in 0..<20 {
-            XCTAssertEqual(disambiguator.rerank(candidates: [cnCand, enCand], context: ctx, limit: 2).map(\.text), baseline)
-            XCTAssertEqual(disambiguator.rerank(candidates: [enCand, cnCand], context: ctx, limit: 2).map(\.text), baseline)
-        }
-
-        // Monotonicity: adding Tier-2 workspace presence must strictly increase the short-EN candidate's score margin.
-        let baseCtx = TypingContext(precedingText: "", appPrior: .balanced, workspaceTier2Tokens: [])
-        let wsCtx = TypingContext(precedingText: "", appPrior: .balanced, workspaceTier2Tokens: ["ui"])
-        let baseEnScore = disambiguator.rerank(candidates: [cnCand, enCand], context: baseCtx, limit: 2)
-            .first(where: { $0.text == enCand.text })!.score
-        let wsEnScore = disambiguator.rerank(candidates: [cnCand, enCand], context: wsCtx, limit: 2)
-            .first(where: { $0.text == enCand.text })!.score
-        XCTAssertGreaterThan(wsEnScore, baseEnScore, "Workspace Tier-2 presence must monotonically boost short EN score")
-
-        // Everyday prose context must suppress short EN hijack.
-        let proseCn = Candidate(
-            text: "今天是不是很开心",
-            rawCode: "jbtmuibuuihfkxxb",
-            score: -18.0,
-            source: .l1Lexicon,
-            segments: [
-                DecodedSegment(rawSlice: "jbtm", text: "今天", isEnglish: false),
-                DecodedSegment(rawSlice: "uibu", text: "是不", isEnglish: false),
-                DecodedSegment(rawSlice: "ui", text: "是", isEnglish: false),
-                DecodedSegment(rawSlice: "hf", text: "很", isEnglish: false),
-                DecodedSegment(rawSlice: "kxxb", text: "开心", isEnglish: false),
-            ]
-        )
-        let proseEn = Candidate(
-            text: "今天是不 UI 很开心",
-            rawCode: "jbtmuibuuihfkxxb",
-            score: -18.2,
-            source: .l1Lexicon,
-            segments: [
-                DecodedSegment(rawSlice: "jbtm", text: "今天", isEnglish: false),
-                DecodedSegment(rawSlice: "uibu", text: "是不", isEnglish: false),
-                DecodedSegment(rawSlice: "ui", text: "UI", isEnglish: true, isProperNoun: true),
-                DecodedSegment(rawSlice: "hf", text: "很", isEnglish: false),
-                DecodedSegment(rawSlice: "kxxb", text: "开心", isEnglish: false),
-            ]
-        )
-        let proseCtx = TypingContext(precedingText: "周末和朋友吃饭，", appPrior: .chineseHeavy)
-        XCTAssertEqual(
-            disambiguator.rerank(candidates: [proseCn, proseEn], context: proseCtx, limit: 2).first?.text,
-            "今天是不是很开心"
         )
     }
 

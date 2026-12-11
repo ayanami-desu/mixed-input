@@ -9,19 +9,19 @@ import ApplicationServices
 import Carbon
 #endif
 
-public enum AppLanguagePrior: Sendable, Equatable {
+public enum AppLanguagePrior: String, Sendable, Equatable, Codable {
     case balanced
     case englishHeavy   // Terminals, IDEs, code editors
     case chineseHeavy   // IM / social chat apps
 }
 
-public struct TypingContext: Sendable, Equatable {
+public struct TypingContext: Sendable, Equatable, Codable {
     public let precedingText: String
     public let frontmostBundleID: String?
     public let appPrior: AppLanguagePrior
     public let isSecureField: Bool
     /// Collision-prone 2–4 char lowercase tokens recently seen in workspace (clipboard/session/window title).
-    /// Used ONLY as a weak disambiguation feature in `CandidateReranker`, never as an unconditional lexicon boost.
+    /// Withheld from unconditional dictionary injection so short code tokens never hijack Chinese.
     public let workspaceTier2Tokens: Set<String>
 
     public init(
@@ -62,13 +62,18 @@ public struct TypingContext: Sendable, Equatable {
 
 /// Deep ContextProvider:
 /// 1. Guards against password/secure fields.
-/// 2. Tries IMK client `attributedSubstring` (supplied via closure).
+/// 2. Tries IMK client `attributedSubstring` (supplied via closure; empty string means cursor is explicitly at start of field).
 /// 3. Falls back to macOS Accessibility API (`AXUIElement`) when permitted.
-/// 4. Falls back to local session committed-text ring buffer (max 64 chars).
+/// 4. Falls back to local session committed-text ring buffer (max 64 chars) with backspace tracking,
+///    app-switch invalidation, newline reset, and idle expiration so deleted/stale text never pollutes new sentences.
 public final class ContextProvider: @unchecked Sendable {
     private let maxLength: Int
+    private let sessionTimeoutSeconds: TimeInterval
+    private let nowProvider: @Sendable () -> TimeInterval
     private let lock = NSLock()
     private var sessionBuffer: String = ""
+    private var lastUpdateTime: TimeInterval = 0
+    private var lastBundleID: String?
 
     private static let englishHeavyBundles: Set<String> = [
         "com.apple.Terminal",
@@ -101,39 +106,81 @@ public final class ContextProvider: @unchecked Sendable {
         "com.electron.lark",
     ]
 
-    public init(maxLength: Int = 64) {
+    public init(
+        maxLength: Int = 64,
+        sessionTimeoutSeconds: TimeInterval = 15.0,
+        nowProvider: @escaping @Sendable () -> TimeInterval = { Date().timeIntervalSinceReferenceDate }
+    ) {
         self.maxLength = maxLength
+        self.sessionTimeoutSeconds = max(1.0, sessionTimeoutSeconds)
+        self.nowProvider = nowProvider
     }
 
-    public func appendCommittedText(_ text: String) {
+    public func appendCommittedText(_ text: String, bundleID: String? = nil) {
+        let now = nowProvider()
+        let activeBundle = bundleID ?? frontmostBundleIdentifier()
         lock.lock()
         defer { lock.unlock() }
-        sessionBuffer.append(text)
-        if sessionBuffer.count > maxLength {
-            sessionBuffer = String(sessionBuffer.suffix(maxLength))
+        if let activeBundle, let prev = lastBundleID, activeBundle != prev {
+            sessionBuffer.removeAll(keepingCapacity: true)
         }
+        lastBundleID = activeBundle ?? lastBundleID
+        if text.contains("\n") || text.contains("\r") {
+            let tail = Self.normalizePrecedingLine(text, maxLength: maxLength)
+            sessionBuffer = tail
+        } else {
+            sessionBuffer.append(text)
+            if sessionBuffer.count > maxLength {
+                sessionBuffer = String(sessionBuffer.suffix(maxLength))
+            }
+        }
+        lastUpdateTime = now
+    }
+
+    /// Synchronize local fallback buffer when the user presses Backspace outside an active composition.
+    public func deleteLastCharacters(_ count: Int = 1) {
+        guard count > 0 else { return }
+        let now = nowProvider()
+        lock.lock()
+        defer { lock.unlock() }
+        if count >= sessionBuffer.count {
+            sessionBuffer.removeAll(keepingCapacity: true)
+        } else {
+            sessionBuffer.removeLast(count)
+        }
+        lastUpdateTime = now
     }
 
     public func clearSessionBuffer() {
         lock.lock()
         defer { lock.unlock() }
         sessionBuffer.removeAll(keepingCapacity: true)
+        lastUpdateTime = 0
     }
 
-    public func captureContext(imkPrecedingReader: (() -> String?)? = nil) -> TypingContext {
+    public func captureContext(
+        bundleIDOverride: String? = nil,
+        imkPrecedingReader: (() -> String?)? = nil
+    ) -> TypingContext {
         #if canImport(Carbon)
         if IsSecureEventInputEnabled() {
-            return TypingContext(precedingText: "", frontmostBundleID: frontmostBundleIdentifier(), appPrior: .englishHeavy, isSecureField: true)
+            clearSessionBuffer()
+            return TypingContext(precedingText: "", frontmostBundleID: bundleIDOverride ?? frontmostBundleIdentifier(), appPrior: .englishHeavy, isSecureField: true)
         }
         #endif
 
-        let bundleID = frontmostBundleIdentifier()
+        let bundleID = bundleIDOverride ?? frontmostBundleIdentifier()
         let prior = Self.classifyAppPrior(bundleID: bundleID)
 
         // Level 1: IMK attributedSubstring (avoids cross-process Accessibility IPC when the host app cooperates).
-        if let imkText = imkPrecedingReader?(), !imkText.isEmpty {
+        // Distinguish `nil` (host does not expose range) from `""` (cursor explicitly at position 0 of empty field).
+        if let imkText = imkPrecedingReader?() {
+            let normalized = Self.normalizePrecedingLine(imkText, maxLength: maxLength)
+            if normalized.isEmpty {
+                clearSessionBuffer()
+            }
             return TypingContext(
-                precedingText: String(imkText.suffix(maxLength)),
+                precedingText: normalized,
                 frontmostBundleID: bundleID,
                 appPrior: prior,
                 isSecureField: false
@@ -143,19 +190,34 @@ public final class ContextProvider: @unchecked Sendable {
         // Level 2: Accessibility API — single focused-element IPC for both secure-field guard and bounded range read.
         let axProbe = probeAccessibilityContext()
         if axProbe.isSecureField {
+            clearSessionBuffer()
             return TypingContext(precedingText: "", frontmostBundleID: bundleID, appPrior: .englishHeavy, isSecureField: true)
         }
-        if let axText = axProbe.precedingText, !axText.isEmpty {
+        if let axText = axProbe.precedingText {
+            let normalized = Self.normalizePrecedingLine(axText, maxLength: maxLength)
+            if normalized.isEmpty {
+                clearSessionBuffer()
+            }
             return TypingContext(
-                precedingText: String(axText.suffix(maxLength)),
+                precedingText: normalized,
                 frontmostBundleID: bundleID,
                 appPrior: prior,
                 isSecureField: false
             )
         }
 
-        // Level 3: Local session ring buffer fallback
+        // Level 3: Local session ring buffer fallback (auto-expires on app switch or idle timeout)
+        let now = nowProvider()
         lock.lock()
+        if let bundleID, let prev = lastBundleID, bundleID != prev {
+            sessionBuffer.removeAll(keepingCapacity: true)
+            lastUpdateTime = 0
+        }
+        if lastUpdateTime > 0 && (now - lastUpdateTime) > sessionTimeoutSeconds {
+            sessionBuffer.removeAll(keepingCapacity: true)
+            lastUpdateTime = 0
+        }
+        lastBundleID = bundleID ?? lastBundleID
         let fallback = sessionBuffer
         lock.unlock()
         return TypingContext(
@@ -164,6 +226,16 @@ public final class ContextProvider: @unchecked Sendable {
             appPrior: prior,
             isSecureField: false
         )
+    }
+
+    /// Keep only the active trailing line (after the last newline) bounded to `maxLength` characters.
+    public static func normalizePrecedingLine(_ text: String, maxLength: Int = 64) -> String {
+        guard !text.isEmpty else { return "" }
+        if let lastNL = text.lastIndex(where: { $0 == "\n" || $0 == "\r" }) {
+            let after = text.index(after: lastNL)
+            return String(text[after...].suffix(maxLength))
+        }
+        return String(text.suffix(maxLength))
     }
 
     public static func classifyAppPrior(bundleID: String?) -> AppLanguagePrior {
@@ -206,8 +278,11 @@ public final class ContextProvider: @unchecked Sendable {
         }
 
         var cfRange = CFRange(location: 0, length: 0)
-        guard AXValueGetValue(rangeVal as! AXValue, .cfRange, &cfRange), cfRange.location > 0 else {
+        guard AXValueGetValue(rangeVal as! AXValue, .cfRange, &cfRange) else {
             return (false, nil)
+        }
+        if cfRange.location == 0 {
+            return (false, "")
         }
 
         // Fast bounded read: request ONLY the trailing `maxLength` characters via parameterized AX range

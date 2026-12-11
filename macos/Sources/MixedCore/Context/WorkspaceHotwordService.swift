@@ -11,10 +11,9 @@ import Carbon
 
 /// Immutable, thread-safe snapshot of currently active workspace identifiers.
 public struct WorkspaceSnapshot: Sendable, Equatable {
-    /// Collision-safe Tier-1 identifiers (canonical text keyed by lowercase) eligible for direct lattice boost.
+    /// Collision-safe Tier-1 identifiers (canonical text keyed by lowercase) eligible for direct overlay boost.
     public let tier1Tokens: [String: String]
-    /// Collision-prone Tier-2 short identifiers (2–4 char lowercase) withheld from unconditional lexicon boost
-    /// and exposed ONLY as weak context features to `CandidateReranker`.
+    /// Collision-prone Tier-2 short identifiers (2–4 char lowercase) withheld from unconditional lexicon boost.
     public let tier2Tokens: Set<String>
 
     public static let empty = WorkspaceSnapshot(tier1Tokens: [:], tier2Tokens: [])

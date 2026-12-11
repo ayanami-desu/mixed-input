@@ -140,7 +140,11 @@ public final class EnglishOverlaySnapshot: @unchecked Sendable {
             for (lc, entry) in fuzzyCandidatesByLower {
                 let bytes = Array(lc.utf8)
                 let len = bytes.count
-                for l in max(4, len - 1)...min(31, len + 1) { fMask |= (1 &<< UInt32(l)) }
+                let loLen = min(31, max(4, len - 1))
+                let hiLen = min(31, len + 1)
+                if loLen <= hiLen {
+                    for l in loLen...hiLen { fMask |= (1 &<< UInt32(l)) }
+                }
                 fuzzyMap[Self.fnvHash(bytes: bytes, skipIdx: -1), default: []].append(entry)
                 for delPos in 0..<len {
                     let h = Self.fnvHash(bytes: bytes, skipIdx: delPos)

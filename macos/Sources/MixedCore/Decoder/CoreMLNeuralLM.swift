@@ -72,8 +72,10 @@ public final class CoreMLNeuralLM: @unchecked Sendable {
         let count = min(candidates.count, batchSize)
 
         // Cap preceding context conservatively so candidates are never truncated inside `seqLen`.
+        // When exported with L>=60 (e.g. G1.5 v2.1 Pass 2 L=64), allow up to 32 chars of left context.
         let maxCandChars = candidates.prefix(count).map(\.count).max() ?? 1
-        let maxCtxChars = max(0, min(16, seqLen - maxCandChars - 4))
+        let ctxCap = seqLen >= 60 ? 32 : 16
+        let maxCtxChars = max(0, min(ctxCap, seqLen - maxCandChars - 4))
         let trimmedCtx = (maxCtxChars > 0 && !context.isEmpty) ? String(context.suffix(maxCtxChars)) : ""
         let prefixText = trimmedCtx.isEmpty ? "\n" : ("\n" + trimmedCtx)
 
@@ -121,21 +123,23 @@ public final class CoreMLNeuralLM: @unchecked Sendable {
             }
         }
 
-        guard let outProvider = try? model.prediction(from: inputProvider),
-              let scoreArray = outProvider.featureValue(for: "scores")?.multiArrayValue else {
-            return nil
-        }
-
-        var scores: [Double] = []
-        scores.reserveCapacity(count)
-        for row in 0..<count {
-            let val = scoreArray[row].doubleValue
-            if !val.isFinite {
+        return autoreleasepool {
+            guard let outProvider = try? model.prediction(from: inputProvider),
+                  let scoreArray = outProvider.featureValue(for: "scores")?.multiArrayValue else {
                 return nil
             }
-            scores.append(val)
+
+            var scores: [Double] = []
+            scores.reserveCapacity(count)
+            for row in 0..<count {
+                let val = scoreArray[row].doubleValue
+                if !val.isFinite {
+                    return nil
+                }
+                scores.append(val)
+            }
+            return scores
         }
-        return scores
         #else
         return nil
         #endif

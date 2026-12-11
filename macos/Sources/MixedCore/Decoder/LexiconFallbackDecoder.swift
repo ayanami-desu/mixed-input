@@ -1,0 +1,661 @@
+import Foundation
+
+/// Ultra-lightweight dictionary, fuzzy-typo, and prefix fallback decoder for `G15NeuralEngine`.
+///
+/// Replaces the legacy 6,500-line Lattice + RimeGram + EnglishStatisticalLM + ClassLM + Reranker stack
+/// with a focused ~0.2 ms `MmapLexicon` + `KeyboardGeometry` + `UserMemory` lookup & compact Beam DP:
+/// 1. Frequency-ranked single-key Chinese initial lookup (`L == 1`)
+/// 2. Full-span dictionary word/phrase recall & odd-length prefix lookup (`lookupChineseOddPrefix`)
+/// 3. Keyboard-geometry typo rescue (Shuangpin adjacent substitution, 2/4-char transposition, English SymSpell)
+/// 4. Multi-clause prefix interleaving (`interleavePrefixCandidates`) for long IMKit compositions
+public final class LexiconFallbackDecoder: @unchecked Sendable {
+    public let scheme: ShuangpinScheme
+    public let lexicon: LexiconStore?
+    public let mmapLexicon: MmapLexicon?
+    public let userMemory: UserMemory
+    public let formatter: MixedTextFormatter
+    public let enableFuzzyTyping: Bool
+
+    private struct PathState {
+        var score: Double
+        var segments: [DecodedSegment]
+        var fuzzyPenalty: Double
+        var fuzzyCount: Int
+        var lastIsEnglish: Bool
+        var consumed: Int
+    }
+
+    public init(
+        scheme: ShuangpinScheme,
+        lexicon: LexiconStore? = nil,
+        mmapLexicon: MmapLexicon? = nil,
+        userMemory: UserMemory? = nil,
+        formatter: MixedTextFormatter = MixedTextFormatter(),
+        enableFuzzyTyping: Bool = true
+    ) {
+        self.scheme = scheme
+        self.lexicon = lexicon
+        self.mmapLexicon = mmapLexicon
+        self.userMemory = userMemory ?? UserMemory(sqliteURL: nil, hanziToCodes: lexicon?.phoneticMap() ?? [:])
+        self.formatter = formatter
+        self.enableFuzzyTyping = enableFuzzyTyping
+    }
+
+    /// Lightweight hook kept for API compatibility with user-memory/hotword mutations.
+    public func invalidateCache() {}
+
+    public func decode(rawCode: String, context: TypingContext, topK: Int = 15) -> [Candidate] {
+        guard !rawCode.isEmpty, topK > 0 else { return [] }
+        let memSnap = userMemory.snapshot()
+
+        if rawCode.count == 1 {
+            return decodeSingleKey(rawCode: rawCode, memSnap: memSnap, topK: topK)
+        }
+
+        let rawChars = Array(rawCode)
+        let lowerStr = rawCode.lowercased()
+        let lowerBytes = Array(lowerStr.utf8)
+        let rawBytes = Array(rawCode.utf8)
+        let L = lowerBytes.count
+        let beamWidth = 10
+        let overlaySnap = lexicon?.englishOverlaySnapshot()
+
+        var states: [[PathState]] = Array(repeating: [], count: L + 1)
+        states[0] = [
+            PathState(score: 0.0, segments: [], fuzzyPenalty: 0.0, fuzzyCount: 0, lastIsEnglish: false, consumed: 0)
+        ]
+
+        // Precompute exact/fuzzy lookup caches per position to keep decode strictly sub-millisecond.
+        for pos in 0..<L {
+            let currentBeam = states[pos]
+            guard !currentBeam.isEmpty else { continue }
+            let trimmedBeam = currentBeam.count > beamWidth
+                ? Array(currentBeam.sorted { $0.score > $1.score }.prefix(beamWidth))
+                : currentBeam
+
+            let b0 = lowerBytes[pos]
+            let isAlpha0 = (b0 >= UInt8(ascii: "a") && b0 <= UInt8(ascii: "z"))
+            let remaining = L - pos
+
+            // Collect candidate edges starting at `pos`: (len, seg, edgeScore, fuzzyPen, isFuzzy)
+            var edges: [(len: Int, seg: DecodedSegment, score: Double, fuzzyPen: Double, isFuzzy: Bool)] = []
+            edges.reserveCapacity(24)
+
+            // 1. Exact Chinese multi-char & single-char syllables (even lengths 2..min(12, remaining))
+            if isAlpha0 {
+                let maxCnLen = min(remaining, 12)
+                var hasExact2 = false
+                var hasExact4 = false
+                var len = 2
+                while len <= maxCnLen {
+                    let slice = String(lowerStr[lowerStr.index(lowerStr.startIndex, offsetBy: pos)..<lowerStr.index(lowerStr.startIndex, offsetBy: pos + len)])
+                    let lim = (pos == 0 && len == L) ? max(topK, 16) : ((len == 2) ? 6 : 5)
+                    let entries = lookupChineseMerged(code: slice, memSnap: memSnap, limit: lim)
+                    if !entries.isEmpty {
+                        if len == 2 { hasExact2 = true }
+                        if len == 4 { hasExact4 = true }
+                        let charCount = len / 2
+                        let multiBonus = Double(charCount - 1) * 1.45
+                        for entry in entries {
+                            let s = entry.score + multiBonus - 0.55
+                            edges.append((
+                                len,
+                                DecodedSegment(rawSlice: slice, text: entry.text, isEnglish: false, isProperNoun: entry.isProperNoun),
+                                s, 0.0, false
+                            ))
+                        }
+                    }
+                    len += 2
+                }
+
+                // 2. Odd-length trailing Chinese prefix words (e.g. dvl -> 对了, soy -> 所有/所以, vegegsn -> 这个功能)
+                if remaining >= 3 && remaining <= 9 && remaining % 2 == 1 {
+                    let slice = String(lowerStr[lowerStr.index(lowerStr.startIndex, offsetBy: pos)..<lowerStr.endIndex])
+                    let oddEntries = lookupChineseOddMerged(prefix: slice, memSnap: memSnap, limit: 4)
+                    let charCount = (remaining + 1) / 2
+                    let multiBonus = Double(charCount - 1) * 1.45
+                    for entry in oddEntries {
+                        let s = entry.score + multiBonus - 0.65
+                        edges.append((
+                            remaining,
+                            DecodedSegment(rawSlice: slice, text: entry.text, isEnglish: false, isProperNoun: entry.isProperNoun),
+                            s, 0.0, false
+                        ))
+                    }
+                }
+
+                // 3. Trailing 1-key Chinese initial completion at end of string
+                if remaining == 1 {
+                    let ch = Character(UnicodeScalar(b0))
+                    let initEntries = lookupChineseInitialMerged(initial: ch, memSnap: memSnap, limit: 3)
+                    let rawSlice = String(rawChars[pos])
+                    for entry in initEntries {
+                        edges.append((
+                            1,
+                            DecodedSegment(rawSlice: rawSlice, text: entry.text, isEnglish: false),
+                            entry.score - 2.4, 0.0, false
+                        ))
+                    }
+                }
+
+                // 4. Fuzzy Shuangpin: adjacent-key substitution (2-char & 4-char phrase recovery) + 2/4-char transposition
+                if enableFuzzyTyping {
+                    if remaining >= 4 && !hasExact4 {
+                        let sp4 = String(lowerStr[lowerStr.index(lowerStr.startIndex, offsetBy: pos)..<lowerStr.index(lowerStr.startIndex, offsetBy: pos + 4)])
+                        // 4a. Transposition on 4-char span (e.g. keiy -> keyi 可以, wofm -> womf 我们, vgee -> vege 这个)
+                        let trans4 = KeyboardGeometry.fuzzyShuangpinTranspositions(for: sp4, scheme: scheme, hasExactPhraseMatch: false)
+                        for tr in trans4 {
+                            let hits = lookupChineseMerged(code: tr.code, memSnap: memSnap, limit: 2)
+                            for entry in hits where entry.text.count == 2 {
+                                let pen = abs(tr.penalty)
+                                edges.append((
+                                    4,
+                                    DecodedSegment(rawSlice: sp4, text: entry.text, isEnglish: false),
+                                    entry.score + 1.45 - 0.55 + tr.penalty,
+                                    pen, true
+                                ))
+                            }
+                        }
+
+                        // 4b. Single-key adjacent substitution inside a 4-char Chinese word (e.g. zvwl -> zvql 最强, jeyi -> keyi 可以)
+                        let left2 = String(sp4.prefix(2))
+                        let right2 = String(sp4.suffix(2))
+                        var adj4Seen = Set<String>()
+                        for sub in KeyboardGeometry.fuzzyShuangpinSubstitutions(for: left2, scheme: scheme, maxNeighborsPerPosition: 3, maxResults: 5) {
+                            let cand4 = sub.code + right2
+                            guard adj4Seen.insert(cand4).inserted else { continue }
+                            let hits = lookupChineseMerged(code: cand4, memSnap: memSnap, limit: 2)
+                            for entry in hits where entry.text.count == 2 {
+                                let pen = abs(sub.penalty)
+                                edges.append((
+                                    4,
+                                    DecodedSegment(rawSlice: sp4, text: entry.text, isEnglish: false),
+                                    entry.score + 1.45 - 0.55 + sub.penalty,
+                                    pen, true
+                                ))
+                            }
+                        }
+                        for sub in KeyboardGeometry.fuzzyShuangpinSubstitutions(for: right2, scheme: scheme, maxNeighborsPerPosition: 3, maxResults: 5) {
+                            let cand4 = left2 + sub.code
+                            guard adj4Seen.insert(cand4).inserted else { continue }
+                            let hits = lookupChineseMerged(code: cand4, memSnap: memSnap, limit: 2)
+                            for entry in hits where entry.text.count == 2 {
+                                let pen = abs(sub.penalty)
+                                edges.append((
+                                    4,
+                                    DecodedSegment(rawSlice: sp4, text: entry.text, isEnglish: false),
+                                    entry.score + 1.45 - 0.55 + sub.penalty,
+                                    pen, true
+                                ))
+                            }
+                        }
+                    }
+
+                    // 4c. 2-char single-syllable fuzzy fallback when exact 2-char Xiaohe code is invalid/empty
+                    if remaining >= 2 && !hasExact2 {
+                        let sp2 = String(lowerStr[lowerStr.index(lowerStr.startIndex, offsetBy: pos)..<lowerStr.index(lowerStr.startIndex, offsetBy: pos + 2)])
+                        for tr in KeyboardGeometry.fuzzyShuangpinTranspositions(for: sp2, scheme: scheme, allowExactTwoCharCode: false) {
+                            for entry in lookupChineseMerged(code: tr.code, memSnap: memSnap, limit: 2) {
+                                edges.append((
+                                    2,
+                                    DecodedSegment(rawSlice: sp2, text: entry.text, isEnglish: false),
+                                    entry.score - 0.55 + tr.penalty,
+                                    abs(tr.penalty), true
+                                ))
+                            }
+                        }
+                        for sub in KeyboardGeometry.fuzzyShuangpinSubstitutions(for: sp2, scheme: scheme, maxNeighborsPerPosition: 3, maxResults: 4) {
+                            for entry in lookupChineseMerged(code: sub.code, memSnap: memSnap, limit: 2) {
+                                edges.append((
+                                    2,
+                                    DecodedSegment(rawSlice: sp2, text: entry.text, isEnglish: false),
+                                    entry.score - 0.55 + sub.penalty,
+                                    abs(sub.penalty), true
+                                ))
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 5. Mixed CN-EN compound entries (e.g. kv-cache, b站, c++, 3d, U盘)
+            if let mmap = mmapLexicon {
+                let mixedMatches = lowerBytes.withUnsafeBufferPointer { buf in
+                    mmap.lookupMixedCnEnMatches(in: buf, startingAt: pos, maxLength: min(remaining, 14), limitPerLength: 2)
+                }
+                for (mlen, entries) in mixedMatches {
+                    let rawSlice = String(rawChars[pos..<(pos + mlen)])
+                    for entry in entries {
+                        let s = entry.score + Double(mlen) * 0.65
+                        edges.append((
+                            mlen,
+                            DecodedSegment(rawSlice: rawSlice, text: entry.text, isEnglish: entry.isEnglish, isProperNoun: entry.isProperNoun),
+                            s, 0.0, false
+                        ))
+                    }
+                }
+            }
+            if let lex = lexicon, isAlpha0, remaining >= 3 {
+                let slice3 = String(lowerStr[lowerStr.index(lowerStr.startIndex, offsetBy: pos)..<lowerStr.index(lowerStr.startIndex, offsetBy: pos + 3)])
+                for entry in lex.lookupChinese(spCode: slice3, limit: 2) where entry.text.contains(where: \.isASCII) {
+                    let rawSlice = String(rawChars[pos..<(pos + 3)])
+                    edges.append((
+                        3,
+                        DecodedSegment(rawSlice: rawSlice, text: entry.text, isEnglish: false, isProperNoun: entry.isProperNoun),
+                        entry.score + 2.0, 0.0, false
+                    ))
+                }
+            }
+
+            // 6. Exact English words & hotwords (MmapLexicon trie + LexiconStore overlay)
+            var exactEnLengths = Set<Int>()
+            let maxEnLen = min(remaining, 24)
+            let followedByDigit: (Int) -> Bool = { elen in
+                let nextIdx = pos + elen
+                return nextIdx < L && lowerBytes[nextIdx] >= UInt8(ascii: "0") && lowerBytes[nextIdx] <= UInt8(ascii: "9")
+            }
+            if let mmap = mmapLexicon {
+                lowerBytes.withUnsafeBufferPointer { buf in
+                    mmap.stepEnglishTrie(bytes: buf, startingAt: pos, maxLength: maxEnLen, minLength: 2) { elen, hit in
+                        exactEnLengths.insert(elen)
+                        let entry = mmap.entry(from: hit)
+                        if followedByDigit(elen), let lastC = entry.text.last, lastC.isNumber { return }
+                        let rawSlice = String(rawChars[pos..<(pos + elen)])
+                        let text = preserveExplicitUppercase(rawSlice: rawSlice, canonical: entry.text)
+                        let hasUpper = rawSlice.contains(where: \.isUppercase)
+                        let lenBonus = Double(elen) * (elen >= 4 ? 1.15 : 0.72)
+                        let priorAdj = (context.appPrior == .englishHeavy && elen <= 6) ? 3.5 : 0.0
+                        let upperBonus = hasUpper ? 3.5 : 0.0
+                        edges.append((
+                            elen,
+                            DecodedSegment(rawSlice: rawSlice, text: text, isEnglish: true, isProperNoun: entry.isProperNoun),
+                            entry.score + lenBonus + priorAdj + upperBonus - 1.4,
+                            0.0, false
+                        ))
+                    }
+                }
+            }
+            if let overlaySnap, overlaySnap.hasEntries {
+                lowerBytes.withUnsafeBufferPointer { buf in
+                    for elen in 2...max(2, maxEnLen) where elen <= remaining {
+                        let hits = overlaySnap.lookupExact(lowerBytes: buf, start: pos, end: pos + elen)
+                        guard !hits.isEmpty else { continue }
+                        exactEnLengths.insert(elen)
+                        let rawSlice = String(rawChars[pos..<(pos + elen)])
+                        let hasUpper = rawSlice.contains(where: \.isUppercase)
+                        let priorAdj = (context.appPrior == .englishHeavy && elen <= 6) ? 4.5 : 0.0
+                        let upperBonus = hasUpper ? 4.5 : 0.0
+                        let nextIsDigit = followedByDigit(elen)
+                        for entry in hits.prefix(3) {
+                            if nextIsDigit, let lastC = entry.text.last, lastC.isNumber { continue }
+                            let text = preserveExplicitUppercase(rawSlice: rawSlice, canonical: entry.text)
+                            let lenBonus = Double(elen) * (elen >= 4 ? 1.25 : 0.85)
+                            let s = entry.score + lenBonus + priorAdj + upperBonus + (entry.isProperNoun ? 1.5 : 0.0) - 0.8
+                            edges.append((
+                                elen,
+                                DecodedSegment(rawSlice: rawSlice, text: text, isEnglish: entry.isEnglish, isProperNoun: entry.isProperNoun),
+                                s, 0.0, false
+                            ))
+                        }
+                    }
+                }
+            }
+            // Explicit single uppercase ASCII letter immediately followed by a digit (e.g. `xmzoP1` -> `先做 P1`)
+            if rawChars[pos].isASCII && rawChars[pos].isUppercase && followedByDigit(1) {
+                let rawSlice = String(rawChars[pos])
+                edges.append((
+                    1,
+                    DecodedSegment(rawSlice: rawSlice, text: rawSlice, isEnglish: true, isProperNoun: true),
+                    6.0, 0.0, false
+                ))
+            }
+
+            // 7. Fuzzy English SymSpell correction (length >= 4, e.g. pytohn -> Python, dockre -> Docker, swfit -> Swift)
+            if enableFuzzyTyping && isAlpha0 && remaining >= KeyboardGeometry.minEnglishFuzzyLength {
+                let maxFuzzyEn = min(remaining, 16)
+                for elen in KeyboardGeometry.minEnglishFuzzyLength...maxFuzzyEn {
+                    if exactEnLengths.contains(elen) { continue }
+                    // Only consider contiguous lowercase alpha spans for English fuzzy correction
+                    var allAlpha = true
+                    for i in pos..<(pos + elen) {
+                        let b = lowerBytes[i]
+                        if !(b >= UInt8(ascii: "a") && b <= UInt8(ascii: "z")) { allAlpha = false; break }
+                    }
+                    if !allAlpha { break }
+                    // Guard: never run English typo fuzzy-matching on a valid even-length Chinese phrase
+                    if elen % 2 == 0 {
+                        let cnSlice = String(lowerStr[lowerStr.index(lowerStr.startIndex, offsetBy: pos)..<lowerStr.index(lowerStr.startIndex, offsetBy: pos + elen)])
+                        if let mmap = mmapLexicon, !mmap.lookupChinese(spCode: cnSlice, limit: 1).isEmpty { continue }
+                        if let lex = lexicon, !lex.lookupChinese(spCode: cnSlice, limit: 1).isEmpty { continue }
+                    }
+
+                    var fuzzyHits: [(entry: LexiconEntry, penalty: Double)] = []
+                    if let mmap = mmapLexicon {
+                        rawBytes.withUnsafeBufferPointer { rBuf in
+                            lowerBytes.withUnsafeBufferPointer { lBuf in
+                                fuzzyHits.append(contentsOf: mmap.lookupEnglishFuzzy(rawBytes: rBuf, lowerBytes: lBuf, start: pos, end: pos + elen, limit: 2))
+                            }
+                        }
+                    }
+                    if let overlaySnap, overlaySnap.hasFuzzyEntries {
+                        rawBytes.withUnsafeBufferPointer { rBuf in
+                            lowerBytes.withUnsafeBufferPointer { lBuf in
+                                fuzzyHits.append(contentsOf: overlaySnap.lookupFuzzy(rawBytes: rBuf, lowerBytes: lBuf, start: pos, end: pos + elen, limit: 2))
+                            }
+                        }
+                    }
+                    if !fuzzyHits.isEmpty {
+                        let rawSlice = String(rawChars[pos..<(pos + elen)])
+                        var seenFuzzy = Set<String>()
+                        for hit in fuzzyHits.prefix(3) where seenFuzzy.insert(hit.entry.text).inserted {
+                            // Guard: short (<=4-char) non-proper-noun English fuzzy matches (e.g. `bagit` -> `bait`)
+                            // must not swallow valid CN+EN splits like `ba + git`.
+                            if hit.entry.text.count <= 4 && !hit.entry.isProperNoun { continue }
+                            let lenBonus = Double(elen) * 1.05
+                            edges.append((
+                                elen,
+                                DecodedSegment(rawSlice: rawSlice, text: hit.entry.text, isEnglish: true, isProperNoun: hit.entry.isProperNoun),
+                                hit.entry.score + lenBonus - 2.6 + hit.penalty,
+                                abs(hit.penalty), true
+                            ))
+                        }
+                    }
+                }
+            }
+
+            // 8. Non-alpha literal run (digits / hyphens / punctuation) or raw character fallback so DP never dead-ends
+            if !isAlpha0 {
+                var runEnd = pos + 1
+                while runEnd < L {
+                    let b = lowerBytes[runEnd]
+                    if b >= UInt8(ascii: "a") && b <= UInt8(ascii: "z") { break }
+                    runEnd += 1
+                }
+                let runLen = runEnd - pos
+                let rawSlice = String(rawChars[pos..<runEnd])
+                edges.append((
+                    runLen,
+                    DecodedSegment(rawSlice: rawSlice, text: rawSlice, isEnglish: true),
+                    Double(runLen) * 1.5, 0.0, false
+                ))
+            } else if edges.isEmpty {
+                let rawSlice = String(rawChars[pos])
+                edges.append((
+                    1,
+                    DecodedSegment(rawSlice: rawSlice, text: rawSlice, isEnglish: true),
+                    -6.0, 0.0, false
+                ))
+            }
+
+            // Expand beam
+            for st in trimmedBeam {
+                for e in edges {
+                    if e.isFuzzy && st.fuzzyCount >= 1 { continue }
+                    let nextPos = pos + e.len
+                    var nextSegs = st.segments
+                    nextSegs.append(e.seg)
+                    let switchPen = (!st.segments.isEmpty && st.lastIsEnglish != e.seg.isEnglish) ? -0.35 : 0.0
+                    let nextState = PathState(
+                        score: st.score + e.score + switchPen,
+                        segments: nextSegs,
+                        fuzzyPenalty: st.fuzzyPenalty + e.fuzzyPen,
+                        fuzzyCount: st.fuzzyCount + (e.isFuzzy ? 1 : 0),
+                        lastIsEnglish: e.seg.isEnglish,
+                        consumed: nextPos
+                    )
+                    states[nextPos].append(nextState)
+                }
+            }
+        }
+
+        // Collect & score final full-span paths
+        let finalStates = states[L]
+        var bestByText: [String: Candidate] = [:]
+        bestByText.reserveCapacity(finalStates.count + 4)
+
+        let hasTopics = memSnap.hasActiveTopics
+        let hasMargins = memSnap.hasUserMargins
+        let hasForgotten = memSnap.hasForgotten
+
+        for st in finalStates {
+            let text = joinSegments(st.segments)
+            guard !text.isEmpty else { continue }
+            var totalScore = st.score
+            if hasTopics {
+                totalScore += memSnap.cacheBonus(forCandidateText: text, segments: st.segments) * 2.5
+            }
+            if hasMargins {
+                totalScore += memSnap.contextMarginBonus(
+                    rawCode: lowerStr,
+                    text: text,
+                    precedingText: context.precedingText,
+                    appPrior: context.appPrior
+                ) * 2.5
+            }
+            if hasForgotten && memSnap.isForgotten(rawCode: lowerStr, text: text) {
+                totalScore += UserMemorySnapshot.forgottenScorePenalty
+            }
+            // Note: Candidate.fuzzyPenalty is conventionally stored as negative (matching legacy Lattice) OR magnitude;
+            // G15NeuralEngine checks `fb.fuzzyPenalty < -0.01`, so store negative penalty `-st.fuzzyPenalty`.
+            let cand = Candidate(
+                text: text,
+                rawCode: rawCode,
+                score: totalScore,
+                source: .l1Lexicon,
+                segments: st.segments,
+                consumedCodeLength: L,
+                fuzzyPenalty: -st.fuzzyPenalty
+            )
+            if let prev = bestByText[text], prev.score >= cand.score { continue }
+            bestByText[text] = cand
+        }
+
+        if bestByText[rawCode] == nil {
+            bestByText[rawCode] = Candidate(
+                text: rawCode,
+                rawCode: rawCode,
+                score: -999.0,
+                source: .l1Lexicon,
+                segments: [DecodedSegment(rawSlice: rawCode, text: rawCode, isEnglish: true)],
+                consumedCodeLength: L
+            )
+        }
+
+        return bestByText.values
+            .sorted { $0.score != $1.score ? $0.score > $1.score : $0.text < $1.text }
+            .prefix(topK)
+            .map { $0 }
+    }
+
+    /// Interleave shorter dictionary prefix candidates into long-clause candidate lists for IMKit partial selection.
+    /// Keeps Top-3 full-span candidates untouched at slots 0..2, surfaces top-3 longest prefix phrases on page 1
+    /// (slots 3..5) for quick partial commit, and appends remaining full-span + prefix items for paging.
+    public func interleavePrefixCandidates(
+        rawCode: String,
+        context: TypingContext,
+        fullSpanCandidates: [Candidate],
+        limit: Int
+    ) -> [Candidate] {
+        guard rawCode.count >= 4, limit > 0 else {
+            return Array(fullSpanCandidates.prefix(limit))
+        }
+        let memSnap = userMemory.snapshot()
+        let lower = rawCode.lowercased()
+        let lowerBytes = Array(lower.utf8)
+
+        var seen = Set(fullSpanCandidates.prefix(3).map(\.text))
+        var prefixes: [Candidate] = []
+        let maxPrefLen = min(rawCode.count - 2, 10)
+        var plen = maxPrefLen - (maxPrefLen % 2)
+        while plen >= 2 && prefixes.count < 12 {
+            let slice = String(lower.prefix(plen))
+            let hits = lookupChineseMerged(code: slice, memSnap: memSnap, limit: 3)
+            for entry in hits where seen.insert(entry.text).inserted {
+                prefixes.append(Candidate(
+                    text: entry.text,
+                    rawCode: rawCode,
+                    score: entry.score - 10.0 - Double(rawCode.count - plen),
+                    source: .l1Lexicon,
+                    segments: [DecodedSegment(rawSlice: slice, text: entry.text, isEnglish: false)],
+                    consumedCodeLength: plen
+                ))
+            }
+            plen -= 2
+        }
+        // Also surface leading English word prefix if long mixed code starts with an English word (e.g. `pytorchxylm` -> `PyTorch`)
+        if let mmap = mmapLexicon {
+            lowerBytes.withUnsafeBufferPointer { buf in
+                mmap.stepEnglishTrie(bytes: buf, startingAt: 0, maxLength: min(rawCode.count - 1, 16), minLength: 2) { elen, hit in
+                    let entry = mmap.entry(from: hit)
+                    if seen.insert(entry.text).inserted {
+                        let slice = String(rawCode.prefix(elen))
+                        prefixes.insert(Candidate(
+                            text: entry.text,
+                            rawCode: rawCode,
+                            score: entry.score - 9.0,
+                            source: .l1Lexicon,
+                            segments: [DecodedSegment(rawSlice: slice, text: entry.text, isEnglish: true, isProperNoun: entry.isProperNoun)],
+                            consumedCodeLength: elen
+                        ), at: 0)
+                    }
+                }
+            }
+        }
+        if let overlay = lexicon?.englishOverlaySnapshot(), overlay.hasEntries {
+            lowerBytes.withUnsafeBufferPointer { buf in
+                for elen in stride(from: min(rawCode.count - 1, 16), through: 2, by: -1) {
+                    for entry in overlay.lookupExact(lowerBytes: buf, start: 0, end: elen).prefix(1) where seen.insert(entry.text).inserted {
+                        let slice = String(rawCode.prefix(elen))
+                        prefixes.insert(Candidate(
+                            text: entry.text,
+                            rawCode: rawCode,
+                            score: entry.score - 8.5,
+                            source: .l1Lexicon,
+                            segments: [DecodedSegment(rawSlice: slice, text: entry.text, isEnglish: entry.isEnglish, isProperNoun: entry.isProperNoun)],
+                            consumedCodeLength: elen
+                        ), at: 0)
+                    }
+                }
+            }
+        }
+
+        // Preserve strict candidate monotonicity (`consumedCodeLength` non-increasing):
+        // full-span candidates first (at least Top-3), then longest prefixes sorted by descending consumedCodeLength.
+        prefixes.sort {
+            if $0.consumedCodeLength != $1.consumedCodeLength { return $0.consumedCodeLength > $1.consumedCodeLength }
+            return $0.score > $1.score
+        }
+
+        var out = Array(fullSpanCandidates.prefix(4))
+        var outSeen = Set(out.map(\.text))
+        for p in prefixes where outSeen.insert(p.text).inserted {
+            out.append(p)
+            if out.count >= limit { break }
+        }
+        return Array(out.prefix(limit))
+    }
+
+    // MARK: - Private Helpers
+
+    private func decodeSingleKey(rawCode: String, memSnap: UserMemorySnapshot, topK: Int) -> [Candidate] {
+        guard let firstChar = rawCode.first else { return [] }
+        // Preserve explicit single uppercase ASCII letter (e.g. "A", "O") as Top-1
+        if firstChar.isASCII && firstChar.isUppercase {
+            return [Candidate(
+                text: rawCode,
+                rawCode: rawCode,
+                score: 10.0,
+                source: .l1Lexicon,
+                segments: [DecodedSegment(rawSlice: rawCode, text: rawCode, isEnglish: true)],
+                consumedCodeLength: 1
+            )]
+        }
+        let lower = rawCode.lowercased()
+        guard let ch = lower.first else { return [] }
+        let entries = lookupChineseInitialMerged(initial: ch, memSnap: memSnap, limit: max(topK, 10))
+        var out: [Candidate] = []
+        out.reserveCapacity(entries.count + 1)
+        var seen = Set<String>()
+        for entry in entries where seen.insert(entry.text).inserted {
+            out.append(Candidate(
+                text: entry.text,
+                rawCode: rawCode,
+                score: entry.score,
+                source: .l1Lexicon,
+                segments: [DecodedSegment(rawSlice: rawCode, text: entry.text, isEnglish: false)],
+                consumedCodeLength: 1
+            ))
+        }
+        if seen.insert(rawCode).inserted {
+            out.append(Candidate(
+                text: rawCode,
+                rawCode: rawCode,
+                score: -10.0,
+                source: .l1Lexicon,
+                segments: [DecodedSegment(rawSlice: rawCode, text: rawCode, isEnglish: true)],
+                consumedCodeLength: 1
+            ))
+        }
+        return Array(out.prefix(topK))
+    }
+
+    private func lookupChineseMerged(code: String, memSnap: UserMemorySnapshot, limit: Int) -> [LexiconEntry] {
+        var combined: [LexiconEntry] = []
+        if let mmap = mmapLexicon {
+            combined.append(contentsOf: mmap.lookupChinese(spCode: code, limit: limit))
+        }
+        if let lex = lexicon {
+            combined.append(contentsOf: lex.lookupChinese(spCode: code, limit: limit))
+        }
+        return memSnap.applyUserFreqBoosts(combined, rawCode: code, limit: limit, isSingleInitialKey: false, includeUserChinesePhrases: true)
+    }
+
+    private func lookupChineseOddMerged(prefix: String, memSnap: UserMemorySnapshot, limit: Int) -> [LexiconEntry] {
+        var combined: [LexiconEntry] = []
+        let exactLen = prefix.count + 1
+        if let mmap = mmapLexicon {
+            combined.append(contentsOf: mmap.lookupChineseOddPrefix(spPrefix: prefix, exactCodeLength: exactLen, limit: limit))
+        }
+        if let lex = lexicon {
+            combined.append(contentsOf: lex.lookupChinesePrefix(spPrefix: prefix, exactCodeLength: exactLen, limit: limit))
+        }
+        combined.append(contentsOf: memSnap.userPhrases(matchingPrefix: prefix, exactCodeLength: exactLen))
+        return UserMemorySnapshot.deduplicateOverlayEntries(combined, limit: limit)
+    }
+
+    private func lookupChineseInitialMerged(initial: Character, memSnap: UserMemorySnapshot, limit: Int) -> [LexiconEntry] {
+        var combined: [LexiconEntry] = []
+        if let mmap = mmapLexicon {
+            combined.append(contentsOf: mmap.lookupChineseInitial(initial: initial, limit: limit))
+        }
+        if let lex = lexicon {
+            combined.append(contentsOf: lex.lookupChineseInitial(initial: initial, limit: limit))
+        }
+        return memSnap.applyUserFreqBoosts(combined, rawCode: String(initial), limit: limit, isSingleInitialKey: true, includeUserChinesePhrases: false)
+    }
+
+    private func preserveExplicitUppercase(rawSlice: String, canonical: String) -> String {
+        if rawSlice.contains(where: \.isUppercase) && canonical.lowercased() == rawSlice.lowercased() {
+            return rawSlice
+        }
+        return canonical
+    }
+
+    private func joinSegments(_ segments: [DecodedSegment]) -> String {
+        var out = ""
+        for (i, seg) in segments.enumerated() {
+            if i > 0, let last = out.last, let first = seg.text.first {
+                // Insert space before an ASCII word preceded by an ASCII letter or standalone digit
+                // (`error` + `code` -> `error code`, `5` + `percent` -> `5 percent`),
+                // while keeping English word + trailing version/digit glued tightly (`Python` + `3` -> `Python3`).
+                let lastIsAsciiAlnum = MixedTextFormatter.isASCIIAlphaNum(last)
+                let firstIsAsciiLetter = first.isASCII && first.isLetter
+                if lastIsAsciiAlnum && firstIsAsciiLetter {
+                    out.append(" ")
+                }
+            }
+            out.append(seg.text)
+        }
+        return formatter.applyPanguSpacing(out)
+    }
+}

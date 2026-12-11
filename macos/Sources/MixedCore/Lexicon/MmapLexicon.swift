@@ -10,11 +10,7 @@ public struct EntryFlags: OptionSet, Sendable, Equatable {
     public static let isLowFreqTitleCase4 = EntryFlags(rawValue: 1 << 6), isKnownTech3 = EntryFlags(rawValue: 1 << 7)
     public static let isFuzzyEligible = EntryFlags(rawValue: 1 << 8), isEnglish = EntryFlags(rawValue: 1 << 9)
 
-    private static let classMap: [CrossLingualClass?] = [
-        nil, .llm, .aiConcept, .programmingLang, .frameworkUI, .devOpsInfra, .databaseStorage, .genericTechEn, .genericProseEn,
-    ]
     @inline(__always) public var classID: UInt8 { UInt8((rawValue >> 12) & 0xF) }
-    public var crossLingualClass: CrossLingualClass? { Int(classID) < Self.classMap.count ? Self.classMap[Int(classID)] : nil }
 }
 
 /// Zero-allocation packed entry view inside `lexicon.bin`.

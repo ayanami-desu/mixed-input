@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Fast, reliable macOS Release rebuild + signed in-place deploy + forced IMK refresh.
-# Usage: bash scripts/deploy_app.sh
+# Full macOS Release rebuild + signed in-place deploy + forced IMK refresh.
+# Use this ONLY when changing the outer IMK shell (`MixedInputApp`), UI, or XPC protocol.
+# For engine/model/decoder updates without disconnecting open apps, use `bash scripts/hot_update_engine.sh`.
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DERIVED_DATA="${REPO_ROOT}/macos/.build/DerivedData"
@@ -23,7 +24,14 @@ xcodebuild \
   DEVELOPMENT_TEAM="" \
   build
 
-echo "=== [2/5] 校验并重签主程序与内嵌 Helper ==="
+echo "=== [2/5] 校验并重签内嵌 XPC 引擎、Helper 与主程序 ==="
+XPC_IN_BUILD="${BUILT_APP}/Contents/XPCServices/MixedInputEngine.xpc"
+if [ ! -d "${XPC_IN_BUILD}" ]; then
+  echo "ERROR: Missing embedded XPC service at ${XPC_IN_BUILD}" >&2
+  exit 1
+fi
+codesign --force --sign - "${XPC_IN_BUILD}"
+
 HELPER_IN_BUILD="${BUILT_APP}/Contents/Helpers/MixedInputManager.app"
 if [ -d "${HELPER_IN_BUILD}" ]; then
   codesign --force --sign - "${HELPER_IN_BUILD}"
@@ -33,9 +41,12 @@ codesign --verify --deep --strict "${BUILT_APP}"
 
 echo "=== [3/5] 就地安装至 ${INSTALLED_APP} ==="
 mkdir -p "${HOME}/Library/Input Methods"
-# Remove stale _CodeSignature / Helpers / Resources before ditto while keeping the top-level .app folder intact
-# so HIToolbox never purges MixedInput from enabled input sources and deleted resources never break codesign.
-rm -rf "${INSTALLED_APP}/Contents/_CodeSignature" "${INSTALLED_APP}/Contents/Helpers" "${INSTALLED_APP}/Contents/Resources"
+# Keep the top-level .app folder intact so HIToolbox never purges MixedInput from enabled input sources.
+rm -rf \
+  "${INSTALLED_APP}/Contents/_CodeSignature" \
+  "${INSTALLED_APP}/Contents/Helpers" \
+  "${INSTALLED_APP}/Contents/XPCServices" \
+  "${INSTALLED_APP}/Contents/Resources"
 ditto "${BUILT_APP}" "${INSTALLED_APP}"
 codesign --verify --deep --strict "${INSTALLED_APP}"
 
@@ -55,21 +66,19 @@ if [ -x "${LSREGISTER}" ]; then
   fi
 fi
 
-# Silently prewarm MixedInputManager through LaunchServices so macOS finishes cold
-# code-signature/LaunchServices evaluation during deploy instead of on the user's first click.
 if [ -d "${INSTALLED_HELPER}" ]; then
   open -g -j -W -a "${INSTALLED_HELPER}" --args --prewarm >/dev/null 2>&1 || true
 fi
 
-echo "=== [5/5] 强制重启 IMK 与系统输入法服务并重连 ==="
+echo "=== [5/5] 重启 IMK 外壳与独立引擎进程 ==="
 pkill -x MixedInputManager >/dev/null 2>&1 || true
+pkill -9 -x MixedInputEngine >/dev/null 2>&1 || true
 pkill -x MixedInputApp >/dev/null 2>&1 || true
 killall TextInputMenuAgent TextInputSwitcher CursorUIViewService >/dev/null 2>&1 || true
 sleep 0.6
 
 swift "${REPO_ROOT}/scripts/register_input_method.swift" "${INSTALLED_APP}" || true
 
-# Programmatically bounce input source (ABC -> MixedInput) so HIToolbox immediately spawns & binds the new MixedInputApp.
 swift - <<'SWIFT'
 import Carbon
 import Foundation
@@ -98,4 +107,4 @@ SWIFT
 echo ""
 echo "=== 部署状态检查 ==="
 codesign --verify --deep --strict "${INSTALLED_APP}" && echo "codesign: OK"
-pgrep -fl MixedInputApp || echo "等待首次按键唤醒 MixedInputApp"
+pgrep -fl "MixedInput(App|Engine)" || echo "等待首次按键唤醒 MixedInputApp / MixedInputEngine"

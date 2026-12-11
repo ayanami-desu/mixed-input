@@ -382,13 +382,15 @@ extension MixedInputController {
     }
 
     func captureContext(from client: IMKTextInput) -> TypingContext {
-        let base = SharedRuntime.shared.contextProvider.captureContext {
+        SharedRuntime.shared.contextProvider.captureContext {
             let sel = client.selectedRange()
-            guard sel.location != NSNotFound, sel.location > 0 else { return nil }
+            guard sel.location != NSNotFound else { return nil }
+            if sel.location == 0 {
+                return sel.length == 0 ? "" : nil
+            }
             let length = min(64, sel.location)
             let range = NSRange(location: sel.location - length, length: length)
             return client.attributedSubstring(from: range)?.string
         }
-        return base.withWorkspaceTier2(SharedRuntime.shared.currentWorkspaceTier2Tokens())
     }
 }

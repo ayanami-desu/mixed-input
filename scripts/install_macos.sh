@@ -42,21 +42,6 @@ if [ ! -f "${RIME_WANXIANG_DIR}/dicts/jichu.dict.yaml" ]; then
   rm -f "${WX_ZIP}"
 fi
 
-if [ ! -f "${APP_SUPPORT}/wanxiang-lts-zh-hans.gram" ]; then
-  echo "正在下载万象语法模型 wanxiang-lts-zh-hans.gram (~366 MiB)..."
-  curl -fsSL "https://github.com/amzxyz/RIME-LMDG/releases/download/LTS/wanxiang-lts-zh-hans.gram" -o "${APP_SUPPORT}/wanxiang-lts-zh-hans.gram"
-fi
-
-GRAM_ARGS=()
-if [ -f "${APP_SUPPORT}/wanxiang-lts-zh-hans.gram" ]; then
-  GRAM_ARGS=(--gram "${APP_SUPPORT}/wanxiang-lts-zh-hans.gram")
-fi
-
-CLASS_LM_ARGS=()
-if [ -f "${REPO_ROOT}/config/class_lm.json" ]; then
-  CLASS_LM_ARGS=(--class-lm "${REPO_ROOT}/config/class_lm.json")
-fi
-
 GENERAL_EN_ARGS=()
 if [ -f "${REPO_ROOT}/ml/build/en_expanded_vocab.tsv" ]; then
   GENERAL_EN_ARGS=(--general-en-dict "${REPO_ROOT}/ml/build/en_expanded_vocab.tsv")
@@ -81,15 +66,13 @@ PYTHONPATH="${REPO_ROOT}/ml/src" python3 -m mixed_ml.lexicon_compiler \
   --en-dict "${REPO_ROOT}/config/en_dicts/tech_supplement.txt" \
   ${GENERAL_EN_ARGS[@]+"${GENERAL_EN_ARGS[@]}"} \
   --rime-mixed-table "${RIME_ICE_DIR}/en_dicts/cn_en_flypy.txt" \
-  --hotwords "${HOTWORDS_DST}" \
-  ${CLASS_LM_ARGS[@]+"${CLASS_LM_ARGS[@]}"} \
-  ${GRAM_ARGS[@]+"${GRAM_ARGS[@]}"}
+  --hotwords "${HOTWORDS_DST}"
 
 echo "=== [3/6] 生成 Xcode 工程 (XcodeGen) ==="
 cd "${REPO_ROOT}/macos"
 xcodegen generate
 
-echo "=== [4/6] 编译 Release 版 MixedInputApp (纯 Swift 单进程) ==="
+echo "=== [4/6] 编译 Release 版 MixedInputApp (外壳 + XPC 独立引擎) ==="
 DERIVED_DATA="${REPO_ROOT}/macos/.build/DerivedData"
 xcodebuild \
   -project MixedInput.xcodeproj \
@@ -146,4 +129,4 @@ echo "3. 如需深度前文上下文，请点击输入法菜单栏中的【授�
 echo "4. 只读二进制词库: ${APP_SUPPORT}/lexicon.bin"
 echo "5. 个人记忆库: ${APP_SUPPORT}/user.sqlite（首次启动自动迁移旧 lexicon.sqlite）"
 echo "6. 用户热词路径: ${HOTWORDS_DST}"
-echo "7. 英文统计语言模型（可选）: ${APP_SUPPORT}/en_lm.bin"
+echo "7. G1.5 神经流式模型目录: ${APP_SUPPORT}/models/g15"

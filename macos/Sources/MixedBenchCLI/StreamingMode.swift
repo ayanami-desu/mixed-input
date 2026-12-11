@@ -62,7 +62,9 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
     let mmapLexicon = config.loadMmapLexicon(from: lexiconBinPath)
     let lexicon = config.makeLexicon(logNoiseStats: true)
     let userMemory = UserMemory(sqliteURL: nil, hanziToCodes: mmapLexicon.buildSingleCharPhoneticMap())
-    let engine = config.makeEngine(lexicon: lexicon, mmapLexicon: mmapLexicon, userMemory: userMemory)
+    let built = config.makeInputEngine(lexicon: lexicon, mmapLexicon: mmapLexicon, userMemory: userMemory)
+    let activeEngine = built.engine
+    let engine = built.base
 
     let rawText = try String(contentsOfFile: opts.datasetPath, encoding: .utf8)
     let jsonDecoder = JSONDecoder()
@@ -124,7 +126,14 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
             guard k <= chars.count else { break }
             let prefix = String(chars[0..<k])
             let t0 = DispatchTime.now().uptimeNanoseconds
-            let (cands, stageTimings) = engine.decodeWithTimings(rawCode: prefix, context: ctx, limit: 63, includePrefixes: true)
+            let cands: [Candidate]
+            let stageTimings: DecodeStageTimings
+            if let mixed = activeEngine as? MixedEngine {
+                (cands, stageTimings) = mixed.decodeWithTimings(rawCode: prefix, context: ctx, limit: 63, includePrefixes: true)
+            } else {
+                cands = activeEngine.decode(rawCode: prefix, context: ctx, limit: 63, includePrefixes: true)
+                stageTimings = DecodeStageTimings()
+            }
             let t1 = DispatchTime.now().uptimeNanoseconds
             let elapsedMs = Double(t1 &- t0) / 1_000_000.0
             allLatencies.append(elapsedMs)

@@ -112,6 +112,7 @@ func runParagraphMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
     var outputRows: [String] = []
 
     let decodeLimit = max(5, opts.topK)
+    var sharedG15Template: G15NeuralEngine? = nil
 
     for line in rawText.components(separatedBy: .newlines) {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -128,12 +129,25 @@ func runParagraphMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
 
         // Two fully isolated chains per paragraph (fresh in-memory UserMemory + invalidated decoder cache).
         let realMemory = UserMemory(sqliteURL: nil, hanziToCodes: sharedPhoneticMap)
-        let realEngine = config.makeEngine(lexicon: lexicon, mmapLexicon: mmapLexicon, userMemory: realMemory)
-        realEngine.decoder.invalidateCache()
+        let realBuilt = config.makeInputEngine(
+            lexicon: lexicon,
+            mmapLexicon: mmapLexicon,
+            userMemory: realMemory,
+            sharedG15Template: sharedG15Template
+        )
+        if sharedG15Template == nil { sharedG15Template = realBuilt.g15 }
+        let realEngine = realBuilt.engine
+        realBuilt.base.decoder.invalidateCache()
 
         let oracleMemory = UserMemory(sqliteURL: nil, hanziToCodes: sharedPhoneticMap)
-        let oracleEngine = config.makeEngine(lexicon: lexicon, mmapLexicon: mmapLexicon, userMemory: oracleMemory)
-        oracleEngine.decoder.invalidateCache()
+        let oracleBuilt = config.makeInputEngine(
+            lexicon: lexicon,
+            mmapLexicon: mmapLexicon,
+            userMemory: oracleMemory,
+            sharedG15Template: sharedG15Template
+        )
+        let oracleEngine = oracleBuilt.engine
+        oracleBuilt.base.decoder.invalidateCache()
 
         var realPreceding = ""
         var oraclePreceding = ""

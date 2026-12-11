@@ -17,7 +17,6 @@ from mixed_ml.lexicon_binary import (
     score_to_score_q,
     write_lexicon_bin,
 )
-from mixed_ml.rime_gram import RimeGramReader, rime_encode
 from mixed_ml.shuangpin import DEFAULT_XIAOHE_PATH, ShuangpinScheme
 
 DEFAULT_CN_TECH_SUPPLEMENT_PATH = (
@@ -426,10 +425,9 @@ def _collect_lexicon_entries(
     general_en_dicts: Optional[List[Path]] = None,
     min_general_en_weight: int = 5,
     hotwords_yaml: Optional[Path] = None,
-    gram_reader: Optional[RimeGramReader] = None,
     clean_noise: bool = False,
 ) -> Dict[str, Any]:
-    """Parse, clean, calibrate, and deduplicate Chinese, mixed CN-EN, and English entries."""
+    """Parse, clean, and deduplicate Chinese, mixed CN-EN, and English entries."""
     # Deduplicate Chinese entries keeping max weight per (sp_code, text), while
     # protecting explicitly weighted entries (`8105`/`base`) from being overwritten
     # by flat-default (`weight=100`) extension/unannotated dictionaries.
@@ -437,28 +435,13 @@ def _collect_lexicon_entries(
     cn_explicit: set[Tuple[str, str]] = set()
     mixed_best: Dict[Tuple[str, str], Tuple[str, int]] = {}
     char_pinyins: Dict[str, List[Tuple[str, int]]] = {}
-    gram_weight_cache_curated: Dict[str, int] = {}
-    gram_weight_cache_unannotated: Dict[str, int] = {}
-    gram_raw_cache: Dict[str, Tuple[Optional[float], Optional[float]]] = {}
 
     cn_skipped = 0
-    cn_calibrated_curated = 0
-    cn_calibrated_unannotated = 0
     raw_by_source: Counter[str] = Counter()
     kept_by_source: Counter[str] = Counter()
     kept_by_source_len: Dict[str, Counter[int]] = defaultdict(Counter)
 
-    def gram_scores(text: str) -> Tuple[Optional[float], Optional[float]]:
-        assert gram_reader is not None
-        cached = gram_raw_cache.get(text)
-        if cached is not None:
-            return cached
-        enc = rime_encode(text)
-        res = (gram_reader.exact_bytes(enc), gram_reader.exact_bytes(enc + b"$"))
-        gram_raw_cache[text] = res
-        return res
-
-    gram_scores_fn = gram_scores if gram_reader is not None else None
+    gram_scores_fn = None
 
     for dict_path in rime_dicts or []:
         parsed_rows = list(parse_rime_dict_yaml(dict_path))
@@ -493,17 +476,7 @@ def _collect_lexicon_entries(
                 continue
 
             key = (sp_code, text)
-            if is_flat_curated and gram_reader is not None:
-                if key in cn_explicit:
-                    continue
-                cal_w = gram_weight_cache_curated.get(text)
-                if cal_w is None:
-                    cal_w = gram_reader.calibrate_flat_weight(text, is_unannotated=False)
-                    gram_weight_cache_curated[text] = cal_w
-                weight = cal_w
-                cn_calibrated_curated += 1
-            else:
-                cn_explicit.add(key)
+            cn_explicit.add(key)
 
             prev = cn_best.get(key)
             if prev is None or weight > prev[1]:
@@ -532,13 +505,6 @@ def _collect_lexicon_entries(
             key = (sp_code, text)
             if key in cn_explicit:
                 continue
-            if gram_reader is not None and weight == 100:
-                cal_w = gram_weight_cache_unannotated.get(text)
-                if cal_w is None:
-                    cal_w = gram_reader.calibrate_flat_weight(text, is_unannotated=True)
-                    gram_weight_cache_unannotated[text] = cal_w
-                weight = cal_w
-                cn_calibrated_unannotated += 1
             prev = cn_best.get(key)
             if prev is None or weight > prev[1]:
                 if prev is None:
@@ -643,8 +609,6 @@ def _collect_lexicon_entries(
         "mixed_best": mixed_best,
         "en_best": en_best,
         "cn_skipped": cn_skipped,
-        "cn_calibrated_curated": cn_calibrated_curated,
-        "cn_calibrated_unannotated": cn_calibrated_unannotated,
         "raw_by_source": dict(raw_by_source),
         "kept_by_source": dict(kept_by_source),
         "kept_by_source_len": {k: dict(sorted(v.items())) for k, v in kept_by_source_len.items()},
@@ -663,14 +627,12 @@ def compile_binary_lexicon(
     general_en_dicts: Optional[List[Path]] = None,
     min_general_en_weight: int = 5,
     hotwords_yaml: Optional[Path] = None,
-    gram_path: Optional[Path] = None,
     class_lm_path: Optional[Path] = DEFAULT_CLASS_LM_PATH,
     clean_noise: bool = True,
     max_symspell_words: Optional[int] = 35_000,
 ) -> Dict[str, Any]:
     """Compile cleaned dictionaries into Spec A zero-copy `lexicon.bin`."""
     scheme = ShuangpinScheme.from_json(scheme_path)
-    gram_reader = RimeGramReader(gram_path) if (gram_path is not None and gram_path.exists()) else None
     class_map = load_class_token_map(class_lm_path)
 
     collected = _collect_lexicon_entries(
@@ -684,7 +646,6 @@ def compile_binary_lexicon(
         general_en_dicts=general_en_dicts,
         min_general_en_weight=min_general_en_weight,
         hotwords_yaml=hotwords_yaml,
-        gram_reader=gram_reader,
         clean_noise=clean_noise,
     )
 
@@ -755,8 +716,6 @@ def compile_binary_lexicon(
     bin_stats.update(
         {
             "cn_skipped": collected["cn_skipped"],
-            "cn_calibrated_curated": collected["cn_calibrated_curated"],
-            "cn_calibrated_unannotated": collected["cn_calibrated_unannotated"],
             "raw_by_source": collected["raw_by_source"],
             "kept_by_source": collected["kept_by_source"],
             "kept_by_source_len": collected["kept_by_source_len"],
@@ -812,16 +771,10 @@ def main() -> None:
     )
     parser.add_argument("--hotwords", type=Path, default=None)
     parser.add_argument(
-        "--gram",
-        type=Path,
-        default=None,
-        help="Optional Rime Octagram .gram model used to calibrate flat-weight (100) ext/tencent entries.",
-    )
-    parser.add_argument(
         "--class-lm",
         type=Path,
         default=DEFAULT_CLASS_LM_PATH,
-        help="Optional config/class_lm.json used to tag 4-bit classID in EntryFlags.",
+        help="Optional class token map JSON used to tag 4-bit classID in EntryFlags.",
     )
     args = parser.parse_args()
 
@@ -837,7 +790,6 @@ def main() -> None:
         general_en_dicts=args.general_en_dict,
         min_general_en_weight=args.min_general_en_weight,
         hotwords_yaml=args.hotwords,
-        gram_path=args.gram,
         class_lm_path=args.class_lm,
         clean_noise=True,
         max_symspell_words=args.max_symspell_words,

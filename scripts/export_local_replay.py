@@ -33,7 +33,7 @@ DEFAULT_LOG = Path.home() / ".config" / "mixed-input" / "friction_log.jsonl"
 DEFAULT_OUT = Path.home() / ".config" / "mixed-input" / "personal_replay.jsonl"
 DEFAULT_HELDOUT_OUT = Path.home() / ".config" / "mixed-input" / "personal_heldout.jsonl"
 DEFAULT_LEXICON_BIN = Path.home() / "Library" / "Application Support" / "MixedInput" / "lexicon.bin"
-DEFAULT_GRAM = Path.home() / "Library" / "Application Support" / "MixedInput" / "wanxiang-lts-zh-hans.gram"
+DEFAULT_G15_DIR = Path.home() / "Library" / "Application Support" / "MixedInput" / "models" / "g15"
 DEFAULT_SCHEME = REPO_ROOT / "config" / "shuangpin" / "xiaohe.json"
 DEFAULT_HOTWORDS = Path.home() / ".config" / "mixed-input" / "hotwords.yaml"
 DEFAULT_BENCH_BIN = REPO_ROOT / "macos" / ".build" / "release" / "mixed-bench"
@@ -191,7 +191,7 @@ def run_bench_summary(
     dataset_path: Path,
     lexicon_bin_path: Path,
     scheme_path: Path,
-    gram_path: Optional[Path],
+    g15_dir: Optional[Path],
     hotwords_path: Optional[Path],
     work_dir: Path,
     tag: str,
@@ -210,13 +210,8 @@ def run_bench_summary(
         "--summary-json",
         str(sum_path),
     ]
-    if gram_path and gram_path.exists():
-        cmd.extend(["--gram", str(gram_path)])
-    neural_lm = lexicon_bin_path.parent / "models" / "neural_lm.mlmodelc"
-    if not neural_lm.exists():
-        neural_lm = DEFAULT_LEXICON_BIN.parent / "models" / "neural_lm.mlmodelc"
-    if neural_lm.exists():
-        cmd.extend(["--neural-lm", str(neural_lm)])
+    if g15_dir and g15_dir.exists():
+        cmd.extend(["--g15-dir", str(g15_dir)])
     if hotwords_path and hotwords_path.exists():
         cmd.extend(["--hotwords", str(hotwords_path)])
     proc = subprocess.run(cmd, capture_output=True, text=True)
@@ -271,7 +266,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--bench-bin", type=Path, default=DEFAULT_BENCH_BIN)
     parser.add_argument("--lexicon-bin", type=Path, default=DEFAULT_LEXICON_BIN)
     parser.add_argument("--scheme", type=Path, default=DEFAULT_SCHEME)
-    parser.add_argument("--gram", type=Path, default=DEFAULT_GRAM)
+    parser.add_argument("--g15-dir", type=Path, default=DEFAULT_G15_DIR)
     parser.add_argument("--hotwords", type=Path, default=DEFAULT_HOTWORDS)
     args = parser.parse_args(argv)
 
@@ -325,7 +320,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         with tempfile.TemporaryDirectory(prefix="mixed_local_replay_") as tmp_str:
             work_dir = Path(tmp_str)
             cold_sum = run_bench_summary(
-                args.bench_bin, eval_target, args.lexicon_bin, args.scheme, args.gram, args.hotwords, work_dir, "cold"
+                args.bench_bin, eval_target, args.lexicon_bin, args.scheme, args.g15_dir, args.hotwords, work_dir, "cold"
             )
         print("\n" + format_eval_summary(f"Cold-Start (lexicon.bin) on {eval_target.name}", cold_sum))
 

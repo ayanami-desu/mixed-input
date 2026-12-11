@@ -56,60 +56,17 @@ struct CategoryStats {
     var prefixReachTotal = 0
 }
 
-struct BenchFeatureCandidate: Codable {
-    let text: String
-    let is_gold: Bool
-    let is_cn_hijack: Bool
-    let features: [Double]
-    let fixed_offset: Double?
-
-    init(
-        text: String,
-        is_gold: Bool,
-        is_cn_hijack: Bool,
-        features: [Double],
-        fixed_offset: Double? = nil
-    ) {
-        self.text = text
-        self.is_gold = is_gold
-        self.is_cn_hijack = is_cn_hijack
-        self.features = features
-        self.fixed_offset = fixed_offset
-    }
-}
-
-struct BenchFeatureRow: Codable {
-    let id: String
-    let category: String
-    let expected: String
-    let is_pure_cn_target: Bool
-    let candidates: [BenchFeatureCandidate]
-}
-
 struct BenchCLIOptions {
     let mode: BenchMode
     let lexiconBinPath: String?
     let schemePath: String?
     let datasetPath: String
-    let gramPath: String?
-    let gramWeight: Double
-    let enLMPath: String?
-    let neuralLMPath: String?
-    let neuralLMTokenizerPath: String?
-    let neuralLMWeight: Double
-    let beamWidthOverride: Int?
-    let enableBeamDeduplication: Bool
+    let g15DirPath: String?
     let topK: Int
-    let classLMPath: String?
-    let latticeWeightsPath: String?
-    let rerankerPath: String?
     let hotwordsPath: String?
     let workspaceNoisePath: String?
     let noiseMode: String
-    let disableDisambiguator: Bool
     let enableFuzzyTyping: Bool
-    let dumpV2FeaturesPath: String?
-    let dumpLatticeFeaturesPath: String?
     let verboseFP: Bool
     let sealed: Bool
     let outputPath: String?
@@ -183,44 +140,13 @@ func writeJSONSummary<T: Encodable>(_ summary: T, to path: String) throws {
     try outData.write(to: url, options: .atomic)
 }
 
-func resolveOptionalConfigURL(explicitPath: String?, fileName: String, schemePath: String) -> URL? {
-    if let explicitPath {
-        return URL(fileURLWithPath: explicitPath)
-    }
-    let cwdURL = URL(fileURLWithPath: "config/\(fileName)")
-    if FileManager.default.fileExists(atPath: cwdURL.path) {
-        return cwdURL
-    }
-    let parentURL = URL(fileURLWithPath: "../config/\(fileName)")
-    if FileManager.default.fileExists(atPath: parentURL.path) {
-        return parentURL
-    }
-    let schemeConfigURL = URL(fileURLWithPath: schemePath)
-        .deletingLastPathComponent()
-        .deletingLastPathComponent()
-        .appendingPathComponent(fileName)
-    if FileManager.default.fileExists(atPath: schemeConfigURL.path) {
-        return schemeConfigURL
-    }
-    return nil
-}
-
 struct BenchEngineConfig {
     let scheme: ShuangpinScheme
     let hotwords: [UserHotword]
     let workspaceIdentifiers: [String]
     let workspaceTier2Tokens: Set<String>
     let noiseMode: String
-    let gramLM: RimeGramLM?
-    let gramWeight: Double
-    let englishLM: EnglishStatisticalLM?
-    let neuralLM: CoreMLNeuralLM?
-    let neuralLMWeight: Double
-    let beamWidthOverride: Int?
-    let enableBeamDeduplication: Bool
-    let classLM: CrossLingualClassLM
-    let latticeWeights: LogLinearLatticeWeights
-    let rerankerModel: RerankerModel?
+    let g15DirPath: String?
     let enableFuzzyTyping: Bool
 
     static func load(from opts: BenchCLIOptions, schemePath: String) throws -> BenchEngineConfig {
@@ -252,81 +178,13 @@ struct BenchEngineConfig {
             }
         }
 
-        var gramLM: RimeGramLM?
-        if let gramPath = opts.gramPath {
-            let gramURL = URL(fileURLWithPath: gramPath)
-            guard let loaded = RimeGramLM(url: gramURL) else {
-                fputs("Error: failed to load Rime .gram model at \(gramPath)\n", stderr)
-                exit(1)
-            }
-            gramLM = loaded
-        }
-
-        var englishLM: EnglishStatisticalLM?
-        if let enLMPath = opts.enLMPath {
-            let enLMURL = URL(fileURLWithPath: enLMPath)
-            guard let loaded = EnglishStatisticalLM(url: enLMURL) else {
-                fputs("Error: failed to load EnglishStatisticalLM at \(enLMPath)\n", stderr)
-                exit(1)
-            }
-            englishLM = loaded
-        }
-
-        var neuralLM: CoreMLNeuralLM?
-        if let neuralPath = opts.neuralLMPath {
-            let modelURL = URL(fileURLWithPath: neuralPath)
-            let tokURL: URL
-            if let explicitTok = opts.neuralLMTokenizerPath {
-                tokURL = URL(fileURLWithPath: explicitTok)
-            } else {
-                tokURL = modelURL.deletingLastPathComponent().appendingPathComponent("neural_lm_tokenizer.json")
-            }
-            guard let loaded = CoreMLNeuralLM(modelURL: modelURL, tokenizerURL: tokURL) else {
-                fputs("Error: failed to load CoreML neural LM at \(neuralPath) (tokenizer: \(tokURL.path))\n", stderr)
-                exit(1)
-            }
-            neuralLM = loaded
-        }
-
-        let classLM: CrossLingualClassLM
-        if let classLMURL = resolveOptionalConfigURL(explicitPath: opts.classLMPath, fileName: "class_lm.json", schemePath: schemePath) {
-            classLM = try CrossLingualClassLM.load(from: classLMURL)
-        } else {
-            classLM = .default
-        }
-
-        let latticeWeights: LogLinearLatticeWeights
-        if let lwURL = resolveOptionalConfigURL(explicitPath: opts.latticeWeightsPath, fileName: "lattice_weights.json", schemePath: schemePath) {
-            latticeWeights = try LogLinearLatticeWeights.load(from: lwURL)
-        } else {
-            latticeWeights = .default
-        }
-
-        let rerankerModel: RerankerModel?
-        if opts.disableDisambiguator {
-            rerankerModel = nil
-        } else if let rerankerURL = resolveOptionalConfigURL(explicitPath: opts.rerankerPath, fileName: "reranker_weights.json", schemePath: schemePath) {
-            rerankerModel = try RerankerModel.load(from: rerankerURL)
-        } else {
-            rerankerModel = .default
-        }
-
         return BenchEngineConfig(
             scheme: scheme,
             hotwords: hotwords,
             workspaceIdentifiers: identifiers,
             workspaceTier2Tokens: tier2Tokens,
             noiseMode: opts.noiseMode,
-            gramLM: gramLM,
-            gramWeight: opts.gramWeight,
-            englishLM: englishLM,
-            neuralLM: neuralLM,
-            neuralLMWeight: opts.neuralLMWeight,
-            beamWidthOverride: opts.beamWidthOverride,
-            enableBeamDeduplication: opts.enableBeamDeduplication,
-            classLM: classLM,
-            latticeWeights: latticeWeights,
-            rerankerModel: rerankerModel,
+            g15DirPath: opts.g15DirPath,
             enableFuzzyTyping: opts.enableFuzzyTyping
         )
     }
@@ -369,6 +227,32 @@ struct BenchEngineConfig {
         return mapped
     }
 
+    func makeInputEngine(
+        lexicon: LexiconStore,
+        mmapLexicon: MmapLexicon,
+        userMemory: UserMemory,
+        sharedG15Template: G15NeuralEngine? = nil
+    ) -> (engine: any InputEngine, base: MixedEngine, g15: G15NeuralEngine?) {
+        let base = makeEngine(lexicon: lexicon, mmapLexicon: mmapLexicon, userMemory: userMemory)
+        guard let g15DirPath else {
+            return (base, base, nil)
+        }
+        if let tmpl = sharedG15Template {
+            let rebound = tmpl.rebinding(fallback: base, userMemory: userMemory)
+            return (rebound, base, rebound)
+        }
+        guard let g15 = G15NeuralEngine(
+            modelDirectory: URL(fileURLWithPath: g15DirPath, isDirectory: true),
+            fallback: base,
+            userMemory: userMemory
+        ) else {
+            fputs("Error: failed to load G15NeuralEngine from \(g15DirPath)\n", stderr)
+            exit(1)
+        }
+        fputs("[MixedBenchCLI] Loaded G15NeuralEngine from \(g15DirPath)\n", stderr)
+        return (g15, base, g15)
+    }
+
     func makeEngine(
         lexicon: LexiconStore,
         mmapLexicon: MmapLexicon,
@@ -379,17 +263,7 @@ struct BenchEngineConfig {
             lexicon: lexicon,
             mmapLexicon: mmapLexicon,
             userMemory: userMemory,
-            gramLM: gramLM,
-            gramWeight: gramWeight,
-            beamWidthOverride: beamWidthOverride,
-            enableBeamDeduplication: enableBeamDeduplication,
-            latticeWeights: latticeWeights,
-            classLM: classLM,
-            rerankerModel: rerankerModel,
-            neuralLM: neuralLM,
-            neuralLMWeight: neuralLM != nil ? neuralLMWeight : 0.0,
-            enableFuzzyTyping: enableFuzzyTyping,
-            englishLM: englishLM
+            enableFuzzyTyping: enableFuzzyTyping
         )
     }
 }
@@ -399,7 +273,7 @@ func applyCaseMemorySetup(
     preceding: String,
     appPrior: AppLanguagePrior,
     userMemory: UserMemory,
-    decoder: MixedLatticeDecoder,
+    decoder: LexiconFallbackDecoder,
     memoryDirty: inout Bool
 ) {
     var mutated = false

@@ -47,7 +47,7 @@ private func simulateKSPCAndPrefixReach(
     rawCode: String,
     expected: String,
     context: TypingContext,
-    engine: MixedEngine,
+    engine: any InputEngine,
     formatter: MixedTextFormatter
 ) -> (keystrokes: Int, prefixReach7: Bool?) {
     let cands63 = engine.decode(rawCode: rawCode, context: context, limit: 63, includePrefixes: true)
@@ -140,15 +140,9 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
     let mmapLexicon = config.loadMmapLexicon(from: lexiconBinPath)
     let lexicon = config.makeLexicon(logNoiseStats: true)
     let userMemory = UserMemory(sqliteURL: nil, hanziToCodes: mmapLexicon.buildSingleCharPhoneticMap())
-    let engine = config.makeEngine(lexicon: lexicon, mmapLexicon: mmapLexicon, userMemory: userMemory)
-
-    let v2Reranker = CandidateReranker(
-        model: config.rerankerModel ?? .default,
-        gramLM: config.gramLM,
-        classLM: config.classLM
-    )
-    var v2FeatureRows: [String] = []
-    var latticeFeatureRows: [String] = []
+    let built = config.makeInputEngine(lexicon: lexicon, mmapLexicon: mmapLexicon, userMemory: userMemory)
+    let activeEngine = built.engine
+    let engine = built.base
 
     let rawText = try String(contentsOfFile: opts.datasetPath, encoding: .utf8)
     let jsonDecoder = JSONDecoder()
@@ -198,74 +192,15 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
             workspaceTier2Tokens: config.workspaceTier2Tokens
         )
 
-        if !opts.sealed && opts.dumpLatticeFeaturesPath != nil {
-            let decodedWithFeats = engine.decoder.decodeWithFeatures(rawCode: testCase.raw_code, context: ctx, topK: 12)
-            let isPureCN = !containsASCIILetter(testCase.expected)
-            let latCands = decodedWithFeats.map { item in
-                BenchFeatureCandidate(
-                    text: item.candidate.text,
-                    is_gold: item.candidate.text == testCase.expected,
-                    is_cn_hijack: isPureCN && containsASCIILetter(item.candidate.text),
-                    features: item.features.toArray(),
-                    fixed_offset: item.fixedOffset
-                )
-            }
-            let row = BenchFeatureRow(
-                id: testCase.id,
-                category: category,
-                expected: testCase.expected,
-                is_pure_cn_target: isPureCN,
-                candidates: latCands
-            )
-            if let encodedRow = try? jsonEncoder.encode(row),
-               let rowStr = String(data: encodedRow, encoding: .utf8) {
-                latticeFeatureRows.append(rowStr)
-            }
-        }
-
-        if !opts.sealed && opts.dumpV2FeaturesPath != nil {
-            let rawLattice = engine.decoder.decode(rawCode: testCase.raw_code, context: ctx, topK: 12)
-            let bestLattice = rawLattice.first?.score ?? 0.0
-            let isPureCN = !containsASCIILetter(testCase.expected)
-            let memSnap = userMemory.snapshot()
-            let v2FeatCands = rawLattice.map { cand in
-                let sig = RerankerSignals(
-                    cacheLMScore: memSnap.cacheBonus(forCandidateText: cand.text, segments: cand.segments),
-                    userContextMargin: memSnap.contextMarginBonus(
-                        rawCode: testCase.raw_code,
-                        text: cand.text,
-                        precedingText: preceding,
-                        appPrior: appPrior
-                    ),
-                    fuzzyPenalty: cand.fuzzyPenalty
-                )
-                return BenchFeatureCandidate(
-                    text: cand.text,
-                    is_gold: cand.text == testCase.expected,
-                    is_cn_hijack: isPureCN && containsASCIILetter(cand.text),
-                    features: v2Reranker.extractFeatures(
-                        candidate: cand,
-                        bestLatticeScore: bestLattice,
-                        context: ctx,
-                        signals: sig
-                    )
-                )
-            }
-            let row = BenchFeatureRow(
-                id: testCase.id,
-                category: category,
-                expected: testCase.expected,
-                is_pure_cn_target: isPureCN,
-                candidates: v2FeatCands
-            )
-            if let encodedRow = try? jsonEncoder.encode(row),
-               let rowStr = String(data: encodedRow, encoding: .utf8) {
-                v2FeatureRows.append(rowStr)
-            }
-        }
-
         let t0 = DispatchTime.now().uptimeNanoseconds
-        let (cands, stageTimings) = engine.decodeWithTimings(rawCode: testCase.raw_code, context: ctx, limit: max(5, opts.topK))
+        let cands: [Candidate]
+        let stageTimings: DecodeStageTimings
+        if let mixed = activeEngine as? MixedEngine {
+            (cands, stageTimings) = mixed.decodeWithTimings(rawCode: testCase.raw_code, context: ctx, limit: max(5, opts.topK))
+        } else {
+            cands = activeEngine.decode(rawCode: testCase.raw_code, context: ctx, limit: max(5, opts.topK))
+            stageTimings = DecodeStageTimings()
+        }
         let t1 = DispatchTime.now().uptimeNanoseconds
         let elapsedMs = Double(t1 &- t0) / 1_000_000.0
         latencies.append(elapsedMs)
@@ -287,7 +222,7 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
             rawCode: testCase.raw_code,
             expected: testCase.expected,
             context: ctx,
-            engine: engine,
+            engine: activeEngine,
             formatter: formatter
         )
 
@@ -349,13 +284,6 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
                 outputs.append(jsonLine)
             }
         }
-    }
-
-    if !opts.sealed, let dumpV2FeaturesPath = opts.dumpV2FeaturesPath {
-        try (v2FeatureRows.joined(separator: "\n") + "\n").write(toFile: dumpV2FeaturesPath, atomically: true, encoding: .utf8)
-    }
-    if !opts.sealed, let dumpLatticeFeaturesPath = opts.dumpLatticeFeaturesPath {
-        try (latticeFeatureRows.joined(separator: "\n") + "\n").write(toFile: dumpLatticeFeaturesPath, atomically: true, encoding: .utf8)
     }
 
     if !opts.sealed {

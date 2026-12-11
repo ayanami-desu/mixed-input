@@ -19,37 +19,6 @@ public enum CandidateSource: String, Sendable, Equatable, Codable {
     case disambiguator
 }
 
-/// Pre-accumulated L1 lattice diagnostics carried onto `Candidate` so `CandidateReranker`
-/// consumes intra-sentence `.gram`, `ClassLM`, `CacheLM`, and `UserMemory` signals
-/// directly without repeating any trie or dictionary lookups.
-public struct CandidateLatticeStats: Sendable {
-    public let hasGramStats: Bool
-    public let cnTransitions: Int
-    public let cnUnmatched: Int
-    public let cnBonusSum: Double
-    public let classBonus: Double?
-    public let cacheBonus: Double?
-    public let userContextMargin: Double?
-
-    public init(
-        hasGramStats: Bool,
-        cnTransitions: Int,
-        cnUnmatched: Int,
-        cnBonusSum: Double,
-        classBonus: Double? = nil,
-        cacheBonus: Double? = nil,
-        userContextMargin: Double? = nil
-    ) {
-        self.hasGramStats = hasGramStats
-        self.cnTransitions = cnTransitions
-        self.cnUnmatched = cnUnmatched
-        self.cnBonusSum = cnBonusSum
-        self.classBonus = classBonus
-        self.cacheBonus = cacheBonus
-        self.userContextMargin = userContextMargin
-    }
-}
-
 public struct Candidate: Sendable, Equatable, Codable {
     public let text: String
     public let rawCode: String
@@ -59,17 +28,11 @@ public struct Candidate: Sendable, Equatable, Codable {
     /// Number of leading characters of `rawCode` consumed by this candidate.
     /// Full-sentence candidates consume `rawCode.count`; prefix candidates consume a shorter prefix.
     public let consumedCodeLength: Int
-    /// Non-negative spatial/edit fuzzy penalty magnitude (`0.0` for exact matches).
+    /// Spatial/edit fuzzy penalty (`0.0` for exact matches; negative when fuzzy repair was applied).
     public let fuzzyPenalty: Double
-    /// Optional L1-computed diagnostics forwarded to `CandidateReranker` (omitted from Codable/Equatable).
-    public let latticeStats: CandidateLatticeStats?
 
     public var isPartial: Bool {
         consumedCodeLength < rawCode.count
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case text, rawCode, score, source, segments, consumedCodeLength, fuzzyPenalty
     }
 
     public init(
@@ -79,8 +42,7 @@ public struct Candidate: Sendable, Equatable, Codable {
         source: CandidateSource,
         segments: [DecodedSegment] = [],
         consumedCodeLength: Int? = nil,
-        fuzzyPenalty: Double = 0.0,
-        latticeStats: CandidateLatticeStats? = nil
+        fuzzyPenalty: Double = 0.0
     ) {
         self.text = text
         self.rawCode = rawCode
@@ -89,42 +51,5 @@ public struct Candidate: Sendable, Equatable, Codable {
         self.segments = segments
         self.consumedCodeLength = consumedCodeLength ?? rawCode.count
         self.fuzzyPenalty = fuzzyPenalty
-        self.latticeStats = latticeStats
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.text = try container.decode(String.self, forKey: .text)
-        self.rawCode = try container.decode(String.self, forKey: .rawCode)
-        self.score = try container.decode(Double.self, forKey: .score)
-        self.source = try container.decode(CandidateSource.self, forKey: .source)
-        self.segments = try container.decode([DecodedSegment].self, forKey: .segments)
-        self.consumedCodeLength = try container.decode(Int.self, forKey: .consumedCodeLength)
-        self.fuzzyPenalty = try container.decode(Double.self, forKey: .fuzzyPenalty)
-        self.latticeStats = nil
-    }
-
-    public static func == (lhs: Candidate, rhs: Candidate) -> Bool {
-        lhs.text == rhs.text
-            && lhs.rawCode == rhs.rawCode
-            && lhs.score == rhs.score
-            && lhs.source == rhs.source
-            && lhs.segments == rhs.segments
-            && lhs.consumedCodeLength == rhs.consumedCodeLength
-            && lhs.fuzzyPenalty == rhs.fuzzyPenalty
-    }
-}
-
-public struct DecodedCandidateWithFeatures: Sendable, Equatable {
-    public let candidate: Candidate
-    public let features: LatticeFeatureVector
-    /// Sum of non-parameterized constant edge/transition offsets so
-    /// `latticeWeights.score(features) + fixedOffset == candidate.score` holds identically.
-    public let fixedOffset: Double
-
-    public init(candidate: Candidate, features: LatticeFeatureVector, fixedOffset: Double) {
-        self.candidate = candidate
-        self.features = features
-        self.fixedOffset = fixedOffset
     }
 }
