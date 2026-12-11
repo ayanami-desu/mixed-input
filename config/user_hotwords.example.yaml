@@ -1,5 +1,5 @@
 # 用户自定义热词 / 专有名词配置示例
-# 复制为 config/user_hotwords.yaml 或 ~/.config/mixed-input/hotwords.yaml 后生效
+# 复制为 config/user_hotwords.yaml 或 ~/Library/Application Support/MixedInput/hotwords.yaml 后生效
 # 格式:
 #   - text: 规范显示文本（含大小写）
 #     aliases: 可选的额外触发编码（小写）

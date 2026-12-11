@@ -56,10 +56,10 @@
   - 将前文实际输出（同时对照金标准前文，量化错误传播）实时喂入 `context.precedingText` 并调用 `observeTopicText` 更新 `TopicCache`；
   - 汇总段落级 Top-1、CER、首句 vs 后续句准确率变化（验证上下文与 `TopicCache` 的真实正向贡献）。
 
-### 4. 私有个人真实摩擦回放（`~/.config/mixed-input/personal_replay.jsonl`，纯本地不进 git）
+### 4. 私有个人真实摩擦回放（`~/Library/Application Support/MixedInput/personal_replay.jsonl`，纯本地不进 git）
 
 - 维持菜单栏摩擦日志（`friction_log.jsonl`）→ [scripts/export_local_replay.py](../scripts/export_local_replay.py) 闭环；
-- 可选提供纯本地脚本，从个人笔记/Markdown 或自有仓库提交记录中在 `~/.config/mixed-input/` 下现场生成私有盲测集，全程不触碰 git 工作区。
+- 可选提供纯本地脚本，从个人笔记/Markdown 或自有仓库提交记录中在 `~/Library/Application Support/MixedInput/` 下现场生成私有盲测集，全程不触碰 git 工作区。
 - 另提供外部学术中英混输评测适配器（`ChiEngMixBench` + `lfang1/CodeSwitchingResearch`，原始数据不入库），详见 [EXTERNAL_BENCHMARKS.md](EXTERNAL_BENCHMARKS.md)。
 
 ---

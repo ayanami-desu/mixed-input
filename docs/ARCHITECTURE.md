@@ -62,8 +62,7 @@ MixedInput 是一款面向 macOS（Apple Silicon）的原生无切换中英混�
 | `models/neural/decoder_lexicon.bin` + `decoder_vocab.json` + `calibrator.json` + `rescorer_tokenizer.json` | ~18 MB | 一阶段解码器词表/二元词典/校准器与二阶段 Gemma-3 80K SentencePiece-BPE 分词器 |
 | `lexicon.bin` | ~72 MB | 词库二进制格式 v1（`Lexicon Binary v1`，魔数 `MXLEX01`）零拷贝只读词库（万象中文 + 雾凇单字/英文 + SymSpell 1-edit 索引） |
 | `user.sqlite` | ~4 MB | 个人词频、上下文边际、遗忘表与自定义词（WAL 模式） |
-
-用户热词配置位于 `~/.config/mixed-input/hotwords.yaml`，支持文件变更热重载，亦可通过独立管理端 `MixedInputManager` 图形化管理。
+| `hotwords.yaml` / `friction_log.jsonl` / `workspace_symbols.txt` | <1 MB | 用户自定义热词（支持热重载与 `MixedInputManager` 图形化管理）、本地摩擦日志与可选外部工作区符号表 |
 
 ---
 
