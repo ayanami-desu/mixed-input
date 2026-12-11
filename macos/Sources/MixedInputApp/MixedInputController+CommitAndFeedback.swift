@@ -22,7 +22,7 @@ extension MixedInputController {
         let decoded = SharedRuntime.shared.engine.decode(
             rawCode: session.remainingRawCode,
             context: ctx,
-            limit: 63,
+            limit: 210,
             includePrefixes: true
         )
         normalPanel.set(decoded)

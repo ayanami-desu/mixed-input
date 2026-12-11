@@ -331,4 +331,112 @@ final class DecoderPropertyTests: XCTestCase {
         XCTAssertLessThan(idx4, idx2)
         XCTAssertLessThan(idx2, idx1)
     }
+
+    // MARK: - Prop 16: Deep Single-Char Homophone Reachability (Long Clause + Single Syllable)
+
+    func testProp16_DeepSingleCharHomophonesRemainReachableDuringPaging() throws {
+        let scheme = try PropertyTestHelpers.loadXiaoheScheme()
+        let lexicon = LexiconStore()
+        lexicon.addChineseEntry(spCode: "niyige", text: "你一个", weight: 100_000)
+        lexicon.addChineseEntry(spCode: "niyi", text: "拟议", weight: 80_000)
+        lexicon.addChineseEntry(spCode: "niyi", text: "你已", weight: 90_000)
+        lexicon.addChineseEntry(spCode: "yige", text: "一个", weight: 500_000)
+        lexicon.addChineseEntry(spCode: "bn", text: "表", weight: 400_000)
+        lexicon.addChineseEntry(spCode: "bn", text: "标", weight: 300_000)
+
+        let niChars = ["你", "尼", "泥", "逆", "拟", "匿", "腻", "妮", "倪", "霓", "溺", "睨", "呢", "祢", "猊", "鲵"]
+        for (idx, ch) in niChars.enumerated() {
+            lexicon.addChineseEntry(spCode: "ni", text: ch, weight: 500_000 - idx * 20_000)
+        }
+
+        let engine = LexiconEngine(scheme: scheme, lexicon: lexicon)
+
+        // 1. Long clause `niyigebn`: must expose ALL 16 single-char homophones for `ni` (not truncated at 3!)
+        // while maintaining strict consumedCodeLength monotonicity.
+        let clauseCands = engine.decode(rawCode: "niyigebn", context: TypingContext(), limit: 105, includePrefixes: true)
+        for i in 0..<(clauseCands.count - 1) {
+            XCTAssertGreaterThanOrEqual(clauseCands[i].consumedCodeLength, clauseCands[i + 1].consumedCodeLength)
+        }
+        let clauseTexts = Set(clauseCands.map(\.text))
+        XCTAssertTrue(clauseTexts.contains("拟"), "Expected '拟' reachable in long clause paging: \(clauseCands.map(\.text))")
+        XCTAssertTrue(clauseTexts.contains("鲵"), "Expected deep single-char homophone '鲵' reachable in long clause paging")
+
+        // 2. Direct 2-key syllable `ni`: all 16 homophones must be returned.
+        let singleCands = engine.decode(rawCode: "ni", context: TypingContext(), limit: 105, includePrefixes: true)
+        let singleTexts = Set(singleCands.map(\.text))
+        for ch in niChars {
+            XCTAssertTrue(singleTexts.contains(ch), "Missing '\(ch)' in direct 'ni' lookup")
+        }
+    }
+
+    // MARK: - Prop 17: Dense 4-Key Verified Word Preservation & 3-Key Odd Prefix Reachability
+
+    func testProp17_FourKeyVerifiedWordsPreservedAndOddThreeKeyPrefixReachable() throws {
+        let scheme = try PropertyTestHelpers.loadXiaoheScheme()
+        let lexicon = LexiconStore()
+        // Seed 20 verified 2-char words under `uiji` (simulating dense real-world homophone words)
+        let uijiWords = [
+            "实际", "世纪", "时机", "识记", "史记", "市级", "事迹", "试剂", "诗集", "十几",
+            "市集", "史迹", "食积", "石鸡", "时计", "实绩", "世系", "试机", "室籍", "石矶",
+        ]
+        for (idx, w) in uijiWords.enumerated() {
+            lexicon.addChineseEntry(spCode: "uiji", text: w, weight: 800_000 - idx * 20_000)
+        }
+        for (idx, ch) in ["是", "时", "事", "实", "十", "世", "市", "使"].enumerated() {
+            lexicon.addChineseEntry(spCode: "ui", text: ch, weight: 900_000 - idx * 30_000)
+        }
+        for (idx, ch) in ["你", "尼", "泥", "逆", "拟", "匿"].enumerated() {
+            lexicon.addChineseEntry(spCode: "ni", text: ch, weight: 500_000 - idx * 20_000)
+        }
+        lexicon.addChineseEntry(spCode: "niyi", text: "拟议", weight: 80_000)
+        lexicon.addChineseEntry(spCode: "niyz", text: "你有", weight: 200_000)
+
+        let engine = LexiconEngine(scheme: scheme, lexicon: lexicon)
+
+        // 1. Dense 4-key code `uiji` with synthetic splices mixed in: ALL 20 verified words must survive
+        // interleavePrefixCandidates (never truncated at 10) while synthetic splices are capped.
+        let syntheticSplices = (0..<12).map { i in
+            Candidate(
+                text: "假词\(i)",
+                rawCode: "uiji",
+                score: -1.0 - Double(i),
+                source: .neuralDecoder,
+                segments: [
+                    DecodedSegment(rawSlice: "ui", text: "假", isEnglish: false),
+                    DecodedSegment(rawSlice: "ji", text: "词\(i)", isEnglish: false),
+                ],
+                consumedCodeLength: 4
+            )
+        }
+        let verifiedCands = uijiWords.enumerated().map { idx, w in
+            Candidate(
+                text: w,
+                rawCode: "uiji",
+                score: 10.0 - Double(idx) * 0.2,
+                source: .lexicon,
+                segments: [DecodedSegment(rawSlice: "uiji", text: w, isEnglish: false)],
+                consumedCodeLength: 4
+            )
+        }
+        let interleaved4 = engine.decoder.interleavePrefixCandidates(
+            rawCode: "uiji",
+            context: TypingContext(),
+            fullSpanCandidates: Array(verifiedCands.prefix(2)) + syntheticSplices + Array(verifiedCands.dropFirst(2)),
+            limit: 210
+        )
+        let interleaved4Texts = Set(interleaved4.map(\.text))
+        for w in uijiWords {
+            XCTAssertTrue(interleaved4Texts.contains(w), "Verified 4-key word '\(w)' was dropped by interleavePrefixCandidates")
+        }
+        let survivingSynth = interleaved4.filter { $0.text.hasPrefix("假词") }.count
+        XCTAssertLessThanOrEqual(survivingSynth, 3, "Synthetic 4-key splices must be capped at 3 when verified words exist")
+        XCTAssertTrue(interleaved4Texts.contains("是"), "Leading 2-key single-char prefix '是' must follow verified 4-key words")
+
+        // 2. 3-key odd code `niy`: must include `plen=2` single-char homophones (`拟`) with strict monotonicity.
+        let odd3 = engine.decode(rawCode: "niy", context: TypingContext(), limit: 105, includePrefixes: true)
+        for i in 0..<(odd3.count - 1) {
+            XCTAssertGreaterThanOrEqual(odd3[i].consumedCodeLength, odd3[i + 1].consumedCodeLength)
+        }
+        XCTAssertTrue(odd3.contains(where: { $0.text == "拟" && $0.consumedCodeLength == 2 }), "3-key odd code 'niy' must expose leading single-char homophone '拟'")
+    }
 }
