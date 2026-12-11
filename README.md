@@ -10,7 +10,7 @@
 - **进程隔离与零断联热更新**：
   - `MixedInputApp`（薄外壳）仅负责 IMK 协议、候选窗、快捷键与前台上下文采集，不承载任何重型词库或模型，崩溃率趋近于零；
   - `MixedInputEngine.xpc`（独立引擎进程）承载 `NeuralEngine`、零拷贝 `MmapLexicon`（`lexicon.bin`）与 `UserMemory`（`user.sqlite`），支持 `bash scripts/hot_update_engine.sh` 零断联热更新（外壳不断联、无需重启浏览器/IDE）；
-  - `NeuralEngine` 结合一阶段流式解码器（模型 `decoder.mlmodelc`）与二阶段语境重打分器（`NeuralRescorer`，模型 `rescorer.mlmodelc`，底模为 `MiniMind2-26M` CoreML INT8 ANE），配合轻量 `LexiconEngine`（内部使用 `LexiconFallbackDecoder`）处理单键声母、拼写纠错、奇数前缀与翻页补全。
+  - `NeuralEngine` 结合一阶段流式解码器（`decoder.mlmodelc`）与二阶段语境重打分器（`NeuralRescorer`，`rescorer.mlmodelc`，底模为 80K 裁剪版 `Gemma-3-270M` CoreML Multi-Function Packed-Trie INT8 + FP16 `LogZHead`，~150 MB，端到端流式 P50 ~7 ms），配合轻量 `LexiconEngine`（内部使用 `LexiconFallbackDecoder`）处理单键声母、拼写纠错、奇数前缀与深度翻页补全。
 - **熟词记忆与渐进式前缀选词**：
   - `UserMemory`（`user.sqlite`）持久化记录个人词频、上下文边际与遗忘列表，单次改选即刻生效，自动记忆 2–8 字用户自造词，后台串行异步写盘零阻塞；
   - 长串输入严格按消耗编码长度降序展示候选（完整句 → 长前缀 → 短前缀 → 单字），流式单调性 100%，支持逐段选词。
