@@ -10,9 +10,9 @@
 
 | 层级 | 数据集 | 定位与使用规则 |
 | :--- | :--- | :--- |
-| **Core · 回归护栏（Regression Guards）** | `benchmark_all` (296)、`benchmark_heldout` (128)、`benchmark_fluency_v2` (280)、`benchmark_real_pain` (170)、`benchmark_sessions` (60)、`benchmark_formatting` (240) | 日常开发与 CI 必跑，防止低级功能回退；**不再用来证明泛化能力提升** |
-| **Dev · 公开开发集（Dev / Error Analysis）** | `real_multisource_train` (15,914)、`real_multisource_heldout` (999)、`benchmark_wild_blind` (2,000) | 允许抽样做错因分析、特征权重训练与消融实验 |
-| **Blind · 封箱盲测集（Sealed Lockbox）** | 新增 `benchmark_sealed_ood.jsonl` (~3,000 题)、`benchmark_paragraphs.jsonl` (100–200 段)、随机种子 `Wild-Noisy` 动态考卷、纯本地私有 `personal_replay.jsonl` | **严禁打印单题错例、严禁参与任何训练/调参**；仅在里程碑验收时跑一次聚合得分 |
+| **Core · 回归护栏（Regression Guards）** | `benchmark_all` (296)、`benchmark_heldout` (128)、`benchmark_fluency_v2` (280)、`benchmark_real_pain` (170)、`benchmark_sessions` (60)、`benchmark_formatting` (240) | 对应 `scripts/eval_suite.py --profile quick`；日常开发与 CI 必跑，防止低级功能回退；**不再用来证明泛化能力提升** |
+| **Dev · 公开开发集（Dev / Error Analysis）** | `real_multisource_train` (15,914)、`real_multisource_heldout` (999)、`benchmark_wild_blind` (2,000) | 对应 `scripts/eval_suite.py --profile dev`（默认）；允许抽样做错因分析、特征权重训练与消融实验，工具层严格隔离不碰封箱集 |
+| **Blind · 封箱盲测集（Sealed Lockbox）** | `benchmark_sealed_ood.jsonl` (~3,000 题)、`benchmark_paragraphs.jsonl` (149 段)、随机种子 `Wild-Noisy` 动态考卷、外部学术双语（Dim 9 `ChiEngMixBench` + `lfang1`）、纯本地私有 `personal_replay.jsonl` | 对应 `scripts/eval_suite.py --profile milestone`（或 `--profile external` 单独复核外部集）；**严禁打印单题错例、严禁参与任何训练/调参**；仅在里程碑验收时跑一次聚合得分 |
 
 ---
 

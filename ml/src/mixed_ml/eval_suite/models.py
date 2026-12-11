@@ -39,7 +39,10 @@ DEFAULT_SESSIONS_DATASET = BENCH_ROOT / "ml" / "data" / "benchmark_sessions.json
 DEFAULT_FORMATTING_DATASET = BENCH_ROOT / "ml" / "data" / "benchmark_formatting.jsonl"
 DEFAULT_SEALED_OOD_DATASET = BENCH_ROOT / "ml" / "data" / "benchmark_sealed_ood.jsonl"
 DEFAULT_PARAGRAPHS_DATASET = BENCH_ROOT / "ml" / "data" / "benchmark_paragraphs.jsonl"
+DEFAULT_ARCHIVE_DIR = BENCH_ROOT / "ml" / "artifacts" / "eval"
+DEFAULT_EXTERNAL_CACHE_DIR = BENCH_ROOT / "ml" / "cache" / "external_benchmarks"
 DEFAULT_STREAMING_WILD_LIMIT = 500
+DEFAULT_WILD_NOISY_SEED = 20261209
 DEFAULT_WILD_NOISY_LIMIT = 500
 
 
@@ -90,6 +93,7 @@ class GateResult:
     rule: str
     actual: str
     passed: bool
+    level: str = "hard"  # "hard" (strict red-line) or "tracked" (monitored target)
 
 
 def contains_ascii_letter(text: str) -> bool:
