@@ -39,10 +39,15 @@ final class SharedRuntime: @unchecked Sendable {
     let settings = SettingsStore.shared
     let contextProvider = ContextProvider(maxLength: 64)
     let engineClient = EngineXPCClient()
+    private var latencyActivity: NSObjectProtocol?
 
     private init() {}
 
     func bootstrap() {
+        latencyActivity = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+            reason: "Real-time IME input shell"
+        )
         try? FileManager.default.createDirectory(
             at: SettingsStore.appSupportDirectory,
             withIntermediateDirectories: true
@@ -55,6 +60,9 @@ final class SharedRuntime: @unchecked Sendable {
         }
         // Non-blocking warmup: IMKServer stays responsive immediately while launchd spawns MixedInputEngine.xpc.
         engineClient.warmUpAsync(settings: settings.snapshot)
+        Task { @MainActor in
+            CandidateWindowController.shared.prewarm()
+        }
     }
 
     func syncEngineSettings() {

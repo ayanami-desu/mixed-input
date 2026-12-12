@@ -26,6 +26,10 @@
         <string>Application</string>
         <key>RunLoopType</key>
         <string>NSRunLoop</string>
+        <key>JoinExistingSession</key>
+        <true/>
+        <key>_ProcessType</key>
+        <string>Interactive</string>
     </dict>
 </dict>
 </plist>

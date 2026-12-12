@@ -1111,11 +1111,23 @@ public final class InputSessionHost: @unchecked Sendable {
         builder.decodeNs = DispatchTime.now().uptimeNanoseconds &- tDec0
         builder.candidateCount = decoded.count
         builder.cacheHit = hitCache
-        InteractionSignposts.end(
-            "EngineDecode",
-            decSp,
-            detail: "len=\(decodeCode.count) cands=\(decoded.count) cache_hit=\(hitCache ? 1 : 0)"
+        let st = builder.stageTimings
+        let s1aMs = Double(st.stage1AneNs) / 1_000_000.0
+        let s1bMs = Double(st.stage1BeamNs) / 1_000_000.0
+        let fbwMs = Double(st.fallbackWaitNs) / 1_000_000.0
+        let rescMs = Double(st.rescorerNs) / 1_000_000.0
+        let prkMs = Double(st.postRankNs) / 1_000_000.0
+        let pfxMs = Double(st.prefixNs) / 1_000_000.0
+        #if os(macOS)
+        let qosRaw = qos_class_self().rawValue
+        #else
+        let qosRaw: UInt32 = 0
+        #endif
+        let decDetail = String(
+            format: "len=%d cands=%d cache_hit=%d s1a=%.1f s1b=%.1f fbw=%.1f resc=%.1f prk=%.1f pfx=%.1f qos=0x%x",
+            decodeCode.count, decoded.count, hitCache ? 1 : 0, s1aMs, s1bMs, fbwMs, rescMs, prkMs, pfxMs, qosRaw
         )
+        InteractionSignposts.end("EngineDecode", decSp, detail: decDetail)
         state.normalPanel.set(decoded)
         presentActivePanelLocked(state: state, builder: &builder)
     }

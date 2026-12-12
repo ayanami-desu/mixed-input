@@ -40,12 +40,20 @@ private final class SelectionPillView: NSView {
 
 /// Candidate item with a fixed-width leading number slot and crisp high-contrast labels.
 /// Selection background is rendered by a dedicated floating spring-animated pill layer behind the cells,
-/// while each cell dynamically updates its label contrast and vibrancy in-place with zero view rebuilds.
+/// while each cell updates its text, tag, and contrast in-place with zero AutoLayout or view rebuilds.
 private final class CandidateCellView: NSView {
+    private static let numberFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+    private static let textFont = NSFont.systemFont(ofSize: 15, weight: .regular)
+
     private let numberLabel: NSTextField
     private let textLabel: NSTextField
+    private let clickButton: NSButton
+    private let horizontalInset: CGFloat
+    private let numberSlotWidth: CGFloat
+    private let numberTextGap: CGFloat
     private var isSelectedState: Bool
 
+    override var isFlipped: Bool { true }
     override var allowsVibrancy: Bool { false }
 
     init(
@@ -53,71 +61,46 @@ private final class CandidateCellView: NSView {
         number: Int?,
         globalIndex: Int,
         isSelected: Bool,
-        isFixedWidth: Bool,
         horizontalInset: CGFloat,
         numberSlotWidth: CGFloat,
         numberTextGap: CGFloat,
-        pillHeight: CGFloat,
         target: AnyObject?,
         action: Selector
     ) {
+        self.horizontalInset = horizontalInset
+        self.numberSlotWidth = numberSlotWidth
+        self.numberTextGap = numberTextGap
         self.isSelectedState = isSelected
         self.numberLabel = NSTextField(labelWithString: number.map(String.init) ?? "")
         self.textLabel = NSTextField(labelWithString: text)
+        self.clickButton = NSButton(title: "", target: target, action: action)
         super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = true
         wantsLayer = true
         layer?.zPosition = 10
 
-        numberLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        numberLabel.font = Self.numberFont
         numberLabel.alignment = .right
         numberLabel.lineBreakMode = .byClipping
         numberLabel.maximumNumberOfLines = 1
         numberLabel.wantsLayer = true
-        numberLabel.translatesAutoresizingMaskIntoConstraints = false
+        numberLabel.translatesAutoresizingMaskIntoConstraints = true
 
-        textLabel.font = NSFont.systemFont(ofSize: 15, weight: .regular)
+        textLabel.font = Self.textFont
         textLabel.alignment = .left
         textLabel.lineBreakMode = .byTruncatingTail
         textLabel.maximumNumberOfLines = 1
         textLabel.wantsLayer = true
-        textLabel.translatesAutoresizingMaskIntoConstraints = false
+        textLabel.translatesAutoresizingMaskIntoConstraints = true
 
-        if isFixedWidth {
-            textLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            textLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        } else {
-            textLabel.setContentHuggingPriority(.required, for: .horizontal)
-            textLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        }
-
-        let clickButton = NSButton(title: "", target: target, action: action)
         clickButton.tag = globalIndex
         clickButton.isBordered = false
         (clickButton.cell as? NSButtonCell)?.highlightsBy = []
-        clickButton.translatesAutoresizingMaskIntoConstraints = false
+        clickButton.translatesAutoresizingMaskIntoConstraints = true
 
         addSubview(numberLabel)
         addSubview(textLabel)
         addSubview(clickButton)
-
-        var constraints: [NSLayoutConstraint] = [
-            numberLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: horizontalInset),
-            numberLabel.widthAnchor.constraint(equalToConstant: numberSlotWidth),
-            numberLabel.firstBaselineAnchor.constraint(equalTo: textLabel.firstBaselineAnchor),
-
-            textLabel.leadingAnchor.constraint(equalTo: numberLabel.trailingAnchor, constant: numberTextGap),
-            textLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -horizontalInset),
-            textLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-
-            clickButton.leadingAnchor.constraint(equalTo: leadingAnchor),
-            clickButton.trailingAnchor.constraint(equalTo: trailingAnchor),
-            clickButton.topAnchor.constraint(equalTo: topAnchor),
-            clickButton.bottomAnchor.constraint(equalTo: bottomAnchor),
-        ]
-        if !isFixedWidth {
-            constraints.append(heightAnchor.constraint(equalToConstant: pillHeight))
-        }
-        NSLayoutConstraint.activate(constraints)
 
         applySelectionAppearance()
     }
@@ -125,6 +108,35 @@ private final class CandidateCellView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layout() {
+        super.layout()
+        let h = bounds.height
+        let textX = horizontalInset + numberSlotWidth + numberTextGap
+        let textW = max(0, bounds.width - textX - horizontalInset)
+        numberLabel.frame = NSRect(x: horizontalInset, y: floor((h - 14) / 2) + 1.5, width: numberSlotWidth, height: 14)
+        textLabel.frame = NSRect(x: textX, y: floor((h - 20) / 2), width: textW, height: 20)
+        clickButton.frame = bounds
+    }
+
+    func configure(text: String, number: Int?, globalIndex: Int, isSelected: Bool) {
+        if textLabel.stringValue != text {
+            textLabel.stringValue = text
+        }
+        let numStr = number.map(String.init) ?? ""
+        if numberLabel.stringValue != numStr {
+            numberLabel.stringValue = numStr
+        }
+        clickButton.tag = globalIndex
+        if isSelectedState != isSelected {
+            isSelectedState = isSelected
+            applySelectionAppearance()
+        }
+    }
+
+    func refreshAppearanceColors() {
+        applySelectionAppearance()
     }
 
     func setSelected(_ selected: Bool, animated: Bool = false) {
@@ -192,14 +204,31 @@ final class CandidateWindowController {
     private var renderedSelectedIndex: Int = 0
     private var renderedTotalRows: Int = 1
 
-    // Collapsed bar live references
+    // Reusable persistent collapsed-bar view pool (zero view alloc/dealloc or AutoLayout on keystrokes)
     private var collapsedContainer: FlippedDocumentView?
+    private var collapsedCellPool: [CandidateCellView] = []
     private var collapsedCells: [Int: CandidateCellView] = [:]
     private var collapsedPillView: SelectionPillView?
     private var collapsedPageLabel: NSTextField?
+    private var collapsedChevronButton: NSButton?
+    private var lastAppliedAppearanceName: NSAppearance.Name?
+
+    // Cached text measurement attributes & widths to keep layout <0.1 ms
+    private static let cellMeasureAttrs: [NSAttributedString.Key: Any] = [
+        .font: NSFont.systemFont(ofSize: 15, weight: .regular),
+    ]
+    private static let gridMeasureAttrs: [NSAttributedString.Key: Any] = [
+        .font: NSFont.systemFont(ofSize: 15, weight: .medium),
+    ]
+    private static let indicatorMeasureAttrs: [NSAttributedString.Key: Any] = [
+        .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular),
+    ]
+    private var regularTextWidthCache: [String: CGFloat] = [:]
+    private var mediumTextWidthCache: [String: CGFloat] = [:]
 
     // Expanded grid live references
     private var expandedTopBar: FlippedDocumentView?
+    private var expandedTopDivider: NSView?
     private var expandedTopCells: [Int: CandidateCellView] = [:]
     private var expandedTopPillView: SelectionPillView?
     private var expandedScrollView: NSScrollView?
@@ -251,6 +280,13 @@ final class CandidateWindowController {
         panel.contentView = effectView
     }
 
+    /// Pre-build the persistent 7-slot collapsed view pool and SF Symbol chevron on launch so the
+    /// very first keystroke popup never suffers a ~40 ms cold UI initialization spike.
+    func prewarm() {
+        ensureCollapsedHierarchy()
+        _ = measuredRegularTextWidth("你好")
+    }
+
     func show(
         candidates: [String],
         selectedIndex: Int,
@@ -292,8 +328,18 @@ final class CandidateWindowController {
         let isExpandCollapseTransition = wasVisible && (wasExpanded != effectiveExpanded)
         let previousSelectedRectInPanel = currentSelectedPillRectInEffectView()
 
-        clearRenderedHierarchy()
-        effectView.layer?.borderColor = resolvedCGColor(NSColor.separatorColor.withAlphaComponent(0.35))
+        let currentAppearance = effectView.effectiveAppearance.name
+        if lastAppliedAppearanceName != currentAppearance {
+            lastAppliedAppearanceName = currentAppearance
+            effectView.layer?.borderColor = resolvedCGColor(NSColor.separatorColor.withAlphaComponent(0.35))
+            let accent = resolvedCGColor(.controlAccentColor)
+            collapsedPillView?.layer?.backgroundColor = accent
+            for cell in collapsedCellPool {
+                cell.refreshAppearanceColors()
+            }
+            collapsedPageLabel?.textColor = Self.secondaryTextColor
+            collapsedChevronButton?.contentTintColor = Self.secondaryTextColor
+        }
 
         renderedCandidates = candidates
         renderedExpanded = effectiveExpanded
@@ -302,6 +348,7 @@ final class CandidateWindowController {
         renderedTotalRows = totalRows
 
         if !effectiveExpanded {
+            clearExpandedHierarchy()
             renderCollapsedBar(
                 candidates: candidates,
                 selectedIndex: safeSelected,
@@ -312,6 +359,8 @@ final class CandidateWindowController {
                 previousPillRect: previousSelectedRectInPanel
             )
         } else {
+            detachCollapsedHierarchy()
+            clearExpandedHierarchy()
             renderExpandedScrollableGrid(
                 candidates: candidates,
                 selectedIndex: safeSelected,
@@ -327,7 +376,7 @@ final class CandidateWindowController {
     func hide() {
         onCandidateClicked = nil
         onToggleExpand = nil
-        clearRenderedHierarchy()
+        clearExpandedHierarchy()
         renderedCandidates = []
         renderedExpanded = false
         renderedCollapsedPage = -1
@@ -338,21 +387,94 @@ final class CandidateWindowController {
         panel.orderOut(nil)
     }
 
-    private func clearRenderedHierarchy() {
-        effectView.subviews.forEach { $0.removeFromSuperview() }
-        collapsedContainer = nil
-        collapsedCells.removeAll()
-        collapsedPillView = nil
-        collapsedPageLabel = nil
+    private func detachCollapsedHierarchy() {
+        collapsedContainer?.removeFromSuperview()
+    }
+
+    private func clearExpandedHierarchy() {
+        expandedTopBar?.removeFromSuperview()
+        expandedTopDivider?.removeFromSuperview()
+        expandedScrollView?.removeFromSuperview()
         expandedTopBar = nil
-        expandedTopCells.removeAll()
+        expandedTopDivider = nil
+        expandedTopCells.removeAll(keepingCapacity: true)
         expandedTopPillView = nil
         expandedScrollView = nil
         expandedDocView = nil
-        expandedGridCells.removeAll()
-        expandedGridRowRects.removeAll()
+        expandedGridCells.removeAll(keepingCapacity: true)
+        expandedGridRowRects.removeAll(keepingCapacity: true)
         expandedGridPillView = nil
         expandedPageLabel = nil
+    }
+
+    private func measuredRegularTextWidth(_ text: String) -> CGFloat {
+        if let hit = regularTextWidthCache[text] { return hit }
+        let w = ceil((text as NSString).size(withAttributes: Self.cellMeasureAttrs).width)
+        if regularTextWidthCache.count >= 2048 {
+            regularTextWidthCache.removeAll(keepingCapacity: true)
+        }
+        regularTextWidthCache[text] = w
+        return w
+    }
+
+    private func measuredMediumTextWidth(_ text: String) -> CGFloat {
+        if let hit = mediumTextWidthCache[text] { return hit }
+        let w = ceil((text as NSString).size(withAttributes: Self.gridMeasureAttrs).width)
+        if mediumTextWidthCache.count >= 2048 {
+            mediumTextWidthCache.removeAll(keepingCapacity: true)
+        }
+        mediumTextWidthCache[text] = w
+        return w
+    }
+
+    private func ensureCollapsedHierarchy() {
+        if collapsedContainer == nil {
+            let accentCGColor = resolvedCGColor(.controlAccentColor)
+            let container = FlippedDocumentView()
+            container.wantsLayer = true
+            container.translatesAutoresizingMaskIntoConstraints = true
+
+            let pillView = SelectionPillView(cornerRadius: Self.cellPillHeight / 2, accentCGColor: accentCGColor)
+            container.addSubview(pillView)
+
+            var pool: [CandidateCellView] = []
+            pool.reserveCapacity(Self.pageSize)
+            for slot in 0..<Self.pageSize {
+                let cell = CandidateCellView(
+                    text: "",
+                    number: slot + 1,
+                    globalIndex: slot,
+                    isSelected: false,
+                    horizontalInset: Self.cellHorizontalInset,
+                    numberSlotWidth: Self.numberSlotWidth,
+                    numberTextGap: Self.numberTextGap,
+                    target: self,
+                    action: #selector(handleCandidateButton(_:))
+                )
+                cell.isHidden = true
+                container.addSubview(cell)
+                pool.append(cell)
+            }
+
+            let pageLabel = makePageIndicatorLabel(currentRow: 0, totalRows: 1)
+            pageLabel.translatesAutoresizingMaskIntoConstraints = true
+            pageLabel.isHidden = true
+            container.addSubview(pageLabel)
+
+            let chevronButton = makeExpandToggleButton(isExpanded: false, useAutoLayout: false)
+            chevronButton.isHidden = true
+            container.addSubview(chevronButton)
+
+            collapsedContainer = container
+            collapsedPillView = pillView
+            collapsedCellPool = pool
+            collapsedPageLabel = pageLabel
+            collapsedChevronButton = chevronButton
+        }
+
+        if let container = collapsedContainer, container.superview !== effectView {
+            effectView.addSubview(container)
+        }
     }
 
     private func resolvedCGColor(_ color: NSColor) -> CGColor {
@@ -411,12 +533,9 @@ final class CandidateWindowController {
             }
         }
 
-        if let container = collapsedContainer,
-           let pillView = collapsedPillView,
+        if let pillView = collapsedPillView,
            let targetCell = collapsedCells[newSelected] {
-            container.layoutSubtreeIfNeeded()
-            let targetFrame = container.convert(targetCell.bounds, from: targetCell)
-            animatePill(pillView, to: targetFrame, animated: shouldAnimate)
+            animatePill(pillView, to: targetCell.frame, animated: shouldAnimate)
         }
         CATransaction.commit()
     }
@@ -510,7 +629,7 @@ final class CandidateWindowController {
         CATransaction.commit()
     }
 
-    // MARK: - Collapsed Single-Row Bar
+    // MARK: - Collapsed Single-Row Bar (Zero-Rebuild Persistent Pool)
 
     private func renderCollapsedBar(
         candidates: [String],
@@ -521,94 +640,101 @@ final class CandidateWindowController {
         animateFromCollapse: Bool,
         previousPillRect: NSRect?
     ) {
+        ensureCollapsedHierarchy()
+        guard let container = collapsedContainer,
+              let pillView = collapsedPillView else {
+            return
+        }
+
         let cols = Self.pageSize
         let currentPage = selectedIndex / cols
         let pageStart = currentPage * cols
         let pageEnd = min(pageStart + cols, candidates.count)
-        let accentCGColor = resolvedCGColor(.controlAccentColor)
+        let visibleCount = pageEnd - pageStart
+        let cellY = floor((Self.topRowHeight - Self.cellPillHeight) / 2)
+        let cellChromeWidth = Self.cellHorizontalInset * 2 + Self.numberSlotWidth + Self.numberTextGap + 4
 
-        let container = FlippedDocumentView()
-        container.wantsLayer = true
-        container.translatesAutoresizingMaskIntoConstraints = false
+        collapsedCells.removeAll(keepingCapacity: true)
+        var cursorX = Self.horizontalPadding
+        var selectedCellFrame: NSRect?
 
-        let pillView = SelectionPillView(cornerRadius: Self.cellPillHeight / 2, accentCGColor: accentCGColor)
-        container.addSubview(pillView)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
 
-        let rowStack = NSStackView()
-        rowStack.orientation = .horizontal
-        rowStack.alignment = .centerY
-        rowStack.spacing = 2
-        rowStack.edgeInsets = NSEdgeInsets(top: 4, left: 6, bottom: 4, right: 6)
-        rowStack.wantsLayer = true
-        rowStack.layer?.zPosition = 10
-        rowStack.translatesAutoresizingMaskIntoConstraints = false
+        for slot in 0..<cols {
+            let cell = collapsedCellPool[slot]
+            if slot < visibleCount {
+                let globalIdx = pageStart + slot
+                let text = candidates[globalIdx]
+                let isSelected = (globalIdx == selectedIndex)
+                let cellWidth = max(measuredRegularTextWidth(text) + cellChromeWidth, 30)
+                let cellFrame = NSRect(x: cursorX, y: cellY, width: cellWidth, height: Self.cellPillHeight)
 
-        var cellsByIndex: [Int: CandidateCellView] = [:]
-        for globalIdx in pageStart..<pageEnd {
-            let localNumber = (globalIdx - pageStart) + 1
-            let item = makeCollapsedCandidateItem(
-                text: candidates[globalIdx],
-                number: localNumber,
-                globalIndex: globalIdx,
-                isSelected: globalIdx == selectedIndex
-            )
-            cellsByIndex[globalIdx] = item
-            rowStack.addArrangedSubview(item)
+                cell.configure(text: text, number: slot + 1, globalIndex: globalIdx, isSelected: isSelected)
+                if cell.isHidden { cell.isHidden = false }
+                if cell.frame != cellFrame {
+                    cell.frame = cellFrame
+                    cell.needsLayout = true
+                }
+                collapsedCells[globalIdx] = cell
+                if isSelected {
+                    selectedCellFrame = cellFrame
+                }
+                cursorX += cellWidth + Self.interColumnGap
+            } else if !cell.isHidden {
+                cell.isHidden = true
+            }
         }
 
-        var pageLabel: NSTextField?
-        var chevronButton: NSButton?
-        if totalRows > 1 {
-            let lbl = makePageIndicatorLabel(currentRow: currentPage, totalRows: totalRows)
-            let btn = makeExpandToggleButton(isExpanded: false)
-            pageLabel = lbl
-            chevronButton = btn
-            rowStack.addArrangedSubview(lbl)
-            rowStack.addArrangedSubview(btn)
+        if visibleCount > 0 {
+            cursorX -= Self.interColumnGap
         }
 
-        // Measure natural single-row width BEFORE constraining to `effectView` so a previously
-        // expanded panel height never inflates the collapsed bar size.
-        rowStack.layoutSubtreeIfNeeded()
-        let naturalWidth = max(ceil(rowStack.fittingSize.width), 96)
+        if totalRows > 1, let lbl = collapsedPageLabel, let btn = collapsedChevronButton {
+            let pageText = "\(currentPage + 1)/\(totalRows)"
+            if lbl.stringValue != pageText {
+                lbl.stringValue = pageText
+            }
+            let lblW = ceil((pageText as NSString).size(withAttributes: Self.indicatorMeasureAttrs).width) + 2
+            let lblH: CGFloat = 14
+            cursorX += Self.interColumnGap + 2
+            lbl.frame = NSRect(x: cursorX, y: floor((Self.topRowHeight - lblH) / 2), width: lblW, height: lblH)
+            if lbl.isHidden { lbl.isHidden = false }
+            cursorX += lblW + 2
+
+            let btnW: CGFloat = 16
+            let btnH: CGFloat = 18
+            btn.frame = NSRect(x: cursorX, y: floor((Self.topRowHeight - btnH) / 2), width: btnW, height: btnH)
+            if btn.isHidden { btn.isHidden = false }
+            cursorX += btnW
+        } else {
+            if collapsedPageLabel?.isHidden == false { collapsedPageLabel?.isHidden = true }
+            if collapsedChevronButton?.isHidden == false { collapsedChevronButton?.isHidden = true }
+        }
+
+        let naturalWidth = max(ceil(cursorX + Self.horizontalPadding), 96)
         let targetSize = NSSize(width: naturalWidth, height: Self.topRowHeight)
-
-        container.addSubview(rowStack)
-        effectView.addSubview(container)
-        NSLayoutConstraint.activate([
-            container.leadingAnchor.constraint(equalTo: effectView.leadingAnchor),
-            container.trailingAnchor.constraint(equalTo: effectView.trailingAnchor),
-            container.topAnchor.constraint(equalTo: effectView.topAnchor),
-            container.heightAnchor.constraint(equalToConstant: Self.topRowHeight),
-
-            rowStack.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            rowStack.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            rowStack.topAnchor.constraint(equalTo: container.topAnchor),
-            rowStack.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-        ])
-
-        collapsedContainer = container
-        collapsedCells = cellsByIndex
-        collapsedPillView = pillView
-        collapsedPageLabel = pageLabel
+        container.frame = NSRect(origin: .zero, size: targetSize)
 
         let targetFrame = Self.clampedFrame(size: targetSize, near: cursorRect)
         let shouldAnimate = !reduceMotion
 
         if animateFromCollapse && shouldAnimate {
+            CATransaction.commit()
             animatePanelFrame(to: targetFrame, duration: 0.28)
-            if let btn = chevronButton {
+            if let btn = collapsedChevronButton, !btn.isHidden {
                 animateChevronPop(btn)
             }
         } else {
-            panel.setFrame(targetFrame, display: true)
+            if panel.frame != targetFrame {
+                // `display: false` avoids blocking IMK handle(_:client:) on synchronous WindowServer blur/shadow redraw.
+                panel.setFrame(targetFrame, display: false)
+            }
+            CATransaction.commit()
         }
 
-        effectView.layoutSubtreeIfNeeded()
-        container.layoutSubtreeIfNeeded()
-
-        if let selectedCell = cellsByIndex[selectedIndex] {
-            let pillFrame = container.convert(selectedCell.bounds, from: selectedCell)
+        if let pillFrame = selectedCellFrame {
+            if pillView.isHidden { pillView.isHidden = false }
             if animateFromCollapse && shouldAnimate, let prev = previousPillRect {
                 let startFrame = NSRect(
                     x: min(max(prev.minX, 0), max(0, targetSize.width - pillFrame.width)),
@@ -621,6 +747,8 @@ final class CandidateWindowController {
             } else {
                 setPillFrameImmediately(pillView, to: pillFrame)
             }
+        } else {
+            pillView.isHidden = true
         }
 
         if !wasVisible {
@@ -655,8 +783,6 @@ final class CandidateWindowController {
         let rightAccessoryWidth = Double(max(ceil(maxIndicatorWidth) + 22, 42))
 
         // 2. Measure per-column natural widths across ALL rows (Row 0 AND Rows 1..N).
-        let measureFont = NSFont.systemFont(ofSize: 15, weight: .medium)
-        let measureAttrs: [NSAttributedString.Key: Any] = [.font: measureFont]
         let cellChromeWidth = Self.cellHorizontalInset * 2
             + Self.numberSlotWidth
             + Self.numberTextGap
@@ -665,8 +791,8 @@ final class CandidateWindowController {
         var columnNaturalWidths = Array(repeating: 0.0, count: cols)
         for (idx, candidateText) in candidates.enumerated() {
             let col = idx % cols
-            let textW = (candidateText as NSString).size(withAttributes: measureAttrs).width
-            let desired = min(ceil(textW) + cellChromeWidth, Self.maxExpandedColumnWidth)
+            let textW = measuredMediumTextWidth(candidateText)
+            let desired = min(textW + cellChromeWidth, Self.maxExpandedColumnWidth)
             columnNaturalWidths[col] = max(columnNaturalWidths[col], Double(desired))
         }
 
@@ -827,6 +953,7 @@ final class CandidateWindowController {
         ])
 
         expandedTopBar = topBar
+        expandedTopDivider = topDivider
         expandedTopCells = topCellsByIndex
         expandedTopPillView = topPillView
         expandedScrollView = scrollView
@@ -844,11 +971,9 @@ final class CandidateWindowController {
             animatePanelFrame(to: targetFrame, duration: 0.36)
             animateGridReveal(divider: topDivider, scrollView: scrollView)
             animateChevronPop(chevronButton)
-        } else {
-            panel.setFrame(targetFrame, display: true)
+        } else if panel.frame != targetFrame {
+            panel.setFrame(targetFrame, display: false)
         }
-
-        effectView.layoutSubtreeIfNeeded()
 
         // Position selection pill cleanly (with smooth spring drop when expanding via ↓ / →)
         if selectedIndex < cols, let cell = topCellsByIndex[selectedIndex] {
@@ -963,7 +1088,7 @@ final class CandidateWindowController {
             ctx.allowsImplicitAnimation = true
             // Smooth Apple-style spring-out damping tail
             ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.30, 1.0)
-            panel.animator().setFrame(targetFrame, display: true)
+            panel.animator().setFrame(targetFrame, display: false)
         }
     }
 
@@ -1065,29 +1190,6 @@ final class CandidateWindowController {
 
     // MARK: - Item Views
 
-    private func makeCollapsedCandidateItem(
-        text: String,
-        number: Int?,
-        globalIndex: Int,
-        isSelected: Bool
-    ) -> CandidateCellView {
-        let cell = CandidateCellView(
-            text: text,
-            number: number,
-            globalIndex: globalIndex,
-            isSelected: isSelected,
-            isFixedWidth: false,
-            horizontalInset: Self.cellHorizontalInset,
-            numberSlotWidth: Self.numberSlotWidth,
-            numberTextGap: Self.numberTextGap,
-            pillHeight: Self.cellPillHeight,
-            target: self,
-            action: #selector(handleCandidateButton(_:))
-        )
-        cell.translatesAutoresizingMaskIntoConstraints = false
-        return cell
-    }
-
     private func makeUniformGridCell(
         text: String,
         number: Int?,
@@ -1100,11 +1202,9 @@ final class CandidateWindowController {
             number: number,
             globalIndex: globalIndex,
             isSelected: isSelected,
-            isFixedWidth: true,
             horizontalInset: Self.cellHorizontalInset,
             numberSlotWidth: Self.numberSlotWidth,
             numberTextGap: Self.numberTextGap,
-            pillHeight: Self.cellPillHeight,
             target: self,
             action: #selector(handleCandidateButton(_:))
         )
@@ -1124,7 +1224,7 @@ final class CandidateWindowController {
         return label
     }
 
-    private func makeExpandToggleButton(isExpanded: Bool) -> NSButton {
+    private func makeExpandToggleButton(isExpanded: Bool, useAutoLayout: Bool = true) -> NSButton {
         let button = NSButton(title: "", target: self, action: #selector(handleExpandToggleButton(_:)))
         button.isBordered = false
         button.toolTip = isExpanded ? "收起候选框" : "展开更多候选"
@@ -1138,11 +1238,15 @@ final class CandidateWindowController {
         }
         button.setContentHuggingPriority(.required, for: .horizontal)
         button.setContentCompressionResistancePriority(.required, for: .horizontal)
-        button.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            button.widthAnchor.constraint(greaterThanOrEqualToConstant: 16),
-            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 18),
-        ])
+        if useAutoLayout {
+            button.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                button.widthAnchor.constraint(greaterThanOrEqualToConstant: 16),
+                button.heightAnchor.constraint(greaterThanOrEqualToConstant: 18),
+            ])
+        } else {
+            button.translatesAutoresizingMaskIntoConstraints = true
+        }
         return button
     }
 

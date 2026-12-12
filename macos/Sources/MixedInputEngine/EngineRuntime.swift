@@ -63,6 +63,7 @@ final class EngineRuntime: @unchecked Sendable {
     // MARK: - Bootstrap & Hot Reload
 
     private func performInitialBootstrap() {
+        ensureInteractiveProcessPriority()
         let t0 = DispatchTime.now().uptimeNanoseconds
         try? FileManager.default.createDirectory(
             at: SettingsStore.appSupportDirectory,
