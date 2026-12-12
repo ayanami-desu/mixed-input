@@ -350,4 +350,48 @@ final class FormattingAndHotwordsTests: XCTestCase {
         mem.recordSelectionWithFeedback(rawCode: "ux", chosenText: "UX", skippedTopTexts: ["是"], appPrior: .englishHeavy)
         XCTAssertTrue(mem.snapshot().userFreqBoosts(for: "ux").isEmpty, "2-letter English selection under englishHeavy must stay app-scoped")
     }
+
+    func testLiveNeuralEngineAdjacentKeyTypoRecoveryAndCleanGuard() throws {
+        let appSupport = SettingsStore.appSupportDirectory
+        let lexURL = appSupport.appendingPathComponent("lexicon.bin")
+        let modelsDir = appSupport.appendingPathComponent("models/neural", isDirectory: true)
+        guard FileManager.default.fileExists(atPath: lexURL.path),
+              FileManager.default.fileExists(atPath: modelsDir.appendingPathComponent("decoder.mlmodelc").path),
+              let mmap = MmapLexicon(url: lexURL) else {
+            throw XCTSkip("Live production lexicon/neural models not installed")
+        }
+
+        let scheme = try loadXiaoheScheme()
+        let lex = LexiconStore()
+        lex.setPhoneticMap(mmap.buildSingleCharPhoneticMap())
+        let mem = UserMemory()
+        let fallback = LexiconEngine(scheme: scheme, lexicon: lex, mmapLexicon: mmap, userMemory: mem)
+        guard let neural = NeuralEngine(modelDirectory: modelsDir, fallback: fallback, userMemory: mem) else {
+            XCTFail("Failed to instantiate NeuralEngine with live models")
+            return
+        }
+
+        // 1. Valid-syllable QWERTY adjacent-key mistype (`tm` -> `tn` in `今天天气真好` = `jbtmtmqivfhc`, `tn` is valid Xiaohe `tan`)
+        //    must recover cleanly to `今天天气真好` at Top-1 via isolated 1-edit sub-beam + Gemma-3 arbitration.
+        let validTypo = neural.decode(rawCode: "jbtntmqivfhc", context: TypingContext(), limit: 5)
+        XCTAssertEqual(validTypo.first?.text, "今天天气真好", "Valid-syllable adjacent-key mistype should recover at #1, got \(validTypo.map(\.text))")
+
+        // 2. Invalid-syllable QWERTY adjacent-key mistype (`qi` -> `qo` in `今天天气真好`, `qo` is invalid Xiaohe)
+        //    must recover cleanly at Top-1.
+        let invalidTypo = neural.decode(rawCode: "jbtmtmqovfhc", context: TypingContext(), limit: 5)
+        XCTAssertEqual(invalidTypo.first?.text, "今天天气真好", "Invalid-syllable adjacent-key mistype should recover at #1, got \(invalidTypo.map(\.text))")
+
+        // 3. Mixed CN-EN sentence with Chinese adjacent-key mistype (`wo` -> `wi`, invalid) must preserve English token.
+        let mixedTypo = neural.decode(rawCode: "wiyspythonxpddma", context: TypingContext(), limit: 5)
+        XCTAssertTrue(
+            mixedTypo.prefix(3).contains(where: { $0.text == "我用 Python 写代码" }),
+            "Mixed CN-EN adjacent-key mistype should surface in Top-3, got \(mixedTypo.map(\.text))"
+        )
+
+        // 4. Clean exact short & long inputs must remain untouched at #1.
+        let cleanShort = neural.decode(rawCode: "nihc", context: TypingContext(), limit: 5)
+        XCTAssertEqual(cleanShort.first?.text, "你好")
+        let cleanMixed = neural.decode(rawCode: "woyspythonxpddma", context: TypingContext(), limit: 5)
+        XCTAssertEqual(cleanMixed.first?.text, "我用 Python 写代码")
+    }
 }

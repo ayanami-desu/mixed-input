@@ -6,7 +6,7 @@ MixedInput 是一款面向 macOS（Apple Silicon）的原生无切换中英混�
 
 核心工程原则：
 - **进程隔离与零断联热更新**：`MixedInputApp`（IMK 薄外壳）只负责键盘事件路由、候选窗渲染与上下文采集，不含任何重型模型；所有 CoreML 模型、词库与记忆库全部隔离在独立进程 `MixedInputEngine.xpc` 中（通过 `UserDefaults` `"DisableNeuralEngine"` 开关控制是否禁用神经引擎，XPC `engineKind` 报告 `"neural"` 或 `"lexicon"`）。引擎崩溃自动秒级重连，日常更新引擎/模型通过 [hot_update_engine.sh](../scripts/hot_update_engine.sh) 零断联热替换，不重启外壳、不断联浏览器与 IDE。
-- **第一性原理端侧神经解码**：由 Apple Neural Engine（ANE）上的一阶段流式解码器（`decoder.mlmodelc`，~2.4 ms）+ 二阶段语境重打分器（`NeuralRescorer`，`rescorer.mlmodelc`，底模为词表裁剪至 81,920 的 `Gemma-3-270M` INT8 + FP16 `LogZHead` CoreML Multi-Function Packed-Trie，按实际 Trie 大小自动路由 `f_48_32` `~3.9 ms` / `f_96_64` `~4.9 ms`）承担核心中英混输与语境消歧，配合 `LexiconEngine`（内部使用 [LexiconFallbackDecoder.swift](../macos/Sources/MixedCore/Decoder/LexiconFallbackDecoder.swift)）处理单键声母、拼写纠错、奇数前缀与深度翻页词库兜底。
+- **第一性原理端侧神经解码**：由 Apple Neural Engine（ANE）上的一阶段流式解码器（`decoder.mlmodelc`，~2.4 ms，经 Clean-Teacher → Noisy-Student KL 邻键抗噪微调，配隔离式 `nEdits ≤ 1` 物理邻键子束）+ 二阶段语境重打分器（`NeuralRescorer`，`rescorer.mlmodelc`，底模为词表裁剪至 81,920 的 `Gemma-3-270M` INT8 + FP16 `LogZHead` CoreML Multi-Function Packed-Trie，按实际 Trie 大小自动路由 `f_48_32` `~3.9 ms` / `f_96_64` `~4.9 ms`）承担核心中英混输、物理邻键纠错仲裁（`7.5 nat` 自动上 1 号位 / `1.5 nat` 放 2–3 号位提示）与语境消歧，配合 `LexiconEngine`（内部使用 [LexiconFallbackDecoder.swift](../macos/Sources/MixedCore/Decoder/LexiconFallbackDecoder.swift)）处理单键声母、英文拼写纠错、奇数前缀与深度翻页词库兜底。
 - **确定性低延迟**：SentencePiece-BPE / Byte-Level BPE 自适应 `O(N log N)` 最小堆分词（~0.02–0.17 ms）+ 倒序整数 Trie 词组匹配 + 一阶段流式解码器与词典兜底并发执行 + 共享前缀 Packed-Trie 单次 ANE 批打分；无启发式早退、全链路 100% 确定性，实测端到端流式延迟 P50 **6.6–7.4 ms** / P95 **9.4–10.7 ms**，连续段落打字 P50 **8.3 ms** / P95 **11.0 ms**（单帧 60 Hz 内），流式单调性与 Preedit 保真度均为 **100%**。
 
 ---
@@ -84,7 +84,7 @@ MixedInput 是一款面向 macOS（Apple Silicon）的原生无切换中英混�
   - `MixedBenchCLI`（`mixed-bench`）：离线评测 CLI（`static` / `streaming` / `session` / `paragraph` / `formatting` 五模式）。
 - **Python 离线管线**（[ml/](../ml/)）：
   - 词库编译与清洗：[lexicon_compiler.py](../ml/src/mixed_ml/lexicon_compiler.py)、[lexicon_binary.py](../ml/src/mixed_ml/lexicon_binary.py)、[shuangpin.py](../ml/src/mixed_ml/shuangpin.py)。
-  - 模型导出工具：[export_gemma3_rescorer_coreml.py](../ml/tools/export_gemma3_rescorer_coreml.py)（Gemma-3 Packed-Trie CoreML Multi-Function + `LogZHead` INT8/FP16 导出器）。
+  - 模型导出工具：[export_decoder_coreml.py](../ml/tools/export_decoder_coreml.py)（一阶段流式解码器 INT8 ANE 导出器）、[export_gemma3_rescorer_coreml.py](../ml/tools/export_gemma3_rescorer_coreml.py)（Gemma-3 Packed-Trie CoreML Multi-Function + `LogZHead` INT8/FP16 导出器）。
   - 自动化评测套件：[eval_suite/](../ml/src/mixed_ml/eval_suite/)、[external_cs_eval.py](../ml/src/mixed_ml/external_cs_eval.py)、[wild_noisy.py](../ml/src/mixed_ml/wild_noisy.py) 与基准数据集 [ml/data/](../ml/data/)。
 - **部署与运维脚本**（[scripts/](../scripts/)）：
   - [install_macos.sh](../scripts/install_macos.sh)：首次环境准备、编译 `lexicon.bin` 与全量安装。
