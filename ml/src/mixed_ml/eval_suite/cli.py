@@ -94,6 +94,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         help=f"Max stratified/longest wild clauses for Dim 2 Wild Streaming (default: {models.DEFAULT_STREAMING_WILD_LIMIT}; 0 disables)",
     )
     parser.add_argument("--fluency-dataset", type=Path, default=models.DEFAULT_FLUENCY_DATASET)
+    parser.add_argument("--cn-hijack-dataset", type=Path, default=models.DEFAULT_CN_HIJACK_DATASET)
     parser.add_argument("--sessions-dataset", type=Path, default=models.DEFAULT_SESSIONS_DATASET)
     parser.add_argument("--formatting-dataset", type=Path, default=models.DEFAULT_FORMATTING_DATASET)
     parser.add_argument("--sealed-dataset", type=Path, default=models.DEFAULT_SEALED_OOD_DATASET)
@@ -194,6 +195,9 @@ def _resolve_static_datasets(
             if wild_dataset_path is None or wild_dataset_path.resolve() != models.DEFAULT_MULTISOURCE_DATASET.resolve():
                 multisource_dataset_name = "real_multisource_heldout"
                 static_datasets.append((multisource_dataset_name, models.DEFAULT_MULTISOURCE_DATASET))
+
+        if args.cn_hijack_dataset is not None and args.cn_hijack_dataset.exists():
+            static_datasets.append(("benchmark_cn_hijack_guard", args.cn_hijack_dataset))
 
     if args.local_replay is not None:
         if not args.local_replay.exists():
@@ -735,6 +739,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if run_core:
         heldout_bench = static_results.get("benchmark_heldout", {}).get("MixedInput (Full)")
+        cn_hijack_bench = static_results.get("benchmark_cn_hijack_guard", {}).get("MixedInput (Full)")
         streaming_bench = streaming_results.get("MixedInput (Full)")
         hard_gates, tracked_targets = evaluate_gates(
             heldout_bench,
@@ -742,6 +747,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             session_summary,
             formatting_summary,
             enforce_lexicon_latency_gate=enforce_lexicon_latency_gate,
+            cn_hijack_metrics=cn_hijack_bench,
         )
     else:
         hard_gates, tracked_targets = [], []
@@ -772,6 +778,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 "predicted": str(pred.get("predicted", "")),
                 "exact": bool(pred.get("exact", False)),
                 "ci_exact": bool(pred.get("case_insensitive_exact", False)),
+                "cn_hijack_fp": bool(
+                    pred.get(
+                        "cn_hijack_fp",
+                        not contains_ascii_letter(cases_by_id.get(cid, ""))
+                        and contains_ascii_letter(str(pred.get("predicted", ""))),
+                    )
+                ),
             }
             for cid, pred in full_m.predictions.items()
         }
@@ -792,6 +805,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         fp_datasets.append((args.sealed_dataset.stem, args.sealed_dataset, int(ov.get("total", 0))))
     if run_lockbox and args.paragraphs_dataset.exists() and paragraph_summary is not None:
         fp_datasets.append((args.paragraphs_dataset.stem, args.paragraphs_dataset, int(paragraph_summary.get("total_paragraphs", 0))))
+
+    per_case_hw_by_ds: Dict[str, int] = {}
+    for row in dataset_coverage:
+        if str(row.get("dimension", "")).startswith("Dim 2"):
+            continue
+        hw_cnt = int(row.get("hotwords_metadata_cases", 0))
+        ds_label = str(row["dataset"])
+        if hw_cnt > 0:
+            per_case_hw_by_ds[ds_label] = max(per_case_hw_by_ds.get(ds_label, 0), hw_cnt)
+    hotwords_audit = {
+        "global_hotwords_enabled": hotwords_path is not None,
+        "global_hotwords_path": str(hotwords_path) if hotwords_path is not None else None,
+        "per_case_hotwords_applied": False,
+        "per_case_hotwords_cases_total": sum(per_case_hw_by_ds.values()),
+        "per_case_hotwords_by_dataset": per_case_hw_by_ds,
+    }
 
     fingerprint = collect_fingerprint(
         repo_root=BENCH_ROOT,
@@ -818,6 +847,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "wild_noisy_seed": args.wild_noisy_seed if run_lockbox else None,
         },
         engine_diagnostics=engine_diagnostics,
+        hotwords_audit=hotwords_audit,
     )
 
     payload = build_json_payload(

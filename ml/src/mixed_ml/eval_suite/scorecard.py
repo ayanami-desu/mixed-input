@@ -268,6 +268,15 @@ def _render_fingerprint_lines(fingerprint: Optional[Dict[str, Any]]) -> List[str
         f"`per_case_hotwords_applied={cfg.get('per_case_hotwords_applied', False)}`, "
         f"`sealed_clean_env={cfg.get('sealed_clean_env', True)}`"
     )
+    hw_audit = fingerprint.get("hotwords_audit")
+    if isinstance(hw_audit, dict):
+        by_ds = hw_audit.get("per_case_hotwords_by_dataset") or {}
+        ds_note = ", ".join(f"{k}={v}" for k, v in sorted(by_ds.items()) if v) or "none"
+        lines.append(
+            f"- Hotwords audit (metadata vs runtime): `global_hotwords_enabled={hw_audit.get('global_hotwords_enabled', False)}` "
+            f"| `per_case_hotwords_applied={hw_audit.get('per_case_hotwords_applied', False)}` "
+            f"| per-case `hotwords` metadata present in **{int(hw_audit.get('per_case_hotwords_cases_total', 0))}** cases ({ds_note}; metadata only, NOT injected at runtime)"
+        )
     if diag:
         buckets = ", ".join(diag.get("rescorer_buckets") or []) or "none"
         lines.append(
@@ -293,6 +302,39 @@ def _render_fingerprint_lines(fingerprint: Optional[Dict[str, Any]]) -> List[str
             lines.append(f"| `{name}` | {size_str} | `{sha}` |")
     lines.append("")
     return lines
+
+
+def _render_4class_stability_lines(
+    streaming_results: Dict[str, Dict[str, Any]],
+    system_order: Sequence[str],
+    heading: str,
+) -> List[str]:
+    rows: List[str] = []
+    for sys_name in system_order:
+        s = streaming_results.get(sys_name)
+        if not s or s.get("harmful_flicker_rate") is None:
+            continue
+        trans = int(s.get("stability_total", 0))
+        c2c = int(s.get("correct_to_correct", 0))
+        e2c = int(s.get("error_to_correct", 0))
+        c2e = int(s.get("correct_to_error", 0))
+        e2oe = int(s.get("error_to_other_error", 0))
+        e2se = int(s.get("error_to_same_error", 0))
+        hfr = float(s.get("harmful_flicker_rate", 0.0)) * 100.0
+        dwf = float(s.get("distance_weighted_flicker", 0.0))
+        rows.append(
+            f"| `{sys_name}` | {trans:,} | {c2c:,} | {e2c:,} | {c2e:,} | {e2oe:,} | {e2se:,} | {hfr:.2f}% | {dwf:.4f} |"
+        )
+    if not rows:
+        return []
+    return [
+        "",
+        f"#### {heading}",
+        "",
+        "| System | Transitions | C→C | E→C (Beneficial) | C→E (Regress) | E→OtherE (Churn) | E→SameE | Harmful Flicker | Dist-Weighted Flicker |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+        *rows,
+    ]
 
 
 def _render_neural_stage_timings_lines(stream_summary: Optional[Dict[str, Any]], heading: str) -> List[str]:
@@ -403,7 +445,7 @@ def build_scorecard_markdown(
 
     if hard_gates:
         lines.extend([
-            "## Hard Red-Line Gates (`--strict` blocking, `MixedInput (Full)`)",
+            "## Hard Red-Line Gates (Tier-1, `--strict` blocking, `MixedInput (Full)`)",
             "",
             "| Gate | Threshold | Actual | Status |",
             "|---|---|---|---|",
@@ -415,7 +457,7 @@ def build_scorecard_markdown(
 
     if tracked_targets:
         lines.extend([
-            "## Tracked Health Targets (non-blocking)",
+            "## Tracked Health Targets (Tier-2 Quality & Tier-3 Perf, non-blocking)",
             "",
             "| Indicator | Target | Actual | Status |",
             "|---|---|---|---|",
@@ -432,9 +474,10 @@ def build_scorecard_markdown(
             lines.extend([
                 f"### Dataset: `{ds_name}`",
                 "",
-                "| System | Top-1 | CI-Top1 | Top-5 | CER | KSPC | PrefixReach@7 | CN-Hijack FPR | P50 / P95 |",
+                "| System | Top-1 | CI-Top1 | Top-5 | CER | KSPC | PrefixReach@7 | CN-Hijack FPR (95% UCB) | P50 / P95 |",
                 "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
             ])
+            action_rows: List[str] = []
             for sys_name in system_order:
                 m = ds_results.get(sys_name)
                 if m is None:
@@ -450,13 +493,36 @@ def build_scorecard_markdown(
                     if m.prefix_reach_hits is not None and m.prefix_reach_total is not None
                     else "N/A"
                 )
-                fpr_s = pct_str(m.cn_hijack_fp, m.cn_target_total) if m.cn_target_total else "N/A"
+                if m.cn_target_total:
+                    ucb_s = f", UCB95 {m.cn_hijack_ucb95_pct:.2f}%" if m.cn_hijack_ucb95_pct is not None else ""
+                    fpr_s = f"{m.cn_hijack_fp}/{m.cn_target_total} ({m.fpr_pct:.2f}%{ucb_s})"
+                else:
+                    fpr_s = "N/A"
                 lines.append(
                     f"| `{sys_name}` | {pct_str(m.top1, m.total)} | {ci_s} | {pct_str(m.top5, m.total)} "
                     f"| {cer_s} | {kspc_s} | {pr_s} | {fpr_s} | {m.p50_ms:.3f} / {m.p95_ms:.3f} ms |"
                 )
+                if m.first_page_success_rate is not None or m.mean_extra_actions is not None:
+                    fp7_s = f"{m.first_page_success_rate * 100.0:.1f}%" if m.first_page_success_rate is not None else "N/A"
+                    r1_s = f"{m.reachable_at_1 * 100.0:.1f}%" if m.reachable_at_1 is not None else "N/A"
+                    r2_s = f"{m.reachable_at_2 * 100.0:.1f}%" if m.reachable_at_2 is not None else "N/A"
+                    r3_s = f"{m.reachable_at_3 * 100.0:.1f}%" if m.reachable_at_3 is not None else "N/A"
+                    mea_s = f"{m.mean_extra_actions:.3f}" if m.mean_extra_actions is not None else "N/A"
+                    cat_s = f"{m.catastrophic_error_rate * 100.0:.2f}%" if m.catastrophic_error_rate is not None else "N/A"
+                    action_rows.append(
+                        f"| `{sys_name}` | {fp7_s} | {r1_s} | {r2_s} | {r3_s} | {mea_s} | {cat_s} |"
+                    )
             lines.append("")
-            if ds_name in {wild_dataset_name, multisource_dataset_name, "benchmark_wild_blind"}:
+            if action_rows:
+                lines.extend([
+                    f"#### Real User Action-Cost Metrics (`{ds_name}`)",
+                    "",
+                    "| System | FirstPage@7 | Reachable@1 | Reachable@2 | Reachable@3 | Mean Extra Actions | Catastrophic Err |",
+                    "|---|---:|---:|---:|---:|---:|---:|",
+                    *action_rows,
+                    "",
+                ])
+            if ds_name in {wild_dataset_name, multisource_dataset_name, "benchmark_wild_blind", "benchmark_cn_hijack_guard"}:
                 lines.extend(_build_static_category_breakdown_lines(ds_name, ds_results))
 
     # Dimension 2
@@ -483,6 +549,7 @@ def build_scorecard_markdown(
                 f"| {p50:.3f} / {p95:.3f} / {p99:.3f} ms ({p50 * 1000.0:.0f} / {p95 * 1000.0:.0f} / {p99 * 1000.0:.0f} us) |"
             )
         full_stream = streaming_results.get("MixedInput (Full)")
+        lines.extend(_render_4class_stability_lines(streaming_results, system_order, "4-Class Prefix Stability (Heldout Streaming)"))
         lines.extend(_render_neural_stage_timings_lines(full_stream, "Neural Stage Latency Breakdown"))
         if full_stream and full_stream.get("worst_flickers"):
             lines.extend(["", "### Worst Streaming Flickers (`MixedInput (Full)`)", ""])
@@ -522,6 +589,7 @@ def build_scorecard_markdown(
                 f"| {p50:.3f} / {p95:.3f} / {p99:.3f} ms ({p50 * 1000.0:.0f} / {p95 * 1000.0:.0f} / {p99 * 1000.0:.0f} us) |"
             )
         wild_full_stream = wild_streaming_results.get("MixedInput (Full)")
+        lines.extend(_render_4class_stability_lines(wild_streaming_results, system_order, "4-Class Prefix Stability (Wild Streaming)"))
         lines.extend(_render_neural_stage_timings_lines(wild_full_stream, "Wild Streaming Neural Stage Breakdown"))
         if wild_full_stream and wild_full_stream.get("worst_flickers"):
             lines.extend(["", "#### Worst Wild Streaming Flickers (`MixedInput (Full)`)", ""])
@@ -908,11 +976,20 @@ def _static_metric_to_dict(m: StaticSystemMetrics) -> Dict[str, Any]:
         "top1": m.top1,
         "case_insensitive_top1": m.case_insensitive_top1,
         "top5": m.top5,
+        "first_page_hits": m.first_page_hits,
+        "first_page_success_rate": m.first_page_success_rate,
+        "reachable_at_1": m.reachable_at_1,
+        "reachable_at_2": m.reachable_at_2,
+        "reachable_at_3": m.reachable_at_3,
+        "mean_extra_actions": m.mean_extra_actions,
+        "catastrophic_errors": m.catastrophic_errors,
+        "catastrophic_error_rate": m.catastrophic_error_rate,
         "cer": m.cer,
         "cer_edits": m.cer_edits,
         "cer_ref_chars": m.cer_ref_chars,
         "cn_target_total": m.cn_target_total,
         "cn_hijack_fp": m.cn_hijack_fp,
+        "cn_hijack_ucb95_pct": m.cn_hijack_ucb95_pct,
         "p50_ms": m.p50_ms,
         "p95_ms": m.p95_ms,
         "kspc": m.kspc,

@@ -5,12 +5,13 @@ from __future__ import annotations
 from .cli import PROFILES, main, parse_args
 from .compare import build_comparison, render_comparison_markdown
 from .fingerprint import collect_fingerprint, fingerprint_path, sha256_file
-from .gates import build_coverage_entry, evaluate_gates
+from .gates import build_coverage_entry, evaluate_gates, evaluate_regression_gates
 from .models import (
     BENCH_ROOT,
     DEFAULT_APP_SUPPORT,
     DEFAULT_ARCHIVE_DIR,
     DEFAULT_BENCH_BIN,
+    DEFAULT_CN_HIJACK_DATASET,
     DEFAULT_EXTERNAL_CACHE_DIR,
     DEFAULT_FLUENCY_DATASET,
     DEFAULT_FORMATTING_DATASET,
@@ -35,6 +36,7 @@ from .models import (
     DEFAULT_WILD_NOISY_SEED,
     GateResult,
     StaticSystemMetrics,
+    clopper_pearson_upper,
     compute_static_from_predictions,
     contains_ascii_letter,
     esc_md,
@@ -56,6 +58,7 @@ __all__ = [
     "DEFAULT_APP_SUPPORT",
     "DEFAULT_ARCHIVE_DIR",
     "DEFAULT_BENCH_BIN",
+    "DEFAULT_CN_HIJACK_DATASET",
     "DEFAULT_EXTERNAL_CACHE_DIR",
     "DEFAULT_FLUENCY_DATASET",
     "DEFAULT_FORMATTING_DATASET",
@@ -85,11 +88,13 @@ __all__ = [
     "build_coverage_entry",
     "build_json_payload",
     "build_scorecard_markdown",
+    "clopper_pearson_upper",
     "collect_fingerprint",
     "compute_static_from_predictions",
     "contains_ascii_letter",
     "esc_md",
     "evaluate_gates",
+    "evaluate_regression_gates",
     "fingerprint_path",
     "inspect_supported_flags",
     "load_jsonl",

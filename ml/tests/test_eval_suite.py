@@ -13,11 +13,14 @@ from mixed_ml.eval_suite import (
     BENCH_ROOT,
     DEFAULT_ARCHIVE_DIR,
     DEFAULT_BENCH_BIN,
+    DEFAULT_CN_HIJACK_DATASET,
     DEFAULT_EXTERNAL_CACHE_DIR,
     DEFAULT_MODELS_DIR,
     PROFILES,
     build_comparison,
+    clopper_pearson_upper,
     evaluate_gates,
+    evaluate_regression_gates,
     main,
     parse_args,
     render_comparison_markdown,
@@ -478,6 +481,320 @@ class TestEvalSuiteContract(unittest.TestCase):
         self.assertIn("+1** improved", md2)
         self.assertIn("-1** regressed", md2)
         self.assertIn("`c1`", md2)
+
+    def test_cn_hijack_guard_dataset_integrity(self) -> None:
+        from mixed_ml.shuangpin import load_xiaohe
+
+        self.assertTrue(DEFAULT_CN_HIJACK_DATASET.exists())
+        scheme = load_xiaohe()
+        lines = [l for l in DEFAULT_CN_HIJACK_DATASET.read_text(encoding="utf-8").splitlines() if l.strip()]
+        self.assertGreaterEqual(len(lines), 300)
+
+        rows = [json.loads(l) for l in lines]
+        ids = set()
+        dedup_keys = set()
+        categories = set()
+
+        lex_path = Path.home() / "Library" / "Application Support" / "MixedInput" / "lexicon.bin"
+        reader = None
+        if lex_path.exists():
+            from mixed_ml.lexicon_binary import LexiconBinaryReader
+
+            reader = LexiconBinaryReader(lex_path)
+
+        for idx, row in enumerate(rows, start=1):
+            for req in ("id", "category", "raw_code", "expected"):
+                self.assertIn(req, row, f"Missing {req} in row {idx}")
+                self.assertTrue(row[req], f"Empty {req} in row {idx}")
+            self.assertIsInstance(row.get("context", ""), str)
+
+            cid = str(row["id"])
+            self.assertNotIn(cid, ids, f"Duplicate id {cid}")
+            ids.add(cid)
+
+            raw_code = str(row["raw_code"])
+            expected = str(row["expected"])
+            self.assertTrue(raw_code.isascii() and raw_code.isalpha() and raw_code.islower(), f"Bad raw_code {raw_code}")
+            self.assertFalse(any(c.isascii() and c.isalpha() for c in expected), f"ASCII letter in pure-CN expected {expected}")
+            self.assertTrue(all("\u4e00" <= c <= "\u9fff" for c in expected), f"Non-Hanzi in {expected}")
+            self.assertEqual(len(raw_code), 2 * len(expected), f"Length mismatch in {cid}: {raw_code} vs {expected}")
+
+            syls = scheme.decode_full_stream(raw_code)
+            self.assertIsNotNone(syls, f"Invalid Xiaohe stream {raw_code} in {cid}")
+            self.assertEqual(len(syls), len(expected))
+
+            if reader is not None:
+                for pos, ch in enumerate(expected):
+                    pair = raw_code[2 * pos : 2 * pos + 2]
+                    hits = {e.text for e in reader.lookup_chinese(pair, limit=300)}
+                    self.assertIn(ch, hits, f"Hanzi {ch} not in lexicon.bin under {pair} ({cid})")
+
+            dkey = (row.get("context", ""), raw_code, expected, row.get("app_prior", ""))
+            self.assertNotIn(dkey, dedup_keys, f"Duplicate case key {dkey}")
+            dedup_keys.add(dkey)
+            categories.add(str(row["category"]))
+
+        self.assertGreaterEqual(len(categories), 6)
+
+    def test_clopper_pearson_and_3tier_regression_gates(self) -> None:
+        ucb40 = clopper_pearson_upper(0, 40)
+        ucb320 = clopper_pearson_upper(0, 320)
+        ucb320_1 = clopper_pearson_upper(1, 320)
+        self.assertIsNotNone(ucb40)
+        self.assertIsNotNone(ucb320)
+        self.assertIsNotNone(ucb320_1)
+        self.assertAlmostEqual(ucb40 * 100.0, 7.216, places=2)
+        self.assertLess(ucb320 * 100.0, 1.0)
+        self.assertGreater(ucb320_1, ucb320)
+
+        base = {
+            "static": {
+                "benchmark_heldout": {
+                    "MixedInput (Full)": {
+                        "total": 100,
+                        "top1": 80,
+                        "case_insensitive_top1": 85,
+                        "cer": 0.05,
+                        "cn_target_total": 50,
+                        "cn_hijack_fp": 0,
+                        "p50_ms": 6.0,
+                        "p95_ms": 8.0,
+                        "first_page_success_rate": 0.92,
+                        "reachable_at_2": 0.86,
+                        "reachable_at_3": 0.89,
+                        "mean_extra_actions": 0.40,
+                        "catastrophic_error_rate": 0.03,
+                    }
+                }
+            },
+            "streaming": {
+                "MixedInput (Full)": {
+                    "prefix_stability": 0.80,
+                    "harmful_flicker_rate": 0.05,
+                    "distance_weighted_flicker": 0.07,
+                    "error_to_correct": 12,
+                    "keystroke_p50_us": 6000.0,
+                    "keystroke_p95_us": 8000.0,
+                    "keystroke_p99_us": 10000.0,
+                }
+            },
+            "session": {
+                "total": 60,
+                "passed": 45,
+                "pass_rate": 0.75,
+                "post_mutation_real_failures": 0,
+                "effective_learning_pass_rate": 1.0,
+            },
+        }
+        regressed = {
+            "static": {
+                "benchmark_heldout": {
+                    "MixedInput (Full)": {
+                        "total": 100,
+                        "top1": 78,  # -2.0 pp (> 0.5pp drop)
+                        "case_insensitive_top1": 83,
+                        "cer": 0.055,  # +0.5 pp (> 0.2pp rise)
+                        "cn_target_total": 50,
+                        "cn_hijack_fp": 1,  # new CN-Hijack FP
+                        "p50_ms": 6.5,
+                        "p95_ms": 9.5,  # +18.75% (> 10% rise)
+                        "first_page_success_rate": 0.90,
+                        "reachable_at_2": 0.84,
+                        "reachable_at_3": 0.87,
+                        "mean_extra_actions": 0.45,
+                        "catastrophic_error_rate": 0.04,
+                    }
+                }
+            },
+            "streaming": {
+                "MixedInput (Full)": {
+                    "prefix_stability": 0.78,
+                    "harmful_flicker_rate": 0.07,
+                    "distance_weighted_flicker": 0.11,
+                    "error_to_correct": 10,
+                    "keystroke_p50_us": 6200.0,
+                    "keystroke_p95_us": 9200.0,  # +15%
+                    "keystroke_p99_us": 11000.0,
+                }
+            },
+            "session": {
+                "total": 60,
+                "passed": 44,
+                "pass_rate": 44 / 60,
+                "post_mutation_real_failures": 1,
+                "effective_learning_pass_rate": 0.96,
+            },
+        }
+
+        gates = evaluate_regression_gates(base, regressed)
+        self.assertEqual(len(gates), 5)
+        self.assertTrue(all(not g.passed for g in gates))
+        comp = build_comparison(base, regressed, baseline_label="base.json")
+        self.assertTrue(comp["review_required"])
+        md = "\n".join(render_comparison_markdown(comp))
+        self.assertIn("REVIEW REQUIRED", md)
+        self.assertIn("Tier-2 Quality & Tier-3 Performance Regression Gates", md)
+        self.assertIn("User Action-Cost Delta", md)
+        self.assertIn("4-Class Prefix Stability Delta", md)
+
+    def test_dev_profile_wires_cn_hijack_guard_and_hotwords_audit(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            bench_bin = tmp / "mixed-bench"
+            bench_bin.write_text("", encoding="utf-8")
+            lexicon_bin = tmp / "lexicon.bin"
+            lexicon_bin.write_text("", encoding="utf-8")
+            scheme = tmp / "xiaohe.json"
+            scheme.write_text("{}", encoding="utf-8")
+            models_dir = tmp / "models" / "neural"
+            models_dir.mkdir(parents=True)
+
+            heldout_ds = tmp / "heldout.jsonl"
+            heldout_ds.write_text('{"id":"h1","raw_code":"nihk","expected":"你好","hotwords":["Bun"]}\n', encoding="utf-8")
+            cn_guard_ds = tmp / "cn_guard.jsonl"
+            cn_guard_ds.write_text(
+                "\n".join(
+                    json.dumps({"id": f"g{i}", "category": "two_syllable_collision", "context": "这是", "raw_code": "code", "expected": "错的"}, ensure_ascii=False)
+                    for i in range(300)
+                ) + "\n",
+                encoding="utf-8",
+            )
+            sessions_ds = tmp / "sessions.jsonl"
+            sessions_ds.write_text('{"id":"s1","steps":[]}\n', encoding="utf-8")
+            formatting_ds = tmp / "formatting.jsonl"
+            formatting_ds.write_text('{"id":"f1","expected":"a"}\n', encoding="utf-8")
+
+            def fake_subproc(cmd, **_kwargs):
+                if "--help" in cmd:
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        stdout="Usage: mixed-bench --mode --lexicon-bin --scheme --dataset --models-dir --output --summary-json --sealed --no-fuzzy",
+                        stderr="",
+                    )
+                ds_arg = Path(cmd[cmd.index("--dataset") + 1]) if "--dataset" in cmd else None
+                if "--output" in cmd:
+                    out_p = Path(cmd[cmd.index("--output") + 1])
+                    if ds_arg == cn_guard_ds:
+                        out_p.write_text(
+                            "\n".join(
+                                json.dumps({"id": f"g{i}", "predicted": "错的", "top_candidates": ["错的"], "exact": True, "latency_ms": 5.0}, ensure_ascii=False)
+                                for i in range(300)
+                            ) + "\n",
+                            encoding="utf-8",
+                        )
+                    else:
+                        out_p.write_text(
+                            json.dumps({"id": "h1", "predicted": "你好", "top_candidates": ["你好"], "exact": True, "latency_ms": 6.0}, ensure_ascii=False) + "\n",
+                            encoding="utf-8",
+                        )
+                if "--summary-json" in cmd:
+                    sum_p = Path(cmd[cmd.index("--summary-json") + 1])
+                    mode = cmd[cmd.index("--mode") + 1]
+                    if mode == "streaming":
+                        payload = {
+                            "total_cases": 1,
+                            "total_keystrokes": 4,
+                            "preedit_fidelity": 1.0,
+                            "preedit_fidelity_hits": 4,
+                            "prefix_stability": 1.0,
+                            "stability_total": 2,
+                            "correct_to_correct": 2,
+                            "error_to_correct": 0,
+                            "correct_to_error": 0,
+                            "error_to_other_error": 0,
+                            "error_to_same_error": 0,
+                            "harmful_flicker_rate": 0.0,
+                            "distance_weighted_flicker": 0.0,
+                            "candidate_monotonicity": 1.0,
+                            "monotonic_hits": 4,
+                            "keystroke_p50_us": 6000.0,
+                            "keystroke_p95_us": 7500.0,
+                            "keystroke_p99_us": 9000.0,
+                        }
+                    elif mode == "session":
+                        payload = {"total": 60, "passed": 58, "pass_rate": 58 / 60, "categories": {}}
+                    elif mode == "formatting":
+                        payload = {"total": 240, "passed": 240, "pass_rate": 1.0, "categories": {}}
+                    elif ds_arg == cn_guard_ds:
+                        payload = {
+                            "total": 300,
+                            "top1": 300,
+                            "top5": 300,
+                            "case_insensitive_top1": 300,
+                            "first_page_hits": 300,
+                            "first_page_success_rate": 1.0,
+                            "reachable_at_1": 1.0,
+                            "reachable_at_2": 1.0,
+                            "reachable_at_3": 1.0,
+                            "mean_extra_actions": 0.0,
+                            "catastrophic_errors": 0,
+                            "catastrophic_error_rate": 0.0,
+                            "cer": 0.0,
+                            "cn_target_total": 300,
+                            "cn_hijack_fp": 0,
+                            "p50_ms": 5.0,
+                            "p95_ms": 7.0,
+                        }
+                    else:
+                        payload = {
+                            "total": 1,
+                            "top1": 1,
+                            "top5": 1,
+                            "case_insensitive_top1": 1,
+                            "first_page_hits": 1,
+                            "first_page_success_rate": 1.0,
+                            "reachable_at_1": 1.0,
+                            "reachable_at_2": 1.0,
+                            "reachable_at_3": 1.0,
+                            "mean_extra_actions": 0.0,
+                            "catastrophic_errors": 0,
+                            "catastrophic_error_rate": 0.0,
+                            "cer": 0.0,
+                            "cn_target_total": 1,
+                            "cn_hijack_fp": 0,
+                            "p50_ms": 6.0,
+                            "p95_ms": 7.5,
+                        }
+                    sum_p.write_text(json.dumps(payload), encoding="utf-8")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            out_md = tmp / "dev.md"
+            out_json = tmp / "dev.json"
+            with mock.patch("mixed_ml.eval_suite.runners.subprocess.run", side_effect=fake_subproc), mock.patch(
+                "mixed_ml.eval_suite.models.DEFAULT_STATIC_DATASETS", [("benchmark_heldout", heldout_ds)]
+            ), mock.patch(
+                "mixed_ml.eval_suite.models.DEFAULT_WILD_DATASET", tmp / "missing_wild.jsonl"
+            ), mock.patch(
+                "mixed_ml.eval_suite.models.DEFAULT_MULTISOURCE_DATASET", tmp / "missing_ms.jsonl"
+            ):
+                rc = main([
+                    "--profile", "dev",
+                    "--bench-bin", str(bench_bin),
+                    "--lexicon-bin", str(lexicon_bin),
+                    "--scheme", str(scheme),
+                    "--models-dir", str(models_dir),
+                    "--streaming-dataset", str(heldout_ds),
+                    "--fluency-dataset", str(tmp / "missing_fl.jsonl"),
+                    "--cn-hijack-dataset", str(cn_guard_ds),
+                    "--sessions-dataset", str(sessions_ds),
+                    "--formatting-dataset", str(formatting_ds),
+                    "--no-archive",
+                    "--output", str(out_md),
+                    "--json-output", str(out_json),
+                    "--strict",
+                ])
+            self.assertEqual(rc, 0)
+            md_text = out_md.read_text(encoding="utf-8")
+            payload = json.loads(out_json.read_text(encoding="utf-8"))
+            self.assertIn("CN-Hijack FPR (guard)", md_text)
+            self.assertIn("Real User Action-Cost Metrics", md_text)
+            self.assertIn("4-Class Prefix Stability", md_text)
+            self.assertIn("Hotwords audit (metadata vs runtime)", md_text)
+            self.assertIn("benchmark_heldout=1", md_text)
+            self.assertEqual(payload["fingerprint"]["hotwords_audit"]["per_case_hotwords_cases_total"], 1)
+            self.assertFalse(payload["fingerprint"]["hotwords_audit"]["per_case_hotwords_applied"])
+            self.assertIn("benchmark_cn_hijack_guard", payload["static"])
 
 
 if __name__ == "__main__":

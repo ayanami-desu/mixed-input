@@ -24,6 +24,13 @@ private struct StreamingCaseOutput: Codable {
     let preedit_fidelity_hits: Int
     let stability_hits: Int
     let stability_total: Int
+    let correct_to_correct: Int
+    let error_to_correct: Int
+    let correct_to_error: Int
+    let error_to_other_error: Int
+    let error_to_same_error: Int
+    let harmful_flicker_rate: Double
+    let distance_weighted_flicker: Double
     let even_to_odd_hits: Int
     let even_to_odd_total: Int
     let monotonic_hits: Int
@@ -40,6 +47,13 @@ private struct StreamingSummary: Codable {
     let flicker_rate: Double
     let stability_hits: Int
     let stability_total: Int
+    let correct_to_correct: Int
+    let error_to_correct: Int
+    let correct_to_error: Int
+    let error_to_other_error: Int
+    let error_to_same_error: Int
+    let harmful_flicker_rate: Double
+    let distance_weighted_flicker: Double
     let even_to_odd_stability: Double
     let even_to_odd_hits: Int
     let even_to_odd_total: Int
@@ -57,6 +71,11 @@ private struct StreamingSummary: Codable {
     let candidate_limit: Int
     let engine_diagnostics: EngineDiagnostics
     let worst_flickers: [StreamingFlickerEvent]
+}
+
+private func isStreamingPrefixAligned(_ prefixChars: [Character], expectedChars: [Character]) -> Bool {
+    guard !prefixChars.isEmpty, prefixChars.count <= expectedChars.count else { return false }
+    return String(prefixChars).lowercased() == String(expectedChars.prefix(prefixChars.count)).lowercased()
 }
 
 func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: String) throws {
@@ -77,6 +96,12 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
     var preeditFidelityHits = 0
     var stabilityHits = 0
     var stabilityTotal = 0
+    var correctToCorrect = 0
+    var errorToCorrect = 0
+    var correctToError = 0
+    var errorToOtherError = 0
+    var errorToSameError = 0
+    var distanceWeightedFlickerSum = 0.0
     var evenToOddHits = 0
     var evenToOddTotal = 0
     var monotonicHits = 0
@@ -114,10 +139,17 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
 
         totalCases += 1
         let chars = Array(testCase.raw_code)
+        let expectedChars = Array(testCase.expected.filter { !$0.isWhitespace })
         var prevTopText = ""
         var casePreeditHits = 0
         var caseStabHits = 0
         var caseStabTotal = 0
+        var caseC2C = 0
+        var caseE2C = 0
+        var caseC2E = 0
+        var caseE2OE = 0
+        var caseE2SE = 0
+        var caseDistWeightedFlickerSum = 0.0
         var caseEvenOddHits = 0
         var caseEvenOddTotal = 0
         var caseMonoHits = 0
@@ -217,6 +249,43 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
                         caseEvenOddHits += 1
                     }
                 }
+
+                let prevAligned = isStreamingPrefixAligned(prevChars, expectedChars: expectedChars)
+                let currAligned = isStreamingPrefixAligned(currChars, expectedChars: expectedChars)
+                let commonCount = min(prevChars.count, currChars.count)
+                var firstDiffPos = commonCount
+                for idx in 0..<commonCount {
+                    if prevChars[idx] != currChars[idx] {
+                        firstDiffPos = idx
+                        break
+                    }
+                }
+                let existingPrefixChanged = (firstDiffPos < prevChars.count)
+
+                if prevAligned && currAligned {
+                    correctToCorrect += 1
+                    caseC2C += 1
+                } else if !prevAligned && currAligned {
+                    errorToCorrect += 1
+                    caseE2C += 1
+                } else if prevAligned && !currAligned {
+                    correctToError += 1
+                    caseC2E += 1
+                    let prefixLen = max(1, prevChars.count)
+                    let weight = 1.0 + Double(max(0, prefixLen - firstDiffPos)) / Double(prefixLen)
+                    distanceWeightedFlickerSum += weight
+                    caseDistWeightedFlickerSum += weight
+                } else if existingPrefixChanged {
+                    errorToOtherError += 1
+                    caseE2OE += 1
+                    let prefixLen = max(1, prevChars.count)
+                    let weight = 1.0 + Double(max(0, prefixLen - firstDiffPos)) / Double(prefixLen)
+                    distanceWeightedFlickerSum += weight
+                    caseDistWeightedFlickerSum += weight
+                } else {
+                    errorToSameError += 1
+                    caseE2SE += 1
+                }
             }
 
             prevTopText = currTopText
@@ -238,6 +307,8 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
         }
 
         if !opts.sealed && opts.outputPath != nil {
+            let caseHarmfulRate = caseStabTotal > 0 ? Double(caseC2E + caseE2OE) / Double(caseStabTotal) : 0.0
+            let caseDistRate = caseStabTotal > 0 ? caseDistWeightedFlickerSum / Double(caseStabTotal) : 0.0
             let row = StreamingCaseOutput(
                 id: testCase.id,
                 category: category,
@@ -247,6 +318,13 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
                 preedit_fidelity_hits: casePreeditHits,
                 stability_hits: caseStabHits,
                 stability_total: caseStabTotal,
+                correct_to_correct: caseC2C,
+                error_to_correct: caseE2C,
+                correct_to_error: caseC2E,
+                error_to_other_error: caseE2OE,
+                error_to_same_error: caseE2SE,
+                harmful_flicker_rate: roundTo(caseHarmfulRate, decimals: 6),
+                distance_weighted_flicker: roundTo(caseDistRate, decimals: 6),
                 even_to_odd_hits: caseEvenOddHits,
                 even_to_odd_total: caseEvenOddTotal,
                 monotonic_hits: caseMonoHits,
@@ -278,6 +356,8 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
     let fidelity = totalKeystrokes > 0 ? Double(preeditFidelityHits) / Double(totalKeystrokes) : 1.0
     let stability = stabilityTotal > 0 ? Double(stabilityHits) / Double(stabilityTotal) : 1.0
     let flickerRate = 1.0 - stability
+    let harmfulFlickerRate = stabilityTotal > 0 ? Double(correctToError + errorToOtherError) / Double(stabilityTotal) : 0.0
+    let distanceWeightedFlicker = stabilityTotal > 0 ? distanceWeightedFlickerSum / Double(stabilityTotal) : 0.0
     let evenOddStability = evenToOddTotal > 0 ? Double(evenToOddHits) / Double(evenToOddTotal) : 1.0
     let monotonicity = totalKeystrokes > 0 ? Double(monotonicHits) / Double(totalKeystrokes) : 1.0
 
@@ -297,6 +377,14 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
             stability * 100.0, evenOddStability * 100.0,
             monotonicity * 100.0,
             p50, p50Us, p95, p95Us, p99, p99Us, dpP50Us, prefixP50Us
+        ),
+        stderr
+    )
+    fputs(
+        String(
+            format: "[MixedBenchCLI] 4-Class Stability (%d transitions): C->C=%d | E->C=%d (beneficial) | C->E=%d | E->OtherE=%d | E->SameE=%d | HarmfulFlicker: %.2f%% | DistWeightedFlicker: %.4f\n",
+            stabilityTotal, correctToCorrect, errorToCorrect, correctToError, errorToOtherError, errorToSameError,
+            harmfulFlickerRate * 100.0, distanceWeightedFlicker
         ),
         stderr
     )
@@ -336,6 +424,13 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
             flicker_rate: roundTo(flickerRate, decimals: 6),
             stability_hits: stabilityHits,
             stability_total: stabilityTotal,
+            correct_to_correct: correctToCorrect,
+            error_to_correct: errorToCorrect,
+            correct_to_error: correctToError,
+            error_to_other_error: errorToOtherError,
+            error_to_same_error: errorToSameError,
+            harmful_flicker_rate: roundTo(harmfulFlickerRate, decimals: 6),
+            distance_weighted_flicker: roundTo(distanceWeightedFlicker, decimals: 6),
             even_to_odd_stability: roundTo(evenOddStability, decimals: 6),
             even_to_odd_hits: evenToOddHits,
             even_to_odd_total: evenToOddTotal,

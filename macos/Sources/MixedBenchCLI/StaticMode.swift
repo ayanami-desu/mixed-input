@@ -8,6 +8,18 @@ private struct StaticCategorySummary: Codable {
     let top1: Int
     let case_insensitive_top1: Int
     let top5: Int
+    let first_page_hits: Int
+    let first_page_success_rate: Double
+    let reachable_at_1_hits: Int
+    let reachable_at_1: Double
+    let reachable_at_2_hits: Int
+    let reachable_at_2: Double
+    let reachable_at_3_hits: Int
+    let reachable_at_3: Double
+    let total_extra_actions: Int
+    let mean_extra_actions: Double
+    let catastrophic_errors: Int
+    let catastrophic_error_rate: Double
     let cer_edits: Int
     let cer_ref_chars: Int
     let cer: Double
@@ -42,6 +54,18 @@ private struct StaticModeSummary: Codable {
     let top1: Int
     let case_insensitive_top1: Int
     let top5: Int
+    let first_page_hits: Int
+    let first_page_success_rate: Double
+    let reachable_at_1_hits: Int
+    let reachable_at_1: Double
+    let reachable_at_2_hits: Int
+    let reachable_at_2: Double
+    let reachable_at_3_hits: Int
+    let reachable_at_3: Double
+    let total_extra_actions: Int
+    let mean_extra_actions: Double
+    let catastrophic_errors: Int
+    let catastrophic_error_rate: Double
     let cer: Double
     let cer_edits: Int
     let cer_ref_chars: Int
@@ -63,38 +87,93 @@ private struct StaticModeSummary: Codable {
     let categories: [String: StaticCategorySummary]
 }
 
-private func simulateKSPCAndPrefixReach(
+private struct ActionCostMetrics {
+    let keystrokes: Int
+    let prefixReach7: Bool?
+    let firstPageHit: Bool
+    let reachableAt1: Bool
+    let reachableAt2: Bool
+    let reachableAt3: Bool
+    let extraActions: Int
+    let catastrophicError: Bool
+}
+
+private struct ExtendedCategoryStats {
+    var firstPageHits = 0
+    var reachableAt1Hits = 0
+    var reachableAt2Hits = 0
+    var reachableAt3Hits = 0
+    var totalExtraActions = 0
+    var catastrophicErrors = 0
+}
+
+private func simulateKSPCAndActionCost(
     rawCode: String,
     expected: String,
+    fullCands: [Candidate],
     context: TypingContext,
     engine: any InputEngine,
     formatter: MixedTextFormatter
-) -> (keystrokes: Int, prefixReach7: Bool?) {
+) -> ActionCostMetrics {
+    let fullTexts = fullCands.map(\.text)
+    let exactRank = fullTexts.firstIndex(of: expected)
+    let firstPageHit = exactRank.map { $0 < 7 } ?? false
+    let r1 = (exactRank == 0)
+    let r2 = exactRank.map { $0 < 2 } ?? false
+
     let cands63 = engine.decode(rawCode: rawCode, context: context, limit: 63, includePrefixes: true)
 
-    var prefixReach7: Bool? = nil
-    if rawCode.count >= 4 {
-        let full7 = engine.decode(rawCode: rawCode, context: context, limit: 7, includePrefixes: false)
-        var reached = full7.contains(where: { $0.text == expected })
-        if !reached {
-            for cand in cands63.prefix(7) {
-                var trial = CompositionSession()
-                for ch in rawCode { trial.append(ch) }
-                switch trial.select(candidate: cand, formatter: formatter) {
-                case .committed(let result):
-                    if result.text == expected { reached = true }
-                case .partialLocked(let locked, _):
-                    if !locked.isEmpty && expected.hasPrefix(locked) { reached = true }
-                }
-                if reached { break }
+    var prefixRecoverable7 = firstPageHit
+    if !prefixRecoverable7 {
+        for cand in cands63.prefix(7) {
+            var trial = CompositionSession()
+            for ch in rawCode { trial.append(ch) }
+            switch trial.select(candidate: cand, formatter: formatter) {
+            case .committed(let result):
+                if result.text == expected { prefixRecoverable7 = true }
+            case .partialLocked(let locked, _):
+                if !locked.isEmpty && expected.hasPrefix(locked) { prefixRecoverable7 = true }
             }
+            if prefixRecoverable7 { break }
         }
-        prefixReach7 = reached
+    }
+    let prefixReach7: Bool? = (rawCode.count >= 4) ? prefixRecoverable7 : nil
+    let catastrophicError = !prefixRecoverable7
+
+    if let rank = exactRank {
+        let extra: Int
+        if rank == 0 {
+            extra = 0
+        } else if rank < 7 {
+            extra = 1
+        } else {
+            extra = 1 + (rank / 7)
+        }
+        return ActionCostMetrics(
+            keystrokes: rawCode.count + ((rank < 7) ? 1 : (2 + (rank / 7))),
+            prefixReach7: prefixReach7,
+            firstPageHit: firstPageHit,
+            reachableAt1: r1,
+            reachableAt2: r2,
+            reachableAt3: rank < 3,
+            extraActions: extra,
+            catastrophicError: catastrophicError
+        )
     }
 
     if let exactIdx = cands63.firstIndex(where: { !$0.isPartial && $0.text == expected }) {
         let selKeys = (exactIdx < 7) ? 1 : (2 + (exactIdx / 7))
-        return (rawCode.count + selKeys, prefixReach7)
+        let extra = (exactIdx == 0) ? 0 : ((exactIdx < 7) ? 1 : (1 + (exactIdx / 7)))
+        return ActionCostMetrics(
+            keystrokes: rawCode.count + selKeys,
+            prefixReach7: prefixReach7,
+            firstPageHit: firstPageHit,
+            reachableAt1: r1,
+            reachableAt2: r2,
+            reachableAt3: exactIdx < 3,
+            extraActions: extra,
+            catastrophicError: catastrophicError
+        )
     }
 
     // Greedily select the longest matching prefix candidate step-by-step using CompositionSession.
@@ -152,7 +231,18 @@ private func simulateKSPCAndPrefixReach(
     }
 
     let keystrokes = reachedFull ? (rawCode.count + selectionKeys) : (rawCode.count + expected.count)
-    return (keystrokes, prefixReach7)
+    let extraActions = reachedFull ? max(2, selectionKeys) : max(4, expected.count)
+    let r3 = reachedFull && selectionKeys <= 2
+    return ActionCostMetrics(
+        keystrokes: keystrokes,
+        prefixReach7: prefixReach7,
+        firstPageHit: firstPageHit,
+        reachableAt1: r1,
+        reachableAt2: r2,
+        reachableAt3: r3,
+        extraActions: extraActions,
+        catastrophicError: catastrophicError
+    )
 }
 
 func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: String) throws {
@@ -173,7 +263,7 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
     var latencies: [Double] = []
     var dpUsSamples: [Double] = []
     let neuralStageCollector = NeuralStageTimingsCollector()
-    let decodeLimit = max(5, opts.topK)
+    let decodeLimit = max(14, opts.topK)
     let enableTrace = (!opts.sealed && opts.traceJSONPath != nil)
     var traceOutcomeCounts: [String: Int] = [:]
     var traceStageRecallExact: [String: Int] = [:]
@@ -184,6 +274,12 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
     var exactHits = 0
     var caseInsensitiveHits = 0
     var top5Hits = 0
+    var firstPageHits = 0
+    var reachableAt1Hits = 0
+    var reachableAt2Hits = 0
+    var reachableAt3Hits = 0
+    var totalExtraActions = 0
+    var catastrophicErrors = 0
     var totalCEREdits = 0
     var totalCERRefChars = 0
     var total = 0
@@ -195,6 +291,7 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
     var prefixReachTotal = 0
     var fpSamples: [(id: String, expected: String, predicted: String)] = []
     var byCategory: [String: CategoryStats] = [:]
+    var extByCategory: [String: ExtendedCategoryStats] = [:]
     var memoryDirty = false
 
     for line in rawText.components(separatedBy: .newlines) {
@@ -276,18 +373,27 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
         let isPureChineseTarget = !containsASCIILetter(testCase.expected)
         let isHijackFP = isPureChineseTarget && containsASCIILetter(topText)
 
-        let (caseKeys, reach7) = simulateKSPCAndPrefixReach(
+        let actionCost = simulateKSPCAndActionCost(
             rawCode: testCase.raw_code,
             expected: testCase.expected,
+            fullCands: cands,
             context: ctx,
             engine: activeEngine,
             formatter: formatter
         )
+        let caseKeys = actionCost.keystrokes
+        let reach7 = actionCost.prefixReach7
 
         total += 1
         if isExact { exactHits += 1 }
         if isCaseInsensitiveExact { caseInsensitiveHits += 1 }
         if inTop5 { top5Hits += 1 }
+        if actionCost.firstPageHit { firstPageHits += 1 }
+        if actionCost.reachableAt1 { reachableAt1Hits += 1 }
+        if actionCost.reachableAt2 { reachableAt2Hits += 1 }
+        if actionCost.reachableAt3 { reachableAt3Hits += 1 }
+        totalExtraActions += actionCost.extraActions
+        if actionCost.catastrophicError { catastrophicErrors += 1 }
         totalCEREdits += editDist
         totalCERRefChars += refChars
         if isPureChineseTarget {
@@ -324,6 +430,15 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
             if r { cat.prefixReachHits += 1 }
         }
         byCategory[category] = cat
+
+        var extCat = extByCategory[category, default: ExtendedCategoryStats()]
+        if actionCost.firstPageHit { extCat.firstPageHits += 1 }
+        if actionCost.reachableAt1 { extCat.reachableAt1Hits += 1 }
+        if actionCost.reachableAt2 { extCat.reachableAt2Hits += 1 }
+        if actionCost.reachableAt3 { extCat.reachableAt3Hits += 1 }
+        extCat.totalExtraActions += actionCost.extraActions
+        if actionCost.catastrophicError { extCat.catastrophicErrors += 1 }
+        extByCategory[category] = extCat
 
         if !opts.sealed {
             let record = BenchPredictionOutput(
@@ -370,6 +485,12 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
     let fpPct = cnTargetTotal > 0 ? (Double(cnHijackFP) * 100.0 / Double(cnTargetTotal)) : 0.0
     let kspc = totalExpectedChars > 0 ? (Double(totalKeystrokes) / Double(totalExpectedChars)) : 0.0
     let reachPct = prefixReachTotal > 0 ? (Double(prefixReachHits) * 100.0 / Double(prefixReachTotal)) : 0.0
+    let firstPageRate = total > 0 ? Double(firstPageHits) / Double(total) : 0.0
+    let r1Rate = total > 0 ? Double(reachableAt1Hits) / Double(total) : 0.0
+    let r2Rate = total > 0 ? Double(reachableAt2Hits) / Double(total) : 0.0
+    let r3Rate = total > 0 ? Double(reachableAt3Hits) / Double(total) : 0.0
+    let meanExtraActions = total > 0 ? Double(totalExtraActions) / Double(total) : 0.0
+    let catastrophicRate = total > 0 ? Double(catastrophicErrors) / Double(total) : 0.0
 
     fputs(
         String(
@@ -385,11 +506,21 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
     )
     fputs(
         String(
-            format: "[MixedBenchCLI] KSPC: %.3f | PrefixReach@7: %d/%d (%.1f%%)\n",
+            format: "[MixedBenchCLI] KSPC: %.3f | PrefixReach@7: %d/%d (%.1f%%) | FirstPage@7: %d/%d (%.1f%%) | Reachable@1/2/3: %.1f%%/%.1f%%/%.1f%% | MeanExtraActions: %.3f | CatastrophicErr: %d/%d (%.1f%%)\n",
             kspc,
             prefixReachHits,
             prefixReachTotal,
-            reachPct
+            reachPct,
+            firstPageHits,
+            total,
+            firstPageRate * 100.0,
+            r1Rate * 100.0,
+            r2Rate * 100.0,
+            r3Rate * 100.0,
+            meanExtraActions,
+            catastrophicErrors,
+            total,
+            catastrophicRate * 100.0
         ),
         stderr
     )
@@ -432,13 +563,28 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
     }
 
     if let summaryPath = opts.summaryJSONPath {
-        let catSummary = byCategory.mapValues { s in
+        var catSummary: [String: StaticCategorySummary] = [:]
+        for (catKey, s) in byCategory {
+            let ext = extByCategory[catKey, default: ExtendedCategoryStats()]
             let catCER = s.cerRefChars > 0 ? Double(s.cerEdits) / Double(s.cerRefChars) : 0.0
-            return StaticCategorySummary(
+            let catDen = Double(max(1, s.total))
+            catSummary[catKey] = StaticCategorySummary(
                 total: s.total,
                 top1: s.top1,
                 case_insensitive_top1: s.caseInsensitiveTop1,
                 top5: s.top5,
+                first_page_hits: ext.firstPageHits,
+                first_page_success_rate: roundTo(s.total > 0 ? Double(ext.firstPageHits) / catDen : 0.0, decimals: 6),
+                reachable_at_1_hits: ext.reachableAt1Hits,
+                reachable_at_1: roundTo(s.total > 0 ? Double(ext.reachableAt1Hits) / catDen : 0.0, decimals: 6),
+                reachable_at_2_hits: ext.reachableAt2Hits,
+                reachable_at_2: roundTo(s.total > 0 ? Double(ext.reachableAt2Hits) / catDen : 0.0, decimals: 6),
+                reachable_at_3_hits: ext.reachableAt3Hits,
+                reachable_at_3: roundTo(s.total > 0 ? Double(ext.reachableAt3Hits) / catDen : 0.0, decimals: 6),
+                total_extra_actions: ext.totalExtraActions,
+                mean_extra_actions: roundTo(s.total > 0 ? Double(ext.totalExtraActions) / catDen : 0.0, decimals: 4),
+                catastrophic_errors: ext.catastrophicErrors,
+                catastrophic_error_rate: roundTo(s.total > 0 ? Double(ext.catastrophicErrors) / catDen : 0.0, decimals: 6),
                 cer_edits: s.cerEdits,
                 cer_ref_chars: s.cerRefChars,
                 cer: roundTo(catCER, decimals: 6),
@@ -455,6 +601,18 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
             top1: exactHits,
             case_insensitive_top1: caseInsensitiveHits,
             top5: top5Hits,
+            first_page_hits: firstPageHits,
+            first_page_success_rate: roundTo(firstPageRate, decimals: 6),
+            reachable_at_1_hits: reachableAt1Hits,
+            reachable_at_1: roundTo(r1Rate, decimals: 6),
+            reachable_at_2_hits: reachableAt2Hits,
+            reachable_at_2: roundTo(r2Rate, decimals: 6),
+            reachable_at_3_hits: reachableAt3Hits,
+            reachable_at_3: roundTo(r3Rate, decimals: 6),
+            total_extra_actions: totalExtraActions,
+            mean_extra_actions: roundTo(meanExtraActions, decimals: 4),
+            catastrophic_errors: catastrophicErrors,
+            catastrophic_error_rate: roundTo(catastrophicRate, decimals: 6),
             cer: roundTo(cer, decimals: 6),
             cer_edits: totalCEREdits,
             cer_ref_chars: totalCERRefChars,

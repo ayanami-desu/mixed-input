@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from .gates import _streaming_latency_ms
+from .gates import _streaming_latency_ms, evaluate_regression_gates
 from .models import esc_md
 
 PRIMARY_SYS = "MixedInput (Full)"
@@ -30,6 +30,19 @@ def _fmt_cer_delta(base: Optional[float], curr: Optional[float]) -> str:
     c_pct = curr * 100.0
     delta = c_pct - b_pct
     return f"{b_pct:.2f}% → {c_pct:.2f}% (`{delta:+.2f} pp`)"
+
+
+def _fmt_float_delta(base: Optional[float], curr: Optional[float], *, decimals: int = 3) -> str:
+    if base is None or curr is None:
+        return "-"
+    delta = curr - base
+    return f"{base:.{decimals}f} → {curr:.{decimals}f} (`{delta:+.{decimals}f}`)"
+
+
+def _fmt_rate_pct_delta(base: Optional[float], curr: Optional[float]) -> str:
+    if base is None or curr is None:
+        return "-"
+    return _fmt_pct_delta(float(base) * 100.0, float(curr) * 100.0)
 
 
 def _fmt_ms_delta(base: Optional[float], curr: Optional[float]) -> str:
@@ -61,6 +74,7 @@ def build_comparison(
     # 1. Static datasets (Dim 1)
     base_static = baseline.get("static") or {}
     curr_static = current.get("static") or {}
+    action_cost_rows: List[Dict[str, Any]] = []
     for ds_name in curr_static.keys():
         b_m = _extract_primary_variant(base_static.get(ds_name))
         c_m = _extract_primary_variant(curr_static.get(ds_name))
@@ -77,8 +91,21 @@ def build_comparison(
             "p50_ms": (b_m.get("p50_ms"), c_m.get("p50_ms")),
             "p95_ms": (b_m.get("p95_ms"), c_m.get("p95_ms")),
         })
+        if any(
+            k in b_m and k in c_m and b_m.get(k) is not None and c_m.get(k) is not None
+            for k in ("first_page_success_rate", "mean_extra_actions", "catastrophic_error_rate")
+        ):
+            action_cost_rows.append({
+                "metric": f"Dim 1 · `{ds_name}`",
+                "first_page": (b_m.get("first_page_success_rate"), c_m.get("first_page_success_rate")),
+                "r2": (b_m.get("reachable_at_2"), c_m.get("reachable_at_2")),
+                "r3": (b_m.get("reachable_at_3"), c_m.get("reachable_at_3")),
+                "extra_actions": (b_m.get("mean_extra_actions"), c_m.get("mean_extra_actions")),
+                "catastrophic": (b_m.get("catastrophic_error_rate"), c_m.get("catastrophic_error_rate")),
+            })
 
     # 2. Streaming (Dim 2)
+    stability_rows: List[Dict[str, Any]] = []
     for key, label in (("streaming", "Dim 2 · Heldout Streaming"), ("streaming_wild", "Dim 2 · Wild Streaming")):
         b_s = _extract_primary_variant(baseline.get(key))
         c_s = _extract_primary_variant(current.get(key))
@@ -97,6 +124,16 @@ def build_comparison(
             "p50_ms": (bp50, cp50),
             "p95_ms": (bp95, cp95),
         })
+        if (
+            b_s.get("harmful_flicker_rate") is not None
+            and c_s.get("harmful_flicker_rate") is not None
+        ):
+            stability_rows.append({
+                "metric": label,
+                "harmful_flicker": (b_s.get("harmful_flicker_rate"), c_s.get("harmful_flicker_rate")),
+                "dist_weighted_flicker": (b_s.get("distance_weighted_flicker"), c_s.get("distance_weighted_flicker")),
+                "e2c": (b_s.get("error_to_correct"), c_s.get("error_to_correct")),
+            })
 
     # 3. Sessions & Formatting (Dim 4 / Dim 5)
     b_sess = baseline.get("session")
@@ -269,37 +306,112 @@ def build_comparison(
                     "regressed": regressed[:15],
                 }
 
+    reg_gates = evaluate_regression_gates(baseline, current)
+    reg_checks = [
+        {
+            "name": g.name,
+            "rule": g.rule,
+            "actual": g.actual,
+            "passed": g.passed,
+            "level": g.level,
+        }
+        for g in reg_gates
+    ]
+    review_required = any(not g.passed for g in reg_gates)
+
     return {
         "baseline": baseline_label,
         "rows": rows,
+        "action_cost_rows": action_cost_rows,
+        "stability_rows": stability_rows,
+        "regression_checks": reg_checks,
+        "review_required": review_required,
         "fingerprint_diffs": fingerprint_diffs,
         "case_diffs": case_diffs,
     }
 
 
 def render_comparison_markdown(comparison: Optional[Dict[str, Any]]) -> List[str]:
-    if not comparison or not comparison.get("rows"):
+    if not comparison or (not comparison.get("rows") and not comparison.get("regression_checks")):
         return []
     lines: List[str] = [
         f"## Delta Comparison vs Baseline (`{comparison['baseline']}`)",
         "",
     ]
+    if comparison.get("review_required"):
+        lines.append(
+            "> **REVIEW REQUIRED**: One or more Tier-2 Quality / Tier-3 Performance relative regression checks failed against baseline."
+        )
+        lines.append("")
     fp_diffs = comparison.get("fingerprint_diffs") or []
     if fp_diffs:
         lines.append("> **Environment / Asset Changes Detected**: " + "; ".join(fp_diffs))
         lines.append("")
-    lines.extend([
-        "| Slice | Top-1 / Pass / Stability | CI-Top1 | CER | P50 | P95 |",
-        "|---|---:|---:|---:|---:|---:|",
-    ])
-    for r in comparison["rows"]:
-        t1 = _fmt_pct_delta(*r["top1"])
-        ci1 = _fmt_pct_delta(*r["ci_top1"])
-        cer = _fmt_cer_delta(*r["cer"])
-        p50 = _fmt_ms_delta(*r["p50_ms"])
-        p95 = _fmt_ms_delta(*r["p95_ms"])
-        lines.append(f"| {r['metric']} | {t1} | {ci1} | {cer} | {p50} | {p95} |")
-    lines.append("")
+
+    reg_checks = comparison.get("regression_checks") or []
+    if reg_checks:
+        lines.extend([
+            "### Tier-2 Quality & Tier-3 Performance Regression Gates",
+            "",
+            "| Check | Budget | Actual | Status |",
+            "|---|---|---|---|",
+        ])
+        for rc in reg_checks:
+            status = "**PASS**" if rc.get("passed") else "**REVIEW REQUIRED**"
+            lines.append(f"| {rc['name']} | `{rc['rule']}` | {esc_md(str(rc['actual']))} | {status} |")
+        lines.append("")
+
+    if comparison.get("rows"):
+        lines.extend([
+            "| Slice | Top-1 / Pass / Stability | CI-Top1 | CER | P50 | P95 |",
+            "|---|---:|---:|---:|---:|---:|",
+        ])
+        for r in comparison["rows"]:
+            t1 = _fmt_pct_delta(*r["top1"])
+            ci1 = _fmt_pct_delta(*r["ci_top1"])
+            cer = _fmt_cer_delta(*r["cer"])
+            p50 = _fmt_ms_delta(*r["p50_ms"])
+            p95 = _fmt_ms_delta(*r["p95_ms"])
+            lines.append(f"| {r['metric']} | {t1} | {ci1} | {cer} | {p50} | {p95} |")
+        lines.append("")
+
+    ac_rows = comparison.get("action_cost_rows") or []
+    if ac_rows:
+        lines.extend([
+            "### User Action-Cost Delta",
+            "",
+            "| Slice | FirstPage@7 | Reachable@2 | Reachable@3 | Mean Extra Actions | Catastrophic Err |",
+            "|---|---:|---:|---:|---:|---:|",
+        ])
+        for r in ac_rows:
+            lines.append(
+                f"| {r['metric']} "
+                f"| {_fmt_rate_pct_delta(*r['first_page'])} "
+                f"| {_fmt_rate_pct_delta(*r['r2'])} "
+                f"| {_fmt_rate_pct_delta(*r['r3'])} "
+                f"| {_fmt_float_delta(*r['extra_actions'], decimals=3)} "
+                f"| {_fmt_rate_pct_delta(*r['catastrophic'])} |"
+            )
+        lines.append("")
+
+    stab_rows = comparison.get("stability_rows") or []
+    if stab_rows:
+        lines.extend([
+            "### 4-Class Prefix Stability Delta",
+            "",
+            "| Slice | Harmful Flicker Rate | Distance-Weighted Flicker | Beneficial Corrections (E→C) |",
+            "|---|---:|---:|---:|",
+        ])
+        for r in stab_rows:
+            b_e2c, c_e2c = r["e2c"]
+            e2c_str = f"{int(b_e2c)} → {int(c_e2c)} (`{int(c_e2c) - int(b_e2c):+d}`)" if b_e2c is not None and c_e2c is not None else "-"
+            lines.append(
+                f"| {r['metric']} "
+                f"| {_fmt_rate_pct_delta(*r['harmful_flicker'])} "
+                f"| {_fmt_float_delta(*r['dist_weighted_flicker'], decimals=4)} "
+                f"| {e2c_str} |"
+            )
+        lines.append("")
 
     case_diffs = comparison.get("case_diffs") or {}
     if case_diffs:

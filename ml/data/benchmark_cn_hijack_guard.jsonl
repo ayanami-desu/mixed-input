@@ -1,0 +1,320 @@
+{"id": "cnhg_001", "category": "single_syllable_collision", "context": "他刚走", "raw_code": "go", "expected": "过"}
+{"id": "cnhg_002", "category": "single_syllable_collision", "context": "这肯定", "raw_code": "ui", "expected": "是"}
+{"id": "cnhg_003", "category": "single_syllable_collision", "context": "心里充满", "raw_code": "ai", "expected": "爱"}
+{"id": "cnhg_004", "category": "single_syllable_collision", "context": "别再往后", "raw_code": "to", "expected": "拖"}
+{"id": "cnhg_005", "category": "single_syllable_collision", "context": "这里人很", "raw_code": "do", "expected": "多"}
+{"id": "cnhg_006", "category": "single_syllable_collision", "context": "言出必", "raw_code": "no", "expected": "诺"}
+{"id": "cnhg_007", "category": "single_syllable_collision", "context": "不知", "raw_code": "so", "expected": "所"}
+{"id": "cnhg_008", "category": "single_syllable_collision", "context": "往前猛", "raw_code": "is", "expected": "冲"}
+{"id": "cnhg_009", "category": "single_syllable_collision", "context": "海水很", "raw_code": "if", "expected": "沉"}
+{"id": "cnhg_010", "category": "single_syllable_collision", "context": "先把箱子", "raw_code": "id", "expected": "拆"}
+{"id": "cnhg_011", "category": "single_syllable_collision", "context": "用手指", "raw_code": "io", "expected": "戳"}
+{"id": "cnhg_012", "category": "single_syllable_collision", "context": "表情有点", "raw_code": "js", "expected": "囧"}
+{"id": "cnhg_013", "category": "single_syllable_collision", "context": "大家意见相", "raw_code": "ts", "expected": "同"}
+{"id": "cnhg_014", "category": "single_syllable_collision", "context": "现在我", "raw_code": "cd", "expected": "才"}
+{"id": "cnhg_015", "category": "single_syllable_collision", "context": "事情到", "raw_code": "ci", "expected": "此"}
+{"id": "cnhg_016", "category": "single_syllable_collision", "context": "我刚", "raw_code": "cs", "expected": "从"}
+{"id": "cnhg_017", "category": "single_syllable_collision", "context": "切了一", "raw_code": "pm", "expected": "片"}
+{"id": "cnhg_018", "category": "single_syllable_collision", "context": "今天", "raw_code": "tm", "expected": "天"}
+{"id": "cnhg_019", "category": "single_syllable_collision", "context": "成绩持", "raw_code": "pk", "expected": "平"}
+{"id": "cnhg_020", "category": "single_syllable_collision", "context": "把门轻轻", "raw_code": "tv", "expected": "推"}
+{"id": "cnhg_021", "category": "single_syllable_collision", "context": "打开手机", "raw_code": "ux", "expected": "刷"}
+{"id": "cnhg_022", "category": "single_syllable_collision", "context": "我心里", "raw_code": "vi", "expected": "只"}
+{"id": "cnhg_023", "category": "single_syllable_collision", "context": "大家一起", "raw_code": "tr", "expected": "团"}
+{"id": "cnhg_024", "category": "single_syllable_collision", "context": "面带笑", "raw_code": "rs", "expected": "容"}
+{"id": "cnhg_025", "category": "single_syllable_collision", "context": "天上飞的", "raw_code": "ls", "expected": "龙"}
+{"id": "cnhg_026", "category": "single_syllable_collision", "context": "去超市", "raw_code": "md", "expected": "买"}
+{"id": "cnhg_027", "category": "single_syllable_collision", "context": "坐下来", "raw_code": "ln", "expected": "聊"}
+{"id": "cnhg_028", "category": "single_syllable_collision", "context": "这次真吃", "raw_code": "kv", "expected": "亏"}
+{"id": "cnhg_029", "category": "single_syllable_collision", "context": "把握好尺", "raw_code": "du", "expected": "度"}
+{"id": "cnhg_030", "category": "single_syllable_collision", "context": "你", "raw_code": "he", "expected": "和"}
+{"id": "cnhg_031", "category": "single_syllable_collision", "context": "为什", "raw_code": "me", "expected": "么"}
+{"id": "cnhg_032", "category": "single_syllable_collision", "context": "去", "raw_code": "na", "expected": "哪"}
+{"id": "cnhg_033", "category": "single_syllable_collision", "context": "往", "raw_code": "xi", "expected": "西"}
+{"id": "cnhg_034", "category": "single_syllable_collision", "context": "剥开果", "raw_code": "pi", "expected": "皮"}
+{"id": "cnhg_035", "category": "single_syllable_collision", "context": "达成", "raw_code": "mu", "expected": "目"}
+{"id": "cnhg_036", "category": "single_syllable_collision", "context": "别发", "raw_code": "nu", "expected": "怒"}
+{"id": "cnhg_037", "category": "single_syllable_collision", "context": "春天一片", "raw_code": "lv", "expected": "绿"}
+{"id": "cnhg_038", "category": "single_syllable_collision", "context": "大家别", "raw_code": "qq", "expected": "求"}
+{"id": "cnhg_039", "category": "single_syllable_collision", "context": "他长得真", "raw_code": "uk", "expected": "帅"}
+{"id": "cnhg_040", "category": "single_syllable_collision", "context": "这人很", "raw_code": "dj", "expected": "淡"}
+{"id": "cnhg_041", "category": "two_syllable_collision", "context": "既然", "raw_code": "name", "expected": "那么"}
+{"id": "cnhg_042", "category": "two_syllable_collision", "context": "只完成了一", "raw_code": "buff", "expected": "部分"}
+{"id": "cnhg_043", "category": "two_syllable_collision", "context": "他说得太", "raw_code": "puts", "expected": "普通"}
+{"id": "cnhg_044", "category": "two_syllable_collision", "context": "这点小事", "raw_code": "buys", "expected": "不用"}
+{"id": "cnhg_045", "category": "two_syllable_collision", "context": "快点走", "raw_code": "gold", "expected": "过来"}
+{"id": "cnhg_046", "category": "two_syllable_collision", "context": "收到消息", "raw_code": "like", "expected": "立刻"}
+{"id": "cnhg_047", "category": "two_syllable_collision", "context": "他听到后", "raw_code": "lima", "expected": "立马"}
+{"id": "cnhg_048", "category": "two_syllable_collision", "context": "天气是", "raw_code": "dome", "expected": "多么"}
+{"id": "cnhg_049", "category": "two_syllable_collision", "context": "这次真的", "raw_code": "cole", "expected": "错了"}
+{"id": "cnhg_050", "category": "two_syllable_collision", "context": "先拿尺子", "raw_code": "cell", "expected": "测量"}
+{"id": "cnhg_051", "category": "two_syllable_collision", "context": "这个方案", "raw_code": "keys", "expected": "可用"}
+{"id": "cnhg_052", "category": "two_syllable_collision", "context": "这是", "raw_code": "code", "expected": "错的"}
+{"id": "cnhg_053", "category": "two_syllable_collision", "context": "把工具", "raw_code": "tile", "expected": "提了"}
+{"id": "cnhg_054", "category": "two_syllable_collision", "context": "他开始", "raw_code": "pill", "expected": "批量"}
+{"id": "cnhg_055", "category": "two_syllable_collision", "context": "看清药品", "raw_code": "jill", "expected": "剂量"}
+{"id": "cnhg_056", "category": "two_syllable_collision", "context": "大家互相", "raw_code": "till", "expected": "体谅"}
+{"id": "cnhg_057", "category": "two_syllable_collision", "context": "这次拿了", "raw_code": "diff", "expected": "低分"}
+{"id": "cnhg_058", "category": "two_syllable_collision", "context": "他在", "raw_code": "move", "expected": "摸着"}
+{"id": "cnhg_059", "category": "two_syllable_collision", "context": "我问", "raw_code": "nine", "expected": "你呢"}
+{"id": "cnhg_060", "category": "two_syllable_collision", "context": "东西", "raw_code": "nina", "expected": "你拿"}
+{"id": "cnhg_061", "category": "two_syllable_collision", "context": "这事", "raw_code": "woke", "expected": "我可"}
+{"id": "cnhg_062", "category": "two_syllable_collision", "context": "明天", "raw_code": "nike", "expected": "你可"}
+{"id": "cnhg_063", "category": "two_syllable_collision", "context": "旧房子", "raw_code": "idle", "expected": "拆了"}
+{"id": "cnhg_064", "category": "two_syllable_collision", "context": "今天终于", "raw_code": "rule", "expected": "入了"}
+{"id": "cnhg_065", "category": "two_syllable_collision", "context": "工人突然", "raw_code": "bags", "expected": "罢工"}
+{"id": "cnhg_066", "category": "two_syllable_collision", "context": "这样分配太", "raw_code": "bugs", "expected": "不公"}
+{"id": "cnhg_067", "category": "two_syllable_collision", "context": "公司准备", "raw_code": "guys", "expected": "雇佣"}
+{"id": "cnhg_068", "category": "two_syllable_collision", "context": "这番话很", "raw_code": "dads", "expected": "打动"}
+{"id": "cnhg_069", "category": "two_syllable_collision", "context": "医院请了", "raw_code": "hugs", "expected": "护工"}
+{"id": "cnhg_070", "category": "two_syllable_collision", "context": "孩子爱吃", "raw_code": "gods", "expected": "果冻"}
+{"id": "cnhg_071", "category": "two_syllable_collision", "context": "我实在", "raw_code": "buds", "expected": "不懂"}
+{"id": "cnhg_072", "category": "two_syllable_collision", "context": "产品出现", "raw_code": "bull", "expected": "不良"}
+{"id": "cnhg_073", "category": "two_syllable_collision", "context": "刚才新", "raw_code": "fade", "expected": "发的"}
+{"id": "cnhg_074", "category": "two_syllable_collision", "context": "这是我深", "raw_code": "aide", "expected": "爱的"}
+{"id": "cnhg_075", "category": "two_syllable_collision", "context": "这是谁", "raw_code": "tide", "expected": "提的"}
+{"id": "cnhg_076", "category": "two_syllable_collision", "context": "旧衣服穿", "raw_code": "pole", "expected": "破了"}
+{"id": "cnhg_077", "category": "two_syllable_collision", "context": "最近这歌", "raw_code": "hole", "expected": "火了"}
+{"id": "cnhg_078", "category": "two_syllable_collision", "context": "我真", "raw_code": "pale", "expected": "怕了"}
+{"id": "cnhg_079", "category": "two_syllable_collision", "context": "听完我都", "raw_code": "mile", "expected": "迷了"}
+{"id": "cnhg_080", "category": "two_syllable_collision", "context": "他轻轻", "raw_code": "mole", "expected": "摸了"}
+{"id": "cnhg_081", "category": "two_syllable_collision", "context": "天天吃都", "raw_code": "nile", "expected": "腻了"}
+{"id": "cnhg_082", "category": "two_syllable_collision", "context": "小猫一直在", "raw_code": "dove", "expected": "躲着"}
+{"id": "cnhg_083", "category": "two_syllable_collision", "context": "小狗在地上", "raw_code": "pave", "expected": "趴着"}
+{"id": "cnhg_084", "category": "two_syllable_collision", "context": "花瓣到处", "raw_code": "save", "expected": "撒着"}
+{"id": "cnhg_085", "category": "two_syllable_collision", "context": "门口一直", "raw_code": "live", "expected": "立着"}
+{"id": "cnhg_086", "category": "two_syllable_collision", "context": "他心里", "raw_code": "jive", "expected": "急着"}
+{"id": "cnhg_087", "category": "two_syllable_collision", "context": "商场正在", "raw_code": "dave", "expected": "打折"}
+{"id": "cnhg_088", "category": "two_syllable_collision", "context": "不要太", "raw_code": "vivo", "expected": "执着"}
+{"id": "cnhg_089", "category": "two_syllable_collision", "context": "森林里容易", "raw_code": "miui", "expected": "迷失"}
+{"id": "cnhg_090", "category": "two_syllable_collision", "context": "这个小风扇真", "raw_code": "mini", "expected": "迷你"}
+{"id": "cnhg_091", "category": "two_syllable_collision", "context": "快揭开", "raw_code": "midi", "expected": "谜底"}
+{"id": "cnhg_092", "category": "two_syllable_collision", "context": "意见已经被", "raw_code": "cdna", "expected": "采纳"}
+{"id": "cnhg_093", "category": "two_syllable_collision", "context": "你在", "raw_code": "zone", "expected": "做呢"}
+{"id": "cnhg_094", "category": "two_syllable_collision", "context": "今天", "raw_code": "data", "expected": "打他"}
+{"id": "cnhg_095", "category": "two_syllable_collision", "context": "这机器", "raw_code": "mali", "expected": "马力"}
+{"id": "cnhg_096", "category": "phrase_collision", "context": "这次真的", "raw_code": "nicole", "expected": "你错了"}
+{"id": "cnhg_097", "category": "phrase_collision", "context": "请问新的", "raw_code": "divine", "expected": "地址呢"}
+{"id": "cnhg_098", "category": "phrase_collision", "context": "这是纯", "raw_code": "divide", "expected": "地质的"}
+{"id": "cnhg_099", "category": "phrase_collision", "context": "箱子已经", "raw_code": "nozzle", "expected": "挪走了"}
+{"id": "cnhg_100", "category": "phrase_collision", "context": "把坏人", "raw_code": "dazzle", "expected": "打走了"}
+{"id": "cnhg_101", "category": "phrase_collision", "context": "学会这个", "raw_code": "jingle", "expected": "技能了"}
+{"id": "cnhg_102", "category": "phrase_collision", "context": "这材料太", "raw_code": "bundle", "expected": "不耐了"}
+{"id": "cnhg_103", "category": "phrase_collision", "context": "怎么把这里", "raw_code": "waffle", "expected": "挖坟了"}
+{"id": "cnhg_104", "category": "phrase_collision", "context": "产生连锁", "raw_code": "domino", "expected": "多米诺"}
+{"id": "cnhg_105", "category": "phrase_collision", "context": "点了一杯", "raw_code": "mojito", "expected": "莫吉托"}
+{"id": "cnhg_106", "category": "phrase_collision", "context": "吃日料蘸", "raw_code": "wasabi", "expected": "瓦萨比"}
+{"id": "cnhg_107", "category": "phrase_collision", "context": "他买了一台", "raw_code": "yamaha", "expected": "雅马哈"}
+{"id": "cnhg_108", "category": "phrase_collision", "context": "一首钢琴", "raw_code": "sonata", "expected": "索纳塔"}
+{"id": "cnhg_109", "category": "phrase_collision", "context": "他讲得", "raw_code": "namedo", "expected": "那么多"}
+{"id": "cnhg_110", "category": "phrase_collision", "context": "这道题他", "raw_code": "codedo", "expected": "错得多"}
+{"id": "cnhg_111", "category": "phrase_collision", "context": "先记录下", "raw_code": "cellvi", "expected": "测量值"}
+{"id": "cnhg_112", "category": "phrase_collision", "context": "系统保证高", "raw_code": "keysxk", "expected": "可用性"}
+{"id": "cnhg_113", "category": "phrase_collision", "context": "以后再也", "raw_code": "buysle", "expected": "不用了"}
+{"id": "cnhg_114", "category": "phrase_collision", "context": "遇到难题", "raw_code": "budsde", "expected": "不懂得"}
+{"id": "cnhg_115", "category": "phrase_collision", "context": "收拾好东西", "raw_code": "likequ", "expected": "立刻去"}
+{"id": "cnhg_116", "category": "phrase_collision", "context": "别犹豫了", "raw_code": "limazz", "expected": "立马走"}
+{"id": "cnhg_117", "category": "phrase_collision", "context": "只有小", "raw_code": "buffrf", "expected": "部分人"}
+{"id": "cnhg_118", "category": "phrase_collision", "context": "他会说", "raw_code": "putshx", "expected": "普通话"}
+{"id": "cnhg_119", "category": "phrase_collision", "context": "有空就", "raw_code": "goldba", "expected": "过来吧"}
+{"id": "cnhg_120", "category": "phrase_collision", "context": "最好多加", "raw_code": "dogedm", "expected": "多个点"}
+{"id": "cnhg_121", "category": "phrase_collision", "context": "今天全场", "raw_code": "davele", "expected": "打折了"}
+{"id": "cnhg_122", "category": "phrase_collision", "context": "会上他", "raw_code": "tilexp", "expected": "提了些"}
+{"id": "cnhg_123", "category": "phrase_collision", "context": "这些任务可以", "raw_code": "pillzo", "expected": "批量做"}
+{"id": "cnhg_124", "category": "phrase_collision", "context": "差点就", "raw_code": "diffgo", "expected": "低分过"}
+{"id": "cnhg_125", "category": "phrase_collision", "context": "伸手先", "raw_code": "movekj", "expected": "摸着看"}
+{"id": "cnhg_126", "category": "phrase_collision", "context": "这个旧棚子", "raw_code": "idleba", "expected": "拆了吧"}
+{"id": "cnhg_127", "category": "phrase_collision", "context": "听说那边", "raw_code": "bagsle", "expected": "罢工了"}
+{"id": "cnhg_128", "category": "phrase_collision", "context": "桌上那盒", "raw_code": "godsne", "expected": "果冻呢"}
+{"id": "cnhg_129", "category": "phrase_collision", "context": "不要过度", "raw_code": "vivoyu", "expected": "执着于"}
+{"id": "cnhg_130", "category": "phrase_collision", "context": "最后的", "raw_code": "midiui", "expected": "谜底是"}
+{"id": "cnhg_131", "category": "phrase_collision", "context": "提案终于", "raw_code": "cdnale", "expected": "采纳了"}
+{"id": "cnhg_132", "category": "phrase_collision", "context": "今天心情", "raw_code": "domehc", "expected": "多么好"}
+{"id": "cnhg_133", "category": "phrase_collision", "context": "彼此互相", "raw_code": "tillxx", "expected": "体谅下"}
+{"id": "cnhg_134", "category": "phrase_collision", "context": "大家都在", "raw_code": "jivezz", "expected": "急着走"}
+{"id": "cnhg_135", "category": "phrase_collision", "context": "小朋友抓着", "raw_code": "savewj", "expected": "撒着玩"}
+{"id": "cnhg_136", "category": "phrase_collision", "context": "他见到人总", "raw_code": "dovezz", "expected": "躲着走"}
+{"id": "cnhg_137", "category": "phrase_collision", "context": "走着走着", "raw_code": "milule", "expected": "迷路了"}
+{"id": "cnhg_138", "category": "phrase_collision", "context": "其实也就", "raw_code": "iabudo", "expected": "差不多"}
+{"id": "cnhg_139", "category": "phrase_collision", "context": "考试的", "raw_code": "uijmdc", "expected": "时间到"}
+{"id": "cnhg_140", "category": "phrase_collision", "context": "你明天", "raw_code": "uibuui", "expected": "是不是"}
+{"id": "cnhg_141", "category": "pure_cn_context", "context": "我仔细看了一下", "raw_code": "uibuuinaligccole", "expected": "是不是哪里搞错了"}
+{"id": "cnhg_142", "category": "pure_cn_context", "context": "大家一起讨论", "raw_code": "namedowftizfmejpjt", "expected": "那么多问题怎么解决"}
+{"id": "cnhg_143", "category": "pure_cn_context", "context": "他今天早上", "raw_code": "likeiumfquuhbjle", "expected": "立刻出门去上班了"}
+{"id": "cnhg_144", "category": "pure_cn_context", "context": "老师在黑板上", "raw_code": "celllevegeyrdevijk", "expected": "测量了这个圆的直径"}
+{"id": "cnhg_145", "category": "pure_cn_context", "context": "我觉得这个想法", "raw_code": "qtuifwihkeys", "expected": "确实非常可用"}
+{"id": "cnhg_146", "category": "pure_cn_context", "context": "千万不要觉得", "raw_code": "zijiysyruidvde", "expected": "自己永远是对的"}
+{"id": "cnhg_147", "category": "pure_cn_context", "context": "他们俩的关系", "raw_code": "qiuiyividzhfhc", "expected": "其实一直都很好"}
+{"id": "cnhg_148", "category": "pure_cn_context", "context": "如果明天不下雨", "raw_code": "womfjqgoqukjkj", "expected": "我们就过去看看"}
+{"id": "cnhg_149", "category": "pure_cn_context", "context": "这个问题看似", "raw_code": "putsqiuihffuza", "expected": "普通其实很复杂"}
+{"id": "cnhg_150", "category": "pure_cn_context", "context": "你别站着不动", "raw_code": "kkdmgoldbhgemh", "expected": "快点过来帮个忙"}
+{"id": "cnhg_151", "category": "pure_cn_context", "context": "刚买回来的水果", "raw_code": "buysfhzdbkxlli", "expected": "不用放在冰箱里"}
+{"id": "cnhg_152", "category": "pure_cn_context", "context": "每次遇到困难", "raw_code": "tadzxmdehfdjdk", "expected": "他都显得很淡定"}
+{"id": "cnhg_153", "category": "pure_cn_context", "context": "我刚才看了一眼", "raw_code": "nidedaanmkxmcole", "expected": "你的答案明显错了"}
+{"id": "cnhg_154", "category": "pure_cn_context", "context": "昨天晚上加班", "raw_code": "yivimhdclkiflldm", "expected": "一直忙到凌晨两点"}
+{"id": "cnhg_155", "category": "pure_cn_context", "context": "平时多注意休息", "raw_code": "ufticdbuhviikv", "expected": "身体才不会吃亏"}
+{"id": "cnhg_156", "category": "pure_cn_context", "context": "请大家把手机", "raw_code": "fhdcqmmmdehezili", "expected": "放到前面的盒子里"}
+{"id": "cnhg_157", "category": "pure_cn_context", "context": "小孩子刚学会走路", "raw_code": "zsuiukjnyebupa", "expected": "总是摔跤也不怕"}
+{"id": "cnhg_158", "category": "pure_cn_context", "context": "这一步做完之后", "raw_code": "jpxxldgdzfmebj", "expected": "接下来该怎么办"}
+{"id": "cnhg_159", "category": "pure_cn_context", "context": "他对这件事", "raw_code": "yividzbuzfmeuhxb", "expected": "一直都不怎么上心"}
+{"id": "cnhg_160", "category": "pure_cn_context", "context": "现在时间还早", "raw_code": "buysnamevejiiufa", "expected": "不用那么着急出发"}
+{"id": "cnhg_161", "category": "pure_cn_context", "context": "我们把旧家具", "raw_code": "qrbudzidleisxbvl", "expected": "全部都拆了重新装"}
+{"id": "cnhg_162", "category": "pure_cn_context", "context": "他每次说话都", "raw_code": "rhrfjtdehftillrf", "expected": "让人觉得很体谅人"}
+{"id": "cnhg_163", "category": "pure_cn_context", "context": "虽然过程很曲折", "raw_code": "djuijpgofwihlixl", "expected": "但是结果非常理想"}
+{"id": "cnhg_164", "category": "pure_cn_context", "context": "这个小盒子里面", "raw_code": "vllehfdocdsegods", "expected": "装了很多彩色果冻"}
+{"id": "cnhg_165", "category": "pure_cn_context", "context": "听到这个好消息", "raw_code": "dajxxblidomegcxk", "expected": "大家心里多么高兴"}
+{"id": "cnhg_166", "category": "pure_cn_context", "context": "他平时很少出门", "raw_code": "vzmoviddzdjxlikjuu", "expected": "周末只待在家里看书"}
+{"id": "cnhg_167", "category": "pure_cn_context", "context": "前面路况不太好", "raw_code": "kdiegoquycxnxbdm", "expected": "开车过去要小心点"}
+{"id": "cnhg_168", "category": "pure_cn_context", "context": "你刚才提的建议", "raw_code": "yijkbwlkdccdnale", "expected": "已经被领导采纳了"}
+{"id": "cnhg_169", "category": "pure_cn_context", "context": "他工作非常认真", "raw_code": "csldbutoyjjbdu", "expected": "从来不拖延进度"}
+{"id": "cnhg_170", "category": "pure_cn_context", "context": "把窗户打开透透气", "raw_code": "fhjmlitdmfle", "expected": "房间里太闷了"}
+{"id": "cnhg_171", "category": "pure_cn_context", "context": "我们俩分工合作", "raw_code": "xnlvyixxzitileuhld", "expected": "效率一下子提了上来"}
+{"id": "cnhg_172", "category": "pure_cn_context", "context": "今天天气有点冷", "raw_code": "doiryijmwdtczdiumf", "expected": "多穿一件外套再出门"}
+{"id": "cnhg_173", "category": "pure_cn_context", "context": "遇到这种突发情况", "raw_code": "uvdzhvyzdmbuvisoco", "expected": "谁都会有点不知所措"}
+{"id": "cnhg_174", "category": "pure_cn_context", "context": "每天坚持锻炼身体", "raw_code": "jkufvltdmkxmhcdole", "expected": "精神状态明显好多了"}
+{"id": "cnhg_175", "category": "pure_cn_context", "context": "这件事情说来话长", "raw_code": "zjmfvcgedifhmjmjln", "expected": "咱们找个地方慢慢聊"}
+{"id": "cnhg_176", "category": "pure_cn_context", "context": "你先把桌上的文件", "raw_code": "anriqivglihcfhve", "expected": "按日期整理好放着"}
+{"id": "cnhg_177", "category": "pure_cn_context", "context": "这次考试难度不大", "raw_code": "dabufftsxtdzngjige", "expected": "大部分同学都能及格"}
+{"id": "cnhg_178", "category": "pure_cn_context", "context": "那家餐厅最近很火", "raw_code": "mwciqudzycpddvhfjq", "expected": "每次去都要排队很久"}
+{"id": "cnhg_179", "category": "pure_cn_context", "context": "他把所有的细节", "raw_code": "dzjmialeyibmcdfhxb", "expected": "都检查了一遍才放心"}
+{"id": "cnhg_180", "category": "pure_cn_context", "context": "只要大家团结一致", "raw_code": "jqmwyzgobuqudekj", "expected": "就没有过不去的坎"}
+{"id": "cnhg_181", "category": "pure_cn_context", "context": "别在手机上刷视频了", "raw_code": "zcdmuvjndvyjjkhc", "expected": "早点睡觉对眼睛好"}
+{"id": "cnhg_182", "category": "pure_cn_context", "context": "他刚从外地出差回来", "raw_code": "xmzdvgzdjxlixqxine", "expected": "现在正在家里休息呢"}
+{"id": "cnhg_183", "category": "pure_cn_context", "context": "这双鞋昨天刚打折", "raw_code": "wolimajqmdleyiul", "expected": "我立马就买了一双"}
+{"id": "cnhg_184", "category": "pure_cn_context", "context": "其实很多时候", "raw_code": "womfvixuycdoyidmndxb", "expected": "我们只需要多一点耐心"}
+{"id": "cnhg_185", "category": "pure_cn_context", "context": "你把门轻轻推开", "raw_code": "kjkjlimmyzmwyzrf", "expected": "看看里面有没有人"}
+{"id": "cnhg_186", "category": "pure_cn_context", "context": "这种做法风险太大", "raw_code": "hduiwftoyidmbijnhc", "expected": "还是稳妥一点比较好"}
+{"id": "cnhg_187", "category": "pure_cn_context", "context": "今年夏天特别热", "raw_code": "iumfjideddbasjfhud", "expected": "出门记得带把伞防晒"}
+{"id": "cnhg_188", "category": "pure_cn_context", "context": "他站在路口等了半天", "raw_code": "uivsmwkjdciegold", "expected": "始终没看到车过来"}
+{"id": "cnhg_189", "category": "pure_cn_context", "context": "不管结果怎么样", "raw_code": "viucwomfnuliihuigole", "expected": "至少我们努力尝试过了"}
+{"id": "cnhg_190", "category": "pure_cn_context", "context": "把这几个箱子搬走", "raw_code": "wuzililimakrihdole", "expected": "屋子里立马宽敞多了"}
+{"id": "cnhg_191", "category": "en_preceding_cn_followup", "context": "用 Python 写完之后", "raw_code": "uibuuivijpjqngyyxkle", "expected": "是不是直接就能运行了"}
+{"id": "cnhg_192", "category": "en_preceding_cn_followup", "context": "在 VS Code 里", "raw_code": "vedrlojihcxluicode", "expected": "这段逻辑好像是错的"}
+{"id": "cnhg_193", "category": "en_preceding_cn_followup", "context": "修改完 TypeScript 类型", "raw_code": "womfzdceyibmkeysxk", "expected": "我们再测一遍可用性"}
+{"id": "cnhg_194", "category": "en_preceding_cn_followup", "context": "跑完 Docker 构建后", "raw_code": "zfmehduigobuqu", "expected": "怎么还是过不去"}
+{"id": "cnhg_195", "category": "en_preceding_cn_followup", "context": "查看 React 组件", "raw_code": "vebuffvltdbuysgr", "expected": "这部分状态不用管"}
+{"id": "cnhg_196", "category": "en_preceding_cn_followup", "context": "配置好 Nginx 之后", "raw_code": "qkqqlikejqtsle", "expected": "请求立刻就通了"}
+{"id": "cnhg_197", "category": "en_preceding_cn_followup", "context": "调用 API 返回", "raw_code": "wwufmeyzvemedobcco", "expected": "为什么有这么多报错"}
+{"id": "cnhg_198", "category": "en_preceding_cn_followup", "context": "提交 Git 之前", "raw_code": "xmbamwysdeddmaidle", "expected": "先把没用的代码拆了"}
+{"id": "cnhg_199", "category": "en_preceding_cn_followup", "context": "打开 Safari 测试", "raw_code": "yemmhxdsuyihdole", "expected": "页面滑动顺畅多了"}
+{"id": "cnhg_200", "category": "en_preceding_cn_followup", "context": "接入 OpenAI 接口", "raw_code": "yjiiqtuidilebuuc", "expected": "延迟确实低了不少"}
+{"id": "cnhg_201", "category": "en_preceding_cn_followup", "context": "升级 macOS 系统后", "raw_code": "velidoleyigexbxrxl", "expected": "这里多了一个新选项"}
+{"id": "cnhg_202", "category": "en_preceding_cn_followup", "context": "调试 Swift 代码时", "raw_code": "wocdfaxmvelicole", "expected": "我才发现这里错了"}
+{"id": "cnhg_203", "category": "en_preceding_cn_followup", "context": "检查 Redis 缓存", "raw_code": "goqiuijmuedetddrle", "expected": "过期时间设得太短了"}
+{"id": "cnhg_204", "category": "en_preceding_cn_followup", "context": "部署 Kubernetes 集群", "raw_code": "xuyccellmwgejpdmfuzd", "expected": "需要测量每个节点负载"}
+{"id": "cnhg_205", "category": "en_preceding_cn_followup", "context": "优化 SQL 查询后", "raw_code": "xlyksudulimakkle", "expected": "响应速度立马快了"}
+{"id": "cnhg_206", "category": "en_preceding_cn_followup", "context": "运行 PyTorch 训练", "raw_code": "xmcyvjysbiviqmuchfdo", "expected": "显存占用比之前少很多"}
+{"id": "cnhg_207", "category": "en_preceding_cn_followup", "context": "连接 PostgreSQL 数据库", "raw_code": "vejitnjiluuiisfude", "expected": "这几条记录是重复的"}
+{"id": "cnhg_208", "category": "en_preceding_cn_followup", "context": "打开 Xcode 工程", "raw_code": "bmyijurjyicijqgole", "expected": "编译居然一次就过了"}
+{"id": "cnhg_209", "category": "en_preceding_cn_followup", "context": "测试 JSON 解析", "raw_code": "vegezidrdeviuiksde", "expected": "这个字段的值是空的"}
+{"id": "cnhg_210", "category": "en_preceding_cn_followup", "context": "阅读 RFC 文档", "raw_code": "wocdmkbdwwufmevemeueji", "expected": "我才明白为什么这么设计"}
+{"id": "cnhg_211", "category": "en_preceding_cn_followup", "context": "启动 Vite 开发服务器", "raw_code": "reggxbjihulikeugxn", "expected": "热更新几乎立刻生效"}
+{"id": "cnhg_212", "category": "en_preceding_cn_followup", "context": "用 Go 写后端服务", "raw_code": "bkfaiuliqtuihfwf", "expected": "并发处理确实很稳"}
+{"id": "cnhg_213", "category": "en_preceding_cn_followup", "context": "编写 Rust 模块", "raw_code": "bmyiqitiuifwihqkiu", "expected": "编译器提示非常清楚"}
+{"id": "cnhg_214", "category": "en_preceding_cn_followup", "context": "清理 Chrome 缓存后", "raw_code": "ghcdnagewftimwyzle", "expected": "刚才那个问题没有了"}
+{"id": "cnhg_215", "category": "en_preceding_cn_followup", "context": "查看 GitHub Actions 日志", "raw_code": "yrlduihrjkbmllcole", "expected": "原来是环境变量错了"}
+{"id": "cnhg_216", "category": "en_preceding_cn_followup", "context": "在 Linux 终端里", "raw_code": "xmkjkjcipjhdyzdoucksjm", "expected": "先看看磁盘还有多少空间"}
+{"id": "cnhg_217", "category": "en_preceding_cn_followup", "context": "使用 Homebrew 安装", "raw_code": "dglevemejqhdmwhc", "expected": "等了这么久还没好"}
+{"id": "cnhg_218", "category": "en_preceding_cn_followup", "context": "配置 SSH 密钥后", "raw_code": "buysmwcidzuumimale", "expected": "不用每次都输密码了"}
+{"id": "cnhg_219", "category": "en_preceding_cn_followup", "context": "检查 HTTP 状态码", "raw_code": "velifjhvdeuisilksi", "expected": "这里返回的是四零四"}
+{"id": "cnhg_220", "category": "en_preceding_cn_followup", "context": "运行 pytest 用例", "raw_code": "qrbudzyicixktsgole", "expected": "全部都一次性通过了"}
+{"id": "cnhg_221", "category": "en_preceding_cn_followup", "context": "打开 Figma 设计稿", "raw_code": "vegeannqiicybudvba", "expected": "这个按钮尺寸不对吧"}
+{"id": "cnhg_222", "category": "en_preceding_cn_followup", "context": "连接 Tailscale 网络", "raw_code": "yrigfhwfdmncfhbmdole", "expected": "远程访问电脑方便多了"}
+{"id": "cnhg_223", "category": "en_preceding_cn_followup", "context": "在 Raycast 里搜索", "raw_code": "ngvijpdakdihysgsju", "expected": "能直接打开常用工具"}
+{"id": "cnhg_224", "category": "en_preceding_cn_followup", "context": "用 Cursor 改完", "raw_code": "jidezijizdfuiayibm", "expected": "记得自己再复查一遍"}
+{"id": "cnhg_225", "category": "en_preceding_cn_followup", "context": "看一眼 Linear 任务", "raw_code": "jbtmviugxxllxlmwzo", "expected": "今天只剩下两项没做"}
+{"id": "cnhg_226", "category": "en_preceding_cn_followup", "context": "在 Notion 里记录", "raw_code": "bauiyjuujuvgliqkiu", "expected": "把实验数据整理清楚"}
+{"id": "cnhg_227", "category": "en_preceding_cn_followup", "context": "用 Slack 发消息", "raw_code": "tsvidajxxxwusjdmkdhv", "expected": "通知大家下午三点开会"}
+{"id": "cnhg_228", "category": "en_preceding_cn_followup", "context": "跑一遍 CoreML 推理", "raw_code": "uzziyjiiyijkjlxxldle", "expected": "首字延迟已经降下来了"}
+{"id": "cnhg_229", "category": "en_preceding_cn_followup", "context": "查看 Metal 性能图", "raw_code": "nwcykcbwvjledabuffuijm", "expected": "内存拷贝占了大部分时间"}
+{"id": "cnhg_230", "category": "en_preceding_cn_followup", "context": "把 SQLite 表结构", "raw_code": "anyewumokkidffqkiu", "expected": "按业务模块拆分清楚"}
+{"id": "cnhg_231", "category": "en_preceding_cn_followup", "context": "在 Cloudflare 上配置", "raw_code": "jktdziyrjxsuxngobuco", "expected": "静态资源加速效果不错"}
+{"id": "cnhg_232", "category": "en_preceding_cn_followup", "context": "用 Vercel 发布后", "raw_code": "yuljlmjpmauhjqngdakd", "expected": "预览链接马上就能打开"}
+{"id": "cnhg_233", "category": "en_preceding_cn_followup", "context": "查看 Prometheus 监控", "raw_code": "zowjbjyelqllturjvhle", "expected": "昨晚半夜流量突然涨了"}
+{"id": "cnhg_234", "category": "en_preceding_cn_followup", "context": "配置 Grafana 面板", "raw_code": "bahexbvibndzfhuhqu", "expected": "把核心指标都放上去"}
+{"id": "cnhg_235", "category": "en_preceding_cn_followup", "context": "用 FFmpeg 转码", "raw_code": "hxvijihumwyzufmesyui", "expected": "画质几乎没有什么损失"}
+{"id": "cnhg_236", "category": "workspace_noise_pressure", "context": "在 Xcode 里看", "raw_code": "keys", "expected": "可用", "app_prior": "englishHeavy"}
+{"id": "cnhg_237", "category": "workspace_noise_pressure", "context": "代码提交前检查", "raw_code": "code", "expected": "错的", "app_prior": "englishHeavy"}
+{"id": "cnhg_238", "category": "workspace_noise_pressure", "context": "这个接口", "raw_code": "name", "expected": "那么", "app_prior": "englishHeavy"}
+{"id": "cnhg_239", "category": "workspace_noise_pressure", "context": "先在本地", "raw_code": "cell", "expected": "测量", "app_prior": "englishHeavy"}
+{"id": "cnhg_240", "category": "workspace_noise_pressure", "context": "这行逻辑", "raw_code": "rule", "expected": "入了", "app_prior": "englishHeavy"}
+{"id": "cnhg_241", "category": "workspace_noise_pressure", "context": "把旧模块", "raw_code": "idle", "expected": "拆了", "app_prior": "englishHeavy"}
+{"id": "cnhg_242", "category": "workspace_noise_pressure", "context": "前端页面", "raw_code": "ui", "expected": "是", "app_prior": "englishHeavy"}
+{"id": "cnhg_243", "category": "workspace_noise_pressure", "context": "后端服务", "raw_code": "go", "expected": "过", "app_prior": "englishHeavy"}
+{"id": "cnhg_244", "category": "workspace_noise_pressure", "context": "模型评估", "raw_code": "diff", "expected": "低分", "app_prior": "englishHeavy"}
+{"id": "cnhg_245", "category": "workspace_noise_pressure", "context": "不要总", "raw_code": "to", "expected": "拖", "app_prior": "englishHeavy"}
+{"id": "cnhg_246", "category": "workspace_noise_pressure", "context": "缓存命中率", "raw_code": "do", "expected": "多", "app_prior": "englishHeavy"}
+{"id": "cnhg_247", "category": "workspace_noise_pressure", "context": "这次改动", "raw_code": "cd", "expected": "才", "app_prior": "englishHeavy"}
+{"id": "cnhg_248", "category": "workspace_noise_pressure", "context": "接口返回", "raw_code": "ci", "expected": "此", "app_prior": "englishHeavy"}
+{"id": "cnhg_249", "category": "workspace_noise_pressure", "context": "数据表", "raw_code": "cs", "expected": "从", "app_prior": "englishHeavy"}
+{"id": "cnhg_250", "category": "workspace_noise_pressure", "context": "线上日志", "raw_code": "is", "expected": "冲", "app_prior": "englishHeavy"}
+{"id": "cnhg_251", "category": "workspace_noise_pressure", "context": "内存占用", "raw_code": "if", "expected": "沉", "app_prior": "englishHeavy"}
+{"id": "cnhg_252", "category": "workspace_noise_pressure", "context": "团队意见", "raw_code": "ts", "expected": "同", "app_prior": "englishHeavy"}
+{"id": "cnhg_253", "category": "workspace_noise_pressure", "context": "测试结果", "raw_code": "pk", "expected": "平", "app_prior": "englishHeavy"}
+{"id": "cnhg_254", "category": "workspace_noise_pressure", "context": "文件目录", "raw_code": "dv", "expected": "对", "app_prior": "englishHeavy"}
+{"id": "cnhg_255", "category": "workspace_noise_pressure", "context": "排查问题", "raw_code": "vi", "expected": "只", "app_prior": "englishHeavy"}
+{"id": "cnhg_256", "category": "workspace_noise_pressure", "context": "版本发布", "raw_code": "tile", "expected": "提了", "app_prior": "englishHeavy"}
+{"id": "cnhg_257", "category": "workspace_noise_pressure", "context": "功能上线", "raw_code": "like", "expected": "立刻", "app_prior": "englishHeavy"}
+{"id": "cnhg_258", "category": "workspace_noise_pressure", "context": "报错信息", "raw_code": "lima", "expected": "立马", "app_prior": "englishHeavy"}
+{"id": "cnhg_259", "category": "workspace_noise_pressure", "context": "参数配置", "raw_code": "buys", "expected": "不用", "app_prior": "englishHeavy"}
+{"id": "cnhg_260", "category": "workspace_noise_pressure", "context": "只有一", "raw_code": "buff", "expected": "部分", "app_prior": "englishHeavy"}
+{"id": "cnhg_261", "category": "workspace_noise_pressure", "context": "走一遍", "raw_code": "gold", "expected": "过来", "app_prior": "englishHeavy"}
+{"id": "cnhg_262", "category": "workspace_noise_pressure", "context": "系统", "raw_code": "cole", "expected": "错了", "app_prior": "englishHeavy"}
+{"id": "cnhg_263", "category": "workspace_noise_pressure", "context": "脚本跑完", "raw_code": "mile", "expected": "迷了", "app_prior": "englishHeavy"}
+{"id": "cnhg_264", "category": "workspace_noise_pressure", "context": "文档写了", "raw_code": "puts", "expected": "普通", "app_prior": "englishHeavy"}
+{"id": "cnhg_265", "category": "workspace_noise_pressure", "context": "设计稿", "raw_code": "pole", "expected": "破了", "app_prior": "englishHeavy"}
+{"id": "cnhg_266", "category": "workspace_noise_pressure", "context": "算法模型", "raw_code": "keysxk", "expected": "可用性", "app_prior": "englishHeavy"}
+{"id": "cnhg_267", "category": "workspace_noise_pressure", "context": "开发分支", "raw_code": "uibuui", "expected": "是不是", "app_prior": "englishHeavy"}
+{"id": "cnhg_268", "category": "workspace_noise_pressure", "context": "检查一下", "raw_code": "namedo", "expected": "那么多", "app_prior": "englishHeavy"}
+{"id": "cnhg_269", "category": "workspace_noise_pressure", "context": "测试环境", "raw_code": "iabudo", "expected": "差不多", "app_prior": "englishHeavy"}
+{"id": "cnhg_270", "category": "workspace_noise_pressure", "context": "需求评审", "raw_code": "tilexp", "expected": "提了些", "app_prior": "englishHeavy"}
+{"id": "cnhg_271", "category": "workspace_noise_pressure", "context": "仓库代码", "raw_code": "coleaa", "expected": "错了啊", "app_prior": "englishHeavy"}
+{"id": "cnhg_272", "category": "workspace_noise_pressure", "context": "上线前", "raw_code": "ceyice", "expected": "测一测", "app_prior": "englishHeavy"}
+{"id": "cnhg_273", "category": "workspace_noise_pressure", "context": "核心路径", "raw_code": "gobuqu", "expected": "过不去", "app_prior": "englishHeavy"}
+{"id": "cnhg_274", "category": "workspace_noise_pressure", "context": "数据指标", "raw_code": "cellvi", "expected": "测量值", "app_prior": "englishHeavy"}
+{"id": "cnhg_275", "category": "workspace_noise_pressure", "context": "这个项目", "raw_code": "ytldythc", "expected": "越来越好", "app_prior": "englishHeavy"}
+{"id": "cnhg_276", "category": "workspace_noise_pressure", "context": "任务队列", "raw_code": "pillzo", "expected": "批量做", "app_prior": "englishHeavy"}
+{"id": "cnhg_277", "category": "workspace_noise_pressure", "context": "服务响应", "raw_code": "mjledm", "expected": "慢了点", "app_prior": "englishHeavy"}
+{"id": "cnhg_278", "category": "workspace_noise_pressure", "context": "日志级别", "raw_code": "uecole", "expected": "设错了", "app_prior": "englishHeavy"}
+{"id": "cnhg_279", "category": "workspace_noise_pressure", "context": "编译选项", "raw_code": "buysgd", "expected": "不用改", "app_prior": "englishHeavy"}
+{"id": "cnhg_280", "category": "workspace_noise_pressure", "context": "用户反馈", "raw_code": "vemeuo", "expected": "这么说", "app_prior": "englishHeavy"}
+{"id": "cnhg_281", "category": "user_memory_pressure", "context": "今天写代码发现方案", "raw_code": "keys", "expected": "可用", "topic_history": ["TypeScript", "VS Code", "React"]}
+{"id": "cnhg_282", "category": "user_memory_pressure", "context": "我觉得这段逻辑是", "raw_code": "code", "expected": "错的", "topic_history": ["VS Code", "Python", "Git"]}
+{"id": "cnhg_283", "category": "user_memory_pressure", "context": "既然这样的话", "raw_code": "name", "expected": "那么", "topic_history": ["Docker", "Kubernetes", "Go"]}
+{"id": "cnhg_284", "category": "user_memory_pressure", "context": "快点走几步", "raw_code": "gold", "expected": "过来", "topic_history": ["Go", "Rust", "Linux"]}
+{"id": "cnhg_285", "category": "user_memory_pressure", "context": "这个参数其实", "raw_code": "buys", "expected": "不用", "topic_history": ["UI", "UX", "Figma"]}
+{"id": "cnhg_286", "category": "user_memory_pressure", "context": "先拿工具重新", "raw_code": "cell", "expected": "测量", "topic_history": ["PyTorch", "Tensor", "CUDA"]}
+{"id": "cnhg_287", "category": "user_memory_pressure", "context": "收到通知之后", "raw_code": "like", "expected": "立刻", "topic_history": ["Slack", "Linear", "GitHub"]}
+{"id": "cnhg_288", "category": "user_memory_pressure", "context": "他看完报告后", "raw_code": "lima", "expected": "立马", "topic_history": ["macOS", "Swift", "Xcode"]}
+{"id": "cnhg_289", "category": "user_memory_pressure", "context": "目前只完成了这", "raw_code": "buff", "expected": "部分", "topic_history": ["CoreML", "ANE", "Metal"]}
+{"id": "cnhg_290", "category": "user_memory_pressure", "context": "这确实就", "raw_code": "ui", "expected": "是", "topic_history": ["UI", "CSS", "HTML"]}
+{"id": "cnhg_291", "category": "user_memory_pressure", "context": "他刚才已经走", "raw_code": "go", "expected": "过", "topic_history": ["Go", "gRPC", "Redis"]}
+{"id": "cnhg_292", "category": "user_memory_pressure", "context": "大家对此意见相", "raw_code": "ts", "expected": "同", "topic_history": ["TypeScript", "Node", "Vite"]}
+{"id": "cnhg_293", "category": "user_memory_pressure", "context": "直到现在我", "raw_code": "cd", "expected": "才", "topic_history": ["CI", "CD", "GitHub"]}
+{"id": "cnhg_294", "category": "user_memory_pressure", "context": "今天真是好", "raw_code": "tm", "expected": "天", "topic_history": ["TM", "PM", "QA"]}
+{"id": "cnhg_295", "category": "user_memory_pressure", "context": "我们刚", "raw_code": "cs", "expected": "从", "topic_history": ["CS", "OS", "DB"]}
+{"id": "cnhg_296", "category": "user_memory_pressure", "context": "这个界面显得太", "raw_code": "puts", "expected": "普通", "topic_history": ["Python", "FastAPI", "SQL"]}
+{"id": "cnhg_297", "category": "user_memory_pressure", "context": "其实这题他答", "raw_code": "cole", "expected": "错了", "topic_history": ["Java", "Spring", "Maven"]}
+{"id": "cnhg_298", "category": "user_memory_pressure", "context": "这里比刚才还", "raw_code": "do", "expected": "多", "topic_history": ["Docker", "Compose", "Nginx"]}
+{"id": "cnhg_299", "category": "user_memory_pressure", "context": "别再继续往后", "raw_code": "to", "expected": "拖", "topic_history": ["Todo", "Linear", "Jira"]}
+{"id": "cnhg_300", "category": "user_memory_pressure", "context": "把旧的版本全", "raw_code": "idle", "expected": "拆了", "topic_history": ["ID", "UUID", "JSON"]}
+{"id": "cnhg_301", "category": "user_memory_pressure", "context": "大家", "raw_code": "uibuui", "expected": "是不是", "topic_history": ["UI", "React"], "prior_user_selection": {"raw_code": "react", "chosen": "React", "skipped": ["热啊"]}}
+{"id": "cnhg_302", "category": "user_memory_pressure", "context": "这个功能", "raw_code": "keysxk", "expected": "可用性", "topic_history": ["API", "SDK"], "prior_user_selection": {"raw_code": "sdk", "chosen": "SDK", "skipped": ["是的"]}}
+{"id": "cnhg_303", "category": "user_memory_pressure", "context": "明天再", "raw_code": "goldba", "expected": "过来吧", "topic_history": ["Go", "Docker"], "prior_user_selection": {"raw_code": "docker", "chosen": "Docker", "skipped": ["多可"]}}
+{"id": "cnhg_304", "category": "user_memory_pressure", "context": "我觉得", "raw_code": "codedo", "expected": "错得多", "topic_history": ["VS Code", "Lint"], "prior_user_selection": {"raw_code": "vscode", "chosen": "VS Code", "skipped": ["中错的"]}}
+{"id": "cnhg_305", "category": "user_memory_pressure", "context": "怎么会", "raw_code": "namedo", "expected": "那么多", "topic_history": ["TypeScript", "JSX"], "prior_user_selection": {"raw_code": "jsx", "chosen": "JSX", "skipped": ["就是"]}}
+{"id": "cnhg_306", "category": "user_memory_pressure", "context": "这个", "raw_code": "iabudo", "expected": "差不多", "topic_history": ["Python", "NumPy"], "prior_user_selection": {"raw_code": "python", "chosen": "Python", "skipped": ["拼音"]}}
+{"id": "cnhg_307", "category": "user_memory_pressure", "context": "以后", "raw_code": "buysle", "expected": "不用了", "topic_history": ["Webpack", "Vite"], "prior_user_selection": {"raw_code": "vite", "chosen": "Vite", "skipped": ["直特"]}}
+{"id": "cnhg_308", "category": "user_memory_pressure", "context": "先把", "raw_code": "cellvi", "expected": "测量值", "topic_history": ["Metric", "Grafana"], "prior_user_selection": {"raw_code": "grafana", "chosen": "Grafana", "skipped": []}}
+{"id": "cnhg_309", "category": "user_memory_pressure", "context": "他说", "raw_code": "putshx", "expected": "普通话", "topic_history": ["TTS", "ASR"], "prior_user_selection": {"raw_code": "tts", "chosen": "TTS", "skipped": []}}
+{"id": "cnhg_310", "category": "user_memory_pressure", "context": "这次", "raw_code": "diffgo", "expected": "低分过", "topic_history": ["Benchmark", "Eval"], "prior_user_selection": {"raw_code": "eval", "chosen": "Eval", "skipped": []}}
+{"id": "cnhg_311", "category": "user_memory_pressure", "context": "这个旧方案", "raw_code": "idleba", "expected": "拆了吧", "topic_history": ["Refactor", "PR"], "prior_user_selection": {"raw_code": "refactor", "chosen": "Refactor", "skipped": []}}
+{"id": "cnhg_312", "category": "user_memory_pressure", "context": "赶紧", "raw_code": "likequ", "expected": "立刻去", "topic_history": ["Slack", "Zoom"], "prior_user_selection": {"raw_code": "slack", "chosen": "Slack", "skipped": []}}
+{"id": "cnhg_313", "category": "user_memory_pressure", "context": "别等了", "raw_code": "limazz", "expected": "立马走", "topic_history": ["Raycast", "Alfred"], "prior_user_selection": {"raw_code": "raycast", "chosen": "Raycast", "skipped": []}}
+{"id": "cnhg_314", "category": "user_memory_pressure", "context": "这明显", "raw_code": "nicole", "expected": "你错了", "topic_history": ["Swift", "Xcode"], "prior_user_selection": {"raw_code": "swift", "chosen": "Swift", "skipped": []}}
+{"id": "cnhg_315", "category": "user_memory_pressure", "context": "请问", "raw_code": "divine", "expected": "地址呢", "topic_history": ["HTTP", "URL"], "prior_user_selection": {"raw_code": "http", "chosen": "HTTP", "skipped": []}}
+{"id": "cnhg_316", "category": "user_memory_pressure", "context": "终于", "raw_code": "cdnale", "expected": "采纳了", "topic_history": ["RFC", "PR"], "prior_user_selection": {"raw_code": "github", "chosen": "GitHub", "skipped": []}}
+{"id": "cnhg_317", "category": "user_memory_pressure", "context": "现在", "raw_code": "pillzo", "expected": "批量做", "topic_history": ["Batch", "CUDA"], "prior_user_selection": {"raw_code": "cuda", "chosen": "CUDA", "skipped": ["粗大"]}}
+{"id": "cnhg_318", "category": "user_memory_pressure", "context": "不要", "raw_code": "movekj", "expected": "摸着看", "topic_history": ["Move", "Rust"], "prior_user_selection": {"raw_code": "rust", "chosen": "Rust", "skipped": []}}
+{"id": "cnhg_319", "category": "user_memory_pressure", "context": "刚才", "raw_code": "tilexp", "expected": "提了些", "topic_history": ["Tile", "Metal"], "prior_user_selection": {"raw_code": "metal", "chosen": "Metal", "skipped": []}}
+{"id": "cnhg_320", "category": "user_memory_pressure", "context": "这件事", "raw_code": "bugs", "expected": "不公", "topic_history": ["Bug", "Fix"], "prior_user_selection": {"raw_code": "bug", "chosen": "Bug", "skipped": ["不顾"]}}
