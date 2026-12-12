@@ -1,0 +1,507 @@
+import Foundation
+import XCTest
+@testable import MixedCore
+
+final class RankingRefactorAndSessionBugTests: XCTestCase {
+    private func repoRootURL() -> URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+    }
+
+    private func loadXiaoheScheme() throws -> ShuangpinScheme {
+        try ShuangpinScheme.load(from: repoRootURL().appendingPathComponent("config/shuangpin/xiaohe.json"))
+    }
+
+    private func makeFsa(
+        text: String,
+        score: Double,
+        lexScore: Double = 0.0,
+        hasEn: Bool = false,
+        consumed: Int,
+        nSwitches: Int = 0,
+        nSpaces: Int = 0,
+        cnRatio: Double? = nil,
+        nEdits: UInt8 = 0,
+        isTypoRescue: Bool = false,
+        bypassHijackGuard: Bool = false,
+        isUserHotword: Bool = false,
+        isExactUserHotword: Bool = false,
+        isWorkspaceSafe: Bool = false
+    ) -> NeuralEngine.FsaCandidate {
+        NeuralEngine.FsaCandidate(
+            text: text,
+            decoderScore: score,
+            lexScore: lexScore,
+            hasEn: hasEn,
+            nSwitches: nSwitches,
+            nSpaces: nSpaces,
+            cnRatio: cnRatio ?? (hasEn ? 0.0 : 1.0),
+            consumedCodeLength: consumed,
+            isTypoRescue: isTypoRescue,
+            bypassHijackGuard: bypassHijackGuard,
+            isUserHotword: isUserHotword,
+            isExactUserHotword: isExactUserHotword,
+            isWorkspaceSafe: isWorkspaceSafe,
+            nEdits: nEdits
+        )
+    }
+
+    // MARK: - CandidateMerger Tests
+
+    func testCandidateMergerProtectsVerifiedExactEnglishAndEvictsForgottenFromHead() {
+        let mem = UserMemory()
+        mem.forgetSelection(rawCode: "name", selectedText: "那么")
+        let snap = mem.snapshot()
+
+        // Stage-1 beam (beamSize=20): "那么" (forgotten) at #0, hybrid fragments at #1..#3, rare CN at #4..#8
+        let fsaCands = [
+            makeFsa(text: "那么", score: 1.4, consumed: 4),
+            makeFsa(text: "na么", score: -5.5, hasEn: true, consumed: 4, nSwitches: 1, cnRatio: 0.33),
+            makeFsa(text: "那me", score: -5.7, hasEn: true, consumed: 4, nSwitches: 1, cnRatio: 0.33),
+            makeFsa(text: "Na么", score: -7.1, hasEn: true, consumed: 4, nSwitches: 1, cnRatio: 0.33),
+            makeFsa(text: "哪么", score: -7.5, consumed: 4),
+            makeFsa(text: "纳么", score: -7.6, consumed: 4),
+            makeFsa(text: "拿么", score: -8.5, consumed: 4),
+            makeFsa(text: "南么", score: -8.6, consumed: 4),
+            makeFsa(text: "娜么", score: -9.0, consumed: 4),
+        ]
+
+        // Fallback has real dictionary "name" (score -9.0) + raw sentinel (if unknown) + CN entries
+        let fallbackFullSpan = [
+            Candidate(
+                text: "name",
+                rawCode: "name",
+                score: -9.0,
+                source: .lexicon,
+                segments: [DecodedSegment(rawSlice: "name", text: "name", isEnglish: true)],
+                consumedCodeLength: 4
+            ),
+            Candidate(
+                text: "哪么",
+                rawCode: "name",
+                score: -19.5,
+                source: .lexicon,
+                segments: [DecodedSegment(rawSlice: "name", text: "哪么", isEnglish: false)],
+                consumedCodeLength: 4
+            ),
+            Candidate(
+                text: "拿么",
+                rawCode: "name",
+                score: -19.6,
+                source: .lexicon,
+                segments: [DecodedSegment(rawSlice: "name", text: "拿么", isEnglish: false)],
+                consumedCodeLength: 4
+            ),
+            Candidate(
+                text: "纳么",
+                rawCode: "name",
+                score: -20.9,
+                source: .lexicon,
+                segments: [DecodedSegment(rawSlice: "name", text: "纳么", isEnglish: false)],
+                consumedCodeLength: 4
+            ),
+        ]
+
+        let result = CandidateMerger.merge(
+            fsaCands: fsaCands,
+            subEditFsa: [],
+            fallbackFullSpan: fallbackFullSpan,
+            rawCode: "name",
+            rawLower: "name",
+            context: TypingContext(),
+            memSnap: snap,
+            rescorerBudget: 8,
+            hasUnknownEn: { text in text != "name" },
+            userContextMargin: { _, _, _ in 0.0 }
+        )
+
+        // 1. "name" must be in verifiedLexiconFullSpan even though text == rawCode
+        XCTAssertTrue(result.verifiedLexiconFullSpan.contains("name"))
+        XCTAssertTrue(result.topWasForgotten)
+
+        // 2. Forgotten "那么" must NOT occupy the Stage-2 budget prefix (first 8 slots)
+        let budgetTexts = result.mergedFsa.prefix(8).map(\.text)
+        XCTAssertFalse(budgetTexts.contains("那么"))
+        // 3. Verified exact English "name" must enter the Stage-2 budget with bypassHijackGuard=true
+        XCTAssertTrue(budgetTexts.contains("name"))
+        let nameEntry = result.mergedFsa.first(where: { $0.text == "name" })
+        XCTAssertEqual(nameEntry?.bypassHijackGuard, true)
+    }
+
+    func testCandidateMergerExcludesSyntheticRawPassthroughAndPreservesFullSpanOrder() {
+        let mem = UserMemory()
+        let snap = mem.snapshot()
+        let fsaCands = [
+            makeFsa(text: "对", score: -1.0, consumed: 2),
+            makeFsa(text: "对了", score: -1.5, consumed: 3),
+        ]
+        let fallbackFullSpan = [
+            Candidate(
+                text: "对了",
+                rawCode: "dvl",
+                score: -9.0,
+                source: .lexicon,
+                segments: [DecodedSegment(rawSlice: "dvl", text: "对了", isEnglish: false)],
+                consumedCodeLength: 3
+            ),
+            Candidate(
+                text: "dvl",
+                rawCode: "dvl",
+                score: -999.0,
+                source: .lexicon,
+                segments: [DecodedSegment(rawSlice: "dvl", text: "dvl", isEnglish: true)],
+                consumedCodeLength: 3
+            ),
+        ]
+
+        let result = CandidateMerger.merge(
+            fsaCands: fsaCands,
+            subEditFsa: [],
+            fallbackFullSpan: fallbackFullSpan,
+            rawCode: "dvl",
+            rawLower: "dvl",
+            context: TypingContext(),
+            memSnap: snap,
+            rescorerBudget: 8,
+            hasUnknownEn: { $0 == "dvl" },
+            userContextMargin: { _, _, _ in 0.0 }
+        )
+
+        XCTAssertFalse(result.verifiedLexiconFullSpan.contains("dvl"))
+        XCTAssertTrue(result.verifiedLexiconFullSpan.contains("对了"))
+        XCTAssertEqual(result.mergedFsa.first?.text, "对了")
+    }
+
+    // MARK: - CandidateFeatures & SafetyPolicy Tests
+
+    func testCandidateFeaturesCalibratedAndEmptyContextUnigramScoring() {
+        let weights = [0.65, 0.75, 0.0, 0.60, 0.0, -0.12, 0.02, -0.80]
+        let zhidao = CandidateFeatures(
+            decoderScore: 1.44,
+            rescorerScore: -15.52,
+            lexScore: 0.0,
+            lexiconPrior: -8.54,
+            hasEn: false,
+            nSwitches: 0,
+            nSpaces: 0,
+            textLength: 2,
+            cnRatio: 1.0,
+            userMargin: 0.0,
+            topicCache: 0.0,
+            userFreqBoost: 0.0,
+            appPriorDelta: 0.0,
+            hotwordBoost: 0.0,
+            workspaceBoost: 0.0,
+            typoPenalty: 0.0
+        )
+        let zhidaoUntil = CandidateFeatures(
+            decoderScore: 1.48,
+            rescorerScore: -12.48,
+            lexScore: 0.0,
+            lexiconPrior: -10.14,
+            hasEn: false,
+            nSwitches: 0,
+            nSpaces: 0,
+            textLength: 2,
+            cnRatio: 1.0,
+            userMargin: 0.0,
+            topicCache: 0.0,
+            userFreqBoost: 0.0,
+            appPriorDelta: 0.0,
+            hotwordBoost: 0.0,
+            workspaceBoost: 0.0,
+            typoPenalty: 0.0
+        )
+
+        // Without empty-context unigram calibration, <bos>-only Gemma-3 starter bias prefers "直到".
+        XCTAssertGreaterThan(
+            zhidaoUntil.totalScore(weights: weights, mode: .rescored, emptyContextUnigramActive: false),
+            zhidao.totalScore(weights: weights, mode: .rescored, emptyContextUnigramActive: false)
+        )
+        // With empty-context unigram calibration, MmapLexicon frequency prior cleanly prefers "知道".
+        XCTAssertGreaterThan(
+            zhidao.totalScore(weights: weights, mode: .rescored, emptyContextUnigramActive: true),
+            zhidaoUntil.totalScore(weights: weights, mode: .rescored, emptyContextUnigramActive: true)
+        )
+    }
+
+    func testSafetyPolicyCnHijackGuardAndTierHierarchy() {
+        let fcEn = makeFsa(text: "name", score: -9.0, hasEn: true, consumed: 4)
+        let blocked = SafetyPolicy.isCnHijackBlocked(
+            isRescored: true,
+            top1IsPureCn: true,
+            fc: fcEn,
+            decoderEnMargin: -10.4,
+            cnHijackMargin: -1.0,
+            isUserHotword: false,
+            isWorkspaceSafe: false,
+            userMargin: 0.0,
+            topicCache: 0.0,
+            appPrior: .balanced,
+            isKnownCleanEn: true
+        )
+        XCTAssertTrue(blocked)
+
+        let exemptEnHeavy = SafetyPolicy.isCnHijackBlocked(
+            isRescored: true,
+            top1IsPureCn: true,
+            fc: fcEn,
+            decoderEnMargin: -10.4,
+            cnHijackMargin: -1.0,
+            isUserHotword: false,
+            isWorkspaceSafe: false,
+            userMargin: 0.0,
+            topicCache: 0.0,
+            appPrior: .englishHeavy,
+            isKnownCleanEn: true
+        )
+        XCTAssertFalse(exemptEnHeavy)
+
+        // 5-tier hierarchy: exact hotword (0) < rescored clean (1) < unverified short splice (2) < CN-hijack-blocked (3) < forgotten (4)
+        XCTAssertEqual(
+            SafetyPolicy.classifyTier(
+                forgotten: false, isIncomplete: false, isExactUserHotword: true, userMargin: 0.0,
+                isRescored: true, isEarlyExitHead: false, score: 10.0, isTwoKey: false,
+                isVerifiedLex: true, isKnownCleanEn: true, isUserHotword: true, isWorkspaceSafe: false,
+                isTypoRescue: false, topicCache: 0.0, hasUserBoost: false, rawCodeLength: 4, cnRatio: 0.0
+            ),
+            0
+        )
+        XCTAssertEqual(
+            SafetyPolicy.classifyTier(
+                forgotten: false, isIncomplete: false, isExactUserHotword: false, userMargin: 0.0,
+                isRescored: true, isEarlyExitHead: false, score: -19.0, isTwoKey: false,
+                isVerifiedLex: false, isKnownCleanEn: false, isUserHotword: false, isWorkspaceSafe: false,
+                isTypoRescue: false, topicCache: 0.0, hasUserBoost: false, rawCodeLength: 4, cnRatio: 0.33
+            ),
+            2
+        )
+        XCTAssertEqual(
+            SafetyPolicy.classifyTier(
+                forgotten: false, isIncomplete: false, isExactUserHotword: false, userMargin: 0.0,
+                isRescored: true, isEarlyExitHead: false, score: -110.0, isTwoKey: false,
+                isVerifiedLex: true, isKnownCleanEn: true, isUserHotword: false, isWorkspaceSafe: false,
+                isTypoRescue: false, topicCache: 0.0, hasUserBoost: false, rawCodeLength: 4, cnRatio: 0.0
+            ),
+            3
+        )
+        XCTAssertEqual(
+            SafetyPolicy.classifyTier(
+                forgotten: true, isIncomplete: false, isExactUserHotword: false, userMargin: 0.0,
+                isRescored: false, isEarlyExitHead: false, score: -50.0, isTwoKey: false,
+                isVerifiedLex: true, isKnownCleanEn: false, isUserHotword: false, isWorkspaceSafe: false,
+                isTypoRescue: false, topicCache: 0.0, hasUserBoost: false, rawCodeLength: 4, cnRatio: 1.0
+            ),
+            4
+        )
+    }
+
+    // MARK: - ModelAssetManifest Tests
+
+    func testModelAssetManifestVerificationAndStrictModeBehavior() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mixed-manifest-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        // 1. Missing manifest -> .missing (healthy for strict mode)
+        let missingStatus = ModelAssetManifest.loadAndVerify(in: tmpDir)
+        XCTAssertEqual(missingStatus, .missing)
+        XCTAssertTrue(missingStatus.isHealthyForStrictMode)
+
+        // 2. Write tracked files & matching manifest -> .verified
+        var checksums: [String: String] = [:]
+        for fname in ModelAssetManifest.trackedAssetFiles {
+            let fileURL = tmpDir.appendingPathComponent(fname)
+            try Data("fixture-\(fname)".utf8).write(to: fileURL)
+            checksums[fname] = try XCTUnwrap(ModelAssetManifest.sha256Hex(of: fileURL))
+        }
+        let manifest = ModelAssetManifest(
+            schemaVersion: 1,
+            decoderVersion: "decoder-v1",
+            rescorerVersion: "gemma3-v1",
+            featureSchemaVersion: 2,
+            checksums: checksums
+        )
+        let encoded = try JSONEncoder().encode(manifest)
+        try encoded.write(to: tmpDir.appendingPathComponent(ModelAssetManifest.fileName))
+
+        let verifiedStatus = ModelAssetManifest.loadAndVerify(in: tmpDir)
+        XCTAssertEqual(verifiedStatus, .verified(manifest))
+        XCTAssertTrue(verifiedStatus.isHealthyForStrictMode)
+
+        // 3. Corrupt calibrator.json -> .mismatch (unhealthy for strict mode)
+        try Data("tampered".utf8).write(to: tmpDir.appendingPathComponent("calibrator.json"))
+        let mismatchStatus = ModelAssetManifest.loadAndVerify(in: tmpDir)
+        if case .mismatch(_, let issues) = mismatchStatus {
+            XCTAssertTrue(issues.contains(where: { $0.contains("calibrator.json") }))
+        } else {
+            XCTFail("Expected .mismatch, got \(mismatchStatus)")
+        }
+        XCTAssertFalse(mismatchStatus.isHealthyForStrictMode)
+    }
+
+    func testLiveNeuralEngineAssetManifestStrictAndProductionModes() throws {
+        let appSupport = SettingsStore.appSupportDirectory
+        let lexURL = appSupport.appendingPathComponent("lexicon.bin")
+        let modelsDir = appSupport.appendingPathComponent("models/neural", isDirectory: true)
+        guard FileManager.default.fileExists(atPath: lexURL.path),
+              FileManager.default.fileExists(atPath: modelsDir.appendingPathComponent("decoder.mlmodelc").path),
+              let mmap = MmapLexicon(url: lexURL) else {
+            throw XCTSkip("Live production lexicon/neural models not installed")
+        }
+
+        let scheme = try loadXiaoheScheme()
+        let lex = LexiconStore()
+        lex.setPhoneticMap(mmap.buildSingleCharPhoneticMap())
+        let mem = UserMemory()
+        let fallback = LexiconEngine(scheme: scheme, lexicon: lex, mmapLexicon: mmap, userMemory: mem)
+
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mixed-live-manifest-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let assets = [
+            "decoder.mlmodelc",
+            "rescorer.mlmodelc",
+            "decoder_vocab.json",
+            "decoder_lexicon.bin",
+            "calibrator.json",
+            "rescorer_tokenizer.json",
+        ]
+        for name in assets {
+            try FileManager.default.createSymbolicLink(
+                at: tmpDir.appendingPathComponent(name),
+                withDestinationURL: modelsDir.appendingPathComponent(name)
+            )
+        }
+
+        var checksums: [String: String] = [:]
+        for tracked in ModelAssetManifest.trackedAssetFiles {
+            checksums[tracked] = try XCTUnwrap(ModelAssetManifest.sha256Hex(of: modelsDir.appendingPathComponent(tracked)))
+        }
+        let validManifest = ModelAssetManifest(
+            schemaVersion: 1,
+            decoderVersion: "stage1-live",
+            rescorerVersion: "gemma3-live",
+            featureSchemaVersion: 2,
+            checksums: checksums
+        )
+        try JSONEncoder().encode(validManifest).write(to: tmpDir.appendingPathComponent(ModelAssetManifest.fileName))
+
+        guard let verifiedEngine = NeuralEngine(modelDirectory: tmpDir, fallback: fallback, userMemory: mem, strictAssets: true) else {
+            XCTFail("Expected NeuralEngine to initialize with verified manifest in strict mode")
+            return
+        }
+        XCTAssertEqual(verifiedEngine.assetManifestStatus, .verified(validManifest))
+
+        // Introduce checksum mismatch in manifest.json
+        var badChecksums = checksums
+        badChecksums["calibrator.json"] = String(repeating: "0", count: 64)
+        let badManifest = ModelAssetManifest(
+            schemaVersion: 1,
+            decoderVersion: "stage1-live",
+            rescorerVersion: "gemma3-live",
+            featureSchemaVersion: 2,
+            checksums: badChecksums
+        )
+        try JSONEncoder().encode(badManifest).write(to: tmpDir.appendingPathComponent(ModelAssetManifest.fileName))
+
+        // Strict mode must return nil on mismatch
+        XCTAssertNil(NeuralEngine(modelDirectory: tmpDir, fallback: fallback, userMemory: mem, strictAssets: true))
+
+        // Production mode (strictAssets: false) must allow boot and expose .mismatch(...)
+        guard let prodEngine = NeuralEngine(modelDirectory: tmpDir, fallback: fallback, userMemory: mem, strictAssets: false) else {
+            XCTFail("Production mode must degrade gracefully on manifest mismatch")
+            return
+        }
+        if case .mismatch(_, let issues) = prodEngine.assetManifestStatus {
+            XCTAssertTrue(issues.contains(where: { $0.contains("calibrator.json") }))
+        } else {
+            XCTFail("Expected .mismatch status on production NeuralEngine, got \(prodEngine.assetManifestStatus)")
+        }
+    }
+
+    // MARK: - Live NeuralEngine Cooperative Cancellation & Real Session Bug Tests
+
+    func testLiveNeuralEngineCooperativeCancellationAndSess41AndSess60() throws {
+        let appSupport = SettingsStore.appSupportDirectory
+        let lexURL = appSupport.appendingPathComponent("lexicon.bin")
+        let modelsDir = appSupport.appendingPathComponent("models/neural", isDirectory: true)
+        guard FileManager.default.fileExists(atPath: lexURL.path),
+              FileManager.default.fileExists(atPath: modelsDir.appendingPathComponent("decoder.mlmodelc").path),
+              let mmap = MmapLexicon(url: lexURL) else {
+            throw XCTSkip("Live production lexicon/neural models not installed")
+        }
+
+        let scheme = try loadXiaoheScheme()
+        let lex = LexiconStore()
+        lex.setPhoneticMap(mmap.buildSingleCharPhoneticMap())
+        let mem = UserMemory()
+        let fallback = LexiconEngine(scheme: scheme, lexicon: lex, mmapLexicon: mmap, userMemory: mem)
+        guard let neural = NeuralEngine(modelDirectory: modelsDir, fallback: fallback, userMemory: mem) else {
+            XCTFail("Failed to instantiate live NeuralEngine")
+            return
+        }
+
+        // 1. Pre-Stage-1 cooperative cancellation returns empty immediately without ANE work.
+        let (preStage1Cands, preStage1Timings) = neural.decodeWithTimings(
+            rawCode: "nihk",
+            context: TypingContext(),
+            limit: 5,
+            isCancelled: { true }
+        )
+        XCTAssertTrue(preStage1Cands.isEmpty)
+        XCTAssertEqual(preStage1Timings.stage1AneNs, 0)
+        XCTAssertEqual(preStage1Timings.rescorerNs, 0)
+
+        // 2. Pre-Stage-2 cooperative cancellation (false before Stage-1, true before Stage-2) skips Rescorer.
+        final class Counter: @unchecked Sendable { var calls = 0 }
+        let counter = Counter()
+        let (preStage2Cands, preStage2Timings) = neural.decodeWithTimings(
+            rawCode: "yiyi",
+            context: TypingContext(),
+            limit: 5,
+            isCancelled: {
+                counter.calls += 1
+                return counter.calls >= 2
+            }
+        )
+        XCTAssertTrue(preStage2Cands.isEmpty)
+        XCTAssertGreaterThan(preStage2Timings.stage1AneNs, 0)
+        XCTAssertEqual(preStage2Timings.rescorerNs, 0)
+
+        // 3. sess_41: forget("name", "那么") -> decode("name") must return "name" (not "na么"),
+        //    and selecting "那么" afterward restores "那么" to Top-1.
+        neural.forgetSelection(rawCode: "name", selectedText: "那么")
+        let afterForget = neural.decode(rawCode: "name", context: TypingContext(), limit: 5)
+        XCTAssertEqual(afterForget.first?.text, "name", "sess_41: expected 'name' at Top-1 after forgetting '那么', got \(afterForget.map(\.text))")
+
+        neural.recordSelectionWithFeedback(
+            rawCode: "name",
+            chosenText: "那么",
+            skippedTopTexts: ["name"],
+            precedingText: "",
+            appPrior: .balanced
+        )
+        let afterReselect = neural.decode(rawCode: "name", context: TypingContext(), limit: 5)
+        XCTAssertEqual(afterReselect.first?.text, "那么", "sess_41: expected '那么' restored at Top-1, got \(afterReselect.map(\.text))")
+
+        // 4. sess_60: 4x select("vi", "只") -> decode("vidc") must still return "知道" (not "直到").
+        for _ in 0..<4 {
+            neural.recordSelectionWithFeedback(
+                rawCode: "vi",
+                chosenText: "只",
+                skippedTopTexts: ["之"],
+                precedingText: "",
+                appPrior: .balanced
+            )
+        }
+        let vidcAfter = neural.decode(rawCode: "vidc", context: TypingContext(), limit: 5)
+        XCTAssertEqual(vidcAfter.first?.text, "知道", "sess_60: expected '知道' at Top-1, got \(vidcAfter.map(\.text))")
+    }
+}

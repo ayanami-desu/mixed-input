@@ -40,6 +40,7 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
     public let enableSubEditBeam: Bool
     public let loadedCalibratorFromFile: Bool
     public let loadedLexiconBinary: Bool
+    public let assetManifestStatus: ModelAssetManifestStatus
 
     public var rescorerBuckets: [String] {
         rescorer?.loadedBucketNames ?? []
@@ -90,6 +91,12 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
         let vocabURL = modelDirectory.appendingPathComponent("decoder_vocab.json")
         let lexURL = modelDirectory.appendingPathComponent("decoder_lexicon.bin")
         let calURL = modelDirectory.appendingPathComponent("calibrator.json")
+
+        let manifestStatus = ModelAssetManifest.loadAndVerify(in: modelDirectory)
+        ModelAssetManifest.logIfDegraded(manifestStatus, directory: modelDirectory)
+        if strictAssets && !manifestStatus.isHealthyForStrictMode {
+            return nil
+        }
 
         guard FileManager.default.fileExists(atPath: decoderURL.path),
               let vocabData = try? Data(contentsOf: vocabURL),
@@ -180,6 +187,7 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
         self.enableSubEditBeam = enableSubEditBeam
         self.loadedCalibratorFromFile = calLoaded
         self.loadedLexiconBinary = lexLoaded
+        self.assetManifestStatus = manifestStatus
         self.decoderModel = loadedDecoder
         self.encIDsArray = encArr
         self.shiftIDsArray = shArr
@@ -232,6 +240,7 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
         self.enableSubEditBeam = enableSubEditBeam
         self.loadedCalibratorFromFile = base.loadedCalibratorFromFile
         self.loadedLexiconBinary = base.loadedLexiconBinary
+        self.assetManifestStatus = base.assetManifestStatus
         self.idToTok = base.idToTok
         self.idToFirstScalar = base.idToFirstScalar
         self.tokToID = base.tokToID
