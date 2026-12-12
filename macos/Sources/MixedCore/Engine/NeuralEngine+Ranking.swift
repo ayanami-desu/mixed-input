@@ -48,7 +48,12 @@ extension NeuralEngine {
         // Layer 1: Filter malformed mixed-case English permutations (e.g. `JsON`, `HTtP`, `ShADCN`)
         // and deduplicate case-variants (at most 2 valid casing forms per lowercased hypothesis)
         // so neither Stage 2 rescoring slots nor full-span display slots are wasted on casing spam.
-        let fsaCands = sanitizeAndDeduplicateFsaCandidates(rawFsaCands, rawCode: rawCode)
+        let allSanitizedFsa = sanitizeAndDeduplicateFsaCandidates(rawFsaCands, rawCode: rawCode)
+        let fsaCands = allSanitizedFsa.filter { $0.nEdits == 0 }
+        let subEditFsa = allSanitizedFsa.filter { $0.nEdits > 0 }
+        guard !fsaCands.isEmpty else {
+            return fallback.decode(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes)
+        }
         let fallbackFullSpan = fbBox.result
 
         // Build exact single-entry verified lexicon set (e.g. all 136 single chars for `yi`,
@@ -349,6 +354,23 @@ extension NeuralEngine {
             mergedFsa.insert(contentsOf: injected, at: insertPos)
         }
 
+        // Reserve up to 2 Stage-2 batch slots (within batchSize=8, strictly after clean head/hotword/memory)
+        // for isolated 1-edit adjacent-key candidates that are competitive with the clean decoder head.
+        if !subEditFsa.isEmpty && rawCode.count >= 4 {
+            let existingHeadSet = Set(mergedFsa.prefix(rescorerBudget).map(\.text))
+            let editSlots = (rawCode.count >= 6) ? 2 : 1
+            let minEditDecoderScore = topNonForgotten.decoderScore - 6.5
+            let freshEdits = subEditFsa.filter {
+                !existingHeadSet.contains($0.text)
+                    && $0.consumedCodeLength >= rawCode.count
+                    && $0.decoderScore >= minEditDecoderScore
+            }.prefix(editSlots)
+            if !freshEdits.isEmpty {
+                let insertPos = min(max(headKeep, rescorerBudget - freshEdits.count), mergedFsa.count)
+                mergedFsa.insert(contentsOf: freshEdits, at: insertPos)
+            }
+        }
+
         // First-principles key consumption: if full-span candidates consuming all `L` keys exist,
         // keep them ahead of suspended `L-1` tail candidates so the rescorer devotes all batch slots to
         // comparing complete hypotheses and never drops the user's last keystroke.
@@ -388,6 +410,19 @@ extension NeuralEngine {
         let rescorerMin = rescorerScores?.min() ?? 0.0
         let isTwoKey = (rawCode.count == 2)
 
+        // Precompute best clean Gemma-3 LM score for safe arbitration of `nEdits > 0` candidates.
+        var bestCleanLM: Double = -1e9
+        if let rScores = rescorerScores {
+            for i in 0..<min(mergedFsa.count, rScores.count) where mergedFsa[i].nEdits == 0 {
+                let fc = mergedFsa[i]
+                if hasForgotten && memSnap.isForgotten(rawCode: rawLower, text: fc.text) { continue }
+                if rScores[i] > bestCleanLM { bestCleanLM = rScores[i] }
+            }
+        }
+        let editAutoMargin = 7.5
+        let editSuggestMargin = 1.5
+        var deferredEdits: [(cand: Candidate, lmGain: Double, origIdx: Int)] = []
+
         for (idx, fc) in mergedFsa.enumerated() {
             let segs = Self.buildSegments(text: fc.text, rawCode: rawCode)
             let isKnownCleanEn = fc.hasEn && !cachedHasUnknownEn(fc.text)
@@ -397,6 +432,26 @@ extension NeuralEngine {
             let isUserHotword = fc.isUserHotword || (hwFlags?.isUserHotword ?? false)
             let isExactUserHotword = fc.isExactUserHotword || (hwFlags?.isExactUserHotword ?? false)
             let isWorkspaceSafe = fc.isWorkspaceSafe || (hwFlags?.isWorkspaceSafe ?? false)
+
+            // Defer `nEdits > 0` adjacent-key candidates until clean scores are finalized, so we can apply
+            // a clean, calibrated Gemma-3 LM margin guard without double-penalizing OOD clean Stage-1 `cn_delta`.
+            if fc.nEdits > 0 {
+                if let rScores = rescorerScores, idx < rescorerCount, bestCleanLM > -1e8 {
+                    let lmGain = rScores[idx] - bestCleanLM
+                    if lmGain >= editSuggestMargin {
+                        let cand = Candidate(
+                            text: fc.text,
+                            rawCode: rawCode,
+                            score: lmGain,
+                            source: .neuralRescorer,
+                            segments: segs,
+                            consumedCodeLength: fc.consumedCodeLength
+                        )
+                        deferredEdits.append((cand, lmGain, idx))
+                    }
+                }
+                continue
+            }
 
             var score: Double
             if let rScores = rescorerScores, idx < rescorerCount {
@@ -533,6 +588,40 @@ extension NeuralEngine {
                 tier = 3
             }
             scored.append((cand, tier, score, forgotten, isIncomplete, idx))
+        }
+
+        // Arbitrate deferred `nEdits > 0` adjacent-key candidates strictly against finalized clean Tier-1 top score.
+        if !deferredEdits.isEmpty {
+            let bestCleanEntry = scored.filter { !$0.forgotten && !$0.incompleteTail && $0.tier <= 1 }
+                .max { $0.finalScore < $1.finalScore }
+            let bestCleanScore = bestCleanEntry?.finalScore ?? 0.0
+            let bestCleanIsVerifiedShort = (rawCode.count <= 8)
+                && (bestCleanEntry.map { verifiedLexiconFullSpan.contains($0.cand.text) } ?? false)
+            let bestCleanHasOovEn = bestCleanEntry.map { cachedHasUnknownEn($0.cand.text) } ?? false
+
+            let sortedDeferred = deferredEdits.sorted { $0.lmGain > $1.lmGain }
+            for (rankIdx, item) in sortedDeferred.enumerated() {
+                let effectiveMargin = bestCleanHasOovEn ? 0.5 : editAutoMargin
+                let allowTop1 = (rawCode.count >= 6 || bestCleanHasOovEn)
+                    && !bestCleanIsVerifiedShort
+                    && item.lmGain >= effectiveMargin
+                let finalScore: Double
+                if allowTop1 {
+                    finalScore = bestCleanScore + (item.lmGain - effectiveMargin) + 0.02
+                } else {
+                    // Place cleanly at Rank #2-#3 ("did-you-mean") strictly below clean Top-1
+                    finalScore = bestCleanScore - 0.05 - Double(rankIdx) * 0.04
+                }
+                let updatedCand = Candidate(
+                    text: item.cand.text,
+                    rawCode: item.cand.rawCode,
+                    score: finalScore,
+                    source: .neuralRescorer,
+                    segments: item.cand.segments,
+                    consumedCodeLength: item.cand.consumedCodeLength
+                )
+                scored.append((updatedCand, 1, finalScore, false, false, item.origIdx))
+            }
         }
 
         // Append remaining full-span dictionary candidates for rich paging BEFORE single-char prefixes:

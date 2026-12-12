@@ -121,6 +121,7 @@ extension NeuralEngine {
         var nSpaces: Int
         var lexScore: Double
         var lastScript: Int // 0=none, 1=CN, 2=EN
+        var nEdits: UInt8 = 0
     }
 
     struct FsaCandidate {
@@ -137,6 +138,7 @@ extension NeuralEngine {
         let isUserHotword: Bool
         let isExactUserHotword: Bool
         let isWorkspaceSafe: Bool
+        let nEdits: UInt8
 
         init(
             text: String,
@@ -151,7 +153,8 @@ extension NeuralEngine {
             bypassHijackGuard: Bool = false,
             isUserHotword: Bool = false,
             isExactUserHotword: Bool = false,
-            isWorkspaceSafe: Bool = false
+            isWorkspaceSafe: Bool = false,
+            nEdits: UInt8 = 0
         ) {
             self.text = text
             self.decoderScore = decoderScore
@@ -166,6 +169,7 @@ extension NeuralEngine {
             self.isUserHotword = isUserHotword
             self.isExactUserHotword = isExactUserHotword
             self.isWorkspaceSafe = isWorkspaceSafe
+            self.nEdits = nEdits
         }
     }
 }

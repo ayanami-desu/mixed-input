@@ -122,14 +122,19 @@ extension NeuralEngine {
             BeamHyp(
                 score: 0.0, text: "", inCnCont: false, pendingInit: 0,
                 lastCjkID: 0, tailCjk: TailScalars(), hasEn: false, nSwitches: 0,
-                nSpaces: 0, lexScore: 0.0, lastScript: 0
+                nSpaces: 0, lexScore: 0.0, lastScript: 0, nEdits: 0
             )
         ]
+        var editBeams: [BeamHyp] = []
+        let enableSubEditBeam = (L >= 4)
+        let editBeamSize = 6
 
         // Reusable per-step cache of top-K CN candidates keyed by `(pendingInit << 8) | bCh`.
         // All ~20 beams at step `t` typically share 1-2 spKeys, avoiding 20x redundant sorting!
         var stepCnCache: [UInt16: [(Int, Double)]] = [:]
         stepCnCache.reserveCapacity(8)
+        var stepSoftCache: [UInt16: [(tid: Int, deltaLP: Double, rank: Int, geoPenalty: Double, priorScore: Double)]] = [:]
+        stepSoftCache.reserveCapacity(8)
 
         struct BeamKey: Hashable {
             let text: String
@@ -138,10 +143,16 @@ extension NeuralEngine {
         }
         var nextBeams: [BeamHyp] = []
         nextBeams.reserveCapacity(beamSize * 8)
+        var nextEditBeams: [BeamHyp] = []
+        nextEditBeams.reserveCapacity(editBeamSize * 8)
         var bestMap: [BeamKey: BeamHyp] = [:]
         bestMap.reserveCapacity(beamSize * 6)
+        var bestEditMap: [BeamKey: BeamHyp] = [:]
+        bestEditMap.reserveCapacity(editBeamSize * 6)
         var selected: [BeamHyp] = []
         selected.reserveCapacity(beamSize)
+        var selectedEdits: [BeamHyp] = []
+        selectedEdits.reserveCapacity(editBeamSize)
 
         for t in 0..<L {
             let bCh = lowerBytes[t]
@@ -173,70 +184,265 @@ extension NeuralEngine {
             }
 
             stepCnCache.removeAll(keepingCapacity: true)
+            stepSoftCache.removeAll(keepingCapacity: true)
             nextBeams.removeAll(keepingCapacity: true)
+            nextEditBeams.removeAll(keepingCapacity: true)
 
-            for b in beams {
-                if b.inCnCont {
-                    let key: UInt16 = (UInt16(b.pendingInit) << 8) | UInt16(bCh)
-                    let candCjk: [(Int, Double)]
-                    if let cached = stepCnCache[key] {
-                        candCjk = cached
-                    } else {
-                        var built: [(Int, Double)] = []
-                        built.reserveCapacity(perSylTopK + 3)
-                        if let exactIDs = spToIDsByKey[key], !exactIDs.isEmpty {
-                            // O(M) top-K insertion without allocating/sorting full homophone array
-                            for tid in exactIDs {
-                                let sc = cnDelta(t, tid)
-                                if built.count < perSylTopK {
-                                    built.append((tid, sc))
-                                    var idx = built.count - 1
-                                    while idx > 0 && built[idx].1 > built[idx - 1].1 {
-                                        built.swapAt(idx, idx - 1)
-                                        idx -= 1
-                                    }
-                                } else if sc > built[perSylTopK - 1].1 {
-                                    built[perSylTopK - 1] = (tid, sc)
-                                    var idx = perSylTopK - 1
-                                    while idx > 0 && built[idx].1 > built[idx - 1].1 {
-                                        built.swapAt(idx, idx - 1)
-                                        idx -= 1
-                                    }
-                                }
+            @inline(__always)
+            func cachedExactCn(for key: UInt16) -> [(Int, Double)] {
+                if let cached = stepCnCache[key] { return cached }
+                var built: [(Int, Double)] = []
+                built.reserveCapacity(perSylTopK + 3)
+                if let exactIDs = spToIDsByKey[key], !exactIDs.isEmpty {
+                    for tid in exactIDs {
+                        let sc = cnDelta(t, tid)
+                        if built.count < perSylTopK {
+                            built.append((tid, sc))
+                            var idx = built.count - 1
+                            while idx > 0 && built[idx].1 > built[idx - 1].1 {
+                                built.swapAt(idx, idx - 1)
+                                idx -= 1
+                            }
+                        } else if sc > built[perSylTopK - 1].1 {
+                            built[perSylTopK - 1] = (tid, sc)
+                            var idx = perSylTopK - 1
+                            while idx > 0 && built[idx].1 > built[idx - 1].1 {
+                                built.swapAt(idx, idx - 1)
+                                idx -= 1
                             }
                         }
-                        if built.count < 3 || (built.first.map { $0.1 < -2.5 } ?? true) {
-                            var seen = Set(built.map(\.0))
-                            var softTop: [(Int, Double)] = []
-                            softTop.reserveCapacity(3)
-                            if let nbs = softNeighborsByKey[key] {
-                                for nb in nbs {
-                                    if let nbIDs = spToIDsByKey[nb.nbKey] {
-                                        for tid in nbIDs where seen.insert(tid).inserted {
-                                            let sc = cnDelta(t, tid) + nb.geoPenalty
-                                            if softTop.count < 3 {
-                                                softTop.append((tid, sc))
-                                                var idx = softTop.count - 1
-                                                while idx > 0 && softTop[idx].1 > softTop[idx - 1].1 {
-                                                    softTop.swapAt(idx, idx - 1)
-                                                    idx -= 1
-                                                }
-                                            } else if sc > softTop[2].1 {
-                                                softTop[2] = (tid, sc)
-                                                var idx = 2
-                                                while idx > 0 && softTop[idx].1 > softTop[idx - 1].1 {
-                                                    softTop.swapAt(idx, idx - 1)
-                                                    idx -= 1
-                                                }
-                                            }
+                    }
+                }
+                if built.isEmpty {
+                    var seen = Set(built.map(\.0))
+                    var softTop: [(Int, Double)] = []
+                    softTop.reserveCapacity(3)
+                    if let nbs = softNeighborsByKey[key] {
+                        for nb in nbs {
+                            if let nbIDs = spToIDsByKey[nb.nbKey] {
+                                for tid in nbIDs where seen.insert(tid).inserted {
+                                    let sc = cnDelta(t, tid) + nb.geoPenalty
+                                    if softTop.count < 3 {
+                                        softTop.append((tid, sc))
+                                        var idx = softTop.count - 1
+                                        while idx > 0 && softTop[idx].1 > softTop[idx - 1].1 {
+                                            softTop.swapAt(idx, idx - 1)
+                                            idx -= 1
+                                        }
+                                    } else if sc > softTop[2].1 {
+                                        softTop[2] = (tid, sc)
+                                        var idx = 2
+                                        while idx > 0 && softTop[idx].1 > softTop[idx - 1].1 {
+                                            softTop.swapAt(idx, idx - 1)
+                                            idx -= 1
                                         }
                                     }
                                 }
                             }
-                            built.append(contentsOf: softTop)
                         }
-                        stepCnCache[key] = built
-                        candCjk = built
+                    }
+                    built.append(contentsOf: softTop)
+                }
+                stepCnCache[key] = built
+                return built
+            }
+
+            @inline(__always)
+            func cachedSoftNeighbors(for key: UInt16) -> [(tid: Int, deltaLP: Double, rank: Int, geoPenalty: Double, priorScore: Double)] {
+                if let cached = stepSoftCache[key] { return cached }
+                var top: [(tid: Int, deltaLP: Double, rank: Int, geoPenalty: Double, priorScore: Double)] = []
+                let maxSoft = 6
+                top.reserveCapacity(maxSoft)
+                if let nbs = softNeighborsByKey[key] {
+                    var seen = Set<Int>()
+                    if let exactIDs = spToIDsByKey[key] {
+                        for tid in exactIDs { seen.insert(tid) }
+                    }
+                    for nb in nbs {
+                        guard let nbIDs = spToIDsByKey[nb.nbKey] else { continue }
+                        let scanN = min(nbIDs.count, 20)
+                        for rank in 0..<scanN {
+                            let tid = nbIDs[rank]
+                            guard seen.insert(tid).inserted else { continue }
+                            let dLP = cnDelta(t, tid)
+                            // Typo-trained Stage-1 puts strong cn_delta near 0 on mistyped syllables;
+                            // prune deeply negative non-typo neighbors immediately for near-zero clean overhead.
+                            guard dLP > -6.5 else { continue }
+                            let prior = 0.85 * dLP - 0.10 * log1p(Double(rank)) + 0.30 * nb.geoPenalty
+                            if top.count < maxSoft {
+                                top.append((tid, dLP, rank, nb.geoPenalty, prior))
+                                var idx = top.count - 1
+                                while idx > 0 && top[idx].priorScore > top[idx - 1].priorScore {
+                                    top.swapAt(idx, idx - 1)
+                                    idx -= 1
+                                }
+                            } else if prior > top[maxSoft - 1].priorScore {
+                                top[maxSoft - 1] = (tid, dLP, rank, nb.geoPenalty, prior)
+                                var idx = maxSoft - 1
+                                while idx > 0 && top[idx].priorScore > top[idx - 1].priorScore {
+                                    top.swapAt(idx, idx - 1)
+                                    idx -= 1
+                                }
+                            }
+                        }
+                    }
+                }
+                stepSoftCache[key] = top
+                return top
+            }
+
+            // Expand isolated `nEdits == 1` sub-beam using ONLY exact transitions (never a 2nd edit)
+            if enableSubEditBeam && !editBeams.isEmpty {
+                for eb in editBeams {
+                    if eb.inCnCont {
+                        let key: UInt16 = (UInt16(eb.pendingInit) << 8) | UInt16(bCh)
+                        let candCjk = cachedExactCn(for: key)
+                        let emitBase = eb.score + mCnEmit
+                        for (tid, deltaLP) in candCjk {
+                            let hanzi = idToTok[tid]
+                            var newTail = eb.tailCjk
+                            let sc = idToFirstScalar[tid]
+                            if sc != 0 { newTail.append(sc) }
+                            let bgS = eb.lastCjkID > 0 ? bigramLift(eb.lastCjkID, tid) : 0.0
+                            let phS = phraseTrie.longestSuffixBonus(newTail)
+                            let stepLex = lexBgWeight * bgS + lexPhWeight * phS
+                            nextEditBeams.append(BeamHyp(
+                                score: emitBase + deltaLP + stepLex,
+                                text: eb.text + hanzi,
+                                inCnCont: false,
+                                pendingInit: 0,
+                                lastCjkID: tid,
+                                tailCjk: newTail,
+                                hasEn: eb.hasEn,
+                                nSwitches: eb.nSwitches,
+                                nSpaces: eb.nSpaces,
+                                lexScore: eb.lexScore + stepLex,
+                                lastScript: 1,
+                                nEdits: 1
+                            ))
+                        }
+                        continue
+                    }
+
+                    for (spFlag, spLP) in spOptions {
+                        let addSpace = (spFlag == 1 && !eb.text.isEmpty)
+                        let prefixText = addSpace ? (eb.text + " ") : eb.text
+                        let nextSpaces = eb.nSpaces + (addSpace ? 1 : 0)
+
+                        if isAlpha, initToIDs[bCh] != nil, !(spFlag == 1 && eb.lastScript == 1) {
+                            let sw = eb.nSwitches + (eb.lastScript == 2 ? 1 : 0)
+                            nextEditBeams.append(BeamHyp(
+                                score: eb.score + mCnCont + spLP,
+                                text: prefixText,
+                                inCnCont: true,
+                                pendingInit: bCh,
+                                lastCjkID: spFlag == 0 ? eb.lastCjkID : 0,
+                                tailCjk: spFlag == 0 ? eb.tailCjk : TailScalars(),
+                                hasEn: eb.hasEn,
+                                nSwitches: sw,
+                                nSpaces: nextSpaces,
+                                lexScore: eb.lexScore,
+                                lastScript: 1,
+                                nEdits: 1
+                            ))
+                        }
+
+                        let swEn = eb.nSwitches + (eb.lastScript == 1 ? 1 : 0)
+                        let lowChar = String(UnicodeScalar(bCh))
+                        nextEditBeams.append(BeamHyp(
+                            score: eb.score + mEnLower + spLP,
+                            text: prefixText + lowChar,
+                            inCnCont: false,
+                            pendingInit: 0,
+                            lastCjkID: 0,
+                            tailCjk: TailScalars(),
+                            hasEn: true,
+                            nSwitches: swEn,
+                            nSpaces: nextSpaces,
+                            lexScore: eb.lexScore,
+                            lastScript: 2,
+                            nEdits: 1
+                        ))
+
+                        if isAlpha, mEnUpper > -5.0 {
+                            let upChar = String(UnicodeScalar(bCh - 32))
+                            nextEditBeams.append(BeamHyp(
+                                score: eb.score + mEnUpper + spLP,
+                                text: prefixText + upChar,
+                                inCnCont: false,
+                                pendingInit: 0,
+                                lastCjkID: 0,
+                                tailCjk: TailScalars(),
+                                hasEn: true,
+                                nSwitches: swEn,
+                                nSpaces: nextSpaces,
+                                lexScore: eb.lexScore,
+                                lastScript: 2,
+                                nEdits: 1
+                            ))
+                        }
+
+                        if let cnP = Self.asciiToCnPunct[bCh], mCnPunct > -4.5 {
+                            nextEditBeams.append(BeamHyp(
+                                score: eb.score + mCnPunct + spLP,
+                                text: prefixText + cnP,
+                                inCnCont: false,
+                                pendingInit: 0,
+                                lastCjkID: 0,
+                                tailCjk: TailScalars(),
+                                hasEn: eb.hasEn,
+                                nSwitches: eb.nSwitches,
+                                nSpaces: nextSpaces,
+                                lexScore: eb.lexScore,
+                                lastScript: 1,
+                                nEdits: 1
+                            ))
+                        }
+                    }
+                }
+            }
+
+            var editBranchCount = 0
+            for b in beams {
+                if b.inCnCont {
+                    let key: UInt16 = (UInt16(b.pendingInit) << 8) | UInt16(bCh)
+                    let candCjk = cachedExactCn(for: key)
+
+                    // Branch top clean beams into isolated `nEdits == 1` sub-beam via QWERTY soft neighbors
+                    if enableSubEditBeam && editBranchCount < 2, let nbs = softNeighborsByKey[key], !nbs.isEmpty {
+                        let softCands = cachedSoftNeighbors(for: key)
+                        if !softCands.isEmpty {
+                            editBranchCount += 1
+                            let emitBase = b.score + mCnEmit
+                            var emittedEditIDs = Set<Int>()
+                            emittedEditIDs.reserveCapacity(10)
+
+                            for item in softCands {
+                                guard emittedEditIDs.insert(item.tid).inserted else { continue }
+                                let hanzi = idToTok[item.tid]
+                                var newTail = b.tailCjk
+                                let sc = idToFirstScalar[item.tid]
+                                if sc != 0 { newTail.append(sc) }
+                                let bgS = b.lastCjkID > 0 ? bigramLift(b.lastCjkID, item.tid) : 0.0
+                                let phS = phraseTrie.longestSuffixBonus(newTail)
+                                let stepLex = lexBgWeight * bgS + lexPhWeight * phS
+                                let editStep = 0.85 * item.deltaLP + 0.30 * item.geoPenalty + stepLex - 1.2
+                                nextEditBeams.append(BeamHyp(
+                                    score: emitBase + editStep,
+                                    text: b.text + hanzi,
+                                    inCnCont: false,
+                                    pendingInit: 0,
+                                    lastCjkID: item.tid,
+                                    tailCjk: newTail,
+                                    hasEn: b.hasEn,
+                                    nSwitches: b.nSwitches,
+                                    nSpaces: b.nSpaces,
+                                    lexScore: b.lexScore + stepLex,
+                                    lastScript: 1,
+                                    nEdits: 1
+                                ))
+                            }
+                        }
                     }
 
                     let emitBase = b.score + mCnEmit
@@ -495,6 +701,36 @@ extension NeuralEngine {
                 selected.append(sortedAll[i])
             }
             swap(&beams, &selected)
+
+            // Deduplicate and prune isolated `nEdits == 1` sub-beam independently
+            if enableSubEditBeam && !nextEditBeams.isEmpty {
+                bestEditMap.removeAll(keepingCapacity: true)
+                for h in nextEditBeams {
+                    let k = BeamKey(text: h.text, inCnCont: h.inCnCont, pendingInit: h.pendingInit)
+                    if let prev = bestEditMap[k] {
+                        if h.score > prev.score { bestEditMap[k] = h }
+                    } else {
+                        bestEditMap[k] = h
+                    }
+                }
+                let sortedEdits = bestEditMap.values.sorted { $0.score > $1.score }
+                selectedEdits.removeAll(keepingCapacity: true)
+                var editTaken = Array(repeating: false, count: sortedEdits.count)
+                var eCnQ = 0
+                for i in 0..<sortedEdits.count where !sortedEdits[i].hasEn {
+                    editTaken[i] = true
+                    selectedEdits.append(sortedEdits[i])
+                    eCnQ += 1
+                    if eCnQ >= 4 { break }
+                }
+                for i in 0..<sortedEdits.count where !editTaken[i] {
+                    if selectedEdits.count >= editBeamSize { break }
+                    selectedEdits.append(sortedEdits[i])
+                }
+                swap(&editBeams, &selectedEdits)
+            } else {
+                editBeams.removeAll(keepingCapacity: true)
+            }
         }
 
         @inline(__always)
@@ -528,7 +764,7 @@ extension NeuralEngine {
             }
         }
 
-        return finalMap.values.sorted { $0.hyp.score > $1.hyp.score }.prefix(beamSize).map { entry in
+        var results: [FsaCandidate] = finalMap.values.sorted { $0.hyp.score > $1.hyp.score }.prefix(beamSize).map { entry in
             let txt = entry.text
             let b = entry.hyp
             var cjkCount = 0
@@ -548,9 +784,52 @@ extension NeuralEngine {
                 nSwitches: b.nSwitches,
                 nSpaces: b.nSpaces,
                 cnRatio: cnRatio,
-                consumedCodeLength: consumed
+                consumedCodeLength: consumed,
+                nEdits: 0
             )
         }
+
+        if enableSubEditBeam && !editBeams.isEmpty {
+            let cleanTexts = Set(results.map(\.text))
+            var editFinalMap: [String: (text: String, hyp: BeamHyp)] = [:]
+            editFinalMap.reserveCapacity(editBeams.count)
+            for b in editBeams {
+                let txt = trimSpaces(b.text)
+                guard !txt.isEmpty, !cleanTexts.contains(txt) else { continue }
+                if let prev = editFinalMap[txt] {
+                    if b.score > prev.hyp.score { editFinalMap[txt] = (txt, b) }
+                } else {
+                    editFinalMap[txt] = (txt, b)
+                }
+            }
+            let editResults = editFinalMap.values.sorted { $0.hyp.score > $1.hyp.score }.prefix(3).map { entry -> FsaCandidate in
+                let txt = entry.text
+                let b = entry.hyp
+                var cjkCount = 0
+                var totalCount = 0
+                for ch in txt {
+                    totalCount += 1
+                    if MixedTextFormatter.isCJK(ch) { cjkCount += 1 }
+                }
+                let cnRatio = Double(cjkCount) / Double(max(1, totalCount))
+                let consumed = (b.inCnCont && L > 1) ? (L - 1) : L
+                return FsaCandidate(
+                    text: txt,
+                    decoderScore: b.score,
+                    lexScore: b.lexScore,
+                    hasEn: b.hasEn,
+                    nSwitches: b.nSwitches,
+                    nSpaces: b.nSpaces,
+                    cnRatio: cnRatio,
+                    consumedCodeLength: consumed,
+                    isTypoRescue: true,
+                    bypassHijackGuard: true,
+                    nEdits: 1
+                )
+            }
+            results.append(contentsOf: editResults)
+        }
+        return results
     }
 
     @inline(__always)
