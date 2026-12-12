@@ -3,7 +3,7 @@ import MixedCore
 
 private func printUsage() {
     fputs(
-        "Usage: mixed-bench [--mode <static|streaming|session|formatting|paragraph>] --lexicon-bin <lexicon.bin> --scheme <xiaohe.json> --dataset <benchmark.jsonl> "
+        "Usage: mixed-bench [--mode <static|streaming|session|formatting|paragraph|interaction>] --lexicon-bin <lexicon.bin> --scheme <xiaohe.json> --dataset <benchmark.jsonl> "
             + "[--models-dir <models/neural>] [--top-k <int>] [--stream-limit <int>] [--no-fuzzy] [--no-lexicon-fuzzy] [--no-neural-fuzzy] [--strict-assets] "
             + "[--hotwords <hotwords.yaml>] [--workspace-noise <identifiers.txt>] [--noise-mode <filtered|naive>] "
             + "[--verbose-fp] [--sealed] [--output <predictions.jsonl>] [--summary-json <summary.json>] [--trace-json <trace.json>]\n",
@@ -25,7 +25,7 @@ func run() throws {
 
     let modeStr = (argValue("--mode") ?? "static").lowercased()
     guard let mode = BenchMode(rawValue: modeStr) else {
-        fputs("Error: --mode must be one of 'static', 'streaming', 'session', 'formatting', 'paragraph'\n", stderr)
+        fputs("Error: --mode must be one of 'static', 'streaming', 'session', 'formatting', 'paragraph', 'interaction'\n", stderr)
         exit(2)
     }
 
@@ -77,6 +77,8 @@ func run() throws {
         try runFormattingMode(opts: opts)
     case .paragraph:
         try runParagraphMode(opts: opts, lexiconBinPath: lexiconBinPath!, schemePath: schemePath!)
+    case .interaction:
+        try runInteractionMode(opts: opts, lexiconBinPath: lexiconBinPath!, schemePath: schemePath!)
     }
 }
 

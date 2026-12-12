@@ -3,7 +3,7 @@ import Foundation
 public enum MixedInputEngineXPC {
     public static let serviceName = "io.mixedinput.inputmethod.MixedInputEngine"
     public static let reloadNotificationName = "io.mixedinput.reloadEngine"
-    public static let protocolVersion = 3
+    public static let protocolVersion = 4
 }
 
 public struct EngineStatusResponse: Sendable, Codable, Equatable {
@@ -41,7 +41,8 @@ public struct EngineStatusResponse: Sendable, Codable, Equatable {
 /// - Automatically reconnects on `interruptionHandler` and re-syncs latest settings.
 /// - Enforces strict reply timeouts so keystrokes never stall the foreground application.
 public final class EngineXPCClient: @unchecked Sendable {
-    private let serviceName: String
+    private let serviceName: String?
+    private let listenerEndpoint: NSXPCListenerEndpoint?
     private let requestTimeoutSeconds: TimeInterval
     private let coldStartTimeoutSeconds: TimeInterval
 
@@ -59,6 +60,20 @@ public final class EngineXPCClient: @unchecked Sendable {
         coldStartTimeoutSeconds: TimeInterval = 2.5
     ) {
         self.serviceName = serviceName
+        self.listenerEndpoint = nil
+        self.requestTimeoutSeconds = requestTimeoutSeconds
+        self.coldStartTimeoutSeconds = coldStartTimeoutSeconds
+    }
+
+    /// Connect to an explicit `NSXPCListenerEndpoint` (used for real Mach XPC interaction benchmarks
+    /// and deterministic timeout / fault-injection testing).
+    public init(
+        endpoint: NSXPCListenerEndpoint,
+        requestTimeoutSeconds: TimeInterval = 0.25,
+        coldStartTimeoutSeconds: TimeInterval = 2.5
+    ) {
+        self.serviceName = nil
+        self.listenerEndpoint = endpoint
         self.requestTimeoutSeconds = requestTimeoutSeconds
         self.coldStartTimeoutSeconds = coldStartTimeoutSeconds
     }
@@ -195,10 +210,15 @@ public final class EngineXPCClient: @unchecked Sendable {
         return box.wait(timeout: timeout)
     }
 
+    /// Send session lifecycle notifications directly on the FIFO `NSXPCConnection` (one-way non-blocking)
+    /// so `activate` / `deactivate` / `reset` stay strictly ordered with respect to `handleKeyEvent`.
     public func notifySessionLifecycle(_ notification: SessionLifecycleNotification) {
-        sendEncodable(notification) { proxy, data in
-            proxy.notifySessionLifecycle(requestData: data)
-        }
+        guard let data = try? JSONEncoder().encode(notification) else { return }
+        let conn = activeConnection()
+        let proxy = conn.remoteObjectProxyWithErrorHandler { [weak self] _ in
+            self?.handleConnectionError()
+        } as? MixedInputEngineXPCProtocol
+        proxy?.notifySessionLifecycle(requestData: data)
     }
 
     // MARK: - Connection Lifecycle
@@ -210,7 +230,12 @@ public final class EngineXPCClient: @unchecked Sendable {
             return existing
         }
 
-        let conn = NSXPCConnection(serviceName: serviceName)
+        let conn: NSXPCConnection
+        if let listenerEndpoint {
+            conn = NSXPCConnection(listenerEndpoint: listenerEndpoint)
+        } else {
+            conn = NSXPCConnection(serviceName: serviceName ?? MixedInputEngineXPC.serviceName)
+        }
         conn.remoteObjectInterface = NSXPCInterface(with: MixedInputEngineXPCProtocol.self)
         conn.interruptionHandler = { [weak self] in
             self?.handleConnectionInterrupted()

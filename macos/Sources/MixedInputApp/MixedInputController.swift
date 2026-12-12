@@ -8,13 +8,59 @@ import MixedCore
 @objc(MixedInputController)
 final class MixedInputController: IMKInputController {
     private let sessionID = UUID().uuidString
+    private var sessionGeneration: UInt64 = 1
+    private var nextSequence: UInt64 = 0
     private var cachedIsComposing: Bool = false
     private var sessionCursorRect: NSRect?
+    private var interruptionObserver: NSObjectProtocol?
+
+    override init!(server: IMKServer!, delegate: Any!, client inputClient: Any!) {
+        super.init(server: server, delegate: delegate, client: inputClient)
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: .mixedInputEngineInterrupted,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.handleEngineInterruptedNotification()
+        }
+    }
 
     deinit {
+        if let obs = interruptionObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
         SharedRuntime.shared.engineClient.notifySessionLifecycle(
-            SessionLifecycleNotification(sessionID: sessionID, kind: .deactivate)
+            SessionLifecycleNotification(sessionID: sessionID, kind: .deactivate, generation: nextGeneration())
         )
+    }
+
+    private func nextGeneration() -> UInt64 {
+        sessionGeneration &+= 1
+        if sessionGeneration == 0 { sessionGeneration = 1 }
+        nextSequence = 0
+        return sessionGeneration
+    }
+
+    private func nextRequestIdentity() -> (generation: UInt64, sequence: UInt64) {
+        nextSequence &+= 1
+        if nextSequence == 0 { nextSequence = 1 }
+        return (sessionGeneration, nextSequence)
+    }
+
+    private func handleEngineInterruptedNotification() {
+        _ = nextGeneration()
+        cachedIsComposing = false
+        sessionCursorRect = nil
+        if let textClient = client() {
+            textClient.setMarkedText(
+                "",
+                selectionRange: NSRange(location: 0, length: 0),
+                replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
+            )
+        }
+        runOnMainActor {
+            CandidateWindowController.shared.hide()
+        }
     }
 
     override func recognizedEvents(_ sender: Any!) -> Int {
@@ -25,6 +71,9 @@ final class MixedInputController: IMKInputController {
         guard let event, event.type == .keyDown, let textClient = sender as? IMKTextInput else {
             return false
         }
+
+        let reqID = nextRequestIdentity()
+        let e2eSp = InteractionSignposts.begin("E2EKeystroke", generation: reqID.generation, sequence: reqID.sequence)
 
         let modifiers = Self.encodeModifiers(event.modifierFlags)
         let chars = event.characters ?? ""
@@ -42,16 +91,20 @@ final class MixedInputController: IMKInputController {
            first.isASCII,
            let ascii = first.asciiValue,
            ascii >= 0x21 && ascii <= 0x7E {
+            let ctxSp = InteractionSignposts.begin("ContextCapture", generation: reqID.generation, sequence: reqID.sequence)
             let sel = textClient.selectedRange()
             if sel.location != NSNotFound {
                 selectionLocation = sel.location
                 selectionLength = sel.length
             }
             capturedContext = captureContext(from: textClient, cachedSelectedRange: sel)
+            InteractionSignposts.end("ContextCapture", ctxSp)
         }
 
         let shellEvent = ShellKeyEvent(
             sessionID: sessionID,
+            generation: reqID.generation,
+            sequence: reqID.sequence,
             kind: .keyDown,
             keyCode: event.keyCode,
             characters: chars,
@@ -64,11 +117,28 @@ final class MixedInputController: IMKInputController {
             selectionLength: selectionLength
         )
 
+        let xpcSp = InteractionSignposts.begin("XPCRoundTrip", generation: reqID.generation, sequence: reqID.sequence)
         guard let response = SharedRuntime.shared.engineClient.handleKeyEvent(shellEvent) else {
+            InteractionSignposts.end("XPCRoundTrip", xpcSp, detail: "timeout_or_disconnect")
             recoverFromEngineDisconnect(client: textClient)
+            InteractionSignposts.end("E2EKeystroke", e2eSp, detail: "recovered_timeout")
             return false
         }
-        applyResponse(response, client: textClient)
+        InteractionSignposts.end("XPCRoundTrip", xpcSp, detail: "ok")
+
+        guard !response.droppedStale,
+              response.generation == reqID.generation,
+              response.sequence == reqID.sequence else {
+            InteractionSignposts.emitEvent(
+                "ShellStaleResponseIgnored",
+                detail: "expected=\(reqID.generation):\(reqID.sequence) got=\(response.generation):\(response.sequence)"
+            )
+            InteractionSignposts.end("E2EKeystroke", e2eSp, detail: "stale_ignored")
+            return false
+        }
+
+        applyResponse(response, generation: reqID.generation, sequence: reqID.sequence, client: textClient)
+        InteractionSignposts.end("E2EKeystroke", e2eSp, detail: "consumed=\(response.consumed)")
         return response.consumed
     }
 
@@ -76,9 +146,18 @@ final class MixedInputController: IMKInputController {
         guard cachedIsComposing, let textClient = sender as? IMKTextInput else {
             return
         }
-        let req = SessionCommandRequest(sessionID: sessionID, command: .commitComposition)
-        if let response = SharedRuntime.shared.engineClient.handleSessionCommand(req) {
-            applyResponse(response, client: textClient)
+        let reqID = nextRequestIdentity()
+        let req = SessionCommandRequest(
+            sessionID: sessionID,
+            generation: reqID.generation,
+            sequence: reqID.sequence,
+            command: .commitComposition
+        )
+        if let response = SharedRuntime.shared.engineClient.handleSessionCommand(req),
+           !response.droppedStale,
+           response.generation == reqID.generation,
+           response.sequence == reqID.sequence {
+            applyResponse(response, generation: reqID.generation, sequence: reqID.sequence, client: textClient)
         } else {
             recoverFromEngineDisconnect(client: textClient)
         }
@@ -86,20 +165,22 @@ final class MixedInputController: IMKInputController {
 
     override func activateServer(_ sender: Any!) {
         super.activateServer(sender)
+        let gen = nextGeneration()
         cachedIsComposing = false
         sessionCursorRect = nil
         SharedRuntime.shared.contextProvider.clearSessionBuffer()
         SharedRuntime.shared.engineClient.notifySessionLifecycle(
-            SessionLifecycleNotification(sessionID: sessionID, kind: .activate)
+            SessionLifecycleNotification(sessionID: sessionID, kind: .activate, generation: gen)
         )
     }
 
     override func deactivateServer(_ sender: Any!) {
+        let gen = nextGeneration()
         cachedIsComposing = false
         sessionCursorRect = nil
         SharedRuntime.shared.contextProvider.clearSessionBuffer()
         SharedRuntime.shared.engineClient.notifySessionLifecycle(
-            SessionLifecycleNotification(sessionID: sessionID, kind: .deactivate)
+            SessionLifecycleNotification(sessionID: sessionID, kind: .deactivate, generation: gen)
         )
         runOnMainActor {
             CandidateWindowController.shared.hide()
@@ -109,7 +190,12 @@ final class MixedInputController: IMKInputController {
 
     // MARK: - Declarative Response Application
 
-    private func applyResponse(_ response: ShellActionResponse, client: IMKTextInput) {
+    private func applyResponse(
+        _ response: ShellActionResponse,
+        generation: UInt64,
+        sequence: UInt64,
+        client: IMKTextInput
+    ) {
         cachedIsComposing = response.isComposing
 
         for commit in response.commits {
@@ -145,16 +231,20 @@ final class MixedInputController: IMKInputController {
         }
 
         if let marked = response.markedText {
+            let mtSp = InteractionSignposts.begin("ApplyMarkedText", generation: generation, sequence: sequence)
             applyMarkedText(marked, client: client)
+            InteractionSignposts.end("ApplyMarkedText", mtSp)
         }
 
         if let panelUpdate = response.candidatePanel {
             runOnMainActor {
+                let uiSp = InteractionSignposts.begin("RenderCandidateWindow", generation: generation, sequence: sequence)
                 if panelUpdate.visible && !panelUpdate.candidates.isEmpty {
                     self.renderCandidateWindow(panelUpdate, for: client)
                 } else {
                     CandidateWindowController.shared.hide()
                 }
+                InteractionSignposts.end("RenderCandidateWindow", uiSp)
             }
         }
     }
@@ -216,18 +306,34 @@ final class MixedInputController: IMKInputController {
     }
 
     private func sendCommand(_ command: SessionCommandKind, client: IMKTextInput) {
-        let req = SessionCommandRequest(sessionID: sessionID, command: command)
-        if let response = SharedRuntime.shared.engineClient.handleSessionCommand(req) {
-            applyResponse(response, client: client)
+        let reqID = nextRequestIdentity()
+        let req = SessionCommandRequest(
+            sessionID: sessionID,
+            generation: reqID.generation,
+            sequence: reqID.sequence,
+            command: command
+        )
+        if let response = SharedRuntime.shared.engineClient.handleSessionCommand(req),
+           !response.droppedStale,
+           response.generation == reqID.generation,
+           response.sequence == reqID.sequence {
+            applyResponse(response, generation: reqID.generation, sequence: reqID.sequence, client: client)
         } else {
             recoverFromEngineDisconnect(client: client)
         }
     }
 
     private func recoverFromEngineDisconnect(client: IMKTextInput) {
-        guard cachedIsComposing else { return }
+        // Always bump generation and reset the engine-side session — EVEN when `cachedIsComposing` is false
+        // (e.g. a first-keystroke timeout), so a late-completing engine request can never leave ghost composition state.
+        let resetGen = nextGeneration()
+        SharedRuntime.shared.engineClient.notifySessionLifecycle(
+            SessionLifecycleNotification(sessionID: sessionID, kind: .reset, generation: resetGen)
+        )
+        let wasComposing = cachedIsComposing
         cachedIsComposing = false
         sessionCursorRect = nil
+        guard wasComposing else { return }
         client.setMarkedText(
             "",
             selectionRange: NSRange(location: 0, length: 0),

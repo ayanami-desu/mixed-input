@@ -25,6 +25,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+extension Notification.Name {
+    static let mixedInputEngineInterrupted = Notification.Name("io.mixedinput.local.engineInterrupted")
+}
+
 /// Ultra-thin IMK shell runtime: owns ONLY macOS-bound bridges (context probe, preferences,
 /// UI window triggers) and a fault-tolerant XPC client to `MixedInputEngine.xpc`.
 /// All composition state, key routing, formatting, learning, friction logging, and decoding
@@ -44,6 +48,7 @@ final class SharedRuntime: @unchecked Sendable {
             withIntermediateDirectories: true
         )
         engineClient.setInterruptionHandler {
+            NotificationCenter.default.post(name: .mixedInputEngineInterrupted, object: nil)
             Task { @MainActor in
                 CandidateWindowController.shared.hide()
             }

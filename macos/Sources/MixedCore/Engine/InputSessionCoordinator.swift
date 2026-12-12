@@ -21,8 +21,56 @@ public enum ShellEventKind: String, Sendable, Equatable, Codable {
     case keyDown
 }
 
+public struct RequestIdentity: Sendable, Equatable, Codable {
+    public let sessionID: String
+    public let generation: UInt64
+    public let sequence: UInt64
+
+    public init(sessionID: String, generation: UInt64, sequence: UInt64) {
+        self.sessionID = sessionID
+        self.generation = generation
+        self.sequence = sequence
+    }
+}
+
+public struct EngineHandleTimings: Sendable, Equatable, Codable {
+    public let totalUs: Double
+    public let lockWaitUs: Double
+    public let decodeUs: Double
+    public let stage1AneUs: Double
+    public let stage1BeamUs: Double
+    public let rescorerUs: Double
+    public let postRankUs: Double
+    public let prefixUs: Double
+    public let candidateCount: Int
+
+    public init(
+        totalUs: Double,
+        lockWaitUs: Double,
+        decodeUs: Double,
+        stage1AneUs: Double = 0,
+        stage1BeamUs: Double = 0,
+        rescorerUs: Double = 0,
+        postRankUs: Double = 0,
+        prefixUs: Double = 0,
+        candidateCount: Int = 0
+    ) {
+        self.totalUs = totalUs
+        self.lockWaitUs = lockWaitUs
+        self.decodeUs = decodeUs
+        self.stage1AneUs = stage1AneUs
+        self.stage1BeamUs = stage1BeamUs
+        self.rescorerUs = rescorerUs
+        self.postRankUs = postRankUs
+        self.prefixUs = prefixUs
+        self.candidateCount = candidateCount
+    }
+}
+
 public struct ShellKeyEvent: Sendable, Equatable, Codable {
     public let sessionID: String
+    public let generation: UInt64
+    public let sequence: UInt64
     public let kind: ShellEventKind
     public let keyCode: UInt16
     public let characters: String
@@ -36,9 +84,13 @@ public struct ShellKeyEvent: Sendable, Equatable, Codable {
     /// Current IMK `selectedRange()` when available (used solely for punctuation double-tap flip safety).
     public let selectionLocation: Int?
     public let selectionLength: Int?
+    /// When true, `InputSessionHost` attaches per-stage microsecond timings to `ShellActionResponse.engineTimings`.
+    public let collectTimings: Bool
 
     public init(
         sessionID: String,
+        generation: UInt64 = 0,
+        sequence: UInt64 = 0,
         kind: ShellEventKind,
         keyCode: UInt16,
         characters: String = "",
@@ -48,9 +100,12 @@ public struct ShellKeyEvent: Sendable, Equatable, Codable {
         pageSize: Int = 7,
         context: TypingContext? = nil,
         selectionLocation: Int? = nil,
-        selectionLength: Int? = nil
+        selectionLength: Int? = nil,
+        collectTimings: Bool = false
     ) {
         self.sessionID = sessionID
+        self.generation = generation
+        self.sequence = sequence
         self.kind = kind
         self.keyCode = keyCode
         self.characters = characters
@@ -61,6 +116,30 @@ public struct ShellKeyEvent: Sendable, Equatable, Codable {
         self.context = context
         self.selectionLocation = selectionLocation
         self.selectionLength = selectionLength
+        self.collectTimings = collectTimings
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case sessionID, generation, sequence, kind, keyCode, characters, charactersIgnoringModifiers
+        case modifiers, timestamp, pageSize, context, selectionLocation, selectionLength, collectTimings
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sessionID = try c.decode(String.self, forKey: .sessionID)
+        generation = try c.decodeIfPresent(UInt64.self, forKey: .generation) ?? 0
+        sequence = try c.decodeIfPresent(UInt64.self, forKey: .sequence) ?? 0
+        kind = try c.decode(ShellEventKind.self, forKey: .kind)
+        keyCode = try c.decode(UInt16.self, forKey: .keyCode)
+        characters = try c.decode(String.self, forKey: .characters)
+        charactersIgnoringModifiers = try c.decode(String.self, forKey: .charactersIgnoringModifiers)
+        modifiers = try c.decode(KeyEventModifiers.self, forKey: .modifiers)
+        timestamp = try c.decode(TimeInterval.self, forKey: .timestamp)
+        pageSize = try c.decode(Int.self, forKey: .pageSize)
+        context = try c.decodeIfPresent(TypingContext.self, forKey: .context)
+        selectionLocation = try c.decodeIfPresent(Int.self, forKey: .selectionLocation)
+        selectionLength = try c.decodeIfPresent(Int.self, forKey: .selectionLength)
+        collectTimings = try c.decodeIfPresent(Bool.self, forKey: .collectTimings) ?? false
     }
 }
 
@@ -72,28 +151,65 @@ public enum SessionCommandKind: Sendable, Equatable, Codable {
 
 public struct SessionCommandRequest: Sendable, Equatable, Codable {
     public let sessionID: String
+    public let generation: UInt64
+    public let sequence: UInt64
     public let command: SessionCommandKind
     public let context: TypingContext?
 
-    public init(sessionID: String, command: SessionCommandKind, context: TypingContext? = nil) {
+    public init(
+        sessionID: String,
+        generation: UInt64 = 0,
+        sequence: UInt64 = 0,
+        command: SessionCommandKind,
+        context: TypingContext? = nil
+    ) {
         self.sessionID = sessionID
+        self.generation = generation
+        self.sequence = sequence
         self.command = command
         self.context = context
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case sessionID, generation, sequence, command, context
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sessionID = try c.decode(String.self, forKey: .sessionID)
+        generation = try c.decodeIfPresent(UInt64.self, forKey: .generation) ?? 0
+        sequence = try c.decodeIfPresent(UInt64.self, forKey: .sequence) ?? 0
+        command = try c.decode(SessionCommandKind.self, forKey: .command)
+        context = try c.decodeIfPresent(TypingContext.self, forKey: .context)
+    }
 }
 
-public enum SessionLifecycleKind: Sendable, Equatable, Codable {
+public enum SessionLifecycleKind: String, Sendable, Equatable, Codable {
     case activate
     case deactivate
+    case reset
 }
 
 public struct SessionLifecycleNotification: Sendable, Equatable, Codable {
     public let sessionID: String
+    public let generation: UInt64
     public let kind: SessionLifecycleKind
 
-    public init(sessionID: String, kind: SessionLifecycleKind) {
+    public init(sessionID: String, kind: SessionLifecycleKind, generation: UInt64 = 0) {
         self.sessionID = sessionID
+        self.generation = generation
         self.kind = kind
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case sessionID, generation, kind
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sessionID = try c.decode(String.self, forKey: .sessionID)
+        generation = try c.decodeIfPresent(UInt64.self, forKey: .generation) ?? 0
+        kind = try c.decode(SessionLifecycleKind.self, forKey: .kind)
     }
 }
 
@@ -153,6 +269,10 @@ public struct ShellActionResponse: Sendable, Equatable, Codable {
     public let candidatePanel: CandidatePanelUpdate?
     public let contextBufferCommands: [SessionBufferCommand]
     public let resetCursorRect: Bool
+    public let generation: UInt64
+    public let sequence: UInt64
+    public let droppedStale: Bool
+    public let engineTimings: EngineHandleTimings?
 
     public init(
         consumed: Bool,
@@ -161,7 +281,11 @@ public struct ShellActionResponse: Sendable, Equatable, Codable {
         markedText: MarkedTextUpdate? = nil,
         candidatePanel: CandidatePanelUpdate? = nil,
         contextBufferCommands: [SessionBufferCommand] = [],
-        resetCursorRect: Bool = false
+        resetCursorRect: Bool = false,
+        generation: UInt64 = 0,
+        sequence: UInt64 = 0,
+        droppedStale: Bool = false,
+        engineTimings: EngineHandleTimings? = nil
     ) {
         self.consumed = consumed
         self.isComposing = isComposing
@@ -170,10 +294,44 @@ public struct ShellActionResponse: Sendable, Equatable, Codable {
         self.candidatePanel = candidatePanel
         self.contextBufferCommands = contextBufferCommands
         self.resetCursorRect = resetCursorRect
+        self.generation = generation
+        self.sequence = sequence
+        self.droppedStale = droppedStale
+        self.engineTimings = engineTimings
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case consumed, isComposing, commits, markedText, candidatePanel, contextBufferCommands
+        case resetCursorRect, generation, sequence, droppedStale, engineTimings
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        consumed = try c.decode(Bool.self, forKey: .consumed)
+        isComposing = try c.decode(Bool.self, forKey: .isComposing)
+        commits = try c.decode([CommitTextAction].self, forKey: .commits)
+        markedText = try c.decodeIfPresent(MarkedTextUpdate.self, forKey: .markedText)
+        candidatePanel = try c.decodeIfPresent(CandidatePanelUpdate.self, forKey: .candidatePanel)
+        contextBufferCommands = try c.decode([SessionBufferCommand].self, forKey: .contextBufferCommands)
+        resetCursorRect = try c.decode(Bool.self, forKey: .resetCursorRect)
+        generation = try c.decodeIfPresent(UInt64.self, forKey: .generation) ?? 0
+        sequence = try c.decodeIfPresent(UInt64.self, forKey: .sequence) ?? 0
+        droppedStale = try c.decodeIfPresent(Bool.self, forKey: .droppedStale) ?? false
+        engineTimings = try c.decodeIfPresent(EngineHandleTimings.self, forKey: .engineTimings)
     }
 
     public static func passThrough(isComposing: Bool = false) -> ShellActionResponse {
         ShellActionResponse(consumed: false, isComposing: isComposing)
+    }
+
+    public static func staleDropped(generation: UInt64, sequence: UInt64) -> ShellActionResponse {
+        ShellActionResponse(
+            consumed: false,
+            isComposing: false,
+            generation: generation,
+            sequence: sequence,
+            droppedStale: true
+        )
     }
 }
 
@@ -279,6 +437,8 @@ public final class InputSessionHost: @unchecked Sendable {
         var lastCommitChosenRank: Int = 0
         var sessionBaseContext: TypingContext?
         var lastActiveTime: TimeInterval = 0
+        var generation: UInt64 = 0
+        var lastSequence: UInt64 = 0
     }
 
     private struct ResponseBuilder {
@@ -288,10 +448,14 @@ public final class InputSessionHost: @unchecked Sendable {
         var candidatePanel: CandidatePanelUpdate?
         var contextBufferCommands: [SessionBufferCommand] = []
         var resetCursorRect: Bool = false
+        var decodeNs: UInt64 = 0
+        var stageTimings: DecodeStageTimings = DecodeStageTimings()
+        var candidateCount: Int = 0
     }
 
     private let lock = NSLock()
     private var sessions: [String: SessionState] = [:]
+    private var activeGenerationBySession: [String: UInt64] = [:]
     private var settings: AppSettingsSnapshot
 
     private let engineProvider: @Sendable () -> (any InputEngine)?
@@ -331,10 +495,20 @@ public final class InputSessionHost: @unchecked Sendable {
     // MARK: - Public Event Entrypoints
 
     public func handleKeyEvent(_ event: ShellKeyEvent) -> ShellActionResponse {
+        let spState = InteractionSignposts.begin("EngineHandleKeyEvent", generation: event.generation, sequence: event.sequence)
+        let tStart = event.collectTimings ? DispatchTime.now().uptimeNanoseconds : 0
         lock.lock()
+        let tLocked = event.collectTimings ? DispatchTime.now().uptimeNanoseconds : 0
         defer { lock.unlock() }
 
-        var state = fetchSessionLocked(id: event.sessionID)
+        guard var state = resolveVersionedSessionLocked(
+            id: event.sessionID,
+            generation: event.generation,
+            sequence: event.sequence
+        ) else {
+            InteractionSignposts.end("EngineHandleKeyEvent", spState, detail: "stale_dropped")
+            return .staleDropped(generation: event.generation, sequence: event.sequence)
+        }
         var builder = ResponseBuilder()
 
         switch event.kind {
@@ -609,15 +783,51 @@ public final class InputSessionHost: @unchecked Sendable {
             }
 
             saveSessionLocked(state, id: event.sessionID)
-            return makeResponse(from: builder, state: state)
+            let timings: EngineHandleTimings?
+            if event.collectTimings {
+                let tEnd = DispatchTime.now().uptimeNanoseconds
+                timings = EngineHandleTimings(
+                    totalUs: Double(tEnd &- tStart) / 1_000.0,
+                    lockWaitUs: Double(tLocked &- tStart) / 1_000.0,
+                    decodeUs: Double(builder.decodeNs) / 1_000.0,
+                    stage1AneUs: Double(builder.stageTimings.stage1AneNs) / 1_000.0,
+                    stage1BeamUs: Double(builder.stageTimings.stage1BeamNs) / 1_000.0,
+                    rescorerUs: Double(builder.stageTimings.rescorerNs) / 1_000.0,
+                    postRankUs: Double(builder.stageTimings.postRankNs) / 1_000.0,
+                    prefixUs: Double(builder.stageTimings.prefixNs) / 1_000.0,
+                    candidateCount: builder.candidateCount
+                )
+            } else {
+                timings = nil
+            }
+            InteractionSignposts.end(
+                "EngineHandleKeyEvent",
+                spState,
+                detail: "consumed=\(builder.consumed) cands=\(builder.candidateCount)"
+            )
+            return makeResponse(
+                from: builder,
+                state: state,
+                generation: event.generation,
+                sequence: event.sequence,
+                engineTimings: timings
+            )
         }
     }
 
     public func handleSessionCommand(_ request: SessionCommandRequest) -> ShellActionResponse {
+        let spState = InteractionSignposts.begin("EngineHandleCommand", generation: request.generation, sequence: request.sequence)
         lock.lock()
         defer { lock.unlock() }
 
-        var state = fetchSessionLocked(id: request.sessionID)
+        guard var state = resolveVersionedSessionLocked(
+            id: request.sessionID,
+            generation: request.generation,
+            sequence: request.sequence
+        ) else {
+            InteractionSignposts.end("EngineHandleCommand", spState, detail: "stale_dropped")
+            return .staleDropped(generation: request.generation, sequence: request.sequence)
+        }
         var builder = ResponseBuilder()
 
         switch request.command {
@@ -642,20 +852,45 @@ public final class InputSessionHost: @unchecked Sendable {
         }
 
         saveSessionLocked(state, id: request.sessionID)
-        return makeResponse(from: builder, state: state)
+        InteractionSignposts.end("EngineHandleCommand", spState, detail: "ok")
+        return makeResponse(
+            from: builder,
+            state: state,
+            generation: request.generation,
+            sequence: request.sequence
+        )
     }
 
     public func notifyLifecycle(_ notification: SessionLifecycleNotification) {
         let shouldRefreshWorkspace: Bool = lock.withLock {
+            let currentGen = activeGenerationBySession[notification.sessionID] ?? 0
+            if notification.generation > 0 && notification.generation < currentGen {
+                // Reject out-of-order stale lifecycle notification from an older session generation.
+                InteractionSignposts.emitEvent(
+                    "EngineStaleLifecycleDropped",
+                    detail: "kind=\(notification.kind.rawValue) gen=\(notification.generation) active=\(currentGen)"
+                )
+                return false
+            }
+            let effectiveGen = max(currentGen, notification.generation)
+            if effectiveGen > currentGen {
+                activeGenerationBySession[notification.sessionID] = effectiveGen
+            }
+
             switch notification.kind {
             case .activate:
+                if notification.generation > currentGen {
+                    sessions.removeValue(forKey: notification.sessionID)
+                }
                 var state = fetchSessionLocked(id: notification.sessionID)
+                state.generation = effectiveGen
+                state.lastSequence = 0
                 state.sessionBaseContext = nil
                 state.punctuationFlipState.reset()
                 saveSessionLocked(state, id: notification.sessionID)
                 return true
 
-            case .deactivate:
+            case .deactivate, .reset:
                 sessions.removeValue(forKey: notification.sessionID)
                 return false
             }
@@ -666,6 +901,38 @@ public final class InputSessionHost: @unchecked Sendable {
     }
 
     // MARK: - Internal Helpers (Caller Holds `lock`)
+
+    private func resolveVersionedSessionLocked(
+        id: String,
+        generation: UInt64,
+        sequence: UInt64
+    ) -> SessionState? {
+        if generation > 0 {
+            let currentGen = activeGenerationBySession[id] ?? 0
+            if generation < currentGen {
+                return nil
+            }
+            if generation > currentGen {
+                activeGenerationBySession[id] = generation
+                sessions.removeValue(forKey: id)
+                var fresh = SessionState()
+                fresh.generation = generation
+                fresh.lastSequence = sequence
+                fresh.lastActiveTime = nowProvider()
+                return fresh
+            }
+            var existing = fetchSessionLocked(id: id)
+            existing.generation = generation
+            if sequence > 0 && sequence <= existing.lastSequence {
+                return nil
+            }
+            if sequence > 0 {
+                existing.lastSequence = sequence
+            }
+            return existing
+        }
+        return fetchSessionLocked(id: id)
+    }
 
     private func fetchSessionLocked(id: String) -> SessionState {
         if var existing = sessions[id] {
@@ -691,6 +958,7 @@ public final class InputSessionHost: @unchecked Sendable {
                     .min(by: { $0.value.lastActiveTime < $1.value.lastActiveTime })
             if let victim = candidateToEvict?.key {
                 sessions.removeValue(forKey: victim)
+                activeGenerationBySession.removeValue(forKey: victim)
             }
         }
     }
@@ -699,7 +967,13 @@ public final class InputSessionHost: @unchecked Sendable {
         MixedTextFormatter(settings: settings.formattingSettings)
     }
 
-    private func makeResponse(from builder: ResponseBuilder, state: SessionState) -> ShellActionResponse {
+    private func makeResponse(
+        from builder: ResponseBuilder,
+        state: SessionState,
+        generation: UInt64 = 0,
+        sequence: UInt64 = 0,
+        engineTimings: EngineHandleTimings? = nil
+    ) -> ShellActionResponse {
         ShellActionResponse(
             consumed: builder.consumed,
             isComposing: state.session.isComposing,
@@ -707,7 +981,11 @@ public final class InputSessionHost: @unchecked Sendable {
             markedText: builder.markedText,
             candidatePanel: builder.candidatePanel,
             contextBufferCommands: builder.contextBufferCommands,
-            resetCursorRect: builder.resetCursorRect
+            resetCursorRect: builder.resetCursorRect,
+            generation: generation,
+            sequence: sequence,
+            droppedStale: false,
+            engineTimings: engineTimings
         )
     }
 
@@ -741,16 +1019,41 @@ public final class InputSessionHost: @unchecked Sendable {
 
         let decodeCode = state.session.activeDecodeCode
         let decoded: [Candidate]
+        let decSp = InteractionSignposts.begin("EngineDecode", generation: state.generation, sequence: state.lastSequence)
+        let tDec0 = DispatchTime.now().uptimeNanoseconds
         if let engine = engineProvider() {
-            decoded = engine.decode(
-                rawCode: decodeCode,
-                context: ctx,
-                limit: 210,
-                includePrefixes: true
-            )
+            if let neural = engine as? NeuralEngine {
+                let (cands, st) = neural.decodeWithTimings(
+                    rawCode: decodeCode,
+                    context: ctx,
+                    limit: 210,
+                    includePrefixes: true
+                )
+                decoded = cands
+                builder.stageTimings = st
+            } else if let lex = engine as? LexiconEngine {
+                let (cands, st) = lex.decodeWithTimings(
+                    rawCode: decodeCode,
+                    context: ctx,
+                    limit: 210,
+                    includePrefixes: true
+                )
+                decoded = cands
+                builder.stageTimings = st
+            } else {
+                decoded = engine.decode(
+                    rawCode: decodeCode,
+                    context: ctx,
+                    limit: 210,
+                    includePrefixes: true
+                )
+            }
         } else {
             decoded = Self.fallbackCandidates(rawCode: decodeCode)
         }
+        builder.decodeNs = DispatchTime.now().uptimeNanoseconds &- tDec0
+        builder.candidateCount = decoded.count
+        InteractionSignposts.end("EngineDecode", decSp, detail: "len=\(decodeCode.count) cands=\(decoded.count)")
         state.normalPanel.set(decoded)
         presentActivePanelLocked(state: state, builder: &builder)
     }

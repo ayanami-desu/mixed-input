@@ -9,6 +9,7 @@ enum BenchMode: String {
     case session
     case formatting
     case paragraph
+    case interaction
 }
 
 struct BenchPriorSelection: Codable {

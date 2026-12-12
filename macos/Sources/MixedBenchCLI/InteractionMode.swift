@@ -1,0 +1,450 @@
+import Foundation
+import MixedCore
+
+// MARK: - Mode 6: Interaction (Real Mach XPC + InputSessionHost + Live NeuralEngine)
+
+private struct InteractionLengthBucket: Codable {
+    let bucket: String
+    let count: Int
+    let p50_ms: Double
+    let p95_ms: Double
+    let max_ms: Double
+    let over_1_frame: Int
+}
+
+private struct InteractionSummary: Codable {
+    let mode: String
+    let total_cases: Int
+    let total_keystrokes: Int
+    let candidate_limit: Int
+    let cold_handshake_ms: Double
+    let first_keystroke_ms: Double
+    let e2e_xpc_p50_ms: Double
+    let e2e_xpc_p95_ms: Double
+    let e2e_xpc_p99_ms: Double
+    let e2e_xpc_max_ms: Double
+    let xpc_ipc_codec_p50_us: Double
+    let xpc_ipc_codec_p95_us: Double
+    let xpc_ipc_codec_max_us: Double
+    let host_overhead_p50_us: Double
+    let host_overhead_p95_us: Double
+    let engine_decode_p50_ms: Double
+    let engine_decode_p95_ms: Double
+    let engine_decode_p99_ms: Double
+    let stage1_ane_p50_us: Double
+    let stage1_beam_p50_us: Double
+    let rescorer_p50_us: Double
+    let post_rank_p50_us: Double
+    let prefix_p50_us: Double
+    let over_1_frame_count: Int
+    let over_1_frame_pct: Double
+    let over_2_frames_count: Int
+    let over_2_frames_pct: Double
+    let avg_response_candidates: Double
+    let max_response_candidates: Int
+    let avg_response_json_bytes: Double
+    let max_response_json_bytes: Int
+    let burst_p50_ms: Double
+    let burst_p95_ms: Double
+    let burst_max_ms: Double
+    let burst_lock_wait_p95_us: Double
+    let length_buckets: [InteractionLengthBucket]
+    let engine_diagnostics: EngineDiagnostics
+}
+
+#if os(macOS)
+private final class BenchXPCServiceHandler: NSObject, MixedInputEngineXPCProtocol {
+    let host: InputSessionHost
+    let engineKind: String
+    private let statsLock = NSLock()
+    var responseByteSizes: [Int] = []
+
+    init(host: InputSessionHost, engineKind: String) {
+        self.host = host
+        self.engineKind = engineKind
+    }
+
+    func ping(reply: @escaping (Data) -> Void) {
+        let status = EngineStatusResponse(
+            pid: getpid(),
+            protocolVersion: MixedInputEngineXPC.protocolVersion,
+            engineKind: engineKind,
+            isReady: true
+        )
+        reply((try? JSONEncoder().encode(status)) ?? Data())
+    }
+
+    func handleKeyEvent(requestData: Data, reply: @escaping (Data) -> Void) {
+        guard let req = try? JSONDecoder().decode(ShellKeyEvent.self, from: requestData) else {
+            reply(Data())
+            return
+        }
+        let resp = host.handleKeyEvent(req)
+        let data = (try? JSONEncoder().encode(resp)) ?? Data()
+        statsLock.withLock {
+            responseByteSizes.append(data.count)
+        }
+        reply(data)
+    }
+
+    func handleSessionCommand(requestData: Data, reply: @escaping (Data) -> Void) {
+        guard let req = try? JSONDecoder().decode(SessionCommandRequest.self, from: requestData) else {
+            reply(Data())
+            return
+        }
+        let resp = host.handleSessionCommand(req)
+        reply((try? JSONEncoder().encode(resp)) ?? Data())
+    }
+
+    func notifySessionLifecycle(requestData: Data) {
+        guard let notif = try? JSONDecoder().decode(SessionLifecycleNotification.self, from: requestData) else { return }
+        host.notifyLifecycle(notif)
+    }
+
+    func updateSettings(settingsData: Data) {
+        guard let settings = try? JSONDecoder().decode(AppSettingsSnapshot.self, from: settingsData) else { return }
+        host.updateSettings(settings)
+    }
+
+    func reloadEngine(reply: @escaping (Data) -> Void) {
+        ping(reply: reply)
+    }
+}
+
+private final class BenchXPCListenerDelegate: NSObject, NSXPCListenerDelegate {
+    let handler: BenchXPCServiceHandler
+
+    init(handler: BenchXPCServiceHandler) {
+        self.handler = handler
+    }
+
+    func listener(_ listener: NSXPCListener, shouldAcceptNewConnection newConnection: NSXPCConnection) -> Bool {
+        newConnection.exportedInterface = NSXPCInterface(with: MixedInputEngineXPCProtocol.self)
+        newConnection.exportedObject = handler
+        newConnection.resume()
+        return true
+    }
+}
+#endif
+
+private func lengthBucketLabel(for keyLen: Int) -> String {
+    switch keyLen {
+    case ...2: return "1-2"
+    case 3...4: return "3-4"
+    case 5...8: return "5-8"
+    case 9...16: return "9-16"
+    default: return "17+"
+    }
+}
+
+func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: String) throws {
+    #if !os(macOS)
+    fputs("Error: interaction mode requires macOS NSXPCConnection\n", stderr)
+    exit(1)
+    #else
+    let config = try BenchEngineConfig.load(from: opts, schemePath: schemePath)
+    let mmapLexicon = config.loadMmapLexicon(from: lexiconBinPath)
+    let lexicon = config.makeLexicon(logNoiseStats: true)
+    let userMemory = UserMemory(sqliteURL: nil, hanziToCodes: mmapLexicon.buildSingleCharPhoneticMap())
+    let built = config.makeInputEngine(lexicon: lexicon, mmapLexicon: mmapLexicon, userMemory: userMemory)
+    let activeEngine = built.engine
+    let engineKind = built.neural != nil ? "neural" : "lexicon"
+
+    let host = InputSessionHost(
+        settings: AppSettingsSnapshot(enableFuzzyTyping: config.enableFuzzyTyping),
+        engineProvider: { activeEngine },
+        workspaceCollidingProvider: { config.workspaceCollidingTokens }
+    )
+    let handler = BenchXPCServiceHandler(host: host, engineKind: engineKind)
+    let delegate = BenchXPCListenerDelegate(handler: handler)
+    let listener = NSXPCListener.anonymous()
+    listener.delegate = delegate
+    listener.resume()
+    defer { listener.invalidate() }
+
+    let client = EngineXPCClient(
+        endpoint: listener.endpoint,
+        requestTimeoutSeconds: 0.25,
+        coldStartTimeoutSeconds: 2.5
+    )
+
+    let tHandshake0 = DispatchTime.now().uptimeNanoseconds
+    guard let status = client.fetchStatus(timeout: 2.5), status.isReady else {
+        fputs("Error: anonymous XPC loopback handshake failed\n", stderr)
+        exit(1)
+    }
+    let coldHandshakeMs = Double(DispatchTime.now().uptimeNanoseconds &- tHandshake0) / 1_000_000.0
+
+    let rawText = try String(contentsOfFile: opts.datasetPath, encoding: .utf8)
+    let jsonDecoder = JSONDecoder()
+
+    var totalCases = 0
+    var totalKeystrokes = 0
+    var firstKeystrokeMs = 0.0
+    var e2eMsSamples: [Double] = []
+    var ipcCodecUsSamples: [Double] = []
+    var hostOverheadUsSamples: [Double] = []
+    var decodeMsSamples: [Double] = []
+    var s1AneUsSamples: [Double] = []
+    var s1BeamUsSamples: [Double] = []
+    var rescorerUsSamples: [Double] = []
+    var postRankUsSamples: [Double] = []
+    var prefixUsSamples: [Double] = []
+    var candCounts: [Int] = []
+    var bucketSamples: [String: [Double]] = [:]
+
+    let sessionID = "interaction-bench-session"
+    var generation: UInt64 = 1
+    var memoryDirty = false
+
+    for line in rawText.components(separatedBy: .newlines) {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8) else { continue }
+        let testCase = try jsonDecoder.decode(BenchInputCase.self, from: data)
+        let appPrior = parseAppPrior(testCase.app_prior)
+        let preceding = testCase.context ?? ""
+
+        applyCaseMemorySetup(
+            testCase: testCase,
+            preceding: preceding,
+            appPrior: appPrior,
+            userMemory: userMemory,
+            decoder: built.base.decoder,
+            memoryDirty: &memoryDirty
+        )
+
+        let ctx = TypingContext(
+            precedingText: preceding,
+            appPrior: appPrior,
+            workspaceCollidingTokens: config.workspaceCollidingTokens
+        )
+
+        totalCases += 1
+        generation += 1
+        client.notifySessionLifecycle(
+            SessionLifecycleNotification(sessionID: sessionID, kind: .activate, generation: generation)
+        )
+
+        var seq: UInt64 = 0
+        for (idx, ch) in testCase.raw_code.enumerated() {
+            seq += 1
+            let s = String(ch)
+            let event = ShellKeyEvent(
+                sessionID: sessionID,
+                generation: generation,
+                sequence: seq,
+                kind: .keyDown,
+                keyCode: 0,
+                characters: s,
+                charactersIgnoringModifiers: s.lowercased(),
+                modifiers: ch.isUppercase ? [.shift] : [],
+                timestamp: Double(totalKeystrokes) * 0.08,
+                pageSize: 7,
+                context: idx == 0 ? ctx : nil,
+                collectTimings: true
+            )
+
+            let t0 = DispatchTime.now().uptimeNanoseconds
+            guard let resp = client.handleKeyEvent(event) else {
+                fputs("Error: XPC timeout during interaction bench at case=\(testCase.id) k=\(idx + 1)\n", stderr)
+                exit(1)
+            }
+            let t1 = DispatchTime.now().uptimeNanoseconds
+            let e2eUs = Double(t1 &- t0) / 1_000.0
+            let e2eMs = e2eUs / 1_000.0
+
+            if totalKeystrokes == 0 {
+                firstKeystrokeMs = e2eMs
+            }
+            totalKeystrokes += 1
+            e2eMsSamples.append(e2eMs)
+            bucketSamples[lengthBucketLabel(for: idx + 1), default: []].append(e2eMs)
+
+            if let et = resp.engineTimings {
+                ipcCodecUsSamples.append(max(0.0, e2eUs - et.totalUs))
+                hostOverheadUsSamples.append(max(0.0, et.totalUs - et.decodeUs))
+                decodeMsSamples.append(et.decodeUs / 1_000.0)
+                s1AneUsSamples.append(et.stage1AneUs)
+                s1BeamUsSamples.append(et.stage1BeamUs)
+                rescorerUsSamples.append(et.rescorerUs)
+                postRankUsSamples.append(et.postRankUs)
+                prefixUsSamples.append(et.prefixUs)
+                candCounts.append(et.candidateCount)
+            }
+        }
+
+        // Reset session cleanly via Escape-equivalent lifecycle reset.
+        generation += 1
+        client.notifySessionLifecycle(
+            SessionLifecycleNotification(sessionID: sessionID, kind: .reset, generation: generation)
+        )
+    }
+
+    // Burst contention probe: 2 concurrent XPC clients firing 8 keystrokes each without inter-key delay
+    let burstGroup = DispatchGroup()
+    let burstLock = NSLock()
+    var burstMsSamples: [Double] = []
+    var burstLockWaitUsSamples: [Double] = []
+    let burstPhrase = Array("woyspythonxpddma")
+    for worker in 0..<2 {
+        burstGroup.enter()
+        DispatchQueue.global(qos: .userInteractive).async {
+            let burstClient = EngineXPCClient(endpoint: listener.endpoint, requestTimeoutSeconds: 0.5, coldStartTimeoutSeconds: 2.5)
+            let bSid = "burst-\(worker)"
+            let bGen: UInt64 = 1
+            for (i, ch) in burstPhrase.prefix(8).enumerated() {
+                let s = String(ch)
+                let ev = ShellKeyEvent(
+                    sessionID: bSid,
+                    generation: bGen,
+                    sequence: UInt64(i + 1),
+                    kind: .keyDown,
+                    keyCode: 0,
+                    characters: s,
+                    charactersIgnoringModifiers: s,
+                    pageSize: 7,
+                    context: i == 0 ? TypingContext() : nil,
+                    collectTimings: true
+                )
+                let t0 = DispatchTime.now().uptimeNanoseconds
+                let resp = burstClient.handleKeyEvent(ev)
+                let ms = Double(DispatchTime.now().uptimeNanoseconds &- t0) / 1_000_000.0
+                burstLock.withLock {
+                    burstMsSamples.append(ms)
+                    if let lw = resp?.engineTimings?.lockWaitUs {
+                        burstLockWaitUsSamples.append(lw)
+                    }
+                }
+            }
+            burstGroup.leave()
+        }
+    }
+    burstGroup.wait()
+
+    let sortedE2E = e2eMsSamples.sorted()
+    let e2eP50 = percentile(sortedE2E, 0.50)
+    let e2eP95 = percentile(sortedE2E, 0.95)
+    let e2eP99 = percentile(sortedE2E, 0.99)
+    let e2eMax = sortedE2E.last ?? 0.0
+
+    let sortedIPC = ipcCodecUsSamples.sorted()
+    let ipcP50 = percentile(sortedIPC, 0.50)
+    let ipcP95 = percentile(sortedIPC, 0.95)
+    let ipcMax = sortedIPC.last ?? 0.0
+
+    let sortedHost = hostOverheadUsSamples.sorted()
+    let hostP50 = percentile(sortedHost, 0.50)
+    let hostP95 = percentile(sortedHost, 0.95)
+
+    let sortedDec = decodeMsSamples.sorted()
+    let decP50 = percentile(sortedDec, 0.50)
+    let decP95 = percentile(sortedDec, 0.95)
+    let decP99 = percentile(sortedDec, 0.99)
+
+    let over1Frame = e2eMsSamples.filter { $0 > 16.667 }.count
+    let over2Frames = e2eMsSamples.filter { $0 > 33.333 }.count
+    let over1Pct = totalKeystrokes > 0 ? Double(over1Frame) * 100.0 / Double(totalKeystrokes) : 0.0
+    let over2Pct = totalKeystrokes > 0 ? Double(over2Frames) * 100.0 / Double(totalKeystrokes) : 0.0
+
+    let avgCands = candCounts.isEmpty ? 0.0 : Double(candCounts.reduce(0, +)) / Double(candCounts.count)
+    let maxCands = candCounts.max() ?? 0
+    let byteSamples = handler.responseByteSizes
+    let avgBytes = byteSamples.isEmpty ? 0.0 : Double(byteSamples.reduce(0, +)) / Double(byteSamples.count)
+    let maxBytes = byteSamples.max() ?? 0
+
+    let sortedBurst = burstMsSamples.sorted()
+    let burstP50 = percentile(sortedBurst, 0.50)
+    let burstP95 = percentile(sortedBurst, 0.95)
+    let burstMax = sortedBurst.last ?? 0.0
+    let burstLockP95 = percentile(burstLockWaitUsSamples.sorted(), 0.95)
+
+    let orderedBuckets = ["1-2", "3-4", "5-8", "9-16", "17+"].compactMap { label -> InteractionLengthBucket? in
+        guard let arr = bucketSamples[label], !arr.isEmpty else { return nil }
+        let s = arr.sorted()
+        return InteractionLengthBucket(
+            bucket: label,
+            count: arr.count,
+            p50_ms: roundTo(percentile(s, 0.50), decimals: 3),
+            p95_ms: roundTo(percentile(s, 0.95), decimals: 3),
+            max_ms: roundTo(s.last ?? 0.0, decimals: 3),
+            over_1_frame: arr.filter { $0 > 16.667 }.count
+        )
+    }
+
+    let diagnostics = config.makeDiagnostics(neural: built.neural)
+    fputs(
+        String(
+            format: "[MixedBenchCLI] Interaction (Real Mach XPC, limit=210): cases=%d keystrokes=%d | Handshake=%.2f ms FirstKey=%.2f ms | E2E P50=%.3f ms P95=%.3f ms P99=%.3f ms Max=%.3f ms | >16.7ms: %d (%.2f%%) >33.3ms: %d (%.2f%%)\n",
+            totalCases, totalKeystrokes, coldHandshakeMs, firstKeystrokeMs,
+            e2eP50, e2eP95, e2eP99, e2eMax, over1Frame, over1Pct, over2Frames, over2Pct
+        ),
+        stderr
+    )
+    fputs(
+        String(
+            format: "[MixedBenchCLI] Breakdown P50/P95: XPC+JSON=%.1f/%.1f us (max=%.1f us) | HostOverhead=%.1f/%.1f us | EngineDecode=%.3f/%.3f ms | WirePayload avg=%.0f B max=%d B (avg %.1f cands)\n",
+            ipcP50, ipcP95, ipcMax, hostP50, hostP95, decP50, decP95, avgBytes, maxBytes, avgCands
+        ),
+        stderr
+    )
+    fputs(
+        String(
+            format: "[MixedBenchCLI] Burst (2x8 concurrent): P50=%.3f ms P95=%.3f ms Max=%.3f ms | LockWait P95=%.1f us\n",
+            burstP50, burstP95, burstMax, burstLockP95
+        ),
+        stderr
+    )
+    for b in orderedBuckets {
+        fputs(
+            String(
+                format: "  - len %@: n=%d | P50=%.3f ms | P95=%.3f ms | Max=%.3f ms | >16.7ms=%d\n",
+                b.bucket, b.count, b.p50_ms, b.p95_ms, b.max_ms, b.over_1_frame
+            ),
+            stderr
+        )
+    }
+
+    if let summaryPath = opts.summaryJSONPath {
+        let summary = InteractionSummary(
+            mode: "interaction",
+            total_cases: totalCases,
+            total_keystrokes: totalKeystrokes,
+            candidate_limit: 210,
+            cold_handshake_ms: roundTo(coldHandshakeMs, decimals: 3),
+            first_keystroke_ms: roundTo(firstKeystrokeMs, decimals: 3),
+            e2e_xpc_p50_ms: roundTo(e2eP50, decimals: 4),
+            e2e_xpc_p95_ms: roundTo(e2eP95, decimals: 4),
+            e2e_xpc_p99_ms: roundTo(e2eP99, decimals: 4),
+            e2e_xpc_max_ms: roundTo(e2eMax, decimals: 4),
+            xpc_ipc_codec_p50_us: roundTo(ipcP50, decimals: 2),
+            xpc_ipc_codec_p95_us: roundTo(ipcP95, decimals: 2),
+            xpc_ipc_codec_max_us: roundTo(ipcMax, decimals: 2),
+            host_overhead_p50_us: roundTo(hostP50, decimals: 2),
+            host_overhead_p95_us: roundTo(hostP95, decimals: 2),
+            engine_decode_p50_ms: roundTo(decP50, decimals: 4),
+            engine_decode_p95_ms: roundTo(decP95, decimals: 4),
+            engine_decode_p99_ms: roundTo(decP99, decimals: 4),
+            stage1_ane_p50_us: roundTo(percentile(s1AneUsSamples.sorted(), 0.50), decimals: 2),
+            stage1_beam_p50_us: roundTo(percentile(s1BeamUsSamples.sorted(), 0.50), decimals: 2),
+            rescorer_p50_us: roundTo(percentile(rescorerUsSamples.sorted(), 0.50), decimals: 2),
+            post_rank_p50_us: roundTo(percentile(postRankUsSamples.sorted(), 0.50), decimals: 2),
+            prefix_p50_us: roundTo(percentile(prefixUsSamples.sorted(), 0.50), decimals: 2),
+            over_1_frame_count: over1Frame,
+            over_1_frame_pct: roundTo(over1Pct, decimals: 4),
+            over_2_frames_count: over2Frames,
+            over_2_frames_pct: roundTo(over2Pct, decimals: 4),
+            avg_response_candidates: roundTo(avgCands, decimals: 2),
+            max_response_candidates: maxCands,
+            avg_response_json_bytes: roundTo(avgBytes, decimals: 1),
+            max_response_json_bytes: maxBytes,
+            burst_p50_ms: roundTo(burstP50, decimals: 4),
+            burst_p95_ms: roundTo(burstP95, decimals: 4),
+            burst_max_ms: roundTo(burstMax, decimals: 4),
+            burst_lock_wait_p95_us: roundTo(burstLockP95, decimals: 2),
+            length_buckets: orderedBuckets,
+            engine_diagnostics: diagnostics
+        )
+        try writeJSONSummary(summary, to: summaryPath)
+    }
+    #endif
+}

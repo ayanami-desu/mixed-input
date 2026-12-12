@@ -349,4 +349,172 @@ final class EngineXPCTests: XCTestCase {
             )
         }
     }
+
+    func testVersionedSessionRejectsStaleGenerationDuplicateSequenceAndOutOfOrderLifecycle() throws {
+        let root = PropertyTestHelpers.repoRootURL()
+        let scheme = try ShuangpinScheme.load(from: root.appendingPathComponent("config/shuangpin/xiaohe.json"))
+        let lexicon = LexiconStore()
+        lexicon.addChineseEntry(spCode: "ni", text: "你", weight: 900_000)
+        lexicon.addChineseEntry(spCode: "nihk", text: "你好", weight: 800_000)
+        lexicon.addChineseEntry(spCode: "wo", text: "我", weight: 900_000)
+        let engine = LexiconEngine(scheme: scheme, lexicon: lexicon)
+        let host = InputSessionHost(settings: AppSettingsSnapshot(), engineProvider: { engine })
+        let sid = "versioned-session"
+
+        // Start generation 2 and type `n`, `i`
+        host.notifyLifecycle(SessionLifecycleNotification(sessionID: sid, kind: .activate, generation: 2))
+        let k1 = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, generation: 2, sequence: 1, kind: .keyDown, keyCode: 0, characters: "n", charactersIgnoringModifiers: "n"))
+        XCTAssertTrue(k1.consumed)
+        XCTAssertFalse(k1.droppedStale)
+        XCTAssertEqual(k1.generation, 2)
+        XCTAssertEqual(k1.sequence, 1)
+
+        // Out-of-order stale deactivate from generation 1 MUST be ignored and NOT wipe active composition
+        host.notifyLifecycle(SessionLifecycleNotification(sessionID: sid, kind: .deactivate, generation: 1))
+        let k2 = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, generation: 2, sequence: 2, kind: .keyDown, keyCode: 0, characters: "i", charactersIgnoringModifiers: "i"))
+        XCTAssertTrue(k2.isComposing)
+        XCTAssertEqual(k2.markedText?.text, "ni")
+
+        // Stale event from generation 1 or duplicate sequence 2 in generation 2 MUST be dropped
+        let staleGen = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, generation: 1, sequence: 9, kind: .keyDown, keyCode: 0, characters: "x", charactersIgnoringModifiers: "x"))
+        XCTAssertTrue(staleGen.droppedStale)
+        let dupSeq = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, generation: 2, sequence: 2, kind: .keyDown, keyCode: 0, characters: "h", charactersIgnoringModifiers: "h"))
+        XCTAssertTrue(dupSeq.droppedStale)
+
+        // Advancing to generation 3 automatically discards stale `ni` even without an explicit reset notification
+        let freshGen = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, generation: 3, sequence: 1, kind: .keyDown, keyCode: 0, characters: "w", charactersIgnoringModifiers: "w"))
+        XCTAssertFalse(freshGen.droppedStale)
+        XCTAssertEqual(freshGen.generation, 3)
+        XCTAssertEqual(freshGen.markedText?.text, "w", "New generation must start clean without inheriting stale `ni`")
+    }
+
+    #if os(macOS)
+    func testRealMachXPCTimeoutRecoveryPreventsGhostCompositionOnFirstAndMidKeystroke() throws {
+        final class FaultInjectingHandler: NSObject, MixedInputEngineXPCProtocol {
+            let host: InputSessionHost
+            private let lock = NSLock()
+            var delayMsForNextKey: Int = 0
+            var completedDelayedKey = DispatchSemaphore(value: 0)
+
+            init(host: InputSessionHost) {
+                self.host = host
+            }
+
+            func ping(reply: @escaping (Data) -> Void) {
+                let status = EngineStatusResponse(pid: getpid(), protocolVersion: MixedInputEngineXPC.protocolVersion, engineKind: "lexicon", isReady: true)
+                reply((try? JSONEncoder().encode(status)) ?? Data())
+            }
+
+            func handleKeyEvent(requestData: Data, reply: @escaping (Data) -> Void) {
+                guard let req = try? JSONDecoder().decode(ShellKeyEvent.self, from: requestData) else {
+                    reply(Data())
+                    return
+                }
+                let delayMs: Int = lock.withLock {
+                    let d = delayMsForNextKey
+                    delayMsForNextKey = 0
+                    return d
+                }
+                if delayMs > 0 {
+                    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .milliseconds(delayMs)) {
+                        let resp = self.host.handleKeyEvent(req)
+                        reply((try? JSONEncoder().encode(resp)) ?? Data())
+                        self.completedDelayedKey.signal()
+                    }
+                    return
+                }
+                let resp = host.handleKeyEvent(req)
+                reply((try? JSONEncoder().encode(resp)) ?? Data())
+            }
+
+            func handleSessionCommand(requestData: Data, reply: @escaping (Data) -> Void) {
+                guard let req = try? JSONDecoder().decode(SessionCommandRequest.self, from: requestData) else {
+                    reply(Data())
+                    return
+                }
+                let resp = host.handleSessionCommand(req)
+                reply((try? JSONEncoder().encode(resp)) ?? Data())
+            }
+
+            func notifySessionLifecycle(requestData: Data) {
+                guard let notif = try? JSONDecoder().decode(SessionLifecycleNotification.self, from: requestData) else { return }
+                host.notifyLifecycle(notif)
+            }
+
+            func updateSettings(settingsData: Data) {
+                guard let settings = try? JSONDecoder().decode(AppSettingsSnapshot.self, from: settingsData) else { return }
+                host.updateSettings(settings)
+            }
+
+            func reloadEngine(reply: @escaping (Data) -> Void) { ping(reply: reply) }
+        }
+
+        final class Delegate: NSObject, NSXPCListenerDelegate {
+            let handler: FaultInjectingHandler
+            init(handler: FaultInjectingHandler) { self.handler = handler }
+            func listener(_ listener: NSXPCListener, shouldAcceptNewConnection newConnection: NSXPCConnection) -> Bool {
+                newConnection.exportedInterface = NSXPCInterface(with: MixedInputEngineXPCProtocol.self)
+                newConnection.exportedObject = handler
+                newConnection.resume()
+                return true
+            }
+        }
+
+        let root = PropertyTestHelpers.repoRootURL()
+        let scheme = try ShuangpinScheme.load(from: root.appendingPathComponent("config/shuangpin/xiaohe.json"))
+        let lexicon = LexiconStore()
+        lexicon.addChineseEntry(spCode: "wo", text: "我", weight: 900_000)
+        lexicon.addChineseEntry(spCode: "ni", text: "你", weight: 900_000)
+        lexicon.addChineseEntry(spCode: "nihk", text: "你好", weight: 950_000)
+        let engine = LexiconEngine(scheme: scheme, lexicon: lexicon)
+        let host = InputSessionHost(settings: AppSettingsSnapshot(), engineProvider: { engine })
+
+        let handler = FaultInjectingHandler(host: host)
+        let delegate = Delegate(handler: handler)
+        let listener = NSXPCListener.anonymous()
+        listener.delegate = delegate
+        listener.resume()
+        defer { listener.invalidate() }
+
+        // Short 80ms normal timeout to exercise real XPC timeout recovery quickly and deterministically
+        let client = EngineXPCClient(endpoint: listener.endpoint, requestTimeoutSeconds: 0.08, coldStartTimeoutSeconds: 1.0)
+        XCTAssertNotNil(client.fetchStatus(timeout: 1.0))
+
+        let sid = "fault-inject-session"
+
+        // Case 1: Mid-composition timeout (`n`, `i` succeed; `h` stalls 180ms > 80ms timeout)
+        let r1 = client.handleKeyEvent(ShellKeyEvent(sessionID: sid, generation: 1, sequence: 1, kind: .keyDown, keyCode: 0, characters: "n", charactersIgnoringModifiers: "n", collectTimings: true))
+        XCTAssertEqual(r1?.markedText?.text, "n")
+        XCTAssertNotNil(r1?.engineTimings)
+
+        let r2 = client.handleKeyEvent(ShellKeyEvent(sessionID: sid, generation: 1, sequence: 2, kind: .keyDown, keyCode: 0, characters: "i", charactersIgnoringModifiers: "i"))
+        XCTAssertEqual(r2?.markedText?.text, "ni")
+
+        handler.delayMsForNextKey = 180
+        let timedOutMid = client.handleKeyEvent(ShellKeyEvent(sessionID: sid, generation: 1, sequence: 3, kind: .keyDown, keyCode: 0, characters: "h", charactersIgnoringModifiers: "h"))
+        XCTAssertNil(timedOutMid, "Stalled XPC request must time out and return nil")
+
+        // Shell recovers: bumps generation to 2 and sends reset
+        client.notifySessionLifecycle(SessionLifecycleNotification(sessionID: sid, kind: .reset, generation: 2))
+        // Wait for the stalled generation-1 keystroke to finish on the engine side
+        XCTAssertEqual(handler.completedDelayedKey.wait(timeout: .now() + 1.0), .success)
+
+        // Next fresh keystroke in generation 2 MUST start clean (`w`), NEVER ghost-appending to `nih`!
+        let afterMidRecover = client.handleKeyEvent(ShellKeyEvent(sessionID: sid, generation: 2, sequence: 1, kind: .keyDown, keyCode: 0, characters: "w", charactersIgnoringModifiers: "w"))
+        XCTAssertEqual(afterMidRecover?.markedText?.text, "w", "Post-timeout keystroke must never inherit stale pre-timeout composition")
+
+        // Case 2: First-keystroke timeout (`w` stalls on brand-new generation 3 when shell is not yet composing)
+        client.notifySessionLifecycle(SessionLifecycleNotification(sessionID: sid, kind: .reset, generation: 3))
+        handler.delayMsForNextKey = 180
+        let timedOutFirst = client.handleKeyEvent(ShellKeyEvent(sessionID: sid, generation: 3, sequence: 1, kind: .keyDown, keyCode: 0, characters: "w", charactersIgnoringModifiers: "w"))
+        XCTAssertNil(timedOutFirst)
+
+        // Shell bumps generation to 4 and resets even though cachedIsComposing was false
+        client.notifySessionLifecycle(SessionLifecycleNotification(sessionID: sid, kind: .reset, generation: 4))
+        XCTAssertEqual(handler.completedDelayedKey.wait(timeout: .now() + 1.0), .success)
+
+        let afterFirstRecover = client.handleKeyEvent(ShellKeyEvent(sessionID: sid, generation: 4, sequence: 1, kind: .keyDown, keyCode: 0, characters: "o", charactersIgnoringModifiers: "o"))
+        XCTAssertEqual(afterFirstRecover?.markedText?.text, "o", "First-key timeout recovery must prevent `wo` ghost composition")
+    }
+    #endif
 }
