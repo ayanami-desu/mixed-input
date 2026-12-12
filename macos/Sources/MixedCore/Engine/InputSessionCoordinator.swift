@@ -520,14 +520,14 @@ public final class InputSessionHost: @unchecked Sendable {
             case .moveCursorLeft:
                 state.punctuationFlipState.reset()
                 if state.session.moveCursorLeft() {
-                    builder.markedText = makeMarkedTextUpdateLocked(state: state)
+                    refreshCandidatesLocked(state: &state, fallbackContext: event.context, builder: &builder)
                 }
                 builder.consumed = true
 
             case .moveCursorRight:
                 state.punctuationFlipState.reset()
                 if state.session.moveCursorRight() {
-                    builder.markedText = makeMarkedTextUpdateLocked(state: state)
+                    refreshCandidatesLocked(state: &state, fallbackContext: event.context, builder: &builder)
                 }
                 builder.consumed = true
 
@@ -812,16 +812,17 @@ public final class InputSessionHost: @unchecked Sendable {
             }
         }
 
+        let decodeCode = state.session.activeDecodeCode
         let decoded: [Candidate]
         if let engine = engineProvider() {
             decoded = engine.decode(
-                rawCode: state.session.remainingRawCode,
+                rawCode: decodeCode,
                 context: ctx,
                 limit: 210,
                 includePrefixes: true
             )
         } else {
-            decoded = Self.fallbackCandidates(rawCode: state.session.remainingRawCode)
+            decoded = Self.fallbackCandidates(rawCode: decodeCode)
         }
         state.normalPanel.set(decoded)
         presentActivePanelLocked(state: state, hideModeIndicator: true, builder: &builder)
@@ -906,9 +907,39 @@ public final class InputSessionHost: @unchecked Sendable {
         fallbackContext: TypingContext?,
         builder: inout ResponseBuilder
     ) -> String {
-        let highlighted = state.normalPanel.activeCandidate
-        let fullSpanFallback = state.normalPanel.candidates.first(where: { !$0.isPartial })
-        let usedHighlighted = highlighted != nil && !(highlighted?.isPartial ?? true)
+        let isViewingPrefixOnly = state.session.activeDecodeCode.count < state.session.remainingRawCode.count
+        var highlighted = isViewingPrefixOnly ? nil : state.normalPanel.activeCandidate
+        var fullSpanFallback = isViewingPrefixOnly
+            ? nil
+            : state.normalPanel.candidates.first(where: { !$0.isPartial && $0.consumedCodeLength >= state.session.remainingRawCode.count })
+
+        if isViewingPrefixOnly, !state.session.remainingRawCode.isEmpty {
+            let formatter = currentFormatterLocked()
+            let lockedPrefix = state.session.lockedText(formatter: formatter)
+            let baseCtx = state.sessionBaseContext ?? fallbackContext ?? TypingContext()
+            var ctx = baseCtx.appendingPrecedingText(lockedPrefix)
+            if ctx.workspaceCollidingTokens.isEmpty {
+                let colliding = workspaceCollidingProvider()
+                if !colliding.isEmpty {
+                    ctx = ctx.withWorkspaceColliding(colliding)
+                }
+            }
+            if let engine = engineProvider() {
+                let fullDecoded = engine.decode(
+                    rawCode: state.session.remainingRawCode,
+                    context: ctx,
+                    limit: 5,
+                    includePrefixes: false
+                )
+                fullSpanFallback = fullDecoded.first(where: { !$0.isPartial && $0.consumedCodeLength >= state.session.remainingRawCode.count })
+                highlighted = fullSpanFallback
+            }
+        }
+
+        let usedHighlighted = !isViewingPrefixOnly
+            && highlighted != nil
+            && !(highlighted?.isPartial ?? true)
+            && (highlighted?.consumedCodeLength ?? 0) >= state.session.remainingRawCode.count
         let skippedTopTexts = (usedHighlighted && state.normalPanel.selectedIndex > 0)
             ? highlighted.map {
                 skippedSameSpanTexts(

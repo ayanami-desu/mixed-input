@@ -70,6 +70,17 @@ public struct CompositionSession: Sendable, Equatable {
         lockedSegments.map(\.rawCode).joined() + remainingRawCode
     }
 
+    /// Slice of `remainingRawCode` decoded for candidates: when the caret sits mid-string
+    /// (`0 < cursorOffset < remainingRawCode.count`), decodes only the prefix before the caret
+    /// (matching macOS native Pinyin); at offset 0 or end, decodes all of `remainingRawCode`.
+    public var activeDecodeCode: String {
+        let clamped = min(max(0, cursorOffset), remainingRawCode.count)
+        if clamped > 0 && clamped < remainingRawCode.count {
+            return String(remainingRawCode.prefix(clamped))
+        }
+        return remainingRawCode
+    }
+
     /// Character immediately before the current preedit caret.
     public var charBeforeCursor: Character? {
         let clamped = min(max(0, cursorOffset), remainingRawCode.count)
@@ -187,12 +198,13 @@ public struct CompositionSession: Sendable, Equatable {
         fullSpanFallback: Candidate?,
         formatter: MixedTextFormatter = MixedTextFormatter()
     ) -> CompositionCommitResult {
-        if let highlighted, !highlighted.isPartial {
+        let requiredLen = remainingRawCode.count
+        if let highlighted, !highlighted.isPartial, highlighted.consumedCodeLength >= requiredLen {
             if case .committed(let result) = select(candidate: highlighted, formatter: formatter) {
                 return result
             }
         }
-        if let full = fullSpanFallback, !full.isPartial {
+        if let full = fullSpanFallback, !full.isPartial, full.consumedCodeLength >= requiredLen {
             if case .committed(let result) = select(candidate: full, formatter: formatter) {
                 return result
             }

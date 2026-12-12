@@ -262,6 +262,45 @@ final class MixedCoreTests: XCTestCase {
             PreeditFormatter.format(rawCode: "ufmeyhz", candidate: incompleteCand),
             "uf'me'yh'z"
         )
+
+        // Caret UTF-16 location maps accurately across inserted `'` delimiters without injecting duplicate glyphs.
+        let atEnd = PreeditFormatter.formatWithCursor(lockedPrefix: "", remainingRawCode: "mwuaxbybli", cursorOffset: 10, candidate: nil)
+        XCTAssertEqual(atEnd.text, "mw'ua'xb'yb'li")
+        XCTAssertEqual(atEnd.utf16CursorLocation, atEnd.text.utf16.count)
+
+        let atBoundary = PreeditFormatter.formatWithCursor(lockedPrefix: "", remainingRawCode: "mwuaxbybli", cursorOffset: 6, candidate: nil)
+        XCTAssertEqual(atBoundary.text, "mw'ua'xb'yb'li")
+        XCTAssertEqual(atBoundary.utf16CursorLocation, 8)
+
+        let midSyllable = PreeditFormatter.formatWithCursor(lockedPrefix: "", remainingRawCode: "mwuaxbybli", cursorOffset: 5, candidate: nil)
+        XCTAssertEqual(midSyllable.text, "mw'ua'xb'yb'li")
+        XCTAssertEqual(midSyllable.utf16CursorLocation, 7)
+
+        let atStartWithLocked = PreeditFormatter.formatWithCursor(lockedPrefix: "比如像", remainingRawCode: "veyh", cursorOffset: 0, candidate: nil)
+        XCTAssertEqual(atStartWithLocked.text, "比如像ve'yh")
+        XCTAssertEqual(atStartWithLocked.utf16CursorLocation, "比如像".utf16.count)
+
+        // When active candidate covers a mixed English prefix before the caret, keep the English token unbroken.
+        let enPrefixCand = Candidate(
+            text: "我用 PyTorch",
+            rawCode: "woyspytorch",
+            score: -10,
+            source: .lexicon,
+            segments: [
+                DecodedSegment(rawSlice: "wo", text: "我", isEnglish: false),
+                DecodedSegment(rawSlice: "ys", text: "用", isEnglish: false),
+                DecodedSegment(rawSlice: "pytorch", text: "PyTorch", isEnglish: true, isProperNoun: true),
+            ],
+            consumedCodeLength: 11
+        )
+        let enMid = PreeditFormatter.formatWithCursor(
+            lockedPrefix: "",
+            remainingRawCode: "woyspytorchxpddma",
+            cursorOffset: 11,
+            candidate: enPrefixCand
+        )
+        XCTAssertEqual(enMid.text, "wo'ys'pytorch'xp'dd'ma")
+        XCTAssertEqual(enMid.utf16CursorLocation, "wo'ys'pytorch".utf16.count)
     }
 
     func testHotwordsReloadAtomicallyReplacesOldEntriesWhilePreservingBaseLexicon() {
