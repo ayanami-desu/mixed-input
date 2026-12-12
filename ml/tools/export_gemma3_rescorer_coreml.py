@@ -398,7 +398,7 @@ def main() -> None:
     ap.add_argument(
         "--buckets",
         type=str,
-        default="48:32,96:64",
+        default="48:32,64:40,80:48,96:64",
         help="Comma-separated L:K pairs for CoreML Multi-Function weight-shared export (empty for single-function)",
     )
     ap.add_argument("--logz-head", type=str, default="", help="Optional path to distilled LogZMLP .pt state_dict")
