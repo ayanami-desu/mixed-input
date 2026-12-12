@@ -203,6 +203,7 @@ final class CandidateWindowController {
     private var renderedCollapsedPage: Int = -1
     private var renderedSelectedIndex: Int = 0
     private var renderedTotalRows: Int = 1
+    private(set) var currentPanelVersion: UInt64 = 0
 
     // Reusable persistent collapsed-bar view pool (zero view alloc/dealloc or AutoLayout on keystrokes)
     private var collapsedContainer: FlippedDocumentView?
@@ -291,6 +292,7 @@ final class CandidateWindowController {
         candidates: [String],
         selectedIndex: Int,
         isExpanded: Bool = false,
+        panelVersion: UInt64 = 0,
         near cursorRect: NSRect,
         onSelect: @escaping (Int) -> Void,
         onToggleExpand: @escaping () -> Void = {}
@@ -300,6 +302,7 @@ final class CandidateWindowController {
             return
         }
 
+        self.currentPanelVersion = panelVersion
         self.onCandidateClicked = onSelect
         self.onToggleExpand = onToggleExpand
 
@@ -374,6 +377,7 @@ final class CandidateWindowController {
     }
 
     func hide() {
+        currentPanelVersion = 0
         onCandidateClicked = nil
         onToggleExpand = nil
         clearExpandedHierarchy()

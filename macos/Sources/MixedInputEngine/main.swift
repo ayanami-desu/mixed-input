@@ -64,6 +64,18 @@ final class EngineXPCServiceHandler: NSObject, MixedInputEngineXPCProtocol {
         reply(data)
     }
 
+    func awaitCandidates(requestData: Data, reply: @escaping (Data) -> Void) {
+        ensureInteractiveProcessPriority()
+        guard let req = try? JSONDecoder().decode(AwaitCandidatesRequest.self, from: requestData) else {
+            reply(Data())
+            return
+        }
+        runtime.awaitCandidatesAsync(req) { resp in
+            let data = (try? JSONEncoder().encode(resp)) ?? Data()
+            reply(data)
+        }
+    }
+
     func handleSessionCommand(requestData: Data, reply: @escaping (Data) -> Void) {
         ensureInteractiveProcessPriority()
         guard let req = try? JSONDecoder().decode(SessionCommandRequest.self, from: requestData) else {

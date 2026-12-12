@@ -198,6 +198,7 @@ final class EngineRuntime: @unchecked Sendable {
     private func invalidateFallbackCache() {
         let current = stateLock.withLock { activeEngine }
         ((current as? NeuralEngine)?.fallback ?? (current as? LexiconEngine))?.decoder.invalidateCache()
+        sessionHost.invalidateCache()
     }
 
     private func waitUntilReady(timeout: TimeInterval = 4.0) -> (any InputEngine)? {
@@ -224,6 +225,13 @@ final class EngineRuntime: @unchecked Sendable {
 
     func handleKeyEvent(_ event: ShellKeyEvent) -> ShellActionResponse {
         sessionHost.handleKeyEvent(event)
+    }
+
+    func awaitCandidatesAsync(
+        _ request: AwaitCandidatesRequest,
+        completion: @escaping @Sendable (ShellActionResponse) -> Void
+    ) {
+        sessionHost.awaitCandidatesAsync(request, completion: completion)
     }
 
     func handleSessionCommand(_ request: SessionCommandRequest) -> ShellActionResponse {

@@ -3,7 +3,7 @@ import Foundation
 public enum MixedInputEngineXPC {
     public static let serviceName = "io.mixedinput.inputmethod.MixedInputEngine"
     public static let reloadNotificationName = "io.mixedinput.reloadEngine"
-    public static let protocolVersion = 4
+    public static let protocolVersion = 5
 }
 
 public struct EngineStatusResponse: Sendable, Codable, Equatable {
@@ -27,6 +27,7 @@ public struct EngineStatusResponse: Sendable, Codable, Equatable {
 @objc public protocol MixedInputEngineXPCProtocol {
     func ping(reply: @escaping (Data) -> Void)
     func handleKeyEvent(requestData: Data, reply: @escaping (Data) -> Void)
+    func awaitCandidates(requestData: Data, reply: @escaping (Data) -> Void)
     func handleSessionCommand(requestData: Data, reply: @escaping (Data) -> Void)
     func notifySessionLifecycle(requestData: Data)
     func updateSettings(settingsData: Data)
@@ -175,6 +176,31 @@ public final class EngineXPCClient: @unchecked Sendable {
 
         guard let proxy else { return nil }
         proxy.handleKeyEvent(requestData: reqData) { [weak self] data in
+            if let resp = try? JSONDecoder().decode(ShellActionResponse.self, from: data) {
+                self?.markHandshakeComplete()
+                box.complete(resp)
+            } else {
+                box.complete(nil)
+            }
+        }
+        return box.wait(timeout: timeout)
+    }
+
+    public func awaitCandidates(_ request: AwaitCandidatesRequest) -> ShellActionResponse? {
+        guard let reqData = try? JSONEncoder().encode(request) else { return nil }
+        let conn = activeConnection()
+        let timeout: TimeInterval = lock.withLock {
+            hasCompletedHandshake ? requestTimeoutSeconds : coldStartTimeoutSeconds
+        }
+
+        let box = ReplyBox<ShellActionResponse>()
+        let proxy = conn.remoteObjectProxyWithErrorHandler { [weak self] _ in
+            self?.handleConnectionError()
+            box.complete(nil)
+        } as? MixedInputEngineXPCProtocol
+
+        guard let proxy else { return nil }
+        proxy.awaitCandidates(requestData: reqData) { [weak self] data in
             if let resp = try? JSONDecoder().decode(ShellActionResponse.self, from: data) {
                 self?.markHandshakeComplete()
                 box.complete(resp)

@@ -7,11 +7,20 @@ import MixedCore
 /// `MixedInputEngine.xpc` (`InputSessionHost`) and applies its declarative UI/text updates.
 @objc(MixedInputController)
 final class MixedInputController: IMKInputController {
+    @MainActor
+    private static weak var activeController: MixedInputController?
+    private static let awaitCandidatesQueue = DispatchQueue(
+        label: "io.mixedinput.shell.awaitCandidates",
+        qos: .userInteractive
+    )
+
     private let sessionID = UUID().uuidString
     private var sessionGeneration: UInt64 = 1
     private var nextSequence: UInt64 = 0
+    private var pendingCandidateSequence: UInt64 = 0
     private var cachedIsComposing: Bool = false
     private var sessionCursorRect: NSRect?
+    private weak var activeClientObject: AnyObject?
     private var interruptionObserver: NSObjectProtocol?
 
     override init!(server: IMKServer!, delegate: Any!, client inputClient: Any!) {
@@ -49,8 +58,10 @@ final class MixedInputController: IMKInputController {
 
     private func handleEngineInterruptedNotification() {
         _ = nextGeneration()
+        pendingCandidateSequence = 0
         cachedIsComposing = false
         sessionCursorRect = nil
+        activeClientObject = nil
         if let textClient = client() {
             textClient.setMarkedText(
                 "",
@@ -72,8 +83,15 @@ final class MixedInputController: IMKInputController {
             return false
         }
 
+        runOnMainActor {
+            Self.activeController = self
+        }
+        activeClientObject = textClient as AnyObject
+        pendingCandidateSequence = 0
+
         let reqID = nextRequestIdentity()
-        let e2eSp = InteractionSignposts.begin("E2EKeystroke", generation: reqID.generation, sequence: reqID.sequence)
+        let echoSp = InteractionSignposts.begin(InteractionSignposts.Name.echoLatency, generation: reqID.generation, sequence: reqID.sequence)
+        let paintSp = InteractionSignposts.begin(InteractionSignposts.Name.candidatePaintLatency, generation: reqID.generation, sequence: reqID.sequence)
 
         let modifiers = Self.encodeModifiers(event.modifierFlags)
         let chars = event.characters ?? ""
@@ -121,7 +139,8 @@ final class MixedInputController: IMKInputController {
         guard let response = SharedRuntime.shared.engineClient.handleKeyEvent(shellEvent) else {
             InteractionSignposts.end("XPCRoundTrip", xpcSp, detail: "timeout_or_disconnect")
             recoverFromEngineDisconnect(client: textClient)
-            InteractionSignposts.end("E2EKeystroke", e2eSp, detail: "recovered_timeout")
+            InteractionSignposts.end(InteractionSignposts.Name.echoLatency, echoSp, detail: "recovered_timeout")
+            InteractionSignposts.end(InteractionSignposts.Name.candidatePaintLatency, paintSp, detail: "recovered_timeout")
             return false
         }
         InteractionSignposts.end("XPCRoundTrip", xpcSp, detail: "ok")
@@ -133,16 +152,86 @@ final class MixedInputController: IMKInputController {
                 "ShellStaleResponseIgnored",
                 detail: "expected=\(reqID.generation):\(reqID.sequence) got=\(response.generation):\(response.sequence)"
             )
-            InteractionSignposts.end("E2EKeystroke", e2eSp, detail: "stale_ignored")
+            InteractionSignposts.end(InteractionSignposts.Name.echoLatency, echoSp, detail: "stale_ignored")
+            InteractionSignposts.end(InteractionSignposts.Name.candidatePaintLatency, paintSp, detail: "stale_ignored")
             return false
         }
 
         applyResponse(response, generation: reqID.generation, sequence: reqID.sequence, client: textClient)
-        InteractionSignposts.end("E2EKeystroke", e2eSp, detail: "consumed=\(response.consumed)")
+
+        if response.candidatesPending && response.isComposing {
+            // Invariant I8: capture cursor rect synchronously inside handle(_:client:) so async paint never touches IMKTextInput.
+            if sessionCursorRect == nil || sessionCursorRect == .zero {
+                var lineRect = NSRect.zero
+                textClient.attributes(forCharacterIndex: 0, lineHeightRectangle: &lineRect)
+                if lineRect != NSRect.zero {
+                    sessionCursorRect = lineRect
+                }
+            }
+            pendingCandidateSequence = reqID.sequence
+            InteractionSignposts.end(InteractionSignposts.Name.echoLatency, echoSp, detail: "pending=1 consumed=\(response.consumed)")
+
+            let awaitReq = AwaitCandidatesRequest(
+                sessionID: sessionID,
+                generation: reqID.generation,
+                sequence: reqID.sequence
+            )
+            Self.awaitCandidatesQueue.async { [weak self] in
+                let asyncResp = SharedRuntime.shared.engineClient.awaitCandidates(awaitReq)
+                Task { @MainActor [weak self] in
+                    guard let self else {
+                        InteractionSignposts.end(InteractionSignposts.Name.candidatePaintLatency, paintSp, detail: "deallocated")
+                        return
+                    }
+                    guard let asyncResp,
+                          self === Self.activeController,
+                          self.cachedIsComposing,
+                          asyncResp.generation == self.sessionGeneration,
+                          asyncResp.sequence == self.pendingCandidateSequence,
+                          !asyncResp.droppedStale else {
+                        InteractionSignposts.end(InteractionSignposts.Name.candidatePaintLatency, paintSp, detail: "stale_ignored")
+                        return
+                    }
+                    self.pendingCandidateSequence = 0
+                    if let panelUpdate = asyncResp.candidatePanel {
+                        let uiSp = InteractionSignposts.begin("RenderCandidateWindow", generation: asyncResp.generation, sequence: asyncResp.sequence)
+                        if panelUpdate.visible && !panelUpdate.candidates.isEmpty {
+                            if let activeClient = (self.client() as? IMKTextInput) ?? (self.activeClientObject as? IMKTextInput) {
+                                self.renderCandidateWindow(
+                                    panelUpdate,
+                                    panelVersion: asyncResp.panelVersion,
+                                    for: activeClient,
+                                    allowClientRectQuery: false
+                                )
+                            }
+                        } else {
+                            CandidateWindowController.shared.hide()
+                        }
+                        InteractionSignposts.end("RenderCandidateWindow", uiSp)
+                        InteractionSignposts.end(
+                            InteractionSignposts.Name.candidatePaintLatency,
+                            paintSp,
+                            detail: "async=1 cands=\(panelUpdate.candidates.count)"
+                        )
+                    } else {
+                        InteractionSignposts.end(InteractionSignposts.Name.candidatePaintLatency, paintSp, detail: "no_panel")
+                    }
+                }
+            }
+        } else {
+            InteractionSignposts.end(InteractionSignposts.Name.echoLatency, echoSp, detail: "pending=0 consumed=\(response.consumed)")
+            InteractionSignposts.end(
+                InteractionSignposts.Name.candidatePaintLatency,
+                paintSp,
+                detail: response.candidatePanel != nil ? "sync=1" : "no_panel"
+            )
+        }
+
         return response.consumed
     }
 
     override func commitComposition(_ sender: Any!) {
+        pendingCandidateSequence = 0
         guard cachedIsComposing, let textClient = sender as? IMKTextInput else {
             return
         }
@@ -166,8 +255,13 @@ final class MixedInputController: IMKInputController {
     override func activateServer(_ sender: Any!) {
         super.activateServer(sender)
         let gen = nextGeneration()
+        pendingCandidateSequence = 0
         cachedIsComposing = false
         sessionCursorRect = nil
+        activeClientObject = sender as AnyObject?
+        runOnMainActor {
+            Self.activeController = self
+        }
         SharedRuntime.shared.contextProvider.clearSessionBuffer()
         SharedRuntime.shared.engineClient.notifySessionLifecycle(
             SessionLifecycleNotification(sessionID: sessionID, kind: .activate, generation: gen)
@@ -176,13 +270,18 @@ final class MixedInputController: IMKInputController {
 
     override func deactivateServer(_ sender: Any!) {
         let gen = nextGeneration()
+        pendingCandidateSequence = 0
         cachedIsComposing = false
         sessionCursorRect = nil
+        activeClientObject = nil
         SharedRuntime.shared.contextProvider.clearSessionBuffer()
         SharedRuntime.shared.engineClient.notifySessionLifecycle(
             SessionLifecycleNotification(sessionID: sessionID, kind: .deactivate, generation: gen)
         )
         runOnMainActor {
+            if Self.activeController === self {
+                Self.activeController = nil
+            }
             CandidateWindowController.shared.hide()
         }
         super.deactivateServer(sender)
@@ -237,10 +336,16 @@ final class MixedInputController: IMKInputController {
         }
 
         if let panelUpdate = response.candidatePanel {
+            let panelVersion = response.panelVersion
             runOnMainActor {
                 let uiSp = InteractionSignposts.begin("RenderCandidateWindow", generation: generation, sequence: sequence)
                 if panelUpdate.visible && !panelUpdate.candidates.isEmpty {
-                    self.renderCandidateWindow(panelUpdate, for: client)
+                    self.renderCandidateWindow(
+                        panelUpdate,
+                        panelVersion: panelVersion,
+                        for: client,
+                        allowClientRectQuery: true
+                    )
                 } else {
                     CandidateWindowController.shared.hide()
                 }
@@ -283,9 +388,14 @@ final class MixedInputController: IMKInputController {
     }
 
     @MainActor
-    private func renderCandidateWindow(_ update: CandidatePanelUpdate, for client: IMKTextInput) {
+    private func renderCandidateWindow(
+        _ update: CandidatePanelUpdate,
+        panelVersion: UInt64,
+        for client: IMKTextInput,
+        allowClientRectQuery: Bool
+    ) {
         var lineRect = sessionCursorRect ?? NSRect.zero
-        if lineRect == NSRect.zero {
+        if lineRect == NSRect.zero && allowClientRectQuery {
             client.attributes(forCharacterIndex: 0, lineHeightRectangle: &lineRect)
             if lineRect != NSRect.zero {
                 sessionCursorRect = lineRect
@@ -295,9 +405,15 @@ final class MixedInputController: IMKInputController {
             candidates: update.candidates,
             selectedIndex: update.selectedIndex,
             isExpanded: update.isExpanded,
+            panelVersion: panelVersion,
             near: lineRect,
             onSelect: { [weak self] clickedIndex in
-                self?.sendCommand(.selectCandidate(index: clickedIndex), client: client)
+                let renderedVersion = CandidateWindowController.shared.currentPanelVersion
+                self?.sendCommand(
+                    .selectCandidate(index: clickedIndex),
+                    expectedPanelVersion: renderedVersion > 0 ? renderedVersion : nil,
+                    client: client
+                )
             },
             onToggleExpand: { [weak self] in
                 self?.sendCommand(.toggleExpanded(pageSize: CandidateWindowController.pageSize), client: client)
@@ -305,18 +421,26 @@ final class MixedInputController: IMKInputController {
         )
     }
 
-    private func sendCommand(_ command: SessionCommandKind, client: IMKTextInput) {
+    private func sendCommand(
+        _ command: SessionCommandKind,
+        expectedPanelVersion: UInt64? = nil,
+        client: IMKTextInput
+    ) {
         let reqID = nextRequestIdentity()
         let req = SessionCommandRequest(
             sessionID: sessionID,
             generation: reqID.generation,
             sequence: reqID.sequence,
-            command: command
+            command: command,
+            expectedPanelVersion: expectedPanelVersion
         )
         if let response = SharedRuntime.shared.engineClient.handleSessionCommand(req),
            !response.droppedStale,
            response.generation == reqID.generation,
            response.sequence == reqID.sequence {
+            if response.consumed || !response.isComposing {
+                pendingCandidateSequence = 0
+            }
             applyResponse(response, generation: reqID.generation, sequence: reqID.sequence, client: client)
         } else {
             recoverFromEngineDisconnect(client: client)
@@ -327,12 +451,14 @@ final class MixedInputController: IMKInputController {
         // Always bump generation and reset the engine-side session — EVEN when `cachedIsComposing` is false
         // (e.g. a first-keystroke timeout), so a late-completing engine request can never leave ghost composition state.
         let resetGen = nextGeneration()
+        pendingCandidateSequence = 0
         SharedRuntime.shared.engineClient.notifySessionLifecycle(
             SessionLifecycleNotification(sessionID: sessionID, kind: .reset, generation: resetGen)
         )
         let wasComposing = cachedIsComposing
         cachedIsComposing = false
         sessionCursorRect = nil
+        activeClientObject = nil
         guard wasComposing else { return }
         client.setMarkedText(
             "",

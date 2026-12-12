@@ -12,6 +12,12 @@ public enum InteractionSignposts {
 
     public static let signposter = OSSignposter(subsystem: subsystem, category: category)
 
+    public enum Name {
+        public static let echoLatency: StaticString = "EchoLatency"
+        public static let candidatePaintLatency: StaticString = "CandidatePaintLatency"
+        public static let barrierWait: StaticString = "BarrierWait"
+    }
+
     public static func begin(
         _ name: StaticString,
         generation: UInt64,

@@ -427,6 +427,16 @@ final class EngineXPCTests: XCTestCase {
                 reply((try? JSONEncoder().encode(resp)) ?? Data())
             }
 
+            func awaitCandidates(requestData: Data, reply: @escaping (Data) -> Void) {
+                guard let req = try? JSONDecoder().decode(AwaitCandidatesRequest.self, from: requestData) else {
+                    reply(Data())
+                    return
+                }
+                host.awaitCandidatesAsync(req) { resp in
+                    reply((try? JSONEncoder().encode(resp)) ?? Data())
+                }
+            }
+
             func handleSessionCommand(requestData: Data, reply: @escaping (Data) -> Void) {
                 guard let req = try? JSONDecoder().decode(SessionCommandRequest.self, from: requestData) else {
                     reply(Data())

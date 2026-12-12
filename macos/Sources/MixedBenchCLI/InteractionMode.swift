@@ -20,6 +20,15 @@ private struct InteractionSummary: Codable {
     let gap_ms: Int
     let cold_handshake_ms: Double
     let first_keystroke_ms: Double
+    let echo_p50_ms: Double
+    let echo_p95_ms: Double
+    let echo_max_ms: Double
+    let candidate_paint_p50_ms: Double
+    let candidate_paint_p95_ms: Double
+    let candidate_paint_max_ms: Double
+    let candidates_pending_pct: Double
+    let barrier_wait_count: Int
+    let barrier_wait_p95_ms: Double
     let e2e_xpc_p50_ms: Double
     let e2e_xpc_p95_ms: Double
     let e2e_xpc_p99_ms: Double
@@ -102,6 +111,20 @@ private final class BenchXPCServiceHandler: NSObject, MixedInputEngineXPCProtoco
             responseByteSizes.append(data.count)
         }
         reply(data)
+    }
+
+    func awaitCandidates(requestData: Data, reply: @escaping (Data) -> Void) {
+        guard let req = try? JSONDecoder().decode(AwaitCandidatesRequest.self, from: requestData) else {
+            reply(Data())
+            return
+        }
+        host.awaitCandidatesAsync(req) { [weak self] resp in
+            let data = (try? JSONEncoder().encode(resp)) ?? Data()
+            self?.statsLock.withLock {
+                self?.responseByteSizes.append(data.count)
+            }
+            reply(data)
+        }
     }
 
     func handleSessionCommand(requestData: Data, reply: @escaping (Data) -> Void) {
@@ -199,6 +222,9 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
     var totalKeystrokes = 0
     var firstKeystrokeMs = 0.0
     var e2eMsSamples: [Double] = []
+    var paintMsSamples: [Double] = []
+    var pendingCount = 0
+    var barrierWaitMsSamples: [Double] = []
     var ipcCodecUsSamples: [Double] = []
     var hostOverheadUsSamples: [Double] = []
     var decodeMsSamples: [Double] = []
@@ -285,16 +311,40 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
             let e2eUs = Double(t1 &- t0) / 1_000.0
             let e2eMs = e2eUs / 1_000.0
 
+            var timingSource = resp.engineTimings
+            var paintMs = e2eMs
+            if resp.candidatesPending {
+                pendingCount += 1
+                let awaitReq = AwaitCandidatesRequest(
+                    sessionID: sessionID,
+                    generation: generation,
+                    sequence: seq,
+                    collectTimings: true
+                )
+                guard let awaitResp = client.awaitCandidates(awaitReq) else {
+                    fputs("Error: XPC timeout during awaitCandidates at case=\(testCase.id) k=\(idx + 1)\n", stderr)
+                    exit(1)
+                }
+                let t2 = DispatchTime.now().uptimeNanoseconds
+                paintMs = Double(t2 &- t0) / 1_000_000.0
+                if let asyncTimings = awaitResp.engineTimings {
+                    timingSource = asyncTimings
+                }
+            }
+
             if totalKeystrokes == 0 {
                 firstKeystrokeMs = e2eMs
             }
             totalKeystrokes += 1
             e2eMsSamples.append(e2eMs)
+            paintMsSamples.append(paintMs)
             bucketSamples[lengthBucketLabel(for: idx + 1), default: []].append(e2eMs)
 
-            if let et = resp.engineTimings {
-                ipcCodecUsSamples.append(max(0.0, e2eUs - et.totalUs))
-                hostOverheadUsSamples.append(max(0.0, et.totalUs - et.decodeUs))
+            if let echoEt = resp.engineTimings {
+                ipcCodecUsSamples.append(max(0.0, e2eUs - echoEt.totalUs))
+                hostOverheadUsSamples.append(max(0.0, echoEt.totalUs - echoEt.decodeUs))
+            }
+            if let et = timingSource {
                 decodeMsSamples.append(et.decodeUs / 1_000.0)
                 s1AneUsSamples.append(et.stage1AneUs)
                 if et.stage1AneUs > 0 {
@@ -363,6 +413,55 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
         )
     }
 
+    // Rollover Space Barrier probe (5 phrases without awaitCandidates before Space, honoring opts.gapMs)
+    let barrierPhrases = ["woys", "nihk", "python", "keyi", "dazi"]
+    for (pIdx, phrase) in barrierPhrases.enumerated() {
+        generation += 1
+        client.notifySessionLifecycle(
+            SessionLifecycleNotification(sessionID: sessionID, kind: .activate, generation: generation)
+        )
+        var bSeq: UInt64 = 0
+        for (cIdx, ch) in phrase.enumerated() {
+            bSeq += 1
+            let s = String(ch)
+            _ = client.handleKeyEvent(ShellKeyEvent(
+                sessionID: sessionID,
+                generation: generation,
+                sequence: bSeq,
+                kind: .keyDown,
+                keyCode: 0,
+                characters: s,
+                charactersIgnoringModifiers: s,
+                pageSize: 7,
+                context: cIdx == 0 ? TypingContext(precedingText: "测试") : nil
+            ))
+        }
+        if opts.gapMs > 0 {
+            Thread.sleep(forTimeInterval: Double(opts.gapMs) / 1000.0)
+        }
+        bSeq += 1
+        let spaceResp = client.handleKeyEvent(ShellKeyEvent(
+            sessionID: sessionID,
+            generation: generation,
+            sequence: bSeq,
+            kind: .keyDown,
+            keyCode: 49,
+            characters: " ",
+            charactersIgnoringModifiers: " ",
+            pageSize: 7,
+            collectTimings: true
+        ))
+        if let et = spaceResp?.engineTimings, et.barrierWaited {
+            barrierWaitMsSamples.append(et.barrierWaitUs / 1_000.0)
+        }
+        if pIdx + 1 < barrierPhrases.count {
+            generation += 1
+            client.notifySessionLifecycle(
+                SessionLifecycleNotification(sessionID: sessionID, kind: .reset, generation: generation)
+            )
+        }
+    }
+
     // Burst contention probe: 2 concurrent XPC clients firing 8 keystrokes each without inter-key delay
     let burstGroup = DispatchGroup()
     let burstLock = NSLock()
@@ -413,6 +512,15 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
     let e2eP95 = percentile(sortedE2E, 0.95)
     let e2eP99 = percentile(sortedE2E, 0.99)
     let e2eMax = sortedE2E.last ?? 0.0
+
+    let sortedPaint = paintMsSamples.sorted()
+    let paintP50 = percentile(sortedPaint, 0.50)
+    let paintP95 = percentile(sortedPaint, 0.95)
+    let paintMax = sortedPaint.last ?? 0.0
+    let pendingPct = totalKeystrokes > 0 ? Double(pendingCount) * 100.0 / Double(totalKeystrokes) : 0.0
+    let sortedBarrier = barrierWaitMsSamples.sorted()
+    let barrierWaitCount = barrierWaitMsSamples.count
+    let barrierWaitP95 = sortedBarrier.isEmpty ? 0.0 : percentile(sortedBarrier, 0.95)
 
     let sortedIPC = ipcCodecUsSamples.sorted()
     let ipcP50 = percentile(sortedIPC, 0.50)
@@ -481,9 +589,12 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
     let diagnostics = config.makeDiagnostics(neural: built.neural)
     fputs(
         String(
-            format: "[MixedBenchCLI] Interaction (Real Mach XPC, limit=210, gapMs=%d): cases=%d keystrokes=%d | Handshake=%.2f ms FirstKey=%.2f ms | E2E P50=%.3f ms P95=%.3f ms P99=%.3f ms Max=%.3f ms | >16.7ms: %d (%.2f%%) >33.3ms: %d (%.2f%%)\n",
+            format: "[MixedBenchCLI] Interaction (Real Mach XPC, limit=210, gapMs=%d): cases=%d keystrokes=%d | Handshake=%.2f ms FirstKey=%.2f ms | Echo P50=%.3f ms P95=%.3f ms P99=%.3f ms Max=%.3f ms | CandPaint P50=%.3f ms P95=%.3f ms Max=%.3f ms (Pending=%.1f%%) | BarrierWait count=%d P95=%.3f ms | >16.7ms: %d (%.2f%%) >33.3ms: %d (%.2f%%)\n",
             opts.gapMs, totalCases, totalKeystrokes, coldHandshakeMs, firstKeystrokeMs,
-            e2eP50, e2eP95, e2eP99, e2eMax, over1Frame, over1Pct, over2Frames, over2Pct
+            e2eP50, e2eP95, e2eP99, e2eMax,
+            paintP50, paintP95, paintMax, pendingPct,
+            barrierWaitCount, barrierWaitP95,
+            over1Frame, over1Pct, over2Frames, over2Pct
         ),
         stderr
     )
@@ -538,6 +649,15 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
             gap_ms: opts.gapMs,
             cold_handshake_ms: roundTo(coldHandshakeMs, decimals: 3),
             first_keystroke_ms: roundTo(firstKeystrokeMs, decimals: 3),
+            echo_p50_ms: roundTo(e2eP50, decimals: 4),
+            echo_p95_ms: roundTo(e2eP95, decimals: 4),
+            echo_max_ms: roundTo(e2eMax, decimals: 4),
+            candidate_paint_p50_ms: roundTo(paintP50, decimals: 4),
+            candidate_paint_p95_ms: roundTo(paintP95, decimals: 4),
+            candidate_paint_max_ms: roundTo(paintMax, decimals: 4),
+            candidates_pending_pct: roundTo(pendingPct, decimals: 2),
+            barrier_wait_count: barrierWaitCount,
+            barrier_wait_p95_ms: roundTo(barrierWaitP95, decimals: 4),
             e2e_xpc_p50_ms: roundTo(e2eP50, decimals: 4),
             e2e_xpc_p95_ms: roundTo(e2eP95, decimals: 4),
             e2e_xpc_p99_ms: roundTo(e2eP99, decimals: 4),
