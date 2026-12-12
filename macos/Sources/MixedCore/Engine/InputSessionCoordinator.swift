@@ -1631,7 +1631,11 @@ public final class InputSessionHost: @unchecked Sendable {
         saveSessionLocked(state, id: event.sessionID)
 
         decodeQueue.async { [weak self] in
-            self?.runDecodeJob(job)
+            guard let self else {
+                job.markSuperseded()
+                return
+            }
+            self.runDecodeJob(job)
         }
 
         // Invariant I3: release lock before waiting up to 4 ms!
@@ -1740,19 +1744,35 @@ public final class InputSessionHost: @unchecked Sendable {
         let tDec0 = DispatchTime.now().uptimeNanoseconds
         let engine = engineProvider()
         let preDecodeVersion = engine?.cacheVersion
+        final class CancelFlag: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _cancelled = false
+            var cancelled: Bool { lock.withLock { _cancelled } }
+            func markCancelled() { lock.withLock { _cancelled = true } }
+        }
+        let cancelFlag = CancelFlag()
         let decodedResult = performDecodeOutsideLock(
             engine: engine,
             decodeCode: job.decodeCode,
             context: job.context,
             limit: 210,
-            includePrefixes: true
+            includePrefixes: true,
+            isCancelled: { [weak self] in
+                if job.isSuperseded || (self?.isJobSuperseded(sessionID: job.sessionID, generation: job.generation, sequence: job.sequence) ?? true) {
+                    cancelFlag.markCancelled()
+                    return true
+                }
+                return false
+            }
         )
         let decodeNs = DispatchTime.now().uptimeNanoseconds &- tDec0
+        let wasCancelled = cancelFlag.cancelled
         emitDecodeSignpostEnd(
             decSp,
             decodeCode: job.decodeCode,
             candidateCount: decodedResult.candidates.count,
             hitCache: false,
+            cancelled: wasCancelled,
             stageTimings: decodedResult.stageTimings
         )
 
@@ -1762,7 +1782,10 @@ public final class InputSessionHost: @unchecked Sendable {
             lastKnownEngine = engine
         }
         if var state = sessions[job.sessionID], state.generation == job.generation {
-            if let engine,
+            if !wasCancelled,
+               state.session.isComposing,
+               !decodedResult.candidates.isEmpty,
+               let engine,
                preDecodeVersion == engine.cacheVersion,
                let cacheKey = makePrefixCacheKey(engine: engine, decodeCode: job.decodeCode, context: job.context) {
                 if state.prefixDecodeCache.count >= 64 {
@@ -1771,7 +1794,7 @@ public final class InputSessionHost: @unchecked Sendable {
                 state.prefixDecodeCache[cacheKey] = decodedResult.candidates
             }
 
-            if state.pendingDecodeJob?.id == job.id && !job.isSuperseded {
+            if !wasCancelled && state.pendingDecodeJob?.id == job.id && !job.isSuperseded {
                 state.normalPanel.set(decodedResult.candidates)
                 state.latestRenderedSequence = job.sequence
                 state.pendingDecodeJob = nil
@@ -2155,29 +2178,47 @@ public final class InputSessionHost: @unchecked Sendable {
         state.normalPanel.set(Self.fallbackCandidates(rawCode: decodeCode))
     }
 
+    func isJobSuperseded(sessionID: String, generation: UInt64, sequence: UInt64) -> Bool {
+        lock.withLock {
+            if generation > 0 {
+                let currentGen = activeGenerationBySession[sessionID] ?? 0
+                if generation != currentGen {
+                    return true
+                }
+            }
+            guard let state = sessions[sessionID] else {
+                return true
+            }
+            if generation > 0 && state.generation != generation {
+                return true
+            }
+            guard let pending = state.pendingDecodeJob else {
+                return true
+            }
+            return pending.generation != generation || pending.sequence != sequence || pending.isSuperseded
+        }
+    }
+
     private func performDecodeOutsideLock(
         engine: (any InputEngine)?,
         decodeCode: String,
         context: TypingContext,
         limit: Int,
-        includePrefixes: Bool
+        includePrefixes: Bool,
+        isCancelled: (@Sendable () -> Bool)? = nil
     ) -> (candidates: [Candidate], stageTimings: DecodeStageTimings) {
         guard let engine else {
             return (Self.fallbackCandidates(rawCode: decodeCode), DecodeStageTimings())
         }
         if let neural = engine as? NeuralEngine {
-            let rescorerGenBefore = neural.rescorer?.lastCallStats?.generation ?? 0
             let (cands, st) = neural.decodeWithTimings(
                 rawCode: decodeCode,
                 context: context,
                 limit: limit,
-                includePrefixes: includePrefixes
+                includePrefixes: includePrefixes,
+                isCancelled: isCancelled
             )
-            var capturedTimings = st
-            if let postStats = neural.rescorer?.lastCallStats, postStats.generation != rescorerGenBefore {
-                capturedTimings.rescorerStats = postStats
-            }
-            return (cands, capturedTimings)
+            return (cands, st)
         } else if let lex = engine as? LexiconEngine {
             let (cands, st) = lex.decodeWithTimings(
                 rawCode: decodeCode,
@@ -2421,6 +2462,7 @@ public final class InputSessionHost: @unchecked Sendable {
         decodeCode: String,
         candidateCount: Int,
         hitCache: Bool,
+        cancelled: Bool = false,
         stageTimings st: DecodeStageTimings
     ) {
         let s1aMs = Double(st.stage1AneNs) / 1_000_000.0
@@ -2435,8 +2477,8 @@ public final class InputSessionHost: @unchecked Sendable {
         let qosRaw: UInt32 = 0
         #endif
         var decDetail = String(
-            format: "len=%d cands=%d cache_hit=%d s1a=%.1f s1b=%.1f fbw=%.1f resc=%.1f prk=%.1f pfx=%.1f qos=0x%x",
-            decodeCode.count, candidateCount, hitCache ? 1 : 0, s1aMs, s1bMs, fbwMs, rescMs, prkMs, pfxMs, qosRaw
+            format: "len=%d cands=%d cache_hit=%d cancelled=%d s1a=%.1f s1b=%.1f fbw=%.1f resc=%.1f prk=%.1f pfx=%.1f qos=0x%x",
+            decodeCode.count, candidateCount, hitCache ? 1 : 0, cancelled ? 1 : 0, s1aMs, s1bMs, fbwMs, rescMs, prkMs, pfxMs, qosRaw
         )
         if let rs = st.rescorerStats {
             decDetail += " bucket=\(rs.bucketName)(\(rs.bucketSeqLen):\(rs.bucketMaxEdges)) P=\(rs.prefixTokens) nodes=\(rs.usedNodes) edges=\(rs.usedEdges) chunks=\(rs.chunkCount)"

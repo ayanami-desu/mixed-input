@@ -570,6 +570,91 @@ final class EchoFirstTests: XCTestCase {
         XCTAssertEqual(page1.markedText?.text, "ni'hk")
     }
 
+    func testIsJobSupersededAndStage1ToStage2CooperativeCancellation() throws {
+        // 1. Verify InputSessionHost.isJobSuperseded tracks active vs superseded/reset/generation transitions.
+        let mock = SlowMockEngine(
+            delayMs: 30,
+            map: [
+                "n": [makeCandidate("你", rawCode: "n")],
+                "ni": [makeCandidate("拟", rawCode: "ni")],
+            ]
+        )
+        let host = InputSessionHost(settings: AppSettingsSnapshot(), engineProvider: { mock })
+        let sid = "coop-cancel"
+
+        let r1 = host.handleKeyEvent(ShellKeyEvent(
+            sessionID: sid, generation: 1, sequence: 1, kind: .keyDown, keyCode: 0,
+            characters: "n", charactersIgnoringModifiers: "n"
+        ))
+        XCTAssertTrue(r1.candidatesPending)
+        XCTAssertEqual(mock.activeDecodeStarted.wait(timeout: .now() + 1.0), .success)
+        XCTAssertFalse(host.isJobSuperseded(sessionID: sid, generation: 1, sequence: 1))
+
+        let r2 = host.handleKeyEvent(ShellKeyEvent(
+            sessionID: sid, generation: 1, sequence: 2, kind: .keyDown, keyCode: 0,
+            characters: "i", charactersIgnoringModifiers: "i"
+        ))
+        XCTAssertTrue(r2.candidatesPending)
+        XCTAssertTrue(host.isJobSuperseded(sessionID: sid, generation: 1, sequence: 1))
+        XCTAssertFalse(host.isJobSuperseded(sessionID: sid, generation: 1, sequence: 2))
+
+        // Wait for seq=2 to finish, after which no pending decode job remains for seq=2.
+        let a2 = host.awaitCandidates(AwaitCandidatesRequest(sessionID: sid, generation: 1, sequence: 2))
+        XCTAssertEqual(a2.candidatePanel?.candidates, ["拟"])
+        XCTAssertTrue(host.isJobSuperseded(sessionID: sid, generation: 1, sequence: 2))
+
+        // 2. Wire InputSessionHost.isJobSuperseded into live NeuralEngine.decodeWithTimings between Stage-1 and Stage-2.
+        let appSupport = SettingsStore.appSupportDirectory
+        let lexURL = appSupport.appendingPathComponent("lexicon.bin")
+        let modelsDir = appSupport.appendingPathComponent("models/neural", isDirectory: true)
+        let schemeURL = PropertyTestHelpers.repoRootURL().appendingPathComponent("config/shuangpin/xiaohe.json")
+        guard FileManager.default.fileExists(atPath: lexURL.path),
+              FileManager.default.fileExists(atPath: modelsDir.appendingPathComponent("decoder.mlmodelc").path),
+              let mmap = MmapLexicon(url: lexURL),
+              let scheme = try? ShuangpinScheme.load(from: schemeURL) else {
+            return
+        }
+
+        let lex = LexiconStore()
+        lex.setPhoneticMap(mmap.buildSingleCharPhoneticMap())
+        let mem = UserMemory()
+        let fallback = LexiconEngine(scheme: scheme, lexicon: lex, mmapLexicon: mmap, userMemory: mem)
+        guard let neural = NeuralEngine(modelDirectory: modelsDir, fallback: fallback, userMemory: mem) else {
+            return
+        }
+
+        let liveHost = InputSessionHost(settings: AppSettingsSnapshot(), engineProvider: { mock })
+        let liveSid = "coop-cancel-live"
+        _ = liveHost.handleKeyEvent(ShellKeyEvent(
+            sessionID: liveSid, generation: 1, sequence: 1, kind: .keyDown, keyCode: 0,
+            characters: "y", charactersIgnoringModifiers: "y"
+        ))
+        XCTAssertEqual(mock.activeDecodeStarted.wait(timeout: .now() + 1.0), .success)
+
+        final class CheckCounter: @unchecked Sendable { var calls = 0 }
+        let counter = CheckCounter()
+        let (cands, timings) = neural.decodeWithTimings(
+            rawCode: "yiyi",
+            context: TypingContext(),
+            limit: 8,
+            isCancelled: {
+                counter.calls += 1
+                if counter.calls == 2 {
+                    // Supersede seq=1 right after Stage-1 finishes and before Stage-2 Rescorer runs.
+                    _ = liveHost.handleKeyEvent(ShellKeyEvent(
+                        sessionID: liveSid, generation: 1, sequence: 2, kind: .keyDown, keyCode: 0,
+                        characters: "i", charactersIgnoringModifiers: "i"
+                    ))
+                }
+                return liveHost.isJobSuperseded(sessionID: liveSid, generation: 1, sequence: 1)
+            }
+        )
+        XCTAssertTrue(cands.isEmpty, "Job superseded between Stage-1 and Stage-2 must abort and return empty")
+        XCTAssertGreaterThan(timings.stage1AneNs, 0, "Stage-1 ANE should have executed before superseding keystroke")
+        XCTAssertEqual(timings.rescorerNs, 0, "Stage-2 Rescorer must be skipped when superseded")
+        XCTAssertNil(timings.rescorerStats)
+    }
+
     func testShellEchoFirstInvariantsInMixedInputControllerSource() throws {
         let controllerSrc = try PropertyTestHelpers.loadSwiftSources(inRelativeDir: "macos/Sources/MixedInputApp")
         XCTAssertTrue(controllerSrc.contains("activeController"), "Invariant I1: shell must guard singleton CandidateWindowController with activeController")

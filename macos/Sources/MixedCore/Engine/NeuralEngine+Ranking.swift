@@ -178,10 +178,15 @@ extension NeuralEngine {
             ) {
                 skippedRescorerHighConfidence = true
             } else {
+                var stats: RescorerCallStats? = nil
                 rescorerScores = rescorer.scoreCandidates(
                     context: context.precedingText,
-                    candidates: mergedFsa.prefix(scoreN).map(\.text)
+                    candidates: mergedFsa.prefix(scoreN).map(\.text),
+                    stats: &stats
                 )
+                if let timings {
+                    timings.pointee.rescorerStats = stats
+                }
             }
         }
         if let timings { timings.pointee.rescorerNs = DispatchTime.now().uptimeNanoseconds &- tRes0 }
@@ -348,14 +353,22 @@ extension NeuralEngine {
 
         let tRes0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
         let scoreN = min(base.count, rescorer.batchSize)
+        var stats: RescorerCallStats? = nil
         guard let lmScores = rescorer.scoreCandidates(
             context: trimmedCtx,
-            candidates: base.prefix(scoreN).map(\.text)
+            candidates: base.prefix(scoreN).map(\.text),
+            stats: &stats
         ), lmScores.count == scoreN, let maxLM = lmScores.max() else {
-            if let timings { timings.pointee.rescorerNs = DispatchTime.now().uptimeNanoseconds &- tRes0 }
+            if let timings {
+                timings.pointee.rescorerNs = DispatchTime.now().uptimeNanoseconds &- tRes0
+                timings.pointee.rescorerStats = stats
+            }
             return Array(base.prefix(limit))
         }
-        if let timings { timings.pointee.rescorerNs = DispatchTime.now().uptimeNanoseconds &- tRes0 }
+        if let timings {
+            timings.pointee.rescorerNs = DispatchTime.now().uptimeNanoseconds &- tRes0
+            timings.pointee.rescorerStats = stats
+        }
 
         let tPost0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
         let baseTop = base[0].score

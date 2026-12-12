@@ -11,7 +11,8 @@ final class MixedInputController: IMKInputController {
     private static weak var activeController: MixedInputController?
     private static let awaitCandidatesQueue = DispatchQueue(
         label: "io.mixedinput.shell.awaitCandidates",
-        qos: .userInteractive
+        qos: .userInteractive,
+        attributes: .concurrent
     )
 
     private let sessionID = UUID().uuidString
@@ -59,10 +60,11 @@ final class MixedInputController: IMKInputController {
     private func handleEngineInterruptedNotification() {
         _ = nextGeneration()
         pendingCandidateSequence = 0
+        let wasComposing = cachedIsComposing
         cachedIsComposing = false
         sessionCursorRect = nil
         activeClientObject = nil
-        if let textClient = client() {
+        if wasComposing, let textClient = client() {
             textClient.setMarkedText(
                 "",
                 selectionRange: NSRange(location: 0, length: 0),
@@ -176,7 +178,7 @@ final class MixedInputController: IMKInputController {
                 generation: reqID.generation,
                 sequence: reqID.sequence
             )
-            Self.awaitCandidatesQueue.async { [weak self] in
+            Self.awaitCandidatesQueue.async {
                 let asyncResp = SharedRuntime.shared.engineClient.awaitCandidates(awaitReq)
                 Task { @MainActor [weak self] in
                     guard let self else {
@@ -337,7 +339,8 @@ final class MixedInputController: IMKInputController {
 
         if let panelUpdate = response.candidatePanel {
             let panelVersion = response.panelVersion
-            runOnMainActor {
+            runOnMainActor { [weak self] in
+                guard let self else { return }
                 let uiSp = InteractionSignposts.begin("RenderCandidateWindow", generation: generation, sequence: sequence)
                 if panelUpdate.visible && !panelUpdate.candidates.isEmpty {
                     self.renderCandidateWindow(
@@ -401,22 +404,33 @@ final class MixedInputController: IMKInputController {
                 sessionCursorRect = lineRect
             }
         }
+        let weakClientObj = client as AnyObject
         CandidateWindowController.shared.show(
             candidates: update.candidates,
             selectedIndex: update.selectedIndex,
             isExpanded: update.isExpanded,
             panelVersion: panelVersion,
             near: lineRect,
-            onSelect: { [weak self] clickedIndex in
+            onSelect: { [weak self, weak weakClientObj] clickedIndex in
+                guard let self,
+                      self === Self.activeController,
+                      let textClient = (self.client() as? IMKTextInput) ?? (weakClientObj as? IMKTextInput) ?? (self.activeClientObject as? IMKTextInput) else {
+                    return
+                }
                 let renderedVersion = CandidateWindowController.shared.currentPanelVersion
-                self?.sendCommand(
+                self.sendCommand(
                     .selectCandidate(index: clickedIndex),
                     expectedPanelVersion: renderedVersion > 0 ? renderedVersion : nil,
-                    client: client
+                    client: textClient
                 )
             },
-            onToggleExpand: { [weak self] in
-                self?.sendCommand(.toggleExpanded(pageSize: CandidateWindowController.pageSize), client: client)
+            onToggleExpand: { [weak self, weak weakClientObj] in
+                guard let self,
+                      self === Self.activeController,
+                      let textClient = (self.client() as? IMKTextInput) ?? (weakClientObj as? IMKTextInput) ?? (self.activeClientObject as? IMKTextInput) else {
+                    return
+                }
+                self.sendCommand(.toggleExpanded(pageSize: CandidateWindowController.pageSize), client: textClient)
             }
         )
     }
