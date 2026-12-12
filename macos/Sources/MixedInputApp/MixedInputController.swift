@@ -2,45 +2,20 @@ import AppKit
 import InputMethodKit
 import MixedCore
 
-/// Main macOS `IMKInputController` handling:
-/// - Xiaohe Shuangpin + English no-switch input
-/// - Instant Chinese/Mixed <-> Pure English mode switching (Shift tap, Caps Lock pass-through, menu bar)
-/// - Space smart auto-space (`git` + Space + `status` -> `git status`)
-/// - Pagination (`↑`/`↓`/`←`/`→`, `Tab`, `-`/`=`, `PageUp`/`PageDown`, `1~7`, mouse click)
-/// - Full context-aware Chinese/English punctuation with paired quotes
-/// - Native macOS input method menu bar preferences (`menu()`)
+/// Ultra-thin macOS `IMKInputController` shell.
+/// Forwards keystrokes, lifecycle events, and candidate clicks to the out-of-process
+/// `MixedInputEngine.xpc` (`InputSessionHost`) and applies its declarative UI/text updates.
 @objc(MixedInputController)
 final class MixedInputController: IMKInputController {
-    internal struct FeedbackRecord {
-        let rawCode: String
-        let chosenText: String
-        let skippedTopTexts: [String]
-    }
+    private let sessionID = UUID().uuidString
+    private var cachedIsComposing: Bool = false
+    private var sessionCursorRect: NSRect?
 
-    internal struct LearnedCommitState {
-        let records: [FeedbackRecord]
-        let precedingText: String
-        let appPrior: AppLanguagePrior
-        let committedLength: Int
-        var deletedChars: Int
-        let timestamp: TimeInterval
+    deinit {
+        SharedRuntime.shared.engineClient.notifySessionLifecycle(
+            SessionLifecycleNotification(sessionID: sessionID, kind: .deactivate)
+        )
     }
-
-    internal var session = CompositionSession()
-    internal var normalPanel = CandidatePresentationState()
-    internal var pendingEnglishAutoSpace: Bool = false
-    internal var quoteState = PairedQuoteState()
-    internal var punctuationFlipState = PunctuationFlipState()
-    internal var pendingPartialSkippedFeedback: [String: [String]] = [:]
-    private var shiftTapDetector = ShiftTapDetector()
-    internal var lastLearnedCommit: LearnedCommitState?
-    internal var recentUndoneCommit: (rawCode: String, text: String, timestamp: TimeInterval)?
-    internal var lastCommitTop5: [String] = []
-    internal var lastCommitChosenRank: Int = 0
-    /// Cached base context & anchor cursor rect for the active composition session so keystrokes 2..N
-    /// skip cross-process IMK/Accessibility IPC round-trips completely.
-    internal var sessionBaseContext: TypingContext?
-    internal var sessionCursorRect: NSRect?
 
     override func recognizedEvents(_ sender: Any!) -> Int {
         Int(NSEvent.EventTypeMask.keyDown.rawValue | NSEvent.EventTypeMask.flagsChanged.rawValue)
@@ -51,18 +26,22 @@ final class MixedInputController: IMKInputController {
             return false
         }
 
+        let modifiers = Self.encodeModifiers(event.modifierFlags)
+
         if event.type == .flagsChanged {
-            if SharedRuntime.shared.settings.enableShiftToggleEnglish {
-                let hasShift = event.modifierFlags.contains(.shift)
-                let otherMods = event.modifierFlags.intersection([.command, .control, .option, .function])
-                if shiftTapDetector.handleFlagsChanged(
-                    keyCode: event.keyCode,
-                    hasShift: hasShift,
-                    hasOtherModifiers: !otherMods.isEmpty,
-                    timestamp: event.timestamp
-                ) {
-                    toggleInputMode(client: textClient, showIndicator: true)
-                }
+            guard SharedRuntime.shared.settings.enableShiftToggleEnglish else {
+                return false
+            }
+            let shellEvent = ShellKeyEvent(
+                sessionID: sessionID,
+                kind: .flagsChanged,
+                keyCode: event.keyCode,
+                modifiers: modifiers,
+                timestamp: event.timestamp,
+                pageSize: CandidateWindowController.pageSize
+            )
+            if let response = SharedRuntime.shared.engineClient.handleKeyEvent(shellEvent) {
+                applyResponse(response, client: textClient)
             }
             return false
         }
@@ -71,101 +50,120 @@ final class MixedInputController: IMKInputController {
             return false
         }
 
-        shiftTapDetector.recordKeyDown()
-
-        let currentMode = SharedRuntime.shared.inputMode
-        if currentMode == .english {
-            punctuationFlipState.reset()
-            if session.isComposing {
-                clearComposition(client: textClient)
-            }
+        // Fast local pass-through in pure English mode when idle and Shift isn't held
+        // (avoids unnecessary XPC calls while still letting Shift+key cancel Shift-tap detection).
+        if SharedRuntime.shared.inputMode == .english
+            && !cachedIsComposing
+            && !modifiers.contains(.shift) {
             return false
         }
 
-        let hasShift = event.modifierFlags.contains(.shift)
-        let hasControl = event.modifierFlags.contains(.control)
-        let hasOption = event.modifierFlags.contains(.option)
-        let hasCommand = event.modifierFlags.contains(.command)
-
         let chars = event.characters ?? ""
         let charsIgnoringMods = event.charactersIgnoringModifiers ?? ""
-        let allowOptionDigit = session.isComposing
-            && hasOption
-            && !hasCommand
-            && !hasControl
-            && !hasShift
-            && CompositionKeyRouter.literalDigit(
-                keyCode: event.keyCode,
-                charactersIgnoringModifiers: charsIgnoringMods
-            ) != nil
-        let hasBlockedMods = hasCommand
-            || hasControl
-            || (hasOption && !allowOptionDigit)
-        let pageSize = CandidateWindowController.pageSize
 
-        let topCandidateIsEnglish = normalPanel.candidates.first.map {
-            !$0.text.contains(where: MixedTextFormatter.isCJK)
-        } ?? false
-        let tailSegment = normalPanel.candidates.first?.segments.last
-        let tailSegmentIsEnglish = tailSegment?.isEnglish ?? false
-        let charBeforeCursor = session.charBeforeCursor
-        let tailCharIsTechOrDigit = charBeforeCursor.map {
-            $0.isNumber || $0 == "-" || $0 == "." || $0 == "_" || $0 == ":"
-        } ?? false
-        let hasEnglishTailInTop3 = normalPanel.candidates.prefix(3).contains {
-            guard let lastSeg = $0.segments.last else { return false }
-            return lastSeg.isEnglish && lastSeg.rawSlice.count >= 2
+        // Capture IMK/AX context ONLY when idle and the key may start composition or emit punctuation.
+        var capturedContext: TypingContext?
+        var selectionLocation: Int?
+        var selectionLength: Int?
+        if !cachedIsComposing,
+           !modifiers.contains(.command),
+           !modifiers.contains(.control),
+           !modifiers.contains(.option),
+           let first = chars.first,
+           first.isASCII,
+           let ascii = first.asciiValue,
+           ascii >= 0x21 && ascii <= 0x7E {
+            let sel = textClient.selectedRange()
+            if sel.location != NSNotFound {
+                selectionLocation = sel.location
+                selectionLength = sel.length
+            }
+            capturedContext = captureContext(from: textClient, cachedSelectedRange: sel)
         }
-        let allowHyphenInToken = session.isComposing
-            && !normalPanel.isExpanded
-            && normalPanel.selectedIndex < pageSize
-            && charBeforeCursor != nil
-            && charBeforeCursor != "-"
-            && (topCandidateIsEnglish || tailSegmentIsEnglish || tailCharIsTechOrDigit || hasEnglishTailInTop3)
 
-        let action = CompositionKeyRouter.route(
+        let shellEvent = ShellKeyEvent(
+            sessionID: sessionID,
+            kind: .keyDown,
             keyCode: event.keyCode,
             characters: chars,
-            hasCommandControlOption: hasBlockedMods,
-            isComposing: session.isComposing,
-            rawBufferLastChar: charBeforeCursor,
-            candidateCount: normalPanel.candidates.count,
-            selectedIndex: normalPanel.selectedIndex,
-            pageSize: pageSize,
-            inputMode: currentMode,
-            isCapsLockOn: event.modifierFlags.contains(.capsLock),
-            isExpanded: normalPanel.isExpanded,
-            hasShift: hasShift,
-            hasControl: hasControl,
-            hasOption: hasOption,
             charactersIgnoringModifiers: charsIgnoringMods,
-            allowHyphenInToken: allowHyphenInToken
+            modifiers: modifiers,
+            timestamp: event.timestamp,
+            pageSize: CandidateWindowController.pageSize,
+            context: capturedContext,
+            selectionLocation: selectionLocation,
+            selectionLength: selectionLength
         )
 
-        switch action {
-        case .passThrough:
-            punctuationFlipState.reset()
-            let effect = CompositionKeyRouter.passThroughEffect(
-                keyCode: event.keyCode,
-                characters: chars,
-                hasCommand: hasCommand,
-                hasControl: hasControl,
-                hasOption: hasOption
-            )
-            if effect.clearsPendingEnglishAutoSpace {
-                pendingEnglishAutoSpace = false
-            }
-            if effect.triggersBackspaceUndo {
-                handlePostCommitBackspaceUndo()
+        guard let response = SharedRuntime.shared.engineClient.handleKeyEvent(shellEvent) else {
+            recoverFromEngineDisconnect(client: textClient)
+            return false
+        }
+        applyResponse(response, client: textClient)
+        return response.consumed
+    }
+
+    override func commitComposition(_ sender: Any!) {
+        guard cachedIsComposing, let textClient = sender as? IMKTextInput else {
+            return
+        }
+        let req = SessionCommandRequest(sessionID: sessionID, command: .commitComposition)
+        if let response = SharedRuntime.shared.engineClient.handleSessionCommand(req) {
+            applyResponse(response, client: textClient)
+        } else {
+            recoverFromEngineDisconnect(client: textClient)
+        }
+    }
+
+    override func activateServer(_ sender: Any!) {
+        super.activateServer(sender)
+        cachedIsComposing = false
+        sessionCursorRect = nil
+        SharedRuntime.shared.contextProvider.clearSessionBuffer()
+        SharedRuntime.shared.engineClient.notifySessionLifecycle(
+            SessionLifecycleNotification(sessionID: sessionID, kind: .activate)
+        )
+    }
+
+    override func deactivateServer(_ sender: Any!) {
+        cachedIsComposing = false
+        sessionCursorRect = nil
+        SharedRuntime.shared.contextProvider.clearSessionBuffer()
+        SharedRuntime.shared.engineClient.notifySessionLifecycle(
+            SessionLifecycleNotification(sessionID: sessionID, kind: .deactivate)
+        )
+        runOnMainActor {
+            CandidateWindowController.shared.hide()
+            ModeIndicatorWindowController.shared.hide()
+        }
+        super.deactivateServer(sender)
+    }
+
+    // MARK: - Declarative Response Application
+
+    private func applyResponse(_ response: ShellActionResponse, client: IMKTextInput) {
+        cachedIsComposing = response.isComposing
+        SharedRuntime.shared.inputMode = response.inputMode
+
+        for commit in response.commits {
+            if commit.replaceBackwardCount > 0 {
+                let sel = client.selectedRange()
+                if sel.location != NSNotFound, sel.length == 0, sel.location >= commit.replaceBackwardCount {
+                    let replaceRange = NSRange(
+                        location: sel.location - commit.replaceBackwardCount,
+                        length: commit.replaceBackwardCount
+                    )
+                    client.insertText(commit.text, replacementRange: replaceRange)
+                } else {
+                    client.insertText(commit.text, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+                }
             } else {
-                lastLearnedCommit = nil
+                client.insertText(commit.text, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
             }
-            if effect.resetsQuoteState {
-                quoteState.reset()
-            }
-            switch effect.sessionBufferUpdate {
-            case .none:
-                break
+        }
+
+        for cmd in response.contextBufferCommands {
+            switch cmd {
             case .clear:
                 SharedRuntime.shared.contextProvider.clearSessionBuffer()
             case .deleteLast(let count):
@@ -173,187 +171,167 @@ final class MixedInputController: IMKInputController {
             case .append(let text):
                 SharedRuntime.shared.contextProvider.appendCommittedText(text)
             }
-            return false
+        }
 
-        case .deleteHighlightedCandidate:
-            punctuationFlipState.reset()
-            forgetHighlightedCandidate(client: textClient)
-            return true
+        if response.resetCursorRect {
+            sessionCursorRect = nil
+        }
 
-        case .backspace:
-            punctuationFlipState.reset()
-            pendingEnglishAutoSpace = false
-            lastLearnedCommit = nil
-            let unlockedSegment = (session.cursorOffset == 0) ? session.lockedSegments.last : nil
-            if session.backspace() {
-                if let unlockedSegment {
-                    pendingPartialSkippedFeedback.removeValue(
-                        forKey: feedbackKey(rawCode: unlockedSegment.rawCode, text: unlockedSegment.text)
-                    )
+        if let marked = response.markedText {
+            applyMarkedText(marked, client: client)
+        }
+
+        let panelUpdate = response.candidatePanel
+        let hideIndicator = response.hideModeIndicator
+        let showIndicatorMode = response.showModeIndicator
+        if panelUpdate != nil || hideIndicator || showIndicatorMode != nil {
+            runOnMainActor {
+                if hideIndicator {
+                    ModeIndicatorWindowController.shared.hide()
                 }
-                refreshCandidates(client: textClient)
-            }
-            return true
-
-        case .forwardDelete:
-            punctuationFlipState.reset()
-            pendingEnglishAutoSpace = false
-            lastLearnedCommit = nil
-            if session.forwardDelete() {
-                refreshCandidates(client: textClient)
-            }
-            return true
-
-        case .moveCursorLeft:
-            punctuationFlipState.reset()
-            if session.moveCursorLeft() {
-                updateMarkedText(client: textClient)
-            }
-            return true
-
-        case .moveCursorRight:
-            punctuationFlipState.reset()
-            if session.moveCursorRight() {
-                updateMarkedText(client: textClient)
-            }
-            return true
-
-        case .clearComposition:
-            punctuationFlipState.reset()
-            clearComposition(client: textClient)
-            return true
-
-        case .commitSelected:
-            punctuationFlipState.reset()
-            selectCandidate(at: normalPanel.selectedIndex, client: textClient)
-            return true
-
-        case .commitRawBuffer:
-            punctuationFlipState.reset()
-            let result = session.commitRawAll(formatter: SharedRuntime.shared.formatter)
-            finalizeCommitResult(result, client: textClient, recordLearning: false)
-            return true
-
-        case .moveSelection(let newIndex):
-            punctuationFlipState.reset()
-            if normalPanel.applyMove(to: newIndex, pageSize: pageSize) {
-                presentActivePanel(client: textClient)
-            }
-            return true
-
-        case .paginate(let newIndex):
-            punctuationFlipState.reset()
-            if normalPanel.applyPaginate(to: newIndex, pageSize: pageSize) {
-                presentActivePanel(client: textClient)
-            }
-            return true
-
-        case .setExpanded(let expanded, let newIndex):
-            punctuationFlipState.reset()
-            if normalPanel.applySetExpanded(expanded, to: newIndex, pageSize: pageSize) {
-                presentActivePanel(client: textClient)
-            }
-            return true
-
-        case .selectCandidate(let index):
-            punctuationFlipState.reset()
-            selectCandidate(at: index, client: textClient)
-            return true
-
-        case .appendRawChar(let ch):
-            punctuationFlipState.reset()
-            lastLearnedCommit = nil
-            session.append(ch)
-            refreshCandidates(client: textClient)
-            return true
-
-        case .handlePunctuation(let ch):
-            lastLearnedCommit = nil
-            let wasComposing = session.isComposing
-            if wasComposing {
-                commitAllComposition(client: textClient)
-                punctuationFlipState.reset()
-            }
-            pendingEnglishAutoSpace = false
-
-            if SharedRuntime.shared.settings.enablePunctuationTapFlip,
-               !wasComposing,
-               let flip = punctuationFlipState.tryFlip(key: ch, now: event.timestamp) {
-                let sel = textClient.selectedRange()
-                if sel.location != NSNotFound, sel.length == 0, sel.location >= flip.deleteCount {
-                    let replaceRange = NSRange(location: sel.location - flip.deleteCount, length: flip.deleteCount)
-                    textClient.insertText(flip.replacement, replacementRange: replaceRange)
-                    SharedRuntime.shared.contextProvider.deleteLastCharacters(flip.deleteCount)
-                    SharedRuntime.shared.contextProvider.appendCommittedText(flip.replacement)
-                    if SharedRuntime.shared.settings.enableFrictionLogging {
-                        let flipCtx = captureContext(from: textClient)
-                        SharedRuntime.shared.frictionLogger.log(
-                            type: .punctuationFlip,
-                            context: flipCtx,
-                            rawCode: String(ch),
-                            chosenText: flip.replacement
-                        )
+                if let panelUpdate {
+                    if panelUpdate.visible && !panelUpdate.candidates.isEmpty {
+                        self.renderCandidateWindow(panelUpdate, for: client)
+                    } else {
+                        CandidateWindowController.shared.hide()
                     }
-                    return true
+                }
+                if let mode = showIndicatorMode {
+                    var lineRect = NSRect.zero
+                    client.attributes(forCharacterIndex: 0, lineHeightRectangle: &lineRect)
+                    ModeIndicatorWindowController.shared.show(mode: mode, near: lineRect)
                 }
             }
-
-            let updatedCtx = captureContext(from: textClient)
-            let punct = SharedRuntime.shared.formatter.formatPunctuation(
-                ch,
-                precedingText: updatedCtx.precedingText,
-                quoteState: &quoteState,
-                appPrior: updatedCtx.appPrior
-            )
-            textClient.insertText(punct, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
-            SharedRuntime.shared.contextProvider.appendCommittedText(punct)
-            if SharedRuntime.shared.settings.enablePunctuationTapFlip {
-                punctuationFlipState.record(key: ch, emitted: punct, timestamp: event.timestamp)
-            } else {
-                punctuationFlipState.reset()
-            }
-            return true
         }
     }
 
-    override func commitComposition(_ sender: Any!) {
-        shiftTapDetector.reset()
-        punctuationFlipState.reset()
-        guard session.isComposing, let textClient = sender as? IMKTextInput else {
-            pendingEnglishAutoSpace = false
+    private func applyMarkedText(_ marked: MarkedTextUpdate, client: IMKTextInput) {
+        if marked.text.isEmpty {
+            client.setMarkedText(
+                "",
+                selectionRange: NSRange(location: 0, length: 0),
+                replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
+            )
             return
         }
-        commitAllComposition(client: textClient)
-        pendingEnglishAutoSpace = false
-    }
 
-    override func activateServer(_ sender: Any!) {
-        super.activateServer(sender)
-        sessionBaseContext = nil
-        sessionCursorRect = nil
-        shiftTapDetector.reset()
-        punctuationFlipState.reset()
-        SharedRuntime.shared.contextProvider.clearSessionBuffer()
-        SharedRuntime.shared.refreshWorkspaceAsync()
-    }
+        let nsText = marked.text as NSString
+        let totalLen = nsText.length
+        let caretLoc = min(max(0, marked.utf16CursorLocation), totalLen)
+        let attr = NSMutableAttributedString(string: marked.text)
 
-    override func deactivateServer(_ sender: Any!) {
-        session.clear()
-        sessionBaseContext = nil
-        sessionCursorRect = nil
-        normalPanel.reset()
-        pendingPartialSkippedFeedback.removeAll()
-        pendingEnglishAutoSpace = false
-        lastLearnedCommit = nil
-        quoteState.reset()
-        punctuationFlipState.reset()
-        shiftTapDetector.reset()
-        SharedRuntime.shared.contextProvider.clearSessionBuffer()
-        Task { @MainActor in
-            CandidateWindowController.shared.hide()
-            ModeIndicatorWindowController.shared.hide()
+        if marked.isEditingMidString {
+            if caretLoc > 0 {
+                attr.addAttributes(
+                    [
+                        .underlineStyle: NSUnderlineStyle.thick.rawValue,
+                        .markedClauseSegment: 0,
+                    ],
+                    range: NSRange(location: 0, length: caretLoc)
+                )
+            }
+            if caretLoc < totalLen {
+                attr.addAttributes(
+                    [
+                        .underlineStyle: NSUnderlineStyle.single.rawValue,
+                        .foregroundColor: NSColor.secondaryLabelColor,
+                        .markedClauseSegment: 1,
+                    ],
+                    range: NSRange(location: caretLoc, length: totalLen - caretLoc)
+                )
+            }
+        } else if totalLen > 0 {
+            attr.addAttributes(
+                [
+                    .underlineStyle: NSUnderlineStyle.single.rawValue,
+                    .markedClauseSegment: 0,
+                ],
+                range: NSRange(location: 0, length: totalLen)
+            )
         }
-        super.deactivateServer(sender)
+
+        client.setMarkedText(
+            attr,
+            selectionRange: NSRange(location: caretLoc, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
+        )
+    }
+
+    @MainActor
+    private func renderCandidateWindow(_ update: CandidatePanelUpdate, for client: IMKTextInput) {
+        var lineRect = sessionCursorRect ?? NSRect.zero
+        if lineRect == NSRect.zero {
+            client.attributes(forCharacterIndex: 0, lineHeightRectangle: &lineRect)
+            if lineRect != NSRect.zero {
+                sessionCursorRect = lineRect
+            }
+        }
+        CandidateWindowController.shared.show(
+            candidates: update.candidates,
+            selectedIndex: update.selectedIndex,
+            isExpanded: update.isExpanded,
+            near: lineRect,
+            onSelect: { [weak self] clickedIndex in
+                self?.sendCommand(.selectCandidate(index: clickedIndex), client: client)
+            },
+            onToggleExpand: { [weak self] in
+                self?.sendCommand(.toggleExpanded(pageSize: CandidateWindowController.pageSize), client: client)
+            }
+        )
+    }
+
+    private func sendCommand(_ command: SessionCommandKind, client: IMKTextInput) {
+        let req = SessionCommandRequest(sessionID: sessionID, command: command)
+        if let response = SharedRuntime.shared.engineClient.handleSessionCommand(req) {
+            applyResponse(response, client: client)
+        } else {
+            recoverFromEngineDisconnect(client: client)
+        }
+    }
+
+    private func recoverFromEngineDisconnect(client: IMKTextInput) {
+        guard cachedIsComposing else { return }
+        cachedIsComposing = false
+        sessionCursorRect = nil
+        client.setMarkedText(
+            "",
+            selectionRange: NSRange(location: 0, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
+        )
+        runOnMainActor {
+            CandidateWindowController.shared.hide()
+        }
+    }
+
+    private func captureContext(from client: IMKTextInput, cachedSelectedRange: NSRange) -> TypingContext {
+        SharedRuntime.shared.contextProvider.captureContext {
+            guard cachedSelectedRange.location != NSNotFound else { return nil }
+            if cachedSelectedRange.location == 0 {
+                return cachedSelectedRange.length == 0 ? "" : nil
+            }
+            let length = min(64, cachedSelectedRange.location)
+            let range = NSRange(location: cachedSelectedRange.location - length, length: length)
+            return client.attributedSubstring(from: range)?.string
+        }
+    }
+
+    private func runOnMainActor(_ work: @escaping @MainActor () -> Void) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated(work)
+        } else {
+            Task { @MainActor in work() }
+        }
+    }
+
+    private static func encodeModifiers(_ flags: NSEvent.ModifierFlags) -> KeyEventModifiers {
+        var out: KeyEventModifiers = []
+        if flags.contains(.shift) { out.insert(.shift) }
+        if flags.contains(.control) { out.insert(.control) }
+        if flags.contains(.option) { out.insert(.option) }
+        if flags.contains(.command) { out.insert(.command) }
+        if flags.contains(.capsLock) { out.insert(.capsLock) }
+        if flags.contains(.function) { out.insert(.function) }
+        return out
     }
 
     // MARK: - Native macOS Input Method Menu Bar Preferences
@@ -432,16 +410,16 @@ final class MixedInputController: IMKInputController {
     }
 
     @objc private func switchToChineseMixedMode(_ sender: Any?) {
-        setInputMode(.chineseMixed, client: client(), showIndicator: true)
+        setInputModeViaEngine(.chineseMixed)
     }
 
     @objc private func switchToEnglishMode(_ sender: Any?) {
-        setInputMode(.english, client: client(), showIndicator: true)
+        setInputModeViaEngine(.english)
     }
 
     @objc private func toggleShiftSwitch(_ sender: Any?) {
         SharedRuntime.shared.settings.enableShiftToggleEnglish.toggle()
-        shiftTapDetector.reset()
+        SharedRuntime.shared.syncEngineSettings()
     }
 
     @objc private func togglePanguSpacing(_ sender: Any?) {
@@ -456,7 +434,7 @@ final class MixedInputController: IMKInputController {
 
     @objc private func togglePunctuationTapFlip(_ sender: Any?) {
         SharedRuntime.shared.settings.enablePunctuationTapFlip.toggle()
-        punctuationFlipState.reset()
+        SharedRuntime.shared.syncEngineSettings()
     }
 
     @objc private func toggleFuzzyTyping(_ sender: Any?) {
@@ -478,41 +456,26 @@ final class MixedInputController: IMKInputController {
 
     @objc private func toggleFrictionLogging(_ sender: Any?) {
         SharedRuntime.shared.settings.enableFrictionLogging.toggle()
+        SharedRuntime.shared.syncEngineSettings()
     }
 
     @objc private func requestAccessibility(_ sender: Any?) {
         SharedRuntime.shared.requestAccessibilityPermission()
     }
 
-    // MARK: - Mode Switching & Candidate Window
-
-    private func toggleInputMode(client: IMKTextInput, showIndicator: Bool) {
-        let nextMode = SharedRuntime.shared.inputMode.toggled
-        setInputMode(nextMode, client: client, showIndicator: showIndicator)
-    }
-
-    private func setInputMode(_ mode: InputMode, client: IMKTextInput?, showIndicator: Bool) {
-        if mode == .english, session.isComposing, let client {
-            let result = session.commitRawAll(formatter: SharedRuntime.shared.formatter)
-            finalizeCommitResult(result, client: client, recordLearning: false)
+    private func setInputModeViaEngine(_ mode: InputMode) {
+        if let textClient = client() {
+            sendCommand(.setInputMode(mode: mode, showIndicator: true), client: textClient)
+            return
         }
         SharedRuntime.shared.inputMode = mode
-        pendingEnglishAutoSpace = false
-        quoteState.reset()
-        punctuationFlipState.reset()
         SharedRuntime.shared.contextProvider.clearSessionBuffer()
-
+        SharedRuntime.shared.engineClient.notifySessionLifecycle(
+            SessionLifecycleNotification(sessionID: sessionID, kind: .syncInputMode(mode))
+        )
         if mode == .english {
-            Task { @MainActor in
+            runOnMainActor {
                 CandidateWindowController.shared.hide()
-            }
-        }
-
-        if showIndicator {
-            var lineRect = NSRect.zero
-            client?.attributes(forCharacterIndex: 0, lineHeightRectangle: &lineRect)
-            Task { @MainActor in
-                ModeIndicatorWindowController.shared.show(mode: mode, near: lineRect)
             }
         }
     }

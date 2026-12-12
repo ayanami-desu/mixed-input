@@ -32,8 +32,27 @@ final class EngineRuntime: @unchecked Sendable {
     private var reloadObserver: NSObjectProtocol?
     private var lastObservedWorkspaceTokens: Set<String> = []
     private let bootstrapGroup = DispatchGroup()
+    private let frictionLogger = FrictionLogger(logURL: SettingsStore.frictionLogURL)
+    private var sessionHost: InputSessionHost!
 
     private init() {
+        let initialSettings = stateLock.withLock { settings }
+        sessionHost = InputSessionHost(
+            settings: initialSettings,
+            engineProvider: { [weak self] in
+                self?.waitUntilReady(timeout: 2.0)
+            },
+            workspaceCollidingProvider: { [weak self] in
+                self?.workspaceService?.currentSnapshot().collidingTokens ?? []
+            },
+            onCommittedWorkspaceText: { [weak self] text in
+                self?.recordCommittedWorkspaceTextAsync(text)
+            },
+            onRefreshWorkspace: { [weak self] in
+                self?.refreshWorkspaceAsync()
+            },
+            frictionLogger: frictionLogger
+        )
         bootstrapGroup.enter()
         lifecycleQueue.async { [weak self] in
             defer { self?.bootstrapGroup.leave() }
@@ -201,74 +220,35 @@ final class EngineRuntime: @unchecked Sendable {
         }
     }
 
-    func decode(_ request: EngineDecodeRequest) -> EngineDecodeResponse {
-        guard let engine = waitUntilReady(timeout: 2.0) else {
-            return EngineDecodeResponse(candidates: EngineXPCClient.emergencyFallback(rawCode: request.rawCode))
-        }
-
-        let ctx: TypingContext
-        if request.context.workspaceCollidingTokens.isEmpty,
-           let colliding = workspaceService?.currentSnapshot().collidingTokens,
-           !colliding.isEmpty {
-            ctx = request.context.withWorkspaceColliding(colliding)
-        } else {
-            ctx = request.context
-        }
-
-        let candidates = engine.decode(
-            rawCode: request.rawCode,
-            context: ctx,
-            limit: request.limit,
-            includePrefixes: request.includePrefixes
-        )
-        return EngineDecodeResponse(candidates: candidates)
+    func handleKeyEvent(_ event: ShellKeyEvent) -> ShellActionResponse {
+        sessionHost.handleKeyEvent(event)
     }
 
-    func recordSelection(_ req: EngineSelectionRequest) {
-        waitUntilReady()?.recordSelection(rawCode: req.rawCode, selectedText: req.selectedText)
+    func handleSessionCommand(_ request: SessionCommandRequest) -> ShellActionResponse {
+        sessionHost.handleSessionCommand(request)
     }
 
-    func revertSelection(_ req: EngineSelectionRequest) {
-        waitUntilReady()?.revertSelection(rawCode: req.rawCode, selectedText: req.selectedText)
-    }
-
-    func forgetSelection(_ req: EngineSelectionRequest) {
-        waitUntilReady()?.forgetSelection(rawCode: req.rawCode, selectedText: req.selectedText)
-    }
-
-    func recordSelectionWithFeedback(_ req: EngineFeedbackRequest) {
-        waitUntilReady()?.recordSelectionWithFeedback(
-            rawCode: req.rawCode,
-            chosenText: req.chosenText,
-            skippedTopTexts: req.skippedTopTexts,
-            precedingText: req.precedingText,
-            appPrior: req.appPrior
-        )
-    }
-
-    func revertSelectionWithFeedback(_ req: EngineFeedbackRequest) {
-        waitUntilReady()?.revertSelectionWithFeedback(
-            rawCode: req.rawCode,
-            chosenText: req.chosenText,
-            skippedTopTexts: req.skippedTopTexts,
-            precedingText: req.precedingText,
-            appPrior: req.appPrior
-        )
-    }
-
-    func observeTopicText(_ text: String) {
-        waitUntilReady()?.observeTopicText(text)
+    func notifySessionLifecycle(_ notification: SessionLifecycleNotification) {
+        sessionHost.notifyLifecycle(notification)
     }
 
     func updateSettings(_ newSettings: AppSettingsSnapshot) {
-        let changed: Bool = stateLock.withLock {
-            let diff = (settings != newSettings)
+        let (changed, needsEngineRebuild): (Bool, Bool) = stateLock.withLock {
+            let old = settings
+            let diff = (old != newSettings)
+            let rebuild = old.enablePanguSpacing != newSettings.enablePanguSpacing
+                || old.enableSmartAutoSpace != newSettings.enableSmartAutoSpace
+                || old.enableContextPunctuation != newSettings.enableContextPunctuation
+                || old.enableFuzzyTyping != newSettings.enableFuzzyTyping
             settings = newSettings
-            return diff
+            return (diff, rebuild)
         }
         guard changed else { return }
-        lifecycleQueue.async { [weak self] in
-            self?.rebuildEngineLocked()
+        sessionHost.updateSettings(newSettings)
+        if needsEngineRebuild {
+            lifecycleQueue.async { [weak self] in
+                self?.rebuildEngineLocked()
+            }
         }
     }
 
@@ -294,7 +274,7 @@ final class EngineRuntime: @unchecked Sendable {
         }
     }
 
-    func refreshWorkspaceAsync() {
+    private func refreshWorkspaceAsync() {
         workspaceQueue.async { [weak self] in
             guard let self else { return }
             _ = self.bootstrapGroup.wait(timeout: .now() + 4.0)
@@ -312,7 +292,7 @@ final class EngineRuntime: @unchecked Sendable {
         }
     }
 
-    func recordCommittedWorkspaceTextAsync(_ text: String) {
+    private func recordCommittedWorkspaceTextAsync(_ text: String) {
         guard !text.isEmpty else { return }
         workspaceQueue.async { [weak self] in
             guard let self else { return }
