@@ -252,6 +252,63 @@ final class EngineXPCTests: XCTestCase {
         XCTAssertEqual(punctMid.commits, [CommitTextAction(text: "可以了吗"), CommitTextAction(text: "？")])
     }
 
+    func testIdleDigitAfterCJKInsertsSymmetricPanguLeadingSpace() {
+        let host = InputSessionHost(settings: AppSettingsSnapshot(enablePanguSpacing: true), engineProvider: { nil })
+        let sid = "idle-digit-pangu"
+
+        // 1. Digit directly after CJK (`大概` + `5`) gets a leading Pangu space (` 5`)
+        let afterCJK = host.handleKeyEvent(ShellKeyEvent(
+            sessionID: sid,
+            kind: .keyDown,
+            keyCode: 23,
+            characters: "5",
+            charactersIgnoringModifiers: "5",
+            context: TypingContext(precedingText: "大概")
+        ))
+        XCTAssertTrue(afterCJK.consumed)
+        XCTAssertEqual(afterCJK.commits, [CommitTextAction(text: " 5")])
+        XCTAssertEqual(afterCJK.contextBufferCommands, [.append(" 5")])
+
+        // 2. Subsequent digit (`大概 5` + `0`) passes through without extra space (`大概 50`)
+        let secondDigit = host.handleKeyEvent(ShellKeyEvent(
+            sessionID: sid,
+            kind: .keyDown,
+            keyCode: 29,
+            characters: "0",
+            charactersIgnoringModifiers: "0",
+            context: TypingContext(precedingText: "大概 5")
+        ))
+        XCTAssertFalse(secondDigit.consumed)
+        XCTAssertTrue(secondDigit.commits.isEmpty)
+
+        // 3. Digit at start of line, after Chinese punctuation, or after English passes through raw
+        for prev in ["", "大概，", "大概 ", "v"] {
+            let res = host.handleKeyEvent(ShellKeyEvent(
+                sessionID: sid,
+                kind: .keyDown,
+                keyCode: 23,
+                characters: "5",
+                charactersIgnoringModifiers: "5",
+                context: TypingContext(precedingText: prev)
+            ))
+            XCTAssertFalse(res.consumed, "Digit after `\(prev)` must pass through untouched")
+            XCTAssertTrue(res.commits.isEmpty)
+        }
+
+        // 4. Respects enablePanguSpacing == false
+        let noPanguHost = InputSessionHost(settings: AppSettingsSnapshot(enablePanguSpacing: false), engineProvider: { nil })
+        let disabled = noPanguHost.handleKeyEvent(ShellKeyEvent(
+            sessionID: sid,
+            kind: .keyDown,
+            keyCode: 23,
+            characters: "5",
+            charactersIgnoringModifiers: "5",
+            context: TypingContext(precedingText: "大概")
+        ))
+        XCTAssertFalse(disabled.consumed)
+        XCTAssertTrue(disabled.commits.isEmpty)
+    }
+
     func testThinIMKShellDoesNotEmbedBusinessStateMachine() throws {
         let appSources = try PropertyTestHelpers.loadSwiftSources(inRelativeDir: "macos/Sources/MixedInputApp")
         for forbidden in ["CompositionSession", "CompositionKeyRouter", "MixedTextFormatter", "PreeditFormatter", "ShiftTapDetector", "FrictionLogger", "CandidatePresentationState"] {

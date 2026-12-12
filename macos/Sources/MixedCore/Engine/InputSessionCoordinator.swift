@@ -455,6 +455,31 @@ public final class InputSessionHost: @unchecked Sendable {
 
             switch action {
             case .passThrough:
+                // Symmetric Pangu spacing for idle ASCII digits typed directly after CJK
+                // (e.g. `大概` + `5` + `分钟` -> `大概 5 分钟`, not `大概5 分钟`).
+                if !state.session.isComposing,
+                   settings.enablePanguSpacing,
+                   !hasShift, !hasCommand, !hasControl, !hasOption, !hasCapsLock,
+                   event.characters.count == 1,
+                   let digit = event.characters.first,
+                   digit.isASCII && digit.isNumber,
+                   let preceding = event.context?.precedingText,
+                   !preceding.isEmpty {
+                    let formatted = currentFormatterLocked().formatForCommit(
+                        candidateText: String(digit),
+                        precedingText: preceding,
+                        pendingEnglishAutoSpace: false
+                    )
+                    if formatted != String(digit) {
+                        state.punctuationFlipState.reset()
+                        state.pendingEnglishAutoSpace = false
+                        state.lastLearnedCommit = nil
+                        builder.commits.append(CommitTextAction(text: formatted))
+                        builder.contextBufferCommands.append(.append(formatted))
+                        builder.consumed = true
+                        break
+                    }
+                }
                 state.punctuationFlipState.reset()
                 let effect = CompositionKeyRouter.passThroughEffect(
                     keyCode: event.keyCode,
