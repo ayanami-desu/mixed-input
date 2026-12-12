@@ -69,12 +69,12 @@ guard let bundle = Bundle(path: expandedPath), let bundleID = bundle.bundleIdent
 pruneDuplicateHIToolboxEntries(bundleID: bundleID)
 
 let existing = allInputSources().filter { stringProperty($0, kTISPropertyBundleID) == bundleID }
-let existingEnabledModes = existing.filter {
-    stringProperty($0, kTISPropertyInputSourceType) == (kTISTypeKeyboardInputMode as String)
-        && boolProperty($0, kTISPropertyInputSourceIsEnabled) == true
+let alreadyEnabled = existing.contains { source in
+    stringProperty(source, kTISPropertyInputSourceType) == (kTISTypeKeyboardInputMode as String)
+        && boolProperty(source, kTISPropertyInputSourceIsEnabled) == true
 }
-if !forceRegister && !existingEnabledModes.isEmpty {
-    print("输入法已启用，跳过重复注册: \(bundleID)")
+if !forceRegister && alreadyEnabled {
+    print("输入法已注册并启用，跳过重复注册: \(bundleID)")
     exit(0)
 }
 
@@ -102,11 +102,12 @@ for _ in 0..<10 {
                 modeIDs.append(id)
             }
         }
-        // Select the primary input mode if selectable so it activates immediately.
-        for source in sorted where stringProperty(source, kTISPropertyInputSourceType) == (kTISTypeKeyboardInputMode as String) {
-            if boolProperty(source, kTISPropertyInputSourceIsSelectCapable) == true {
-                _ = TISSelectInputSource(source)
-            }
+        // Select the single Chinese/Mixed mode (`xiaohe`) so it activates immediately.
+        if let primaryMode = sorted.first(where: {
+            stringProperty($0, kTISPropertyInputSourceType) == (kTISTypeKeyboardInputMode as String)
+                && boolProperty($0, kTISPropertyInputSourceIsSelectCapable) == true
+        }) {
+            _ = TISSelectInputSource(primaryMode)
         }
         break
     }

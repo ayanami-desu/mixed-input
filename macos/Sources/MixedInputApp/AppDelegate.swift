@@ -36,15 +36,6 @@ final class SharedRuntime: @unchecked Sendable {
     let contextProvider = ContextProvider(maxLength: 64)
     let engineClient = EngineXPCClient()
 
-    private let modeLock = NSLock()
-    private var _inputMode: InputMode = .chineseMixed
-
-    /// Cached mirror of the engine's global input mode for zero-IPC English pass-through and menu state.
-    var inputMode: InputMode {
-        get { modeLock.withLock { _inputMode } }
-        set { modeLock.withLock { _inputMode = newValue } }
-    }
-
     private init() {}
 
     func bootstrap() {

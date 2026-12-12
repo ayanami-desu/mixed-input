@@ -24,7 +24,7 @@
     <key>CFBundleShortVersionString</key>
     <string>0.1.0</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>7</string>
     <key>InputMethodConnectionName</key>
     <string>MixedInput_1_Connection</string>
     <key>InputMethodServerControllerClass</key>
@@ -37,6 +37,12 @@
     <string>io.mixedinput.inputmethod.MixedInput</string>
     <key>TISIntendedLanguage</key>
     <string>zh-Hans</string>
+    <key>TISIconIsTemplate</key>
+    <true/>
+    <key>tsInputMethodIconFileKey</key>
+    <string>icon_zh.pdf</string>
+    <key>tsInputMethodAlternateIconFileKey</key>
+    <string>icon_zh.pdf</string>
     <key>TICapsLockLanguageSwitchCapable</key>
     <true/>
     <key>tsInputMethodCharacterRepertoireKey</key>
@@ -49,10 +55,12 @@
         <dict>
             <key>io.mixedinput.inputmethod.MixedInput.xiaohe</key>
             <dict>
+                <key>TISIconIsTemplate</key>
+                <true/>
                 <key>TISIconLabels</key>
                 <dict>
                     <key>Primary</key>
-                    <string>m</string>
+                    <string>双</string>
                 </dict>
                 <key>TISInputSourceID</key>
                 <string>io.mixedinput.inputmethod.MixedInput.xiaohe</string>
@@ -67,11 +75,11 @@
                 <key>tsInputModeIsVisibleKey</key>
                 <true/>
                 <key>tsInputModeAlternateMenuIconFileKey</key>
-                <string>icon.pdf</string>
+                <string>icon_zh.pdf</string>
                 <key>tsInputModeMenuIconFileKey</key>
-                <string>icon.pdf</string>
+                <string>icon_zh.pdf</string>
                 <key>tsInputModePaletteIconFileKey</key>
-                <string>icon.pdf</string>
+                <string>icon_zh.pdf</string>
                 <key>tsInputModePrimaryInScriptKey</key>
                 <true/>
                 <key>tsInputModeScriptKey</key>

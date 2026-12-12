@@ -296,7 +296,6 @@ public enum CompositionKeyRouter {
         candidateCount: Int,
         selectedIndex: Int,
         pageSize: Int = 5,
-        inputMode: InputMode = .chineseMixed,
         isCapsLockOn: Bool = false,
         isExpanded: Bool = false,
         hasShift: Bool = false,
@@ -313,7 +312,6 @@ public enum CompositionKeyRouter {
         // (e.g. `python` + Option+3 -> `Python3`, `cuda` + Option+1 + Option+2 -> `CUDA12`),
         // keeping unmodified 1..pageSize strictly dedicated to candidate selection.
         if isComposing,
-           inputMode != .english,
            hasOption,
            !hasCommandControlOption,
            !hasControl,
@@ -321,7 +319,7 @@ public enum CompositionKeyRouter {
            let digit = literalDigit(keyCode: keyCode, charactersIgnoringModifiers: charactersIgnoringModifiers) {
             return .appendRawChar(digit)
         }
-        if hasCommandControlOption || inputMode == .english {
+        if hasCommandControlOption {
             return .passThrough
         }
 

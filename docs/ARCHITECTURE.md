@@ -18,7 +18,7 @@ MixedInput 是一款面向 macOS（Apple Silicon）的原生无切换中英混�
   │
   ▼ [1. 薄外壳进程 · MixedInputApp (IMKServer + AppKit)]
   │  ├─ MixedInputController：接收 IMK 事件、维护 CompositionSession、标点连按翻转与上屏回写
-  │  ├─ CompositionKeyRouter：统一路由选词、翻页、展开网格、Option+数字、Shift 中英切换
+  │  ├─ CompositionKeyRouter：统一路由选词、翻页、展开网格、Option+数字、标点与 Caps Lock 透传
   │  └─ ContextProvider：三级上下文采集（IMK → AXUIElement → 会话缓冲），支持空框识别、
   │                      退格同步、切 App 清空与 15s 空闲过期，杜绝幽灵前文污染
   │

@@ -7,7 +7,6 @@ final class EngineXPCTests: XCTestCase {
             enablePanguSpacing: false,
             enableSmartAutoSpace: true,
             enableContextPunctuation: true,
-            enableShiftToggleEnglish: false,
             enableFuzzyTyping: true,
             enablePunctuationTapFlip: false,
             enableFrictionLogging: true
@@ -80,25 +79,22 @@ final class EngineXPCTests: XCTestCase {
 
         let cmd = SessionCommandRequest(
             sessionID: "sess-1",
-            command: .setInputMode(mode: .english, showIndicator: true),
+            command: .toggleExpanded(pageSize: 7),
             context: nil
         )
         let encodedCmd = try JSONEncoder().encode(cmd)
         XCTAssertEqual(try JSONDecoder().decode(SessionCommandRequest.self, from: encodedCmd), cmd)
 
-        let notif = SessionLifecycleNotification(sessionID: "sess-1", kind: .syncInputMode(.english))
+        let notif = SessionLifecycleNotification(sessionID: "sess-1", kind: .activate)
         let encodedNotif = try JSONEncoder().encode(notif)
         XCTAssertEqual(try JSONDecoder().decode(SessionLifecycleNotification.self, from: encodedNotif), notif)
 
         let resp = ShellActionResponse(
             consumed: true,
             isComposing: true,
-            inputMode: .chineseMixed,
             commits: [CommitTextAction(text: ",", replaceBackwardCount: 1)],
             markedText: MarkedTextUpdate(text: "比如xl've'yh", utf16CursorLocation: 10, isEditingMidString: false),
             candidatePanel: CandidatePanelUpdate(visible: true, candidates: ["想这样", "像这样"], selectedIndex: 0, isExpanded: false),
-            hideModeIndicator: true,
-            showModeIndicator: nil,
             contextBufferCommands: [.deleteLast(1), .append(",")],
             resetCursorRect: false
         )
@@ -106,7 +102,7 @@ final class EngineXPCTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(ShellActionResponse.self, from: encodedResp), resp)
     }
 
-    func testInputSessionHostEndToEndBackspacePriorityPunctuationAndShiftTap() throws {
+    func testInputSessionHostEndToEndBackspacePriorityAndPunctuationTapFlip() throws {
         let root = PropertyTestHelpers.repoRootURL()
         let scheme = try ShuangpinScheme.load(from: root.appendingPathComponent("config/shuangpin/xiaohe.json"))
         let lexicon = LexiconStore()
@@ -193,18 +189,6 @@ final class EngineXPCTests: XCTestCase {
         XCTAssertTrue(flipResp.consumed)
         XCTAssertEqual(flipResp.commits, [CommitTextAction(text: ",", replaceBackwardCount: 1)])
         XCTAssertEqual(flipResp.contextBufferCommands, [.deleteLast(1), .append(",")])
-
-        // 3. Clean Shift tap toggles to pure English mode; Shift+A does not toggle back.
-        let shiftDown = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .flagsChanged, keyCode: 56, modifiers: [.shift], timestamp: 200.0))
-        XCTAssertEqual(shiftDown.inputMode, .chineseMixed)
-        let shiftUp = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .flagsChanged, keyCode: 56, modifiers: [], timestamp: 200.12))
-        XCTAssertEqual(shiftUp.inputMode, .english)
-        XCTAssertEqual(shiftUp.showModeIndicator, .english)
-
-        _ = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .flagsChanged, keyCode: 56, modifiers: [.shift], timestamp: 201.0))
-        _ = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .keyDown, keyCode: 0, characters: "A", charactersIgnoringModifiers: "a", modifiers: [.shift], timestamp: 201.05))
-        let shiftUpAfterKey = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .flagsChanged, keyCode: 56, modifiers: [], timestamp: 201.10))
-        XCTAssertEqual(shiftUpAfterKey.inputMode, .english, "Shift+A in English mode must not toggle back to Chinese")
     }
 
     func testCursorMovementRedecodesPrefixCandidatesAndCommitsSafely() throws {

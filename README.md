@@ -6,7 +6,7 @@
 
 ## 核心特性
 
-- **无切换中英混输**：小鹤双拼直接连打中英混合句子（如 `woyspythonxpddma` → `我用 Python 写代码`）；纯英文词空格上屏后智能自动补空，支持直接连打 `git status`；点按 `Shift` 可在 `中`/`英` 模式间切换并弹出轻量 HUD。
+- **无切换中英混输**：小鹤双拼直接连打中英混合句子（如 `woyspythonxpddma` → `我用 Python 写代码`）；纯英文词空格上屏后智能自动补空，支持直接连打 `git status`；纯英文场景直接通过系统自带 `Caps Lock` / `Ctrl+Space` 切回 macOS `ABC` 键盘。
 - **进程隔离与零断联热更新**：
   - `MixedInputApp`（薄外壳）仅负责 IMK 协议、候选窗、快捷键与前台上下文采集，不承载任何重型词库或模型，崩溃率趋近于零；
   - `MixedInputEngine.xpc`（独立引擎进程）承载 `NeuralEngine`、零拷贝 `MmapLexicon`（`lexicon.bin`）与 `UserMemory`（`user.sqlite`），支持 `bash scripts/hot_update_engine.sh` 零断联热更新（外壳不断联、无需重启浏览器/IDE）；
