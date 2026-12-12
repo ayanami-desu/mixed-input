@@ -282,4 +282,104 @@ final class FrictionUXImprovementsTests: XCTestCase {
         XCTAssertEqual(formatter.formatPunctuation("#", precedingText: "比如"), "#")
         XCTAssertEqual(formatter.formatPunctuation("~", precedingText: "比如"), "~")
     }
+
+    // MARK: - Backspace Priority: Cancel Locked Candidate Before Deleting Raw Code
+
+    func testBackspaceCancelsLockedCandidatesBeforeDeletingRawCode() {
+        let formatter = MixedTextFormatter()
+        var session = CompositionSession()
+        for ch in "biruxlveyh" { session.append(ch) }
+
+        let pickBiru = Candidate(
+            text: "比如",
+            rawCode: "biru",
+            score: -5.0,
+            source: .lexicon,
+            segments: [DecodedSegment(rawSlice: "biru", text: "比如", isEnglish: false)],
+            consumedCodeLength: 4
+        )
+        let pickXiang = Candidate(
+            text: "像",
+            rawCode: "xl",
+            score: -5.0,
+            source: .lexicon,
+            segments: [DecodedSegment(rawSlice: "xl", text: "像", isEnglish: false)],
+            consumedCodeLength: 2
+        )
+
+        XCTAssertEqual(session.select(candidate: pickBiru, formatter: formatter), .partialLocked(lockedText: "比如", remainingRawCode: "xlveyh"))
+        XCTAssertEqual(session.select(candidate: pickXiang, formatter: formatter), .partialLocked(lockedText: "比如像", remainingRawCode: "veyh"))
+
+        // 1st Backspace cancels `像` (restoring `xl` before `veyh`) instead of deleting `h`.
+        XCTAssertTrue(session.backspace())
+        XCTAssertEqual(session.lockedText(formatter: formatter), "比如")
+        XCTAssertEqual(session.remainingRawCode, "xlveyh")
+        XCTAssertEqual(session.cursorOffset, 6)
+
+        // 2nd Backspace cancels `比如` (restoring `biru`).
+        XCTAssertTrue(session.backspace())
+        XCTAssertEqual(session.lockedText(formatter: formatter), "")
+        XCTAssertEqual(session.remainingRawCode, "biruxlveyh")
+        XCTAssertEqual(session.cursorOffset, 10)
+
+        // 3rd Backspace has no locked candidates left, so it deletes the trailing raw code char `h`.
+        XCTAssertTrue(session.backspace())
+        XCTAssertEqual(session.remainingRawCode, "biruxlvey")
+        XCTAssertEqual(session.cursorOffset, 9)
+    }
+
+    func testBackspaceStillEditsMidStringWhenCaretMovedInsideRemainingRawCode() {
+        let formatter = MixedTextFormatter()
+        var session = CompositionSession()
+        for ch in "biruxlveyh" { session.append(ch) }
+
+        let pickBiru = Candidate(
+            text: "比如",
+            rawCode: "biru",
+            score: -5.0,
+            source: .lexicon,
+            segments: [DecodedSegment(rawSlice: "biru", text: "比如", isEnglish: false)],
+            consumedCodeLength: 4
+        )
+        let pickXiang = Candidate(
+            text: "像",
+            rawCode: "xl",
+            score: -5.0,
+            source: .lexicon,
+            segments: [DecodedSegment(rawSlice: "xl", text: "像", isEnglish: false)],
+            consumedCodeLength: 2
+        )
+
+        _ = session.select(candidate: pickBiru, formatter: formatter)
+        _ = session.select(candidate: pickXiang, formatter: formatter)
+
+        // Move caret explicitly into the middle of `veyh`: `比如像ve|yh`
+        XCTAssertTrue(session.moveCursorLeft())
+        XCTAssertTrue(session.moveCursorLeft())
+        XCTAssertEqual(session.cursorOffset, 2)
+
+        // Backspace edits `e` before caret while keeping `比如像` locked.
+        XCTAssertTrue(session.backspace())
+        XCTAssertEqual(session.lockedText(formatter: formatter), "比如像")
+        XCTAssertEqual(session.remainingRawCode, "vyh")
+        XCTAssertEqual(session.cursorOffset, 1)
+
+        // Next Backspace deletes `v`, reaching leading boundary `比如像|yh` (offset 0).
+        XCTAssertTrue(session.backspace())
+        XCTAssertEqual(session.lockedText(formatter: formatter), "比如像")
+        XCTAssertEqual(session.remainingRawCode, "yh")
+        XCTAssertEqual(session.cursorOffset, 0)
+
+        // Next Backspace at offset 0 unlocks `像` and preserves the caret right after `xl` (`比如xl|yh`).
+        XCTAssertTrue(session.backspace())
+        XCTAssertEqual(session.lockedText(formatter: formatter), "比如")
+        XCTAssertEqual(session.remainingRawCode, "xlyh")
+        XCTAssertEqual(session.cursorOffset, 2)
+
+        // Subsequent Backspace at mid-string offset 2 edits `l` from `xl`.
+        XCTAssertTrue(session.backspace())
+        XCTAssertEqual(session.lockedText(formatter: formatter), "比如")
+        XCTAssertEqual(session.remainingRawCode, "xyh")
+        XCTAssertEqual(session.cursorOffset, 1)
+    }
 }

@@ -123,26 +123,27 @@ public struct CompositionSession: Sendable, Equatable {
         return true
     }
 
-    /// Delete one character before the caret in `remainingRawCode`; if caret is at index 0, unlock the most
-    /// recently locked prefix back into `remainingRawCode`. If already at index 0 with no locked prefix,
-    /// remove the leading character so Backspace can never deadlock a non-empty composition.
+    /// Undo the most recently locked prefix segment back into `remainingRawCode` before deleting raw code,
+    /// matching standard Chinese IME priority (cancel locked candidate > delete raw code).
+    /// When the user explicitly moves the caret into the middle of `remainingRawCode`
+    /// (`0 < cursorOffset < remainingRawCode.count`), Backspace deletes the character before the caret instead.
+    /// If already at index 0 with no locked prefix, remove the leading character so Backspace can never deadlock
+    /// a non-empty composition.
     @discardableResult
     public mutating func backspace() -> Bool {
         let clamped = min(max(0, cursorOffset), remainingRawCode.count)
+        let isEditingMidString = clamped > 0 && clamped < remainingRawCode.count
+
+        if !isEditingMidString, let last = lockedSegments.popLast() {
+            let wasAtLeadingBoundary = (clamped == 0 && !remainingRawCode.isEmpty)
+            remainingRawCode = last.rawCode + remainingRawCode
+            cursorOffset = wasAtLeadingBoundary ? last.rawCode.count : remainingRawCode.count
+            return true
+        }
         if clamped > 0 {
             let idx = remainingRawCode.index(remainingRawCode.startIndex, offsetBy: clamped - 1)
             remainingRawCode.remove(at: idx)
             cursorOffset = clamped - 1
-            return true
-        }
-        if let last = lockedSegments.popLast() {
-            if remainingRawCode.isEmpty {
-                remainingRawCode = last.rawCode
-                cursorOffset = remainingRawCode.count
-            } else {
-                remainingRawCode = last.rawCode + remainingRawCode
-                cursorOffset = last.rawCode.count
-            }
             return true
         }
         if !remainingRawCode.isEmpty {
