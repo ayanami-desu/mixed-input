@@ -44,6 +44,11 @@ public struct EngineHandleTimings: Sendable, Equatable, Codable {
     public let prefixUs: Double
     public let candidateCount: Int
     public let cacheHit: Bool
+    public let rescorerBucket: String?
+    public let rescorerPrefixTokens: Int?
+    public let rescorerUsedNodes: Int?
+    public let rescorerUsedEdges: Int?
+    public let rescorerChunkCount: Int?
 
     public init(
         totalUs: Double,
@@ -55,7 +60,12 @@ public struct EngineHandleTimings: Sendable, Equatable, Codable {
         postRankUs: Double = 0,
         prefixUs: Double = 0,
         candidateCount: Int = 0,
-        cacheHit: Bool = false
+        cacheHit: Bool = false,
+        rescorerBucket: String? = nil,
+        rescorerPrefixTokens: Int? = nil,
+        rescorerUsedNodes: Int? = nil,
+        rescorerUsedEdges: Int? = nil,
+        rescorerChunkCount: Int? = nil
     ) {
         self.totalUs = totalUs
         self.lockWaitUs = lockWaitUs
@@ -67,10 +77,16 @@ public struct EngineHandleTimings: Sendable, Equatable, Codable {
         self.prefixUs = prefixUs
         self.candidateCount = candidateCount
         self.cacheHit = cacheHit
+        self.rescorerBucket = rescorerBucket
+        self.rescorerPrefixTokens = rescorerPrefixTokens
+        self.rescorerUsedNodes = rescorerUsedNodes
+        self.rescorerUsedEdges = rescorerUsedEdges
+        self.rescorerChunkCount = rescorerChunkCount
     }
 
     private enum CodingKeys: String, CodingKey {
         case totalUs, lockWaitUs, decodeUs, stage1AneUs, stage1BeamUs, rescorerUs, postRankUs, prefixUs, candidateCount, cacheHit
+        case rescorerBucket, rescorerPrefixTokens, rescorerUsedNodes, rescorerUsedEdges, rescorerChunkCount
     }
 
     public init(from decoder: Decoder) throws {
@@ -85,6 +101,11 @@ public struct EngineHandleTimings: Sendable, Equatable, Codable {
         prefixUs = try c.decodeIfPresent(Double.self, forKey: .prefixUs) ?? 0
         candidateCount = try c.decodeIfPresent(Int.self, forKey: .candidateCount) ?? 0
         cacheHit = try c.decodeIfPresent(Bool.self, forKey: .cacheHit) ?? false
+        rescorerBucket = try c.decodeIfPresent(String.self, forKey: .rescorerBucket)
+        rescorerPrefixTokens = try c.decodeIfPresent(Int.self, forKey: .rescorerPrefixTokens)
+        rescorerUsedNodes = try c.decodeIfPresent(Int.self, forKey: .rescorerUsedNodes)
+        rescorerUsedEdges = try c.decodeIfPresent(Int.self, forKey: .rescorerUsedEdges)
+        rescorerChunkCount = try c.decodeIfPresent(Int.self, forKey: .rescorerChunkCount)
     }
 }
 
@@ -829,7 +850,12 @@ public final class InputSessionHost: @unchecked Sendable {
                     postRankUs: Double(builder.stageTimings.postRankNs) / 1_000.0,
                     prefixUs: Double(builder.stageTimings.prefixNs) / 1_000.0,
                     candidateCount: builder.candidateCount,
-                    cacheHit: builder.cacheHit
+                    cacheHit: builder.cacheHit,
+                    rescorerBucket: builder.stageTimings.rescorerStats?.bucketName,
+                    rescorerPrefixTokens: builder.stageTimings.rescorerStats?.prefixTokens,
+                    rescorerUsedNodes: builder.stageTimings.rescorerStats?.usedNodes,
+                    rescorerUsedEdges: builder.stageTimings.rescorerStats?.usedEdges,
+                    rescorerChunkCount: builder.stageTimings.rescorerStats?.chunkCount
                 )
             } else {
                 timings = nil
@@ -1073,14 +1099,19 @@ public final class InputSessionHost: @unchecked Sendable {
                 hitCache = true
             } else {
                 if let neural = engine as? NeuralEngine {
+                    let rescorerGenBefore = neural.rescorer?.lastCallStats?.generation ?? 0
                     let (cands, st) = neural.decodeWithTimings(
                         rawCode: decodeCode,
                         context: ctx,
                         limit: 210,
                         includePrefixes: true
                     )
+                    var capturedTimings = st
+                    if let postStats = neural.rescorer?.lastCallStats, postStats.generation != rescorerGenBefore {
+                        capturedTimings.rescorerStats = postStats
+                    }
                     decoded = cands
-                    builder.stageTimings = st
+                    builder.stageTimings = capturedTimings
                 } else if let lex = engine as? LexiconEngine {
                     let (cands, st) = lex.decodeWithTimings(
                         rawCode: decodeCode,
@@ -1123,10 +1154,13 @@ public final class InputSessionHost: @unchecked Sendable {
         #else
         let qosRaw: UInt32 = 0
         #endif
-        let decDetail = String(
+        var decDetail = String(
             format: "len=%d cands=%d cache_hit=%d s1a=%.1f s1b=%.1f fbw=%.1f resc=%.1f prk=%.1f pfx=%.1f qos=0x%x",
             decodeCode.count, decoded.count, hitCache ? 1 : 0, s1aMs, s1bMs, fbwMs, rescMs, prkMs, pfxMs, qosRaw
         )
+        if let rs = st.rescorerStats {
+            decDetail += " bucket=\(rs.bucketName)(\(rs.bucketSeqLen):\(rs.bucketMaxEdges)) P=\(rs.prefixTokens) nodes=\(rs.usedNodes) edges=\(rs.usedEdges) chunks=\(rs.chunkCount)"
+        }
         InteractionSignposts.end("EngineDecode", decSp, detail: decDetail)
         state.normalPanel.set(decoded)
         presentActivePanelLocked(state: state, builder: &builder)

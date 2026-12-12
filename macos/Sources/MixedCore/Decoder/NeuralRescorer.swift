@@ -3,6 +3,41 @@ import Foundation
 import CoreML
 #endif
 
+/// Per-call Packed-Trie execution telemetry from `NeuralRescorer`.
+public struct RescorerCallStats: Sendable, Equatable {
+    public let generation: UInt64
+    public let bucketName: String
+    public let bucketSeqLen: Int
+    public let bucketMaxEdges: Int
+    public let prefixTokens: Int
+    public let usedNodes: Int
+    public let usedEdges: Int
+    public let chunkCount: Int
+    public let candidateCount: Int
+
+    public init(
+        generation: UInt64 = 0,
+        bucketName: String,
+        bucketSeqLen: Int,
+        bucketMaxEdges: Int,
+        prefixTokens: Int,
+        usedNodes: Int,
+        usedEdges: Int,
+        chunkCount: Int,
+        candidateCount: Int
+    ) {
+        self.generation = generation
+        self.bucketName = bucketName
+        self.bucketSeqLen = bucketSeqLen
+        self.bucketMaxEdges = bucketMaxEdges
+        self.prefixTokens = prefixTokens
+        self.usedNodes = usedNodes
+        self.usedEdges = usedEdges
+        self.chunkCount = chunkCount
+        self.candidateCount = candidateCount
+    }
+}
+
 /// Synchronous Apple Neural Engine (`CPU_AND_NE`) neural language model rescorer for Top-K rescoring.
 ///
 /// Auto-detects the compiled CoreML model's execution mode:
@@ -17,6 +52,14 @@ public final class NeuralRescorer: @unchecked Sendable {
     public let isPackedTrie: Bool
     public let loadedBucketNames: [String]
     public let tokenizer: ByteLevelBPETokenizer
+
+    public var lastCallStats: RescorerCallStats? {
+        #if canImport(CoreML)
+        statsLock.withLock { _lastCallStats }
+        #else
+        return nil
+        #endif
+    }
 
     #if canImport(CoreML)
     private final class PackedTrieBucket {
@@ -89,6 +132,9 @@ public final class NeuralRescorer: @unchecked Sendable {
     private let legacyMaskArray: MLMultiArray?
     private let legacyProvider: MLDictionaryFeatureProvider?
     private let predictLock = NSLock()
+    private let statsLock = NSLock()
+    private var _callGeneration: UInt64 = 0
+    private var _lastCallStats: RescorerCallStats?
     /// Pre-built `[BOS]` prefix for empty context (zero lock, zero allocation).
     private let emptyPrefixIDs: [Int32]
     /// Small MRU cache of tokenized & truncated `[BOS] + encode(context).suffix(maxCtxToks)` prefixes.
@@ -417,18 +463,58 @@ public final class NeuralRescorer: @unchecked Sendable {
     /// Returns unnormalized conditional `sum_t log P(tok_t | context, tok_<t)` (in Packed-Trie mode)
     /// or joint `log P("\n" + context + candidate)` (in legacy batched mode).
     public func scoreCandidates(context: String, candidates: [String]) -> [Double]? {
+        var unused: RescorerCallStats? = nil
+        return scoreCandidates(context: context, candidates: candidates, stats: &unused)
+    }
+
+    public func scoreCandidates(
+        context: String,
+        candidates: [String],
+        stats: inout RescorerCallStats?
+    ) -> [Double]? {
         #if canImport(CoreML)
-        guard !candidates.isEmpty else { return [] }
-        if isPackedTrie {
-            return scoreCandidatesPackedTrie(context: context, candidates: candidates)
+        guard !candidates.isEmpty else {
+            stats = nil
+            return []
         }
-        return scoreCandidatesBatched(context: context, candidates: candidates)
+        if isPackedTrie {
+            return scoreCandidatesPackedTrie(context: context, candidates: candidates, stats: &stats)
+        }
+        return scoreCandidatesBatched(context: context, candidates: candidates, stats: &stats)
         #else
+        stats = nil
         return nil
         #endif
     }
 
     #if canImport(CoreML)
+    private func recordCallStats(
+        bucketName: String,
+        bucketSeqLen: Int,
+        bucketMaxEdges: Int,
+        prefixTokens: Int,
+        usedNodes: Int,
+        usedEdges: Int,
+        chunkCount: Int,
+        candidateCount: Int
+    ) -> RescorerCallStats {
+        statsLock.withLock {
+            _callGeneration &+= 1
+            let s = RescorerCallStats(
+                generation: _callGeneration,
+                bucketName: bucketName,
+                bucketSeqLen: bucketSeqLen,
+                bucketMaxEdges: bucketMaxEdges,
+                prefixTokens: prefixTokens,
+                usedNodes: usedNodes,
+                usedEdges: usedEdges,
+                chunkCount: chunkCount,
+                candidateCount: candidateCount
+            )
+            _lastCallStats = s
+            return s
+        }
+    }
     private func cachedPrefixTokenIDs(for context: String, maxCtxToks: Int) -> [Int32] {
         guard !context.isEmpty else { return emptyPrefixIDs }
         prefixCacheLock.lock()
@@ -465,7 +551,11 @@ public final class NeuralRescorer: @unchecked Sendable {
         return prefixIDs
     }
 
-    private func scoreCandidatesPackedTrie(context: String, candidates: [String]) -> [Double]? {
+    private func scoreCandidatesPackedTrie(
+        context: String,
+        candidates: [String],
+        stats: inout RescorerCallStats?
+    ) -> [Double]? {
         guard let maxBucket = trieBuckets.last else {
             return nil
         }
@@ -498,6 +588,7 @@ public final class NeuralRescorer: @unchecked Sendable {
         )
         var scores = Array(repeating: -100.0, count: count)
         guard !plans.isEmpty else {
+            stats = nil
             return scores
         }
 
@@ -627,10 +718,24 @@ public final class NeuralRescorer: @unchecked Sendable {
             if !ok { return nil }
         }
 
+        stats = recordCallStats(
+            bucketName: bucket.name,
+            bucketSeqLen: bSeqLen,
+            bucketMaxEdges: bMaxEdges,
+            prefixTokens: P,
+            usedNodes: plans.map(\.usedNodes).max() ?? P,
+            usedEdges: plans.reduce(0) { $0 + $1.usedEdges },
+            chunkCount: plans.count,
+            candidateCount: count
+        )
         return scores
     }
 
-    private func scoreCandidatesBatched(context: String, candidates: [String]) -> [Double]? {
+    private func scoreCandidatesBatched(
+        context: String,
+        candidates: [String],
+        stats: inout RescorerCallStats?
+    ) -> [Double]? {
         guard let legacyModel, let legacyIdsArray, let legacyMaskArray, let legacyProvider else { return nil }
         let count = min(candidates.count, batchSize)
 
@@ -683,7 +788,7 @@ public final class NeuralRescorer: @unchecked Sendable {
             }
         }
 
-        return autoreleasepool {
+        let result: [Double]? = autoreleasepool {
             guard let outProvider = try? legacyModel.prediction(from: legacyProvider),
                   let scoreArray = outProvider.featureValue(for: "scores")?.multiArrayValue else {
                 return nil
@@ -700,6 +805,21 @@ public final class NeuralRescorer: @unchecked Sendable {
             }
             return scores
         }
+        if result != nil {
+            stats = recordCallStats(
+                bucketName: "batched",
+                bucketSeqLen: seqLen,
+                bucketMaxEdges: batchSize,
+                prefixTokens: 0,
+                usedNodes: 0,
+                usedEdges: 0,
+                chunkCount: 1,
+                candidateCount: count
+            )
+        } else {
+            stats = nil
+        }
+        return result
     }
 
     private func warmup() {

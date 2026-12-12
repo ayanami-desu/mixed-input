@@ -6,7 +6,7 @@ private func printUsage() {
         "Usage: mixed-bench [--mode <static|streaming|session|formatting|paragraph|interaction>] --lexicon-bin <lexicon.bin> --scheme <xiaohe.json> --dataset <benchmark.jsonl> "
             + "[--models-dir <models/neural>] [--top-k <int>] [--stream-limit <int>] [--no-fuzzy] [--no-lexicon-fuzzy] [--no-neural-fuzzy] [--strict-assets] "
             + "[--hotwords <hotwords.yaml>] [--workspace-noise <identifiers.txt>] [--noise-mode <filtered|naive>] "
-            + "[--verbose-fp] [--sealed] [--output <predictions.jsonl>] [--summary-json <summary.json>] [--trace-json <trace.json>]\n",
+            + "[--gap-ms <int>] [--verbose-fp] [--sealed] [--output <predictions.jsonl>] [--summary-json <summary.json>] [--trace-json <trace.json>]\n",
         stderr
     )
 }
@@ -53,6 +53,7 @@ func run() throws {
         modelsDirPath: argValue("--models-dir"),
         topK: argValue("--top-k").flatMap(Int.init) ?? 5,
         streamLimit: argValue("--stream-limit").flatMap(Int.init) ?? 210,
+        gapMs: max(0, argValue("--gap-ms").flatMap(Int.init) ?? 0),
         hotwordsPath: argValue("--hotwords"),
         workspaceNoisePath: argValue("--workspace-noise"),
         noiseMode: (argValue("--noise-mode") ?? "filtered").lowercased(),

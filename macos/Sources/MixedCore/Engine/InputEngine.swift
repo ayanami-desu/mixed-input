@@ -65,6 +65,7 @@ public struct DecodeStageTimings: Sendable {
     public var sanitizeMergeNs: UInt64 = 0
     public var rescorerNs: UInt64 = 0
     public var postRankNs: UInt64 = 0
+    public var rescorerStats: RescorerCallStats? = nil
 
     public var isNeural: Bool {
         stage1AneNs > 0 || stage1BeamNs > 0 || rescorerNs > 0 || postRankNs > 0

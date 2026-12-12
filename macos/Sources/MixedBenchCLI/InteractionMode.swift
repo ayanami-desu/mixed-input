@@ -17,6 +17,7 @@ private struct InteractionSummary: Codable {
     let total_cases: Int
     let total_keystrokes: Int
     let candidate_limit: Int
+    let gap_ms: Int
     let cold_handshake_ms: Double
     let first_keystroke_ms: Double
     let e2e_xpc_p50_ms: Double
@@ -32,9 +33,18 @@ private struct InteractionSummary: Codable {
     let engine_decode_p95_ms: Double
     let engine_decode_p99_ms: Double
     let stage1_ane_p50_us: Double
+    let stage1_ane_p95_us: Double
+    let active_stage1_ane_p50_us: Double
+    let active_stage1_ane_p95_us: Double
     let stage1_beam_p50_us: Double
     let rescorer_p50_us: Double
+    let rescorer_p95_us: Double
+    let active_rescorer_p50_us: Double
+    let active_rescorer_p95_us: Double
     let rescorer_skipped_pct: Double
+    let rescorer_bucket_hits: [String: Int]
+    let rescorer_bucket_hits_with_ctx: [String: Int]
+    let rescorer_bucket_hits_empty_ctx: [String: Int]
     let post_rank_p50_us: Double
     let prefix_p50_us: Double
     let over_1_frame_count: Int
@@ -193,10 +203,15 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
     var hostOverheadUsSamples: [Double] = []
     var decodeMsSamples: [Double] = []
     var s1AneUsSamples: [Double] = []
+    var activeS1AneUsSamples: [Double] = []
     var s1BeamUsSamples: [Double] = []
     var rescorerUsSamples: [Double] = []
+    var activeRescorerUsSamples: [Double] = []
     var stage1FiredCount = 0
     var rescorerSkippedCount = 0
+    var bucketHitsAll: [String: Int] = [:]
+    var bucketHitsWithCtx: [String: Int] = [:]
+    var bucketHitsEmptyCtx: [String: Int] = [:]
     var postRankUsSamples: [Double] = []
     var prefixUsSamples: [Double] = []
     var candCounts: [Int] = []
@@ -215,6 +230,7 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
         let testCase = try jsonDecoder.decode(BenchInputCase.self, from: data)
         let appPrior = parseAppPrior(testCase.app_prior)
         let preceding = testCase.context ?? ""
+        let hasContext = !preceding.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
         applyCaseMemorySetup(
             testCase: testCase,
@@ -256,6 +272,10 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
                 collectTimings: true
             )
 
+            if opts.gapMs > 0 && totalKeystrokes > 0 {
+                Thread.sleep(forTimeInterval: Double(opts.gapMs) / 1000.0)
+            }
+
             let t0 = DispatchTime.now().uptimeNanoseconds
             guard let resp = client.handleKeyEvent(event) else {
                 fputs("Error: XPC timeout during interaction bench at case=\(testCase.id) k=\(idx + 1)\n", stderr)
@@ -277,11 +297,23 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
                 hostOverheadUsSamples.append(max(0.0, et.totalUs - et.decodeUs))
                 decodeMsSamples.append(et.decodeUs / 1_000.0)
                 s1AneUsSamples.append(et.stage1AneUs)
+                if et.stage1AneUs > 0 {
+                    activeS1AneUsSamples.append(et.stage1AneUs)
+                }
                 s1BeamUsSamples.append(et.stage1BeamUs)
                 rescorerUsSamples.append(et.rescorerUs)
+                if let bucket = et.rescorerBucket {
+                    activeRescorerUsSamples.append(et.rescorerUs)
+                    bucketHitsAll[bucket, default: 0] += 1
+                    if hasContext {
+                        bucketHitsWithCtx[bucket, default: 0] += 1
+                    } else {
+                        bucketHitsEmptyCtx[bucket, default: 0] += 1
+                    }
+                }
                 if et.stage1AneUs > 0 {
                     stage1FiredCount += 1
-                    if et.rescorerUs < 50.0 {
+                    if et.rescorerBucket == nil && et.rescorerUs < 50.0 {
                         rescorerSkippedCount += 1
                     }
                 }
@@ -357,7 +389,11 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
                     context: i == 0 ? TypingContext() : nil,
                     collectTimings: true
                 )
-                let t0 = DispatchTime.now().uptimeNanoseconds
+                if opts.gapMs > 0 && totalKeystrokes > 0 {
+                Thread.sleep(forTimeInterval: Double(opts.gapMs) / 1000.0)
+            }
+
+            let t0 = DispatchTime.now().uptimeNanoseconds
                 let resp = burstClient.handleKeyEvent(ev)
                 let ms = Double(DispatchTime.now().uptimeNanoseconds &- t0) / 1_000_000.0
                 burstLock.withLock {
@@ -429,11 +465,24 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
         )
     }
 
+    let sortedS1Ane = s1AneUsSamples.sorted()
+    let sortedActiveS1Ane = activeS1AneUsSamples.sorted()
+    let sortedResc = rescorerUsSamples.sorted()
+    let sortedActiveResc = activeRescorerUsSamples.sorted()
+    let s1AneP50 = percentile(sortedS1Ane, 0.50)
+    let s1AneP95 = percentile(sortedS1Ane, 0.95)
+    let activeS1AneP50 = percentile(sortedActiveS1Ane, 0.50)
+    let activeS1AneP95 = percentile(sortedActiveS1Ane, 0.95)
+    let rescP50 = percentile(sortedResc, 0.50)
+    let rescP95 = percentile(sortedResc, 0.95)
+    let activeRescP50 = percentile(sortedActiveResc, 0.50)
+    let activeRescP95 = percentile(sortedActiveResc, 0.95)
+
     let diagnostics = config.makeDiagnostics(neural: built.neural)
     fputs(
         String(
-            format: "[MixedBenchCLI] Interaction (Real Mach XPC, limit=210): cases=%d keystrokes=%d | Handshake=%.2f ms FirstKey=%.2f ms | E2E P50=%.3f ms P95=%.3f ms P99=%.3f ms Max=%.3f ms | >16.7ms: %d (%.2f%%) >33.3ms: %d (%.2f%%)\n",
-            totalCases, totalKeystrokes, coldHandshakeMs, firstKeystrokeMs,
+            format: "[MixedBenchCLI] Interaction (Real Mach XPC, limit=210, gapMs=%d): cases=%d keystrokes=%d | Handshake=%.2f ms FirstKey=%.2f ms | E2E P50=%.3f ms P95=%.3f ms P99=%.3f ms Max=%.3f ms | >16.7ms: %d (%.2f%%) >33.3ms: %d (%.2f%%)\n",
+            opts.gapMs, totalCases, totalKeystrokes, coldHandshakeMs, firstKeystrokeMs,
             e2eP50, e2eP95, e2eP99, e2eMax, over1Frame, over1Pct, over2Frames, over2Pct
         ),
         stderr
@@ -441,9 +490,19 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
     let rescorerSkippedPct = stage1FiredCount > 0 ? Double(rescorerSkippedCount) * 100.0 / Double(stage1FiredCount) : 0.0
     fputs(
         String(
-            format: "[MixedBenchCLI] Breakdown P50/P95: XPC+JSON=%.1f/%.1f us (max=%.1f us) | HostOverhead=%.1f/%.1f us | EngineDecode=%.3f/%.3f ms | RescorerSkipped=%.1f%% (%d/%d) | WirePayload avg=%.0f B max=%d B (avg %.1f cands)\n",
-            ipcP50, ipcP95, ipcMax, hostP50, hostP95, decP50, decP95, rescorerSkippedPct, rescorerSkippedCount, stage1FiredCount, avgBytes, maxBytes, avgCands
+            format: "[MixedBenchCLI] Breakdown P50/P95: XPC+JSON=%.1f/%.1f us (max=%.1f us) | HostOverhead=%.1f/%.1f us | EngineDecode=%.3f/%.3f ms | S1_ANE(act)=%.1f/%.1f us | Resc(act)=%.1f/%.1f us (all=%.1f/%.1f us) | RescorerSkipped=%.1f%% (%d/%d) | WirePayload avg=%.0f B max=%d B (avg %.1f cands)\n",
+            ipcP50, ipcP95, ipcMax, hostP50, hostP95, decP50, decP95,
+            activeS1AneP50, activeS1AneP95, activeRescP50, activeRescP95, rescP50, rescP95,
+            rescorerSkippedPct, rescorerSkippedCount, stage1FiredCount, avgBytes, maxBytes, avgCands
         ),
+        stderr
+    )
+    let fmtBucketMap: ([String: Int]) -> String = { map in
+        guard !map.isEmpty else { return "none" }
+        return map.keys.sorted().map { "\($0)=\(map[$0]!)" }.joined(separator: ", ")
+    }
+    fputs(
+        "[MixedBenchCLI] Stage-2 Bucket Hits: all={\(fmtBucketMap(bucketHitsAll))} | with-ctx={\(fmtBucketMap(bucketHitsWithCtx))} | empty-ctx={\(fmtBucketMap(bucketHitsEmptyCtx))}\n",
         stderr
     )
     fputs(
@@ -476,6 +535,7 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
             total_cases: totalCases,
             total_keystrokes: totalKeystrokes,
             candidate_limit: 210,
+            gap_ms: opts.gapMs,
             cold_handshake_ms: roundTo(coldHandshakeMs, decimals: 3),
             first_keystroke_ms: roundTo(firstKeystrokeMs, decimals: 3),
             e2e_xpc_p50_ms: roundTo(e2eP50, decimals: 4),
@@ -490,10 +550,19 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
             engine_decode_p50_ms: roundTo(decP50, decimals: 4),
             engine_decode_p95_ms: roundTo(decP95, decimals: 4),
             engine_decode_p99_ms: roundTo(decP99, decimals: 4),
-            stage1_ane_p50_us: roundTo(percentile(s1AneUsSamples.sorted(), 0.50), decimals: 2),
+            stage1_ane_p50_us: roundTo(s1AneP50, decimals: 2),
+            stage1_ane_p95_us: roundTo(s1AneP95, decimals: 2),
+            active_stage1_ane_p50_us: roundTo(activeS1AneP50, decimals: 2),
+            active_stage1_ane_p95_us: roundTo(activeS1AneP95, decimals: 2),
             stage1_beam_p50_us: roundTo(percentile(s1BeamUsSamples.sorted(), 0.50), decimals: 2),
-            rescorer_p50_us: roundTo(percentile(rescorerUsSamples.sorted(), 0.50), decimals: 2),
+            rescorer_p50_us: roundTo(rescP50, decimals: 2),
+            rescorer_p95_us: roundTo(rescP95, decimals: 2),
+            active_rescorer_p50_us: roundTo(activeRescP50, decimals: 2),
+            active_rescorer_p95_us: roundTo(activeRescP95, decimals: 2),
             rescorer_skipped_pct: roundTo(rescorerSkippedPct, decimals: 2),
+            rescorer_bucket_hits: bucketHitsAll,
+            rescorer_bucket_hits_with_ctx: bucketHitsWithCtx,
+            rescorer_bucket_hits_empty_ctx: bucketHitsEmptyCtx,
             post_rank_p50_us: roundTo(percentile(postRankUsSamples.sorted(), 0.50), decimals: 2),
             prefix_p50_us: roundTo(percentile(prefixUsSamples.sorted(), 0.50), decimals: 2),
             over_1_frame_count: over1Frame,

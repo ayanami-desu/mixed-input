@@ -65,6 +65,7 @@ struct BenchCLIOptions {
     let modelsDirPath: String?
     let topK: Int
     let streamLimit: Int
+    let gapMs: Int
     let hotwordsPath: String?
     let workspaceNoisePath: String?
     let noiseMode: String
