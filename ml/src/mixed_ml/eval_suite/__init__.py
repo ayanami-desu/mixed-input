@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from .cli import PROFILES, main, parse_args
 from .compare import build_comparison, render_comparison_markdown
+from .fingerprint import collect_fingerprint, fingerprint_path, sha256_file
 from .gates import build_coverage_entry, evaluate_gates
 from .models import (
     BENCH_ROOT,
@@ -84,10 +85,12 @@ __all__ = [
     "build_coverage_entry",
     "build_json_payload",
     "build_scorecard_markdown",
+    "collect_fingerprint",
     "compute_static_from_predictions",
     "contains_ascii_letter",
     "esc_md",
     "evaluate_gates",
+    "fingerprint_path",
     "inspect_supported_flags",
     "load_jsonl",
     "main",
@@ -97,6 +100,7 @@ __all__ = [
     "render_comparison_markdown",
     "run_mixed_bench",
     "select_wild_streaming_cases",
+    "sha256_file",
     "try_run_rime_static",
     "try_run_rime_streaming",
 ]

@@ -178,7 +178,8 @@ final class EngineRuntime: @unchecked Sendable {
            let neural = NeuralEngine(
                modelDirectory: neuralDir,
                fallback: fallbackEngine,
-               userMemory: userMemory
+               userMemory: userMemory,
+               enableSubEditBeam: snap.enableFuzzyTyping
            ) {
             builtEngine = neural
             kind = "neural"

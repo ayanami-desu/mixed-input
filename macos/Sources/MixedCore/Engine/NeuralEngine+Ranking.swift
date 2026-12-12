@@ -6,15 +6,41 @@ extension NeuralEngine {
     }
 
     public func decode(rawCode: String, context: TypingContext, limit: Int = 15, includePrefixes: Bool) -> [Candidate] {
+        decodeCore(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes, timings: nil)
+    }
+
+    public func decodeWithTimings(
+        rawCode: String,
+        context: TypingContext,
+        limit: Int = 15,
+        includePrefixes: Bool = false
+    ) -> (candidates: [Candidate], timings: DecodeStageTimings) {
+        var timings = DecodeStageTimings()
+        let cands = decodeCore(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes, timings: &timings)
+        return (cands, timings)
+    }
+
+    private func decodeCore(
+        rawCode: String,
+        context: TypingContext,
+        limit: Int,
+        includePrefixes: Bool,
+        timings: UnsafeMutablePointer<DecodeStageTimings>?
+    ) -> [Candidate] {
         #if canImport(CoreML)
         guard !rawCode.isEmpty, rawCode.count <= Self.maxKeys else {
+            if let timings {
+                let (cands, fbTimings) = fallback.decodeWithTimings(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes)
+                timings.pointee = fbTimings
+                return cands
+            }
             return fallback.decode(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes)
         }
 
         // Fast-path single keystroke (`L == 1`): use frequency-ranked MmapLexicon + UserMemory from fallback,
         // and optionally apply context-aware rescoring when preceding text is present.
         if rawCode.count == 1 {
-            return decodeSingleKey(rawCode: rawCode, context: context, limit: limit)
+            return decodeSingleKey(rawCode: rawCode, context: context, limit: limit, timings: timings)
         }
 
         // Overlap lightweight LexiconFallbackDecoder (~0.15-0.47ms) with Stage 1 ANE inference (~2.46ms)
@@ -38,13 +64,18 @@ extension NeuralEngine {
             fbGroup.leave()
         }
 
-        let rawFsaCands = runDecoderAndFSA(rawCode: rawCode, context: context.precedingText, beamSize: 20)
+        let rawFsaCands = runDecoderAndFSA(rawCode: rawCode, context: context.precedingText, beamSize: 20, timings: timings)
+        let tWait0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
         fbGroup.wait()
+        if let timings {
+            timings.pointee.fallbackWaitNs = DispatchTime.now().uptimeNanoseconds &- tWait0
+        }
 
         guard !rawFsaCands.isEmpty else {
             return fallback.decode(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes)
         }
 
+        let tSan0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
         // Layer 1: Filter malformed mixed-case English permutations (e.g. `JsON`, `HTtP`, `ShADCN`)
         // and deduplicate case-variants (at most 2 valid casing forms per lowercased hypothesis)
         // so neither Stage 2 rescoring slots nor full-span display slots are wasted on casing spam.
@@ -384,9 +415,14 @@ extension NeuralEngine {
             }
         }
 
+        if let timings {
+            timings.pointee.sanitizeMergeNs = DispatchTime.now().uptimeNanoseconds &- tSan0
+        }
+
         // Stage 2 ANE Rescoring (NeuralRescorer) for >=3 keystrokes, or 2-key single-char when preceding context exists
         var rescorerScores: [Double]? = nil
         let allowRescorer = rawCode.count >= 3 || (rawCode.count == 2 && !context.precedingText.isEmpty)
+        let tRes0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
         if let rescorer, allowRescorer, mergedFsa.count >= 2 {
             let scoreN = min(mergedFsa.count, rescorer.batchSize)
             rescorerScores = rescorer.scoreCandidates(
@@ -394,7 +430,11 @@ extension NeuralEngine {
                 candidates: mergedFsa.prefix(scoreN).map(\.text)
             )
         }
+        if let timings {
+            timings.pointee.rescorerNs = DispatchTime.now().uptimeNanoseconds &- tRes0
+        }
 
+        let tPost0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
         let w = calWeights
         // Layer 2: Explicit 5-tier candidate quality hierarchy so verified dictionary words
         // strictly outrank unrescored synthetic FSA splices without fragile score-offset hacks:
@@ -687,15 +727,22 @@ extension NeuralEngine {
         }
 
         let result = Array(scored.prefix(limit).map(\.cand))
+        if let timings {
+            timings.pointee.postRankNs = DispatchTime.now().uptimeNanoseconds &- tPost0
+        }
 
         // Preserve partial-prefix & deep single-char homophone paging UX when typing 3+ key inputs in IMKit
         if includePrefixes, rawCode.count >= 3 {
+            let tPref0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
             let prefixFallback = fallback.decoder.interleavePrefixCandidates(
                 rawCode: rawCode,
                 context: context,
                 fullSpanCandidates: result,
                 limit: limit
             )
+            if let timings {
+                timings.pointee.prefixNs = DispatchTime.now().uptimeNanoseconds &- tPref0
+            }
             return prefixFallback
         }
 
@@ -706,8 +753,19 @@ extension NeuralEngine {
     }
 
     #if canImport(CoreML)
-    func decodeSingleKey(rawCode: String, context: TypingContext, limit: Int) -> [Candidate] {
+    func decodeSingleKey(
+        rawCode: String,
+        context: TypingContext,
+        limit: Int,
+        timings: UnsafeMutablePointer<DecodeStageTimings>? = nil
+    ) -> [Candidate] {
+        let tFb0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
         let base = fallback.decode(rawCode: rawCode, context: context, limit: max(limit, 12), includePrefixes: false)
+        if let timings {
+            let dt = DispatchTime.now().uptimeNanoseconds &- tFb0
+            timings.pointee.fallbackWaitNs = dt
+            timings.pointee.dpNs = dt
+        }
         guard base.count >= 2 else { return Array(base.prefix(limit)) }
 
         let trimmedCtx = context.precedingText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -726,14 +784,20 @@ extension NeuralEngine {
             return Array(base.prefix(limit))
         }
 
+        let tRes0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
         let scoreN = min(base.count, rescorer.batchSize)
         guard let lmScores = rescorer.scoreCandidates(
             context: trimmedCtx,
             candidates: base.prefix(scoreN).map(\.text)
         ), lmScores.count == scoreN, let maxLM = lmScores.max() else {
+            if let timings { timings.pointee.rescorerNs = DispatchTime.now().uptimeNanoseconds &- tRes0 }
             return Array(base.prefix(limit))
         }
+        if let timings {
+            timings.pointee.rescorerNs = DispatchTime.now().uptimeNanoseconds &- tRes0
+        }
 
+        let tPost0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
         let baseTop = base[0].score
         var rescored: [(cand: Candidate, score: Double, forgotten: Bool, idx: Int)] = []
         rescored.reserveCapacity(base.count)
@@ -756,6 +820,9 @@ extension NeuralEngine {
             if $0.forgotten != $1.forgotten { return !$0.forgotten }
             if $0.score != $1.score { return $0.score > $1.score }
             return $0.idx < $1.idx
+        }
+        if let timings {
+            timings.pointee.postRankNs = DispatchTime.now().uptimeNanoseconds &- tPost0
         }
         return Array(rescored.prefix(limit).map(\.cand))
     }

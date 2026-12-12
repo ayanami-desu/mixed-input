@@ -193,12 +193,27 @@ def evaluate_gates(
         s_pass = float(session_summary.get("pass_rate", 0.0))
         s_ok = int(session_summary.get("passed", 0))
         s_tot = int(session_summary.get("total", 0))
+        if "effective_learning_pass_rate" in session_summary:
+            eff_rate = float(session_summary.get("effective_learning_pass_rate", 0.0))
+            eff_ok = int(session_summary.get("effective_learning_scenarios_passed", 0))
+            eff_tot = int(session_summary.get("effective_learning_scenarios_total", 0))
+            learn_ok = int(session_summary.get("learning_scenarios_passed", 0))
+            learn_tot = int(session_summary.get("learning_scenarios_total", 0))
+            ac_only = int(session_summary.get("already_correct_only_scenarios", 0))
+            actual_str = (
+                f"Effective {eff_rate * 100.0:.1f}% ({eff_ok}/{eff_tot}) · "
+                f"Post-Mut {learn_ok}/{learn_tot} · Legacy {s_pass * 100.0:.1f}% ({s_ok}/{s_tot}, already-correct={ac_only})"
+            )
+            passed_flag = eff_tot > 0 and eff_rate >= 0.95 - 1e-9
+        else:
+            actual_str = f"{s_pass * 100.0:.1f}% ({s_ok}/{s_tot})"
+            passed_flag = s_tot > 0 and s_pass >= 0.95 - 1e-9
         tracked_targets.append(
             GateResult(
                 name="Session Learning / Forgetting",
                 rule=">= 95.0%",
-                actual=f"{s_pass * 100.0:.1f}% ({s_ok}/{s_tot})",
-                passed=(s_tot > 0 and s_pass >= 0.95 - 1e-9),
+                actual=actual_str,
+                passed=passed_flag,
                 level="tracked",
             )
         )

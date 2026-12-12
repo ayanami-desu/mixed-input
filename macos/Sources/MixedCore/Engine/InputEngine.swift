@@ -42,7 +42,24 @@ public extension InputEngine {
 public struct DecodeStageTimings: Sendable {
     public var dpNs: UInt64 = 0
     public var prefixNs: UInt64 = 0
-    public var totalNs: UInt64 { dpNs &+ prefixNs }
+    public var stage1AneNs: UInt64 = 0
+    public var stage1BeamNs: UInt64 = 0
+    public var fallbackWaitNs: UInt64 = 0
+    public var sanitizeMergeNs: UInt64 = 0
+    public var rescorerNs: UInt64 = 0
+    public var postRankNs: UInt64 = 0
+
+    public var isNeural: Bool {
+        stage1AneNs > 0 || stage1BeamNs > 0 || rescorerNs > 0 || postRankNs > 0
+    }
+
+    public var totalNs: UInt64 {
+        if isNeural {
+            return stage1AneNs &+ stage1BeamNs &+ fallbackWaitNs &+ sanitizeMergeNs &+ rescorerNs &+ postRankNs &+ prefixNs
+        }
+        return dpNs &+ prefixNs
+    }
+
     public init() {}
 }
 

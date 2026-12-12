@@ -15,6 +15,7 @@ public final class NeuralRescorer: @unchecked Sendable {
     public let batchSize: Int
     public let seqLen: Int
     public let isPackedTrie: Bool
+    public let loadedBucketNames: [String]
     public let tokenizer: ByteLevelBPETokenizer
 
     #if canImport(CoreML)
@@ -168,6 +169,7 @@ public final class NeuralRescorer: @unchecked Sendable {
             self.batchSize = 8
             self.seqLen = loadedBuckets.last!.seqLen
             self.isPackedTrie = true
+            self.loadedBucketNames = loadedBuckets.map { "\($0.name)(\($0.seqLen):\($0.maxEdges))" }
             warmup()
         } else {
             let detectedB = (shape?.count ?? 0) >= 2 ? shape![0].intValue : 5
@@ -192,6 +194,7 @@ public final class NeuralRescorer: @unchecked Sendable {
             self.batchSize = detectedB
             self.seqLen = detectedL
             self.isPackedTrie = false
+            self.loadedBucketNames = ["batched(\(detectedB)x\(detectedL))"]
             warmup()
         }
         #else

@@ -7,7 +7,13 @@ import CoreML
 
 extension NeuralEngine {
     #if canImport(CoreML)
-    func runDecoderAndFSA(rawCode: String, context: String, beamSize: Int) -> [FsaCandidate] {
+    func runDecoderAndFSA(
+        rawCode: String,
+        context: String,
+        beamSize: Int,
+        timings: UnsafeMutablePointer<DecodeStageTimings>? = nil
+    ) -> [FsaCandidate] {
+        let tAne0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
         let rawChars = Array(rawCode.prefix(Self.maxKeys))
         let L = rawChars.count
         let ctxChars = Array(context.suffix(Self.maxCtx))
@@ -82,6 +88,9 @@ extension NeuralEngine {
             return (modeBuf, spaceBuf, cnIsFP16, cnFP16Buf, cnFP32Buf)
         }
         predictLock.unlock()
+        if let timings {
+            timings.pointee.stage1AneNs = DispatchTime.now().uptimeNanoseconds &- tAne0
+        }
 
         guard let copied else { return [] }
         let modeBuf = copied.modeBuf
@@ -96,13 +105,19 @@ extension NeuralEngine {
             return cnIsFP16 ? Double(cnFP16Buf[idx]) : Double(cnFP32Buf[idx])
         }
 
-        return fsaBeamDecode(
+        let tBeam0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
+        let out = fsaBeamDecode(
             lowerBytes: lowerBytes,
             modeBuf: modeBuf,
             spaceBuf: spaceBuf,
             cnDelta: cnDelta,
             beamSize: beamSize
         )
+        if let timings {
+            timings.pointee.stage1BeamNs = DispatchTime.now().uptimeNanoseconds &- tBeam0
+            timings.pointee.dpNs = timings.pointee.stage1AneNs &+ timings.pointee.stage1BeamNs
+        }
+        return out
     }
 
     private func fsaBeamDecode(
@@ -126,7 +141,7 @@ extension NeuralEngine {
             )
         ]
         var editBeams: [BeamHyp] = []
-        let enableSubEditBeam = (L >= 4)
+        let enableSubEditBeam = self.enableSubEditBeam && (L >= 4)
         let editBeamSize = 6
 
         // Reusable per-step cache of top-K CN candidates keyed by `(pendingInit << 8) | bCh`.

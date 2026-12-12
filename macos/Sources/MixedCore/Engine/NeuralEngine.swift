@@ -37,6 +37,13 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
     public let fallback: LexiconEngine
     public let userMemory: UserMemory
     public let rescorer: NeuralRescorer?
+    public let enableSubEditBeam: Bool
+    public let loadedCalibratorFromFile: Bool
+    public let loadedLexiconBinary: Bool
+
+    public var rescorerBuckets: [String] {
+        rescorer?.loadedBucketNames ?? []
+    }
 
     let idToTok: [String]
     let idToFirstScalar: [UInt32]
@@ -63,7 +70,13 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
     let predictLock = NSLock()
     #endif
 
-    public init?(modelDirectory: URL, fallback: LexiconEngine, userMemory: UserMemory) {
+    public init?(
+        modelDirectory: URL,
+        fallback: LexiconEngine,
+        userMemory: UserMemory,
+        enableSubEditBeam: Bool = true,
+        strictAssets: Bool = false
+    ) {
         #if canImport(CoreML)
         let decoderURL = modelDirectory.appendingPathComponent("decoder.mlmodelc")
         let vocabURL = modelDirectory.appendingPathComponent("decoder_vocab.json")
@@ -141,11 +154,24 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
             softByKey[key] = entries
         }
 
-        let (defBg, bgDict, phDict) = Self.loadLexiconBinary(url: lexURL)
+        let (lexLoaded, defBg, bgDict, phDict) = Self.loadLexiconBinary(url: lexURL)
         let calFile = (try? Data(contentsOf: calURL)).flatMap { try? JSONDecoder().decode(CalibratorFile.self, from: $0) }
+        let calLoaded = (calFile?.weights.count == 8)
+        let rescorerModelURL = modelDirectory.appendingPathComponent("rescorer.mlmodelc")
+        let rescorerTokenizerURL = modelDirectory.appendingPathComponent("rescorer_tokenizer.json")
+        let loadedRescorer = NeuralRescorer(modelURL: rescorerModelURL, tokenizerURL: rescorerTokenizerURL)
+
+        if strictAssets {
+            guard lexLoaded, calLoaded, loadedRescorer != nil else {
+                return nil
+            }
+        }
 
         self.fallback = fallback
         self.userMemory = userMemory
+        self.enableSubEditBeam = enableSubEditBeam
+        self.loadedCalibratorFromFile = calLoaded
+        self.loadedLexiconBinary = lexLoaded
         self.decoderModel = loadedDecoder
         self.encIDsArray = encArr
         self.shiftIDsArray = shArr
@@ -164,7 +190,7 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
         self.bigramLP = bgDict
         self.phraseTrie = ReversedPhraseTrie(phrases: phDict)
 
-        if let calFile, calFile.weights.count == 8 {
+        if let calFile, calLoaded {
             self.calWeights = calFile.weights
             self.cnHijackMargin = calFile.cn_hijack_margin
         } else {
@@ -172,9 +198,7 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
             self.cnHijackMargin = -2.0
         }
 
-        let rescorerModelURL = modelDirectory.appendingPathComponent("rescorer.mlmodelc")
-        let rescorerTokenizerURL = modelDirectory.appendingPathComponent("rescorer_tokenizer.json")
-        self.rescorer = NeuralRescorer(modelURL: rescorerModelURL, tokenizerURL: rescorerTokenizerURL)
+        self.rescorer = loadedRescorer
 
         warmup()
         #else
@@ -183,7 +207,7 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
     }
 
     #if canImport(CoreML)
-    private init?(sharing base: NeuralEngine, fallback: LexiconEngine, userMemory: UserMemory) {
+    private init?(sharing base: NeuralEngine, fallback: LexiconEngine, userMemory: UserMemory, enableSubEditBeam: Bool) {
         guard let encArr = try? MLMultiArray(shape: [1, NSNumber(value: Self.encLen)], dataType: .int32),
               let shArr = try? MLMultiArray(shape: [1, NSNumber(value: Self.encLen)], dataType: .int32),
               let pbArr = try? MLMultiArray(shape: [1, 1, 1, NSNumber(value: Self.encLen)], dataType: .float32),
@@ -197,6 +221,9 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
         self.fallback = fallback
         self.userMemory = userMemory
         self.rescorer = base.rescorer
+        self.enableSubEditBeam = enableSubEditBeam
+        self.loadedCalibratorFromFile = base.loadedCalibratorFromFile
+        self.loadedLexiconBinary = base.loadedLexiconBinary
         self.idToTok = base.idToTok
         self.idToFirstScalar = base.idToFirstScalar
         self.tokToID = base.tokToID
@@ -218,9 +245,14 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
     #endif
 
     /// Lightweight thread-safe rebind sharing loaded CoreML weights/vocab/lexicon with a fresh fallback and UserMemory.
-    public func rebinding(fallback: LexiconEngine, userMemory: UserMemory) -> NeuralEngine {
+    public func rebinding(fallback: LexiconEngine, userMemory: UserMemory, enableSubEditBeam: Bool? = nil) -> NeuralEngine {
         #if canImport(CoreML)
-        return NeuralEngine(sharing: self, fallback: fallback, userMemory: userMemory) ?? self
+        return NeuralEngine(
+            sharing: self,
+            fallback: fallback,
+            userMemory: userMemory,
+            enableSubEditBeam: enableSubEditBeam ?? self.enableSubEditBeam
+        ) ?? self
         #else
         return self
         #endif
@@ -278,16 +310,16 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
 
     // MARK: - Binary Lexicon Loader
 
-    static func loadLexiconBinary(url: URL) -> (Double, [UInt32: Float], [String: Float]) {
+    static func loadLexiconBinary(url: URL) -> (Bool, Double, [UInt32: Float], [String: Float]) {
         guard let data = try? Data(contentsOf: url), data.count >= 12 else {
-            return (-8.5, [:], [:])
+            return (false, -8.5, [:], [:])
         }
-        return data.withUnsafeBytes { raw -> (Double, [UInt32: Float], [String: Float]) in
+        return data.withUnsafeBytes { raw -> (Bool, Double, [UInt32: Float], [String: Float]) in
             // Prebuilt decoder_lexicon.bin on disk uses the "G15L" binary format magic header.
             guard let base = raw.baseAddress,
                   raw[0] == UInt8(ascii: "G"), raw[1] == UInt8(ascii: "1"),
                   raw[2] == UInt8(ascii: "5"), raw[3] == UInt8(ascii: "L") else {
-                return (-8.5, [:], [:])
+                return (false, -8.5, [:], [:])
             }
             var off = 4
             let defBg = Double(raw.loadUnaligned(fromByteOffset: off, as: Float32.self))
@@ -323,7 +355,7 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
                     phMap[word] = val
                 }
             }
-            return (defBg, bgMap, phMap)
+            return (true, defBg, bgMap, phMap)
         }
     }
 }

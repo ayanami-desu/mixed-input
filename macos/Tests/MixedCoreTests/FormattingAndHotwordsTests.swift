@@ -394,4 +394,91 @@ final class FormattingAndHotwordsTests: XCTestCase {
         let cleanMixed = neural.decode(rawCode: "woyspythonxpddma", context: TypingContext(), limit: 5)
         XCTAssertEqual(cleanMixed.first?.text, "我用 Python 写代码")
     }
+
+    func testLiveNeuralEngineFuzzyAblationSwitchStrictAssetsAndStageTimings() throws {
+        let appSupport = SettingsStore.appSupportDirectory
+        let lexURL = appSupport.appendingPathComponent("lexicon.bin")
+        let modelsDir = appSupport.appendingPathComponent("models/neural", isDirectory: true)
+        guard FileManager.default.fileExists(atPath: lexURL.path),
+              FileManager.default.fileExists(atPath: modelsDir.appendingPathComponent("decoder.mlmodelc").path),
+              let mmap = MmapLexicon(url: lexURL) else {
+            throw XCTSkip("Live production lexicon/neural models not installed")
+        }
+
+        let scheme = try loadXiaoheScheme()
+        let lex = LexiconStore()
+        lex.setPhoneticMap(mmap.buildSingleCharPhoneticMap())
+        let mem = UserMemory()
+
+        // 1. Strict asset loading succeeds on complete production directory and reports diagnostics
+        let fallbackNoFuzzy = LexiconEngine(
+            scheme: scheme,
+            lexicon: lex,
+            mmapLexicon: mmap,
+            userMemory: mem,
+            enableFuzzyTyping: false
+        )
+        guard let neuralNoFuzzy = NeuralEngine(
+            modelDirectory: modelsDir,
+            fallback: fallbackNoFuzzy,
+            userMemory: mem,
+            enableSubEditBeam: false,
+            strictAssets: true
+        ) else {
+            XCTFail("strictAssets=true should succeed when all production neural assets exist")
+            return
+        }
+        XCTAssertTrue(neuralNoFuzzy.loadedCalibratorFromFile)
+        XCTAssertTrue(neuralNoFuzzy.loadedLexiconBinary)
+        XCTAssertFalse(neuralNoFuzzy.rescorerBuckets.isEmpty)
+        XCTAssertFalse(neuralNoFuzzy.enableSubEditBeam)
+
+        // 2. With enableSubEditBeam=false (and lexicon fuzzy off), valid-syllable mistype `jbtntmqivfhc`
+        //    must NOT be recovered by the sub-edit beam, whereas rebinding with enableSubEditBeam=true recovers it.
+        let (noFuzzyCands, noFuzzyTimings) = neuralNoFuzzy.decodeWithTimings(
+            rawCode: "jbtntmqivfhc",
+            context: TypingContext(),
+            limit: 5,
+            includePrefixes: false
+        )
+        XCTAssertNotEqual(
+            noFuzzyCands.first?.text,
+            "今天天气真好",
+            "Disabling sub-edit beam must suppress neural adjacent-key recovery on valid-syllable mistype"
+        )
+        XCTAssertGreaterThan(noFuzzyTimings.stage1AneNs, 0)
+        XCTAssertGreaterThan(noFuzzyTimings.stage1BeamNs, 0)
+        XCTAssertGreaterThan(noFuzzyTimings.rescorerNs, 0)
+        XCTAssertGreaterThan(noFuzzyTimings.postRankNs, 0)
+
+        let neuralWithSubEdit = neuralNoFuzzy.rebinding(
+            fallback: fallbackNoFuzzy,
+            userMemory: mem,
+            enableSubEditBeam: true
+        )
+        let recovered = neuralWithSubEdit.decode(rawCode: "jbtntmqivfhc", context: TypingContext(), limit: 5)
+        XCTAssertEqual(recovered.first?.text, "今天天气真好")
+
+        // 3. strictAssets=true must reject a directory missing calibrator.json / rescorer
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mixed-strict-assets-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        try FileManager.default.createSymbolicLink(
+            at: tmpDir.appendingPathComponent("decoder.mlmodelc"),
+            withDestinationURL: modelsDir.appendingPathComponent("decoder.mlmodelc")
+        )
+        try FileManager.default.createSymbolicLink(
+            at: tmpDir.appendingPathComponent("decoder_vocab.json"),
+            withDestinationURL: modelsDir.appendingPathComponent("decoder_vocab.json")
+        )
+        let strictFail = NeuralEngine(
+            modelDirectory: tmpDir,
+            fallback: fallbackNoFuzzy,
+            userMemory: mem,
+            enableSubEditBeam: true,
+            strictAssets: true
+        )
+        XCTAssertNil(strictFail, "strictAssets=true must fail when calibrator/lexicon/rescorer are missing")
+    }
 }

@@ -247,6 +247,78 @@ def _build_external_cs_lines(external_cs_summary: Dict[str, Any]) -> List[str]:
     return lines
 
 
+def _render_fingerprint_lines(fingerprint: Optional[Dict[str, Any]]) -> List[str]:
+    if not isinstance(fingerprint, dict):
+        return []
+    lines: List[str] = ["## Reproducibility & Environment Fingerprint", ""]
+    git_commit = fingerprint.get("git_commit") or "N/A"
+    dirty_str = " (dirty)" if fingerprint.get("git_dirty") else ""
+    env = fingerprint.get("environment") or {}
+    cfg = fingerprint.get("config") or {}
+    diag = fingerprint.get("engine_diagnostics") or {}
+
+    lines.append(f"- Git commit: `{git_commit[:12]}{dirty_str}`")
+    lines.append(
+        f"- Host: `{env.get('hardware_model', 'N/A')}` / `{env.get('cpu_brand', 'N/A')}` | "
+        f"macOS `{env.get('macos_version', 'N/A')}` | `{env.get('swift_version', 'N/A')}`"
+    )
+    lines.append(
+        f"- Runtime config: `stream_limit={cfg.get('stream_limit', 'N/A')}`, "
+        f"`strict_assets={cfg.get('strict_assets', False)}`, "
+        f"`per_case_hotwords_applied={cfg.get('per_case_hotwords_applied', False)}`, "
+        f"`sealed_clean_env={cfg.get('sealed_clean_env', True)}`"
+    )
+    if diag:
+        buckets = ", ".join(diag.get("rescorer_buckets") or []) or "none"
+        lines.append(
+            f"- Engine diagnostics: `kind={diag.get('engine_kind', 'N/A')}`, "
+            f"`calibrator_from_file={diag.get('calibrator_from_file')}`, "
+            f"`lexicon_binary_loaded={diag.get('lexicon_binary_loaded')}`, "
+            f"`rescorer_loaded={diag.get('rescorer_loaded')}`, "
+            f"`buckets=[{buckets}]`, "
+            f"`lex_fuzzy={diag.get('enable_lexicon_fuzzy')}`, "
+            f"`neural_fuzzy={diag.get('enable_neural_fuzzy')}`"
+        )
+    assets = fingerprint.get("assets") or {}
+    if assets:
+        lines.extend([
+            "",
+            "| Asset | Size | SHA-256 (prefix) |",
+            "|---|---:|---|",
+        ])
+        for name, meta in sorted(assets.items()):
+            size_mb = float(meta.get("size_bytes", 0)) / (1024.0 * 1024.0)
+            size_str = f"{size_mb:.2f} MB" if size_mb >= 0.1 else f"{int(meta.get('size_bytes', 0)):,} B"
+            sha = str(meta.get("sha256") or "N/A")[:16]
+            lines.append(f"| `{name}` | {size_str} | `{sha}` |")
+    lines.append("")
+    return lines
+
+
+def _render_neural_stage_timings_lines(stream_summary: Optional[Dict[str, Any]], heading: str) -> List[str]:
+    if not isinstance(stream_summary, dict):
+        return []
+    ns = stream_summary.get("neural_stage_timings")
+    if not isinstance(ns, dict):
+        return []
+    limit = stream_summary.get("candidate_limit")
+    limit_note = f", limit={limit}" if limit is not None else ""
+    return [
+        "",
+        f"#### {heading} (`MixedInput (Full)`{limit_note})",
+        "",
+        "| Stage | P50 (ms) | P95 (ms) |",
+        "|---|---:|---:|",
+        f"| Stage-1 Decoder ANE | {float(ns.get('stage1_ane_p50_us', 0.0)) / 1000.0:.3f} | {float(ns.get('stage1_ane_p95_us', 0.0)) / 1000.0:.3f} |",
+        f"| Stage-1 FSA Beam | {float(ns.get('stage1_beam_p50_us', 0.0)) / 1000.0:.3f} | {float(ns.get('stage1_beam_p95_us', 0.0)) / 1000.0:.3f} |",
+        f"| Fallback Wait (residual) | {float(ns.get('fallback_wait_p50_us', 0.0)) / 1000.0:.3f} | - |",
+        f"| Sanitize & Merge | {float(ns.get('sanitize_merge_p50_us', 0.0)) / 1000.0:.3f} | - |",
+        f"| Stage-2 Gemma-3 Rescorer ANE | {float(ns.get('rescorer_p50_us', 0.0)) / 1000.0:.3f} | {float(ns.get('rescorer_p95_us', 0.0)) / 1000.0:.3f} |",
+        f"| Post-Rank & Sort | {float(ns.get('post_rank_p50_us', 0.0)) / 1000.0:.3f} | {float(ns.get('post_rank_p95_us', 0.0)) / 1000.0:.3f} |",
+        f"| Prefix Interleaving | {float(ns.get('prefix_p50_us', 0.0)) / 1000.0:.3f} | {float(ns.get('prefix_p95_us', 0.0)) / 1000.0:.3f} |",
+    ]
+
+
 def build_scorecard_markdown(
     hard_gates: Sequence[GateResult],
     tracked_targets: Sequence[GateResult],
@@ -277,6 +349,8 @@ def build_scorecard_markdown(
     paragraph_summary: Optional[Dict[str, Any]] = None,
     external_cs_summary: Optional[Dict[str, Any]] = None,
     comparison: Optional[Dict[str, Any]] = None,
+    fingerprint: Optional[Dict[str, Any]] = None,
+    fluency_4way: Optional[Dict[str, StaticSystemMetrics]] = None,
 ) -> str:
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     passed_hard = sum(1 for g in hard_gates if g.passed)
@@ -299,6 +373,9 @@ def build_scorecard_markdown(
 
     if comparison:
         lines.extend(render_comparison_markdown(comparison))
+
+    if fingerprint:
+        lines.extend(_render_fingerprint_lines(fingerprint))
 
     if skipped_baselines:
         lines.append("### Optional Baselines Status")
@@ -406,6 +483,7 @@ def build_scorecard_markdown(
                 f"| {p50:.3f} / {p95:.3f} / {p99:.3f} ms ({p50 * 1000.0:.0f} / {p95 * 1000.0:.0f} / {p99 * 1000.0:.0f} us) |"
             )
         full_stream = streaming_results.get("MixedInput (Full)")
+        lines.extend(_render_neural_stage_timings_lines(full_stream, "Neural Stage Latency Breakdown"))
         if full_stream and full_stream.get("worst_flickers"):
             lines.extend(["", "### Worst Streaming Flickers (`MixedInput (Full)`)", ""])
             lines.extend([
@@ -444,6 +522,7 @@ def build_scorecard_markdown(
                 f"| {p50:.3f} / {p95:.3f} / {p99:.3f} ms ({p50 * 1000.0:.0f} / {p95 * 1000.0:.0f} / {p99 * 1000.0:.0f} us) |"
             )
         wild_full_stream = wild_streaming_results.get("MixedInput (Full)")
+        lines.extend(_render_neural_stage_timings_lines(wild_full_stream, "Wild Streaming Neural Stage Breakdown"))
         if wild_full_stream and wild_full_stream.get("worst_flickers"):
             lines.extend(["", "#### Worst Wild Streaming Flickers (`MixedInput (Full)`)", ""])
             lines.extend([
@@ -545,27 +624,131 @@ def build_scorecard_markdown(
                 lines.append(
                     f"| `{cat}` | {n} | {pct_str(int(c1['top1']), n)} | {pct_str(int(c1['top5']), n)} | {fp_s} |"
                 )
+        if fluency_4way:
+            lines.extend([
+                "",
+                "### 4-Way Fuzzy Ablation Matrix (`benchmark_fluency_v2`)",
+                "",
+                "| Group | Lexicon Fuzzy | Neural Sub-Edit | Top-1 | CI-Top1 | Top-5 | CER | CN-FPR |",
+                "|---|---|---|---:|---:|---:|---:|---:|",
+            ])
+            for key, lex_f, neu_f in (
+                ("A: No-Fuzzy (Both Off)", "OFF", "OFF"),
+                ("B: Lexicon-Fuzzy Only", "ON", "OFF"),
+                ("C: Neural-Fuzzy Only", "OFF", "ON"),
+                ("D: Full (Both On)", "ON", "ON"),
+            ):
+                m = fluency_4way.get(key)
+                if not m:
+                    continue
+                ci_s = pct_str(m.case_insensitive_top1, m.total) if m.case_insensitive_top1 is not None else "N/A"
+                cer_s = f"{m.cer * 100.0:.2f}%" if m.cer is not None else "N/A"
+                lines.append(
+                    f"| `{key}` | {lex_f} | {neu_f} | {pct_str(m.top1, m.total)} | {ci_s} "
+                    f"| {pct_str(m.top5, m.total)} | {cer_s} | {pct_str(m.cn_hijack_fp, m.cn_target_total)} |"
+                )
         lines.append("")
 
     # Dimension 4
     if session_summary is not None:
         lines.extend(["## Dimension 4 — Stateful Multi-Turn Sessions (`benchmark_sessions.jsonl`)", ""])
         lines.append(
-            f"- Overall: **{session_summary.get('passed', 0)}/{session_summary.get('total', 0)}** "
+            f"- Legacy Overall: **{session_summary.get('passed', 0)}/{session_summary.get('total', 0)}** "
             f"({session_summary.get('pass_rate', 0.0) * 100.0:.1f}%) | "
             f"Assertions: {session_summary.get('assertions_passed', 0)}/{session_summary.get('assertions_total', 0)}"
         )
-        lines.append("")
-        lines.extend(["| Category | Scenarios | Passed | Pass Rate |", "|---|---:|---:|---:|"])
-        for cat, stats in sorted((session_summary.get("categories") or {}).items()):
+        if "learning_scenarios_total" in session_summary:
             lines.append(
-                f"| `{cat}` | {stats['total']} | {stats['passed']} | {stats['pass_rate'] * 100.0:.1f}% |"
+                f"- Learning (Post-Mutation): **{session_summary.get('learning_scenarios_passed', 0)}/{session_summary.get('learning_scenarios_total', 0)}** "
+                f"({session_summary.get('learning_pass_rate', 0.0) * 100.0:.1f}%) | "
+                f"Effective Learning (excl. already-correct baselines): **{session_summary.get('effective_learning_scenarios_passed', 0)}/{session_summary.get('effective_learning_scenarios_total', 0)}** "
+                f"({session_summary.get('effective_learning_pass_rate', 0.0) * 100.0:.1f}%) | "
+                f"Already-Correct-Only Scenarios: **{session_summary.get('already_correct_only_scenarios', 0)}** | "
+                f"Post-Mutation Real Failures: **{session_summary.get('post_mutation_real_failures', 0)}**"
             )
-        failures = session_summary.get("failures") or []
-        if failures:
-            lines.extend(["", "### Session Failures", ""])
-            for f in failures[:15]:
-                lines.append(f"- `{f['id']}` (`{f['category']}`, step {f['step_index']}): {f['detail']}")
+        lines.append("")
+
+        dims = session_summary.get("dimensions") or {}
+        if dims:
+            lines.extend([
+                "### 5-Dimension Session Decomposition (Initial vs Learning)",
+                "",
+                "| Dimension | Scenarios | Effective Scenarios (excl. already-correct) | Assertions | Already-Correct |",
+                "|---|---:|---:|---:|---:|",
+            ])
+            dim_labels = (
+                ("initial_ranking", "Initial Ranking (pre-mutation)"),
+                ("correction_success", "Correction Success (`one_shot_correction`)"),
+                ("retention", "Retention (`persistence` + `topic_cache`)"),
+                ("forget_undo", "Forget & Undo (`forget_demote` + `backspace_undo`)"),
+                ("collateral_damage", "Collateral Damage (`app_isolation` + cross-word)"),
+            )
+            for dkey, dlabel in dim_labels:
+                ds = dims.get(dkey)
+                if not isinstance(ds, dict):
+                    continue
+                lines.append(
+                    f"| {dlabel} "
+                    f"| {pct_str(int(ds.get('scenarios_passed', 0)), int(ds.get('scenarios_total', 0)))} "
+                    f"| {pct_str(int(ds.get('effective_scenarios_passed', 0)), int(ds.get('effective_scenarios_total', 0)))} "
+                    f"| {pct_str(int(ds.get('assertions_passed', 0)), int(ds.get('assertions_total', 0)))} "
+                    f"| {int(ds.get('already_correct_count', 0))} |"
+                )
+            lines.append("")
+
+        has_split_cats = any(
+            isinstance(st, dict) and "learning_total" in st
+            for st in (session_summary.get("categories") or {}).values()
+        )
+        if has_split_cats:
+            lines.extend([
+                "### Per-Category Session Breakdown",
+                "",
+                "| Category | Scenarios | Legacy Passed | Learning Passed | Already-Correct-Only |",
+                "|---|---:|---:|---:|---:|",
+            ])
+            for cat, stats in sorted((session_summary.get("categories") or {}).items()):
+                lines.append(
+                    f"| `{cat}` | {stats['total']} "
+                    f"| {pct_str(int(stats['passed']), int(stats['total']))} "
+                    f"| {pct_str(int(stats.get('learning_passed', 0)), int(stats.get('learning_total', 0)))} "
+                    f"| {int(stats.get('already_correct_only', 0))} |"
+                )
+        else:
+            lines.extend(["| Category | Scenarios | Passed | Pass Rate |", "|---|---:|---:|---:|"])
+            for cat, stats in sorted((session_summary.get("categories") or {}).items()):
+                lines.append(
+                    f"| `{cat}` | {stats['total']} | {stats['passed']} | {stats['pass_rate'] * 100.0:.1f}% |"
+                )
+
+        post_failures = session_summary.get("post_mutation_failures")
+        if post_failures is not None:
+            if post_failures:
+                lines.extend(["", "### Post-Mutation Real Failures", ""])
+                for f in post_failures[:20]:
+                    lines.append(f"- `{f['id']}` (`{f['category']}`, step {f['step_index']}): {f['detail']}")
+            init_mismatches = [
+                f for f in (session_summary.get("all_failures") or [])
+                if f.get("phase") == "initial_mismatch"
+            ]
+            if init_mismatches:
+                lines.extend(["", "### Initial-Step Real Mismatches (Pre-Mutation Recall / Ranking)", ""])
+                for f in init_mismatches[:15]:
+                    lines.append(f"- `{f['id']}` (`{f['category']}`, step {f['step_index']}): {f['detail']}")
+            already_ok = [
+                f for f in (session_summary.get("all_failures") or [])
+                if f.get("phase") in ("initial_already_correct", "post_decay_baseline_already_top1")
+            ]
+            if already_ok:
+                lines.extend(["", "### Already-Correct Baseline Artifacts (Base Model Already Matches Target)", ""])
+                for f in already_ok[:15]:
+                    lines.append(f"- `{f['id']}` (`{f['category']}`, step {f['step_index']}, `{f['phase']}`): {f['detail']}")
+        else:
+            failures = session_summary.get("failures") or []
+            if failures:
+                lines.extend(["", "### Session Failures", ""])
+                for f in failures[:15]:
+                    lines.append(f"- `{f['id']}` (`{f['category']}`, step {f['step_index']}): {f['detail']}")
         lines.append("")
 
     # Dimension 5
@@ -760,6 +943,9 @@ def build_json_payload(
     paragraph_summary: Optional[Dict[str, Any]],
     external_cs_summary: Optional[Dict[str, Any]] = None,
     comparison: Optional[Dict[str, Any]] = None,
+    fingerprint: Optional[Dict[str, Any]] = None,
+    fluency_4way: Optional[Dict[str, StaticSystemMetrics]] = None,
+    case_outcomes: Optional[Dict[str, Dict[str, Dict[str, Any]]]] = None,
 ) -> Dict[str, Any]:
     static_json: Dict[str, Dict[str, Any]] = {
         ds_name: {sys_name: _static_metric_to_dict(m) for sys_name, m in ds_map.items()}
@@ -770,6 +956,11 @@ def build_json_payload(
         fluency_json["MixedInput (No-Fuzzy)"] = _static_metric_to_dict(fluency_no_fuzzy)
     if fluency_full is not None:
         fluency_json["MixedInput (Full)"] = _static_metric_to_dict(fluency_full)
+    fluency_4way_json: Optional[Dict[str, Any]] = (
+        {k: _static_metric_to_dict(v) for k, v in fluency_4way.items()}
+        if fluency_4way
+        else None
+    )
 
     return {
         "generated_utc": datetime.now(timezone.utc).isoformat(),
@@ -777,6 +968,7 @@ def build_json_payload(
         "lexicon_bin": str(lexicon_bin_path),
         "neural_enabled": neural_enabled,
         "wild_dataset": wild_dataset_name,
+        "fingerprint": fingerprint,
         "dataset_coverage": list(dataset_coverage),
         "hard_gates": [
             {"name": g.name, "rule": g.rule, "actual": g.actual, "passed": g.passed, "level": g.level}
@@ -790,11 +982,13 @@ def build_json_payload(
         "streaming": streaming_results,
         "streaming_wild": wild_streaming_results,
         "fluency": fluency_json or None,
+        "fluency_4way": fluency_4way_json,
         "session": session_summary,
         "formatting": formatting_summary,
         "sealed_ood": sealed_ood_summary,
         "wild_noisy": wild_noisy_summary,
         "paragraph": paragraph_summary,
         "external_cs": external_cs_summary,
+        "case_outcomes": case_outcomes,
         "comparison": comparison,
     }

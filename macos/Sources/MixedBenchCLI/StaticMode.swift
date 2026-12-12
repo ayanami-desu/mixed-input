@@ -36,6 +36,9 @@ private struct StaticModeSummary: Codable {
     let p95_us: Double
     let p99_us: Double
     let stage_dp_p50_us: Double
+    let neural_stage_timings: NeuralStageTimingsSummary?
+    let candidate_limit: Int
+    let engine_diagnostics: EngineDiagnostics
     let kspc: Double
     let prefix_reach_hits: Int
     let prefix_reach_total: Int
@@ -151,6 +154,8 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
     var outputs: [String] = []
     var latencies: [Double] = []
     var dpUsSamples: [Double] = []
+    let neuralStageCollector = NeuralStageTimingsCollector()
+    let decodeLimit = max(5, opts.topK)
     var exactHits = 0
     var caseInsensitiveHits = 0
     var top5Hits = 0
@@ -193,10 +198,13 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
         let t0 = DispatchTime.now().uptimeNanoseconds
         let cands: [Candidate]
         let stageTimings: DecodeStageTimings
-        if let lexiconEngine = activeEngine as? LexiconEngine {
-            (cands, stageTimings) = lexiconEngine.decodeWithTimings(rawCode: testCase.raw_code, context: ctx, limit: max(5, opts.topK))
+        if let neuralEngine = activeEngine as? NeuralEngine {
+            (cands, stageTimings) = neuralEngine.decodeWithTimings(rawCode: testCase.raw_code, context: ctx, limit: decodeLimit)
+            neuralStageCollector.append(stageTimings)
+        } else if let lexiconEngine = activeEngine as? LexiconEngine {
+            (cands, stageTimings) = lexiconEngine.decodeWithTimings(rawCode: testCase.raw_code, context: ctx, limit: decodeLimit)
         } else {
-            cands = activeEngine.decode(rawCode: testCase.raw_code, context: ctx, limit: max(5, opts.topK))
+            cands = activeEngine.decode(rawCode: testCase.raw_code, context: ctx, limit: decodeLimit)
             stageTimings = DecodeStageTimings()
         }
         let t1 = DispatchTime.now().uptimeNanoseconds
@@ -299,6 +307,8 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
     let p95Us = p95 * 1_000.0
     let p99Us = p99 * 1_000.0
     let dpP50Us = percentile(dpUsSamples.sorted(), 0.50)
+    let neuralStages = neuralStageCollector.summarize()
+    let diagnostics = config.makeDiagnostics(neural: built.neural)
     let top1Pct = total > 0 ? (Double(exactHits) * 100.0 / Double(total)) : 0.0
     let ciTop1Pct = total > 0 ? (Double(caseInsensitiveHits) * 100.0 / Double(total)) : 0.0
     let top5Pct = total > 0 ? (Double(top5Hits) * 100.0 / Double(total)) : 0.0
@@ -381,6 +391,9 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
             p95_us: roundTo(p95Us, decimals: 2),
             p99_us: roundTo(p99Us, decimals: 2),
             stage_dp_p50_us: roundTo(dpP50Us, decimals: 2),
+            neural_stage_timings: neuralStages,
+            candidate_limit: decodeLimit,
+            engine_diagnostics: diagnostics,
             kspc: roundTo(kspc, decimals: 4),
             prefix_reach_hits: prefixReachHits,
             prefix_reach_total: prefixReachTotal,

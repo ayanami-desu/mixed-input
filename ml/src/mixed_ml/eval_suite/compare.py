@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 
 from .gates import _streaming_latency_ms
+from .models import esc_md
 
 PRIMARY_SYS = "MixedInput (Full)"
 
@@ -98,15 +99,39 @@ def build_comparison(
         })
 
     # 3. Sessions & Formatting (Dim 4 / Dim 5)
-    for key, label in (("session", "Dim 4 · Sessions"), ("formatting", "Dim 5 · Formatting")):
-        b_x = baseline.get(key)
-        c_x = current.get(key)
-        if not isinstance(b_x, dict) or not isinstance(c_x, dict):
-            continue
-        b_rate = float(b_x["pass_rate"]) * 100.0 if b_x.get("pass_rate") is not None else None
-        c_rate = float(c_x["pass_rate"]) * 100.0 if c_x.get("pass_rate") is not None else None
+    b_sess = baseline.get("session")
+    c_sess = current.get("session")
+    if isinstance(b_sess, dict) and isinstance(c_sess, dict):
+        if "effective_learning_pass_rate" in b_sess and "effective_learning_pass_rate" in c_sess:
+            rows.append({
+                "metric": "Dim 4 · Sessions (Effective Learning)",
+                "top1": (
+                    float(b_sess["effective_learning_pass_rate"]) * 100.0,
+                    float(c_sess["effective_learning_pass_rate"]) * 100.0,
+                ),
+                "ci_top1": (None, None),
+                "cer": (None, None),
+                "p50_ms": (None, None),
+                "p95_ms": (None, None),
+            })
+        b_rate = float(b_sess["pass_rate"]) * 100.0 if b_sess.get("pass_rate") is not None else None
+        c_rate = float(c_sess["pass_rate"]) * 100.0 if c_sess.get("pass_rate") is not None else None
         rows.append({
-            "metric": label,
+            "metric": "Dim 4 · Sessions (Legacy)",
+            "top1": (b_rate, c_rate),
+            "ci_top1": (None, None),
+            "cer": (None, None),
+            "p50_ms": (None, None),
+            "p95_ms": (None, None),
+        })
+
+    b_fmt = baseline.get("formatting")
+    c_fmt = current.get("formatting")
+    if isinstance(b_fmt, dict) and isinstance(c_fmt, dict):
+        b_rate = float(b_fmt["pass_rate"]) * 100.0 if b_fmt.get("pass_rate") is not None else None
+        c_rate = float(c_fmt["pass_rate"]) * 100.0 if c_fmt.get("pass_rate") is not None else None
+        rows.append({
+            "metric": "Dim 5 · Formatting",
             "top1": (b_rate, c_rate),
             "ci_top1": (None, None),
             "cer": (None, None),
@@ -182,7 +207,74 @@ def build_comparison(
             "p95_ms": (b_m.get("p95_ms"), c_m.get("p95_ms")),
         })
 
-    return {"baseline": baseline_label, "rows": rows}
+    # 8. Fingerprint / Asset drift checks
+    fingerprint_diffs: List[str] = []
+    b_fp = baseline.get("fingerprint")
+    c_fp = current.get("fingerprint")
+    if isinstance(b_fp, dict) and isinstance(c_fp, dict):
+        if b_fp.get("git_commit") != c_fp.get("git_commit"):
+            fingerprint_diffs.append(
+                f"git_commit: `{(b_fp.get('git_commit') or 'N/A')[:10]}` → `{(c_fp.get('git_commit') or 'N/A')[:10]}`"
+            )
+        b_assets = b_fp.get("assets") or {}
+        c_assets = c_fp.get("assets") or {}
+        for asset_key in sorted(set(b_assets.keys()) | set(c_assets.keys())):
+            bh = (b_assets.get(asset_key) or {}).get("sha256")
+            ch = (c_assets.get(asset_key) or {}).get("sha256")
+            if bh != ch:
+                fingerprint_diffs.append(
+                    f"asset `{asset_key}`: `{(bh or 'missing')[:12]}` → `{(ch or 'missing')[:12]}`"
+                )
+        b_cfg = b_fp.get("config") or {}
+        c_cfg = c_fp.get("config") or {}
+        for cfg_key in ("stream_limit", "noise_mode", "neural_enabled", "strict_assets", "sealed_clean_env"):
+            if b_cfg.get(cfg_key) != c_cfg.get(cfg_key):
+                fingerprint_diffs.append(f"config `{cfg_key}`: `{b_cfg.get(cfg_key)}` → `{c_cfg.get(cfg_key)}`")
+
+    # 9. Per-case regression diff (non-sealed static datasets only)
+    case_diffs: Dict[str, Any] = {}
+    b_cases_all = baseline.get("case_outcomes") or {}
+    c_cases_all = current.get("case_outcomes") or {}
+    if isinstance(b_cases_all, dict) and isinstance(c_cases_all, dict):
+        for ds_name, c_map in c_cases_all.items():
+            b_map = b_cases_all.get(ds_name)
+            if not isinstance(b_map, dict) or not isinstance(c_map, dict):
+                continue
+            improved: List[Dict[str, Any]] = []
+            regressed: List[Dict[str, Any]] = []
+            for cid in sorted(set(b_map.keys()) & set(c_map.keys())):
+                br = b_map[cid]
+                cr = c_map[cid]
+                b_ok = bool(br.get("exact", False))
+                c_ok = bool(cr.get("exact", False))
+                if not b_ok and c_ok:
+                    improved.append({
+                        "id": cid,
+                        "expected": cr.get("expected", ""),
+                        "baseline": br.get("predicted", ""),
+                        "current": cr.get("predicted", ""),
+                    })
+                elif b_ok and not c_ok:
+                    regressed.append({
+                        "id": cid,
+                        "expected": cr.get("expected", ""),
+                        "baseline": br.get("predicted", ""),
+                        "current": cr.get("predicted", ""),
+                    })
+            if improved or regressed:
+                case_diffs[ds_name] = {
+                    "improved_count": len(improved),
+                    "regressed_count": len(regressed),
+                    "improved": improved[:15],
+                    "regressed": regressed[:15],
+                }
+
+    return {
+        "baseline": baseline_label,
+        "rows": rows,
+        "fingerprint_diffs": fingerprint_diffs,
+        "case_diffs": case_diffs,
+    }
 
 
 def render_comparison_markdown(comparison: Optional[Dict[str, Any]]) -> List[str]:
@@ -191,9 +283,15 @@ def render_comparison_markdown(comparison: Optional[Dict[str, Any]]) -> List[str
     lines: List[str] = [
         f"## Delta Comparison vs Baseline (`{comparison['baseline']}`)",
         "",
+    ]
+    fp_diffs = comparison.get("fingerprint_diffs") or []
+    if fp_diffs:
+        lines.append("> **Environment / Asset Changes Detected**: " + "; ".join(fp_diffs))
+        lines.append("")
+    lines.extend([
         "| Slice | Top-1 / Pass / Stability | CI-Top1 | CER | P50 | P95 |",
         "|---|---:|---:|---:|---:|---:|",
-    ]
+    ])
     for r in comparison["rows"]:
         t1 = _fmt_pct_delta(*r["top1"])
         ci1 = _fmt_pct_delta(*r["ci_top1"])
@@ -202,4 +300,27 @@ def render_comparison_markdown(comparison: Optional[Dict[str, Any]]) -> List[str
         p95 = _fmt_ms_delta(*r["p95_ms"])
         lines.append(f"| {r['metric']} | {t1} | {ci1} | {cer} | {p50} | {p95} |")
     lines.append("")
+
+    case_diffs = comparison.get("case_diffs") or {}
+    if case_diffs:
+        lines.extend(["### Per-Case Regression Diff (Non-Sealed Static)", ""])
+        for ds_name, diff in case_diffs.items():
+            lines.append(
+                f"- `{ds_name}`: **+{diff['improved_count']}** improved (`wrong → exact`), "
+                f"**-{diff['regressed_count']}** regressed (`exact → wrong`)"
+            )
+            reg = diff.get("regressed") or []
+            if reg:
+                lines.extend([
+                    "",
+                    "| ID | Expected | Baseline | Current (Regressed) |",
+                    "|---|---|---|---|",
+                ])
+                for item in reg[:10]:
+                    lines.append(
+                        f"| `{item['id']}` | {esc_md(str(item['expected']))} "
+                        f"| {esc_md(str(item['baseline']))} | {esc_md(str(item['current']))} |"
+                    )
+                lines.append("")
+        lines.append("")
     return lines

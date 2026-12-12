@@ -53,6 +53,9 @@ private struct StreamingSummary: Codable {
     let keystroke_p99_us: Double
     let stage_dp_p50_us: Double
     let stage_prefix_p50_us: Double
+    let neural_stage_timings: NeuralStageTimingsSummary?
+    let candidate_limit: Int
+    let engine_diagnostics: EngineDiagnostics
     let worst_flickers: [StreamingFlickerEvent]
 }
 
@@ -80,6 +83,8 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
     var allLatencies: [Double] = []
     var dpUsSamples: [Double] = []
     var prefixUsSamples: [Double] = []
+    let neuralStageCollector = NeuralStageTimingsCollector()
+    let streamLimit = max(7, opts.streamLimit)
     var caseOutputs: [String] = []
     var caseFlickers: [(flickers: Int, transitions: Int, firstEvent: StreamingFlickerEvent)] = []
     var memoryDirty = false
@@ -126,10 +131,13 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
             let t0 = DispatchTime.now().uptimeNanoseconds
             let cands: [Candidate]
             let stageTimings: DecodeStageTimings
-            if let lexiconEngine = activeEngine as? LexiconEngine {
-                (cands, stageTimings) = lexiconEngine.decodeWithTimings(rawCode: prefix, context: ctx, limit: 63, includePrefixes: true)
+            if let neuralEngine = activeEngine as? NeuralEngine {
+                (cands, stageTimings) = neuralEngine.decodeWithTimings(rawCode: prefix, context: ctx, limit: streamLimit, includePrefixes: true)
+                neuralStageCollector.append(stageTimings)
+            } else if let lexiconEngine = activeEngine as? LexiconEngine {
+                (cands, stageTimings) = lexiconEngine.decodeWithTimings(rawCode: prefix, context: ctx, limit: streamLimit, includePrefixes: true)
             } else {
-                cands = activeEngine.decode(rawCode: prefix, context: ctx, limit: 63, includePrefixes: true)
+                cands = activeEngine.decode(rawCode: prefix, context: ctx, limit: streamLimit, includePrefixes: true)
                 stageTimings = DecodeStageTimings()
             }
             let t1 = DispatchTime.now().uptimeNanoseconds
@@ -264,6 +272,8 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
     let p99Us = p99 * 1_000.0
     let dpP50Us = percentile(dpUsSamples.sorted(), 0.50)
     let prefixP50Us = percentile(prefixUsSamples.sorted(), 0.50)
+    let neuralStages = neuralStageCollector.summarize()
+    let diagnostics = config.makeDiagnostics(neural: built.neural)
 
     let fidelity = totalKeystrokes > 0 ? Double(preeditFidelityHits) / Double(totalKeystrokes) : 1.0
     let stability = stabilityTotal > 0 ? Double(stabilityHits) / Double(stabilityTotal) : 1.0
@@ -281,8 +291,8 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
 
     fputs(
         String(
-            format: "[MixedBenchCLI] Streaming: cases=%d keystrokes=%d | PreeditFidelity: %.2f%% (%d/%d) | PrefixStability: %.2f%% (Even->Odd: %.2f%%) | Monotonicity: %.2f%% | P50: %.3f ms (%.1f us) | P95: %.3f ms (%.1f us) | P99: %.3f ms (%.1f us) | Stages P50: dp=%.1f us, prefix=%.1f us\n",
-            totalCases, totalKeystrokes,
+            format: "[MixedBenchCLI] Streaming (limit=%d): cases=%d keystrokes=%d | PreeditFidelity: %.2f%% (%d/%d) | PrefixStability: %.2f%% (Even->Odd: %.2f%%) | Monotonicity: %.2f%% | P50: %.3f ms (%.1f us) | P95: %.3f ms (%.1f us) | P99: %.3f ms (%.1f us) | Stages P50: dp=%.1f us, prefix=%.1f us\n",
+            streamLimit, totalCases, totalKeystrokes,
             fidelity * 100.0, preeditFidelityHits, totalKeystrokes,
             stability * 100.0, evenOddStability * 100.0,
             monotonicity * 100.0,
@@ -290,6 +300,20 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
         ),
         stderr
     )
+    if let ns = neuralStages {
+        fputs(
+            String(
+                format: "[MixedBenchCLI] Neural Stages P50/P95 (us): s1_ane=%.1f/%.1f | s1_beam=%.1f/%.1f | fb_wait=%.1f | san_merge=%.1f | rescorer=%.1f/%.1f | post=%.1f/%.1f | prefix=%.1f/%.1f\n",
+                ns.stage1_ane_p50_us, ns.stage1_ane_p95_us,
+                ns.stage1_beam_p50_us, ns.stage1_beam_p95_us,
+                ns.fallback_wait_p50_us, ns.sanitize_merge_p50_us,
+                ns.rescorer_p50_us, ns.rescorer_p95_us,
+                ns.post_rank_p50_us, ns.post_rank_p95_us,
+                ns.prefix_p50_us, ns.prefix_p95_us
+            ),
+            stderr
+        )
+    }
 
     if !opts.sealed && !worst8.isEmpty {
         fputs("[MixedBenchCLI] Worst flickering examples (top \(worst8.count)):\n", stderr)
@@ -325,6 +349,9 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
             keystroke_p99_us: roundTo(p99Us, decimals: 2),
             stage_dp_p50_us: roundTo(dpP50Us, decimals: 2),
             stage_prefix_p50_us: roundTo(prefixP50Us, decimals: 2),
+            neural_stage_timings: neuralStages,
+            candidate_limit: streamLimit,
+            engine_diagnostics: diagnostics,
             worst_flickers: opts.sealed ? [] : Array(worst8)
         )
         try writeJSONSummary(summary, to: summaryPath)

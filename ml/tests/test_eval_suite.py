@@ -339,6 +339,146 @@ class TestEvalSuiteContract(unittest.TestCase):
         self.assertIn("+2.0 pp", md)
         self.assertIn("-5.80 ms", md)
 
+    def test_session_split_gates_fingerprint_and_case_regression_diff(self) -> None:
+        from mixed_ml.eval_suite import (
+            StaticSystemMetrics,
+            collect_fingerprint,
+        )
+
+        # 1. Effective learning gate uses decomposed session metrics when available
+        streaming_ok = {
+            "total_cases": 10,
+            "total_keystrokes": 100,
+            "preedit_fidelity": 1.0,
+            "preedit_fidelity_hits": 100,
+            "candidate_monotonicity": 1.0,
+            "monotonic_hits": 100,
+            "keystroke_p50_us": 6800.0,
+            "keystroke_p95_us": 7800.0,
+            "keystroke_p99_us": 9200.0,
+        }
+        sessions_split = {
+            "total": 60,
+            "passed": 41,
+            "pass_rate": 41 / 60,
+            "learning_scenarios_total": 60,
+            "learning_scenarios_passed": 58,
+            "learning_pass_rate": 58 / 60,
+            "effective_learning_scenarios_total": 50,
+            "effective_learning_scenarios_passed": 48,
+            "effective_learning_pass_rate": 48 / 50,
+            "already_correct_only_scenarios": 10,
+        }
+        formatting_ok = {"passed": 282, "total": 282, "pass_rate": 1.0}
+        heldout_ok = StaticSystemMetrics(
+            system="MixedInput (Full)",
+            dataset="benchmark_heldout",
+            total=128,
+            top1=80,
+            top5=108,
+            cn_target_total=40,
+            cn_hijack_fp=0,
+            p50_ms=7.0,
+            p95_ms=9.0,
+        )
+        hard, tracked = evaluate_gates(heldout_ok, streaming_ok, sessions_split, formatting_ok)
+        self.assertTrue(all(g.passed for g in hard))
+        sess_target = [g for g in tracked if g.name == "Session Learning / Forgetting"][0]
+        self.assertTrue(sess_target.passed)
+        self.assertIn("Effective 96.0% (48/50)", sess_target.actual)
+        self.assertIn("already-correct=10", sess_target.actual)
+
+        # 2. Fingerprint hashes files & directories deterministically
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            lex = tmp / "lexicon.bin"
+            lex.write_bytes(b"MXLEX01dummy")
+            scheme = tmp / "xiaohe.json"
+            scheme.write_text("{}", encoding="utf-8")
+            models_dir = tmp / "models" / "neural"
+            (models_dir / "decoder.mlmodelc").mkdir(parents=True)
+            (models_dir / "decoder.mlmodelc" / "model.mil").write_text("mil", encoding="utf-8")
+            (models_dir / "calibrator.json").write_text("{}", encoding="utf-8")
+            ds = tmp / "heldout.jsonl"
+            ds.write_text('{"id":"1"}\n', encoding="utf-8")
+
+            fp = collect_fingerprint(
+                repo_root=BENCH_ROOT,
+                profile="quick",
+                lexicon_bin_path=lex,
+                scheme_path=scheme,
+                models_dir=models_dir,
+                hotwords_path=None,
+                noise_path=None,
+                datasets=[("benchmark_heldout", ds, 1)],
+                config={"stream_limit": 210, "strict_assets": True, "sealed_clean_env": True},
+                engine_diagnostics={"engine_kind": "neural", "rescorer_buckets": ["f_48_32(48:32)"]},
+            )
+            self.assertIn("lexicon_bin", fp["assets"])
+            self.assertIn("neural/decoder.mlmodelc", fp["assets"])
+            self.assertIn("neural/calibrator.json", fp["assets"])
+            self.assertEqual(len(fp["assets"]["lexicon_bin"]["sha256"]), 64)
+            self.assertEqual(fp["datasets"]["benchmark_heldout"]["cases"], 1)
+
+        # 3. Case-level regression diff + asset drift warning in build_comparison
+        base_payload = {
+            "fingerprint": {
+                "git_commit": "aaaa1111bbbb",
+                "assets": {"neural/calibrator.json": {"sha256": "1111111111111111"}},
+                "config": {"stream_limit": 63},
+            },
+            "static": {
+                "benchmark_heldout": {
+                    "MixedInput (Full)": {
+                        "total": 2,
+                        "top1": 1,
+                        "case_insensitive_top1": 1,
+                        "cer": 0.1,
+                        "p50_ms": 7.0,
+                        "p95_ms": 9.0,
+                    }
+                }
+            },
+            "case_outcomes": {
+                "benchmark_heldout": {
+                    "c1": {"expected": "你好", "predicted": "你好", "exact": True, "ci_exact": True},
+                    "c2": {"expected": "PyTorch", "predicted": "pytorch", "exact": False, "ci_exact": True},
+                }
+            },
+        }
+        curr_payload = {
+            "fingerprint": {
+                "git_commit": "cccc2222dddd",
+                "assets": {"neural/calibrator.json": {"sha256": "2222222222222222"}},
+                "config": {"stream_limit": 210},
+            },
+            "static": {
+                "benchmark_heldout": {
+                    "MixedInput (Full)": {
+                        "total": 2,
+                        "top1": 1,
+                        "case_insensitive_top1": 1,
+                        "cer": 0.1,
+                        "p50_ms": 7.1,
+                        "p95_ms": 9.2,
+                    }
+                }
+            },
+            "case_outcomes": {
+                "benchmark_heldout": {
+                    "c1": {"expected": "你好", "predicted": "泥好", "exact": False, "ci_exact": False},
+                    "c2": {"expected": "PyTorch", "predicted": "PyTorch", "exact": True, "ci_exact": True},
+                }
+            },
+        }
+        comp2 = build_comparison(base_payload, curr_payload, baseline_label="base.json")
+        md2 = "\n".join(render_comparison_markdown(comp2))
+        self.assertIn("Environment / Asset Changes Detected", md2)
+        self.assertIn("stream_limit", md2)
+        self.assertIn("+1** improved", md2)
+        self.assertIn("-1** regressed", md2)
+        self.assertIn("`c1`", md2)
+
 
 if __name__ == "__main__":
     unittest.main()

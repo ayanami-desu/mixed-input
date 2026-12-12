@@ -63,14 +63,89 @@ struct BenchCLIOptions {
     let datasetPath: String
     let modelsDirPath: String?
     let topK: Int
+    let streamLimit: Int
     let hotwordsPath: String?
     let workspaceNoisePath: String?
     let noiseMode: String
     let enableFuzzyTyping: Bool
+    let enableNeuralFuzzy: Bool
+    let strictAssets: Bool
     let verboseFP: Bool
     let sealed: Bool
     let outputPath: String?
     let summaryJSONPath: String?
+}
+
+struct EngineDiagnostics: Codable {
+    let engine_kind: String
+    let enable_lexicon_fuzzy: Bool
+    let enable_neural_fuzzy: Bool
+    let strict_assets: Bool
+    let calibrator_from_file: Bool?
+    let lexicon_binary_loaded: Bool?
+    let rescorer_loaded: Bool?
+    let rescorer_buckets: [String]
+    let per_case_hotwords_applied: Bool
+}
+
+struct NeuralStageTimingsSummary: Codable {
+    let stage1_ane_p50_us: Double
+    let stage1_ane_p95_us: Double
+    let stage1_beam_p50_us: Double
+    let stage1_beam_p95_us: Double
+    let fallback_wait_p50_us: Double
+    let sanitize_merge_p50_us: Double
+    let rescorer_p50_us: Double
+    let rescorer_p95_us: Double
+    let post_rank_p50_us: Double
+    let post_rank_p95_us: Double
+    let prefix_p50_us: Double
+    let prefix_p95_us: Double
+}
+
+final class NeuralStageTimingsCollector {
+    private var stage1AneUs: [Double] = []
+    private var stage1BeamUs: [Double] = []
+    private var fallbackWaitUs: [Double] = []
+    private var sanitizeMergeUs: [Double] = []
+    private var rescorerUs: [Double] = []
+    private var postRankUs: [Double] = []
+    private var prefixUs: [Double] = []
+
+    func append(_ timings: DecodeStageTimings) {
+        stage1AneUs.append(Double(timings.stage1AneNs) / 1_000.0)
+        stage1BeamUs.append(Double(timings.stage1BeamNs) / 1_000.0)
+        fallbackWaitUs.append(Double(timings.fallbackWaitNs) / 1_000.0)
+        sanitizeMergeUs.append(Double(timings.sanitizeMergeNs) / 1_000.0)
+        rescorerUs.append(Double(timings.rescorerNs) / 1_000.0)
+        postRankUs.append(Double(timings.postRankNs) / 1_000.0)
+        prefixUs.append(Double(timings.prefixNs) / 1_000.0)
+    }
+
+    func summarize() -> NeuralStageTimingsSummary? {
+        guard !stage1AneUs.isEmpty else { return nil }
+        let s1Ane = stage1AneUs.sorted()
+        let s1Beam = stage1BeamUs.sorted()
+        let fbWait = fallbackWaitUs.sorted()
+        let san = sanitizeMergeUs.sorted()
+        let res = rescorerUs.sorted()
+        let post = postRankUs.sorted()
+        let pref = prefixUs.sorted()
+        return NeuralStageTimingsSummary(
+            stage1_ane_p50_us: roundTo(percentile(s1Ane, 0.50), decimals: 2),
+            stage1_ane_p95_us: roundTo(percentile(s1Ane, 0.95), decimals: 2),
+            stage1_beam_p50_us: roundTo(percentile(s1Beam, 0.50), decimals: 2),
+            stage1_beam_p95_us: roundTo(percentile(s1Beam, 0.95), decimals: 2),
+            fallback_wait_p50_us: roundTo(percentile(fbWait, 0.50), decimals: 2),
+            sanitize_merge_p50_us: roundTo(percentile(san, 0.50), decimals: 2),
+            rescorer_p50_us: roundTo(percentile(res, 0.50), decimals: 2),
+            rescorer_p95_us: roundTo(percentile(res, 0.95), decimals: 2),
+            post_rank_p50_us: roundTo(percentile(post, 0.50), decimals: 2),
+            post_rank_p95_us: roundTo(percentile(post, 0.95), decimals: 2),
+            prefix_p50_us: roundTo(percentile(pref, 0.50), decimals: 2),
+            prefix_p95_us: roundTo(percentile(pref, 0.95), decimals: 2)
+        )
+    }
 }
 
 func characterEditDistance(_ a: String, _ b: String) -> Int {
@@ -148,6 +223,8 @@ struct BenchEngineConfig {
     let noiseMode: String
     let modelsDirPath: String?
     let enableFuzzyTyping: Bool
+    let enableNeuralFuzzy: Bool
+    let strictAssets: Bool
 
     static func load(from opts: BenchCLIOptions, schemePath: String) throws -> BenchEngineConfig {
         let scheme = try ShuangpinScheme.load(from: URL(fileURLWithPath: schemePath))
@@ -185,7 +262,9 @@ struct BenchEngineConfig {
             workspaceCollidingTokens: collidingTokens,
             noiseMode: opts.noiseMode,
             modelsDirPath: opts.modelsDirPath,
-            enableFuzzyTyping: opts.enableFuzzyTyping
+            enableFuzzyTyping: opts.enableFuzzyTyping,
+            enableNeuralFuzzy: opts.enableNeuralFuzzy,
+            strictAssets: opts.strictAssets
         )
     }
 
@@ -241,19 +320,42 @@ struct BenchEngineConfig {
             return (base, base, nil)
         }
         if let tmpl = sharedNeuralTemplate {
-            let rebound = tmpl.rebinding(fallback: base, userMemory: userMemory)
+            let rebound = tmpl.rebinding(
+                fallback: base,
+                userMemory: userMemory,
+                enableSubEditBeam: enableNeuralFuzzy
+            )
             return (rebound, base, rebound)
         }
         guard let neural = NeuralEngine(
             modelDirectory: URL(fileURLWithPath: modelsDirPath, isDirectory: true),
             fallback: base,
-            userMemory: userMemory
+            userMemory: userMemory,
+            enableSubEditBeam: enableNeuralFuzzy,
+            strictAssets: strictAssets
         ) else {
-            fputs("Error: failed to load NeuralEngine from \(modelsDirPath)\n", stderr)
+            fputs("Error: failed to load NeuralEngine from \(modelsDirPath) (strictAssets=\(strictAssets))\n", stderr)
             exit(1)
         }
-        fputs("[MixedBenchCLI] Loaded NeuralEngine from \(modelsDirPath)\n", stderr)
+        fputs(
+            "[MixedBenchCLI] Loaded NeuralEngine from \(modelsDirPath) (calibratorFromFile=\(neural.loadedCalibratorFromFile), lexBin=\(neural.loadedLexiconBinary), rescorerBuckets=\(neural.rescorerBuckets), lexFuzzy=\(enableFuzzyTyping), neuralFuzzy=\(enableNeuralFuzzy))\n",
+            stderr
+        )
         return (neural, base, neural)
+    }
+
+    func makeDiagnostics(neural: NeuralEngine?) -> EngineDiagnostics {
+        EngineDiagnostics(
+            engine_kind: neural != nil ? "neural" : "lexicon",
+            enable_lexicon_fuzzy: enableFuzzyTyping,
+            enable_neural_fuzzy: neural != nil ? enableNeuralFuzzy : false,
+            strict_assets: strictAssets,
+            calibrator_from_file: neural?.loadedCalibratorFromFile,
+            lexicon_binary_loaded: neural?.loadedLexiconBinary,
+            rescorer_loaded: neural.map { $0.rescorer != nil },
+            rescorer_buckets: neural?.rescorerBuckets ?? [],
+            per_case_hotwords_applied: false
+        )
     }
 
     func makeEngine(

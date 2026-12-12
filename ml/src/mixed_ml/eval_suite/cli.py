@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from . import models
 from .compare import build_comparison
+from .fingerprint import collect_fingerprint
 from .gates import build_coverage_entry, evaluate_gates
 from .models import (
     BENCH_ROOT,
@@ -69,6 +70,10 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--models-dir", type=Path, default=models.DEFAULT_MODELS_DIR, help="Path to neural models directory (models/neural)")
     parser.add_argument("--no-neural", action="store_true", help="Disable NeuralEngine (run LexiconEngine only)")
     parser.add_argument("--with-no-fuzzy", action="store_true", help="Also run --no-fuzzy ablation alongside Full")
+    parser.add_argument("--with-4way-fuzzy", action="store_true", help="Run 4-way fuzzy ablation (Off / Lexicon-only / Neural-only / Full) on Dim 3 Fluency")
+    parser.add_argument("--strict-assets", action="store_true", help="Abort if neural calibrator/lexicon/rescorer fail to load instead of silently degrading (auto-enabled by --strict)")
+    parser.add_argument("--stream-limit", type=int, default=210, help="Candidate budget for streaming evaluation (default: 210, matching production InputSessionCoordinator)")
+    parser.add_argument("--sealed-with-env", action="store_true", help="Pass global hotwords & workspace noise into Dim 6/8 sealed runs (default: clean zero-hotword/zero-noise sealed runs)")
     parser.add_argument("--with-rime", action="store_true", help="Also run Rime Single-Shot / Oracle-Seg baselines")
     parser.add_argument("--rime-bin", type=Path, default=models.DEFAULT_RIME_BIN, help="Path to rime_eval binary")
     parser.add_argument("--rime-shared", type=Path, default=models.DEFAULT_RIME_SHARED, help="Rime shared data dir")
@@ -125,7 +130,16 @@ def _run_bench(
     extra_args: Sequence[str],
     out_jsonl: Optional[Path],
     summary_json: Optional[Path],
+    *,
+    clean_env: bool = False,
 ) -> Tuple[Optional[List[Dict[str, Any]]], Optional[Dict[str, Any]]]:
+    effective_extra: List[str] = list(extra_args)
+    if (ctx.args.strict or ctx.args.strict_assets) and "--strict-assets" in ctx.bench_flags:
+        if "--strict-assets" not in effective_extra:
+            effective_extra.append("--strict-assets")
+    if mode == "streaming" and "--stream-limit" in ctx.bench_flags:
+        if "--stream-limit" not in effective_extra:
+            effective_extra.extend(["--stream-limit", str(ctx.args.stream_limit)])
     return run_mixed_bench(
         ctx.args.bench_bin,
         ctx.bench_flags,
@@ -133,10 +147,10 @@ def _run_bench(
         dataset_path,
         ctx.lexicon_bin_path,
         ctx.args.scheme,
-        ctx.hotwords_path,
-        ctx.noise_path,
+        None if clean_env else ctx.hotwords_path,
+        None if clean_env else ctx.noise_path,
         ctx.args.noise_mode,
-        extra_args,
+        effective_extra,
         out_jsonl,
         summary_json,
         models_dir=ctx.models_dir,
@@ -333,9 +347,15 @@ def _run_dim2b_wild_streaming(
 def _run_dim3_fluency(
     ctx: EvalContext,
     dataset_coverage: List[Dict[str, Any]],
-) -> Tuple[Optional[StaticSystemMetrics], Optional[StaticSystemMetrics], List[Dict[str, Any]]]:
+) -> Tuple[
+    Optional[StaticSystemMetrics],
+    Optional[StaticSystemMetrics],
+    List[Dict[str, Any]],
+    Optional[Dict[str, StaticSystemMetrics]],
+]:
     fluency_no_fuzzy: Optional[StaticSystemMetrics] = None
     fluency_full: Optional[StaticSystemMetrics] = None
+    fluency_4way: Optional[Dict[str, StaticSystemMetrics]] = None
     fl_cases: List[Dict[str, Any]] = []
     if ctx.args.fluency_dataset.exists():
         fl_cases = load_jsonl(ctx.args.fluency_dataset)
@@ -353,7 +373,33 @@ def _run_dim3_fluency(
                 fluency_no_fuzzy = m
             else:
                 fluency_full = m
-    return fluency_no_fuzzy, fluency_full, fl_cases
+
+        if ctx.args.with_4way_fuzzy:
+            fluency_4way = {}
+            if fluency_no_fuzzy is not None:
+                fluency_4way["A: No-Fuzzy (Both Off)"] = fluency_no_fuzzy
+            else:
+                out_p = ctx.work_dir / "bench_4way_a_fluency.jsonl"
+                sum_p = ctx.work_dir / "bench_4way_a_fluency_summary.json"
+                rows, sum_json = _run_bench(ctx, "static", ctx.args.fluency_dataset, ["--no-fuzzy"], out_p, sum_p)
+                preds = {str(r["id"]): r for r in (rows or [])}
+                fluency_4way["A: No-Fuzzy (Both Off)"] = compute_static_from_predictions(
+                    "A: No-Fuzzy (Both Off)", "benchmark_fluency_v2", fl_cases, preds, sum_json
+                )
+            for label, tag, flag in (
+                ("B: Lexicon-Fuzzy Only", "4way_b", "--no-neural-fuzzy"),
+                ("C: Neural-Fuzzy Only", "4way_c", "--no-lexicon-fuzzy"),
+            ):
+                out_p = ctx.work_dir / f"bench_{tag}_fluency.jsonl"
+                sum_p = ctx.work_dir / f"bench_{tag}_fluency_summary.json"
+                rows, sum_json = _run_bench(ctx, "static", ctx.args.fluency_dataset, [flag], out_p, sum_p)
+                preds = {str(r["id"]): r for r in (rows or [])}
+                fluency_4way[label] = compute_static_from_predictions(
+                    label, "benchmark_fluency_v2", fl_cases, preds, sum_json
+                )
+            if fluency_full is not None:
+                fluency_4way["D: Full (Both On)"] = fluency_full
+    return fluency_no_fuzzy, fluency_full, fl_cases, fluency_4way
 
 
 def _run_dim4_sessions(ctx: EvalContext, dataset_coverage: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -399,11 +445,14 @@ def _run_dim6_sealed_ood(ctx: EvalContext, dataset_coverage: List[Dict[str, Any]
     dataset_coverage.append(
         build_coverage_entry(ctx.args.sealed_dataset.stem, "Dim 6 (Sealed OOD)", sealed_cases, kind="decoding")
     )
+    clean_sealed = not ctx.args.sealed_with_env
     sealed_overall: Dict[str, Any] = {}
     for sys_label, extra in ctx.variants:
         tag = "nofuzzy" if extra else "full"
         sum_p = ctx.work_dir / f"bench_{tag}_sealed_summary.json"
-        _, sum_json = _run_bench(ctx, "static", ctx.args.sealed_dataset, [*extra, "--sealed"], None, sum_p)
+        _, sum_json = _run_bench(
+            ctx, "static", ctx.args.sealed_dataset, [*extra, "--sealed"], None, sum_p, clean_env=clean_sealed
+        )
         if sum_json:
             sealed_overall[sys_label] = sum_json
 
@@ -415,7 +464,7 @@ def _run_dim6_sealed_ood(ctx: EvalContext, dataset_coverage: List[Dict[str, Any]
         dom_path = ctx.work_dir / f"sealed_dom_{dom}.jsonl"
         dom_path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in dom_rows) + "\n", encoding="utf-8")
         dom_sum_p = ctx.work_dir / f"sealed_dom_{dom}_summary.json"
-        _, dom_sum = _run_bench(ctx, "static", dom_path, ["--sealed"], None, dom_sum_p)
+        _, dom_sum = _run_bench(ctx, "static", dom_path, ["--sealed"], None, dom_sum_p, clean_env=clean_sealed)
         if dom_sum:
             sealed_by_domain[dom] = dom_sum
     return {"dataset": ctx.args.sealed_dataset.stem, "overall": sealed_overall, "by_domain": sealed_by_domain}
@@ -503,7 +552,15 @@ def _run_dim8_paragraphs(ctx: EvalContext, dataset_coverage: List[Dict[str, Any]
         }
     )
     sum_p = ctx.work_dir / "bench_paragraph_summary.json"
-    _, paragraph_summary = _run_bench(ctx, "paragraph", ctx.args.paragraphs_dataset, ["--sealed"], None, sum_p)
+    _, paragraph_summary = _run_bench(
+        ctx,
+        "paragraph",
+        ctx.args.paragraphs_dataset,
+        ["--sealed"],
+        None,
+        sum_p,
+        clean_env=not ctx.args.sealed_with_env,
+    )
     return paragraph_summary
 
 
@@ -643,6 +700,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         wild_streaming_results: Dict[str, Dict[str, Any]] = {}
         fluency_no_fuzzy: Optional[StaticSystemMetrics] = None
         fluency_full: Optional[StaticSystemMetrics] = None
+        fluency_4way: Optional[Dict[str, StaticSystemMetrics]] = None
         fl_cases: List[Dict[str, Any]] = []
         session_summary: Optional[Dict[str, Any]] = None
         formatting_summary: Optional[Dict[str, Any]] = None
@@ -660,7 +718,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 wild_streaming_results = _run_dim2b_wild_streaming(
                     ctx, wild_cases_cache, wild_dataset_name, wild_dataset_path, static_results, dataset_coverage
                 )
-            fluency_no_fuzzy, fluency_full, fl_cases = _run_dim3_fluency(ctx, dataset_coverage)
+            fluency_no_fuzzy, fluency_full, fl_cases, fluency_4way = _run_dim3_fluency(ctx, dataset_coverage)
             session_summary = _run_dim4_sessions(ctx, dataset_coverage)
             formatting_summary = _run_dim5_formatting(ctx, dataset_coverage)
 
@@ -691,6 +749,77 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     all_no_fuzzy = static_results.get("benchmark_all", {}).get("MixedInput (No-Fuzzy)")
     all_full = static_results.get("benchmark_all", {}).get("MixedInput (Full)")
 
+    # Extract engine diagnostics from streaming or session summary (emitted by mixed-bench)
+    engine_diagnostics: Optional[Dict[str, Any]] = None
+    for cand_summary in (
+        streaming_results.get("MixedInput (Full)"),
+        session_summary,
+    ):
+        if isinstance(cand_summary, dict) and isinstance(cand_summary.get("engine_diagnostics"), dict):
+            engine_diagnostics = cand_summary["engine_diagnostics"]
+            break
+
+    # Collect compact per-case outcomes ONLY for non-sealed Core/Dev static datasets (never sealed/lockbox)
+    case_outcomes: Dict[str, Dict[str, Dict[str, Any]]] = {}
+    for ds_name, ds_path in static_datasets:
+        full_m = static_results.get(ds_name, {}).get("MixedInput (Full)")
+        if full_m is None or not full_m.predictions or not ds_path.exists():
+            continue
+        cases_by_id = {str(c["id"]): str(c.get("expected", "")) for c in load_jsonl(ds_path)}
+        case_outcomes[ds_name] = {
+            cid: {
+                "expected": cases_by_id.get(cid, ""),
+                "predicted": str(pred.get("predicted", "")),
+                "exact": bool(pred.get("exact", False)),
+                "ci_exact": bool(pred.get("case_insensitive_exact", False)),
+            }
+            for cid, pred in full_m.predictions.items()
+        }
+
+    fp_datasets: List[Tuple[str, Path, int]] = []
+    for ds_name, ds_path in static_datasets:
+        if ds_path.exists():
+            m = static_results.get(ds_name, {}).get("MixedInput (Full)")
+            fp_datasets.append((ds_name, ds_path, m.total if m else 0))
+    if run_core and args.fluency_dataset.exists() and fluency_full is not None:
+        fp_datasets.append((args.fluency_dataset.stem, args.fluency_dataset, fluency_full.total))
+    if run_core and args.sessions_dataset.exists() and session_summary is not None:
+        fp_datasets.append((args.sessions_dataset.stem, args.sessions_dataset, int(session_summary.get("total", 0))))
+    if run_core and args.formatting_dataset.exists() and formatting_summary is not None:
+        fp_datasets.append((args.formatting_dataset.stem, args.formatting_dataset, int(formatting_summary.get("total", 0))))
+    if run_lockbox and args.sealed_dataset.exists() and sealed_ood_summary is not None:
+        ov = (sealed_ood_summary.get("overall") or {}).get("MixedInput (Full)") or {}
+        fp_datasets.append((args.sealed_dataset.stem, args.sealed_dataset, int(ov.get("total", 0))))
+    if run_lockbox and args.paragraphs_dataset.exists() and paragraph_summary is not None:
+        fp_datasets.append((args.paragraphs_dataset.stem, args.paragraphs_dataset, int(paragraph_summary.get("total_paragraphs", 0))))
+
+    fingerprint = collect_fingerprint(
+        repo_root=BENCH_ROOT,
+        profile=args.profile,
+        lexicon_bin_path=lexicon_bin_path,
+        scheme_path=args.scheme,
+        models_dir=models_dir,
+        hotwords_path=hotwords_path,
+        noise_path=noise_path,
+        datasets=fp_datasets,
+        config={
+            "profile": args.profile,
+            "neural_enabled": neural_active,
+            "strict": bool(args.strict),
+            "strict_assets": bool(args.strict or args.strict_assets),
+            "noise_mode": args.noise_mode,
+            "hotwords_enabled": hotwords_path is not None,
+            "workspace_noise_enabled": noise_path is not None,
+            "per_case_hotwords_applied": False,
+            "sealed_clean_env": not args.sealed_with_env,
+            "stream_limit": args.stream_limit,
+            "with_no_fuzzy": bool(args.with_no_fuzzy),
+            "with_4way_fuzzy": bool(args.with_4way_fuzzy),
+            "wild_noisy_seed": args.wild_noisy_seed if run_lockbox else None,
+        },
+        engine_diagnostics=engine_diagnostics,
+    )
+
     payload = build_json_payload(
         profile=args.profile,
         lexicon_bin_path=lexicon_bin_path,
@@ -710,6 +839,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         wild_noisy_summary=wild_noisy_summary,
         paragraph_summary=paragraph_summary,
         external_cs_summary=external_cs_summary,
+        fingerprint=fingerprint,
+        fluency_4way=fluency_4way,
+        case_outcomes=case_outcomes or None,
     )
 
     comparison: Optional[Dict[str, Any]] = None
@@ -748,6 +880,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         paragraph_summary=paragraph_summary,
         external_cs_summary=external_cs_summary,
         comparison=comparison,
+        fingerprint=fingerprint,
+        fluency_4way=fluency_4way,
     )
 
     md_path, json_path = _resolve_output_paths(args)
