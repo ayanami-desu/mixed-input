@@ -86,12 +86,20 @@ extension NeuralEngine {
         return false
     }
 
-    /// Filter malformed mixed-case English beams and cap case-variants of the same lowercased hypothesis
-    /// at 2 forms so Stage 2 rescorer slots & display slots evaluate distinct semantic hypotheses.
-    func sanitizeAndDeduplicateFsaCandidates(_ cands: [FsaCandidate], rawCode: String) -> [FsaCandidate] {
+    /// Filter malformed mixed-case English beams, resolve canonical English casing, deduplicate identical
+    /// resolved hypotheses to 1 slot (collapsing brand/standalone casing variants before Stage 2), and cap
+    /// remaining context-dependent case variants at 2 so Gemma-3 can still arbitrate common words (`Metal`/`metal`, `reject`/`Reject`).
+    func sanitizeAndDeduplicateFsaCandidates(
+        _ cands: [FsaCandidate],
+        rawCode: String,
+        userMemory: UserMemorySnapshot? = nil
+    ) -> [FsaCandidate] {
         var cleaned: [FsaCandidate] = []
         cleaned.reserveCapacity(cands.count)
+        var seenExactText: Set<String> = []
+        seenExactText.reserveCapacity(cands.count)
         var caseGroupCounts: [String: Int] = [:]
+        caseGroupCounts.reserveCapacity(cands.count)
         for fc in cands {
             if fc.hasEn && hasMalformedEnglishCasing(fc.text, rawCode: rawCode) {
                 continue
@@ -111,13 +119,51 @@ extension NeuralEngine {
                     continue
                 }
             }
-            let key = fc.hasEn ? fc.text.lowercased() : fc.text
-            let count = caseGroupCounts[key, default: 0]
-            if fc.hasEn && count >= 2 {
+            let resolvedText: String
+            if fc.hasEn {
+                resolvedText = CanonicalCasingResolver.resolve(
+                    text: fc.text,
+                    rawCode: rawCode,
+                    lexicon: fallback.lexicon,
+                    mmapLexicon: fallback.mmapLexicon,
+                    userMemory: userMemory
+                )
+            } else {
+                resolvedText = fc.text
+            }
+            // Keep clean and 1-edit sub-beam hypotheses in separate dedup namespaces.
+            let exactKey = fc.nEdits > 0 ? "e:\(resolvedText)" : resolvedText
+            guard seenExactText.insert(exactKey).inserted else {
                 continue
             }
-            caseGroupCounts[key] = count + 1
-            cleaned.append(fc)
+            if fc.hasEn {
+                let ciKey = fc.nEdits > 0 ? "e:\(resolvedText.lowercased())" : resolvedText.lowercased()
+                let count = caseGroupCounts[ciKey, default: 0]
+                if count >= 2 {
+                    continue
+                }
+                caseGroupCounts[ciKey] = count + 1
+            }
+            if resolvedText == fc.text {
+                cleaned.append(fc)
+            } else {
+                cleaned.append(FsaCandidate(
+                    text: resolvedText,
+                    decoderScore: fc.decoderScore,
+                    lexScore: fc.lexScore,
+                    hasEn: fc.hasEn,
+                    nSwitches: fc.nSwitches,
+                    nSpaces: fc.nSpaces,
+                    cnRatio: fc.cnRatio,
+                    consumedCodeLength: fc.consumedCodeLength,
+                    isTypoRescue: fc.isTypoRescue,
+                    bypassHijackGuard: fc.bypassHijackGuard,
+                    isUserHotword: fc.isUserHotword,
+                    isExactUserHotword: fc.isExactUserHotword,
+                    isWorkspaceSafe: fc.isWorkspaceSafe,
+                    nEdits: fc.nEdits
+                ))
+            }
         }
         return cleaned.isEmpty ? cands : cleaned
     }

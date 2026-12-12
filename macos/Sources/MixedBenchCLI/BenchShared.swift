@@ -74,6 +74,7 @@ struct BenchCLIOptions {
     let sealed: Bool
     let outputPath: String?
     let summaryJSONPath: String?
+    let traceJSONPath: String?
 }
 
 struct EngineDiagnostics: Codable {

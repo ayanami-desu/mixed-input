@@ -6,7 +6,7 @@ private func printUsage() {
         "Usage: mixed-bench [--mode <static|streaming|session|formatting|paragraph>] --lexicon-bin <lexicon.bin> --scheme <xiaohe.json> --dataset <benchmark.jsonl> "
             + "[--models-dir <models/neural>] [--top-k <int>] [--stream-limit <int>] [--no-fuzzy] [--no-lexicon-fuzzy] [--no-neural-fuzzy] [--strict-assets] "
             + "[--hotwords <hotwords.yaml>] [--workspace-noise <identifiers.txt>] [--noise-mode <filtered|naive>] "
-            + "[--verbose-fp] [--sealed] [--output <predictions.jsonl>] [--summary-json <summary.json>]\n",
+            + "[--verbose-fp] [--sealed] [--output <predictions.jsonl>] [--summary-json <summary.json>] [--trace-json <trace.json>]\n",
         stderr
     )
 }
@@ -62,7 +62,8 @@ func run() throws {
         verboseFP: args.contains("--verbose-fp"),
         sealed: args.contains("--sealed"),
         outputPath: argValue("--output"),
-        summaryJSONPath: argValue("--summary-json")
+        summaryJSONPath: argValue("--summary-json"),
+        traceJSONPath: argValue("--trace-json")
     )
 
     switch mode {

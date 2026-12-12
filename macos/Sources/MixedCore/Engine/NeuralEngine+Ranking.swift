@@ -6,7 +6,7 @@ extension NeuralEngine {
     }
 
     public func decode(rawCode: String, context: TypingContext, limit: Int = 15, includePrefixes: Bool) -> [Candidate] {
-        decodeCore(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes, timings: nil)
+        decodeCore(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes, timings: nil, trace: nil)
     }
 
     public func decodeWithTimings(
@@ -16,8 +16,31 @@ extension NeuralEngine {
         includePrefixes: Bool = false
     ) -> (candidates: [Candidate], timings: DecodeStageTimings) {
         var timings = DecodeStageTimings()
-        let cands = decodeCore(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes, timings: &timings)
+        let cands = decodeCore(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes, timings: &timings, trace: nil)
         return (cands, timings)
+    }
+
+    public func decodeWithTrace(
+        rawCode: String,
+        context: TypingContext,
+        limit: Int = 15,
+        includePrefixes: Bool = false
+    ) -> (candidates: [Candidate], timings: DecodeStageTimings, trace: DecodeTrace) {
+        var timings = DecodeStageTimings()
+        var trace = DecodeTrace(
+            rawCode: rawCode,
+            precedingContext: context.precedingText,
+            rescorerBudget: rescorer?.batchSize ?? 8
+        )
+        let cands = decodeCore(
+            rawCode: rawCode,
+            context: context,
+            limit: limit,
+            includePrefixes: includePrefixes,
+            timings: &timings,
+            trace: &trace
+        )
+        return (cands, timings, trace)
     }
 
     private func decodeCore(
@@ -25,22 +48,36 @@ extension NeuralEngine {
         context: TypingContext,
         limit: Int,
         includePrefixes: Bool,
-        timings: UnsafeMutablePointer<DecodeStageTimings>?
+        timings: UnsafeMutablePointer<DecodeStageTimings>?,
+        trace: UnsafeMutablePointer<DecodeTrace>?
     ) -> [Candidate] {
         #if canImport(CoreML)
         guard !rawCode.isEmpty, rawCode.count <= Self.maxKeys else {
+            let out: [Candidate]
             if let timings {
                 let (cands, fbTimings) = fallback.decodeWithTimings(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes)
                 timings.pointee = fbTimings
-                return cands
+                out = cands
+            } else {
+                out = fallback.decode(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes)
             }
-            return fallback.decode(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes)
+            if let trace {
+                let snaps = out.map { StageCandidateSnapshot(text: $0.text, score: $0.score, source: "fallback", consumedCodeLength: $0.consumedCodeLength) }
+                trace.pointee.record(stage: "fallback", candidates: snaps)
+                trace.pointee.record(stage: "final", candidates: snaps)
+            }
+            return out
         }
 
         // Fast-path single keystroke (`L == 1`): use frequency-ranked MmapLexicon + UserMemory from fallback,
         // and optionally apply context-aware rescoring when preceding text is present.
         if rawCode.count == 1 {
-            return decodeSingleKey(rawCode: rawCode, context: context, limit: limit, timings: timings)
+            let out = decodeSingleKey(rawCode: rawCode, context: context, limit: limit, timings: timings)
+            if let trace {
+                let snaps = out.map { StageCandidateSnapshot(text: $0.text, score: $0.score, source: "singleKey", consumedCodeLength: $0.consumedCodeLength) }
+                trace.pointee.record(stage: "final", candidates: snaps)
+            }
+            return out
         }
 
         // Overlap lightweight LexiconFallbackDecoder (~0.15-0.47ms) with Stage 1 ANE inference (~2.46ms)
@@ -71,19 +108,68 @@ extension NeuralEngine {
             timings.pointee.fallbackWaitNs = DispatchTime.now().uptimeNanoseconds &- tWait0
         }
 
+        if let trace {
+            trace.pointee.record(
+                stage: "rawBeam",
+                candidates: rawFsaCands.map {
+                    StageCandidateSnapshot(
+                        text: $0.text,
+                        score: $0.decoderScore,
+                        source: $0.nEdits > 0 ? "neuralSubEdit" : "neuralDecoder",
+                        nEdits: Int($0.nEdits),
+                        consumedCodeLength: $0.consumedCodeLength
+                    )
+                }
+            )
+            trace.pointee.record(
+                stage: "fallback",
+                candidates: fbBox.result.map {
+                    StageCandidateSnapshot(
+                        text: $0.text,
+                        score: $0.score,
+                        source: "lexiconFallback",
+                        consumedCodeLength: $0.consumedCodeLength
+                    )
+                }
+            )
+        }
+
         guard !rawFsaCands.isEmpty else {
-            return fallback.decode(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes)
+            let out = fallback.decode(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes)
+            if let trace {
+                trace.pointee.record(stage: "final", candidates: out.map { StageCandidateSnapshot(text: $0.text, score: $0.score, source: "lexiconFallback", consumedCodeLength: $0.consumedCodeLength) })
+            }
+            return out
         }
 
         let tSan0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
-        // Layer 1: Filter malformed mixed-case English permutations (e.g. `JsON`, `HTtP`, `ShADCN`)
-        // and deduplicate case-variants (at most 2 valid casing forms per lowercased hypothesis)
-        // so neither Stage 2 rescoring slots nor full-span display slots are wasted on casing spam.
-        let allSanitizedFsa = sanitizeAndDeduplicateFsaCandidates(rawFsaCands, rawCode: rawCode)
+        let memSnap = userMemory.snapshot()
+        // Layer 1: Filter malformed mixed-case English permutations (e.g. `JsON`, `HTtP`, `ShADCN`),
+        // resolve canonical English casing, and deduplicate case-variants to 1 semantic representative per group
+        // so Stage 2 rescoring slots evaluate distinct semantic hypotheses.
+        let allSanitizedFsa = sanitizeAndDeduplicateFsaCandidates(rawFsaCands, rawCode: rawCode, userMemory: memSnap)
+        if let trace {
+            trace.pointee.record(
+                stage: "sanitized",
+                candidates: allSanitizedFsa.map {
+                    StageCandidateSnapshot(
+                        text: $0.text,
+                        score: $0.decoderScore,
+                        source: $0.nEdits > 0 ? "neuralSubEdit" : "neuralDecoder",
+                        nEdits: Int($0.nEdits),
+                        consumedCodeLength: $0.consumedCodeLength
+                    )
+                }
+            )
+        }
         let fsaCands = allSanitizedFsa.filter { $0.nEdits == 0 }
         let subEditFsa = allSanitizedFsa.filter { $0.nEdits > 0 }
         guard !fsaCands.isEmpty else {
-            return fallback.decode(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes)
+            let out = fallback.decode(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes)
+            if let trace {
+                trace.pointee.record(stage: "final", candidates: out.map { StageCandidateSnapshot(text: $0.text, score: $0.score, source: "lexiconFallback", consumedCodeLength: $0.consumedCodeLength) })
+            }
+            return out
         }
         let fallbackFullSpan = fbBox.result
 
@@ -110,7 +196,6 @@ extension NeuralEngine {
             return val
         }
 
-        let memSnap = userMemory.snapshot()
         let rawLower = rawCode.lowercased()
         let userBoosts = memSnap.userFreqBoosts(for: rawLower)
         let hasForgotten = memSnap.hasForgotten
@@ -419,6 +504,22 @@ extension NeuralEngine {
             timings.pointee.sanitizeMergeNs = DispatchTime.now().uptimeNanoseconds &- tSan0
         }
 
+        if let trace {
+            trace.pointee.rescorerBudget = rescorerBudget
+            trace.pointee.record(
+                stage: "mergedPool",
+                candidates: mergedFsa.map {
+                    StageCandidateSnapshot(
+                        text: $0.text,
+                        score: $0.decoderScore,
+                        source: $0.nEdits > 0 ? "neuralSubEdit" : ($0.isTypoRescue ? "typoRescue" : "merged"),
+                        nEdits: Int($0.nEdits),
+                        consumedCodeLength: $0.consumedCodeLength
+                    )
+                }
+            )
+        }
+
         // Stage 2 ANE Rescoring (NeuralRescorer) for >=3 keystrokes, or 2-key single-char when preceding context exists
         var rescorerScores: [Double]? = nil
         let allowRescorer = rawCode.count >= 3 || (rawCode.count == 2 && !context.precedingText.isEmpty)
@@ -432,6 +533,19 @@ extension NeuralEngine {
         }
         if let timings {
             timings.pointee.rescorerNs = DispatchTime.now().uptimeNanoseconds &- tRes0
+        }
+        if let trace, let rScores = rescorerScores {
+            let rescoredSnaps = (0..<min(mergedFsa.count, rScores.count)).map { i in
+                StageCandidateSnapshot(
+                    text: mergedFsa[i].text,
+                    score: mergedFsa[i].decoderScore,
+                    source: "neuralRescorer",
+                    nEdits: Int(mergedFsa[i].nEdits),
+                    rescorerScore: rScores[i],
+                    consumedCodeLength: mergedFsa[i].consumedCodeLength
+                )
+            }
+            trace.pointee.record(stage: "rescored", candidates: rescoredSnaps)
         }
 
         let tPost0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
@@ -726,9 +840,69 @@ extension NeuralEngine {
             return $0.origIdx < $1.origIdx
         }
 
-        let result = Array(scored.prefix(limit).map(\.cand))
+        if let trace {
+            trace.pointee.record(
+                stage: "postRanked",
+                candidates: scored.prefix(20).map {
+                    StageCandidateSnapshot(
+                        text: $0.cand.text,
+                        score: $0.finalScore,
+                        source: "\($0.cand.source)",
+                        tier: $0.tier,
+                        consumedCodeLength: $0.cand.consumedCodeLength
+                    )
+                }
+            )
+        }
+
+        // Final Canonical Casing pass over post-ranked full-span candidates (ensures injected/fallback candidates
+        // also obey the unified casing hierarchy and deduplicates any post-casing collisions).
+        var result: [Candidate] = []
+        result.reserveCapacity(min(limit, scored.count))
+        var resolvedSeen = Set<String>()
+        resolvedSeen.reserveCapacity(min(limit, scored.count))
+        for item in scored {
+            if result.count >= limit { break }
+            let orig = item.cand
+            let finalText = orig.text.contains(where: { $0.isASCII && $0.isLetter })
+                ? CanonicalCasingResolver.resolve(
+                    text: orig.text,
+                    rawCode: rawCode,
+                    lexicon: fallback.lexicon,
+                    mmapLexicon: fallback.mmapLexicon,
+                    userMemory: memSnap
+                )
+                : orig.text
+            guard resolvedSeen.insert(finalText).inserted else { continue }
+            if finalText == orig.text {
+                result.append(orig)
+            } else {
+                result.append(Candidate(
+                    text: finalText,
+                    rawCode: orig.rawCode,
+                    score: orig.score,
+                    source: orig.source,
+                    segments: Self.buildSegments(text: finalText, rawCode: orig.rawCode),
+                    consumedCodeLength: orig.consumedCodeLength,
+                    fuzzyPenalty: orig.fuzzyPenalty
+                ))
+            }
+        }
         if let timings {
             timings.pointee.postRankNs = DispatchTime.now().uptimeNanoseconds &- tPost0
+        }
+        if let trace {
+            trace.pointee.record(
+                stage: "casingResolved",
+                candidates: result.prefix(20).map {
+                    StageCandidateSnapshot(
+                        text: $0.text,
+                        score: $0.score,
+                        source: "\($0.source)",
+                        consumedCodeLength: $0.consumedCodeLength
+                    )
+                }
+            )
         }
 
         // Preserve partial-prefix & deep single-char homophone paging UX when typing 3+ key inputs in IMKit
@@ -743,9 +917,35 @@ extension NeuralEngine {
             if let timings {
                 timings.pointee.prefixNs = DispatchTime.now().uptimeNanoseconds &- tPref0
             }
+            if let trace {
+                trace.pointee.record(
+                    stage: "final",
+                    candidates: prefixFallback.prefix(20).map {
+                        StageCandidateSnapshot(
+                            text: $0.text,
+                            score: $0.score,
+                            source: "\($0.source)",
+                            consumedCodeLength: $0.consumedCodeLength
+                        )
+                    }
+                )
+            }
             return prefixFallback
         }
 
+        if let trace {
+            trace.pointee.record(
+                stage: "final",
+                candidates: result.prefix(20).map {
+                    StageCandidateSnapshot(
+                        text: $0.text,
+                        score: $0.score,
+                        source: "\($0.source)",
+                        consumedCodeLength: $0.consumedCodeLength
+                    )
+                }
+            )
+        }
         return result
         #else
         return fallback.decode(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes)

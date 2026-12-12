@@ -18,6 +18,24 @@ private struct StaticCategorySummary: Codable {
     let prefix_reach_total: Int
 }
 
+private struct TraceCaseReport: Codable {
+    let id: String
+    let category: String
+    let raw_code: String
+    let expected: String
+    let analysis: TargetLifecycleAnalysis
+}
+
+private struct TraceReportSummary: Codable {
+    let total_cases: Int
+    let outcome_counts: [String: Int]
+    let stage_recall_exact: [String: Int]
+    let stage_recall_ci: [String: Int]
+    let in_rescorer_budget_exact: Int
+    let in_rescorer_budget_ci: Int
+    let error_cases: [TraceCaseReport]
+}
+
 private struct StaticModeSummary: Codable {
     let mode: String
     let total: Int
@@ -156,6 +174,13 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
     var dpUsSamples: [Double] = []
     let neuralStageCollector = NeuralStageTimingsCollector()
     let decodeLimit = max(5, opts.topK)
+    let enableTrace = (!opts.sealed && opts.traceJSONPath != nil)
+    var traceOutcomeCounts: [String: Int] = [:]
+    var traceStageRecallExact: [String: Int] = [:]
+    var traceStageRecallCI: [String: Int] = [:]
+    var traceInBudgetExact = 0
+    var traceInBudgetCI = 0
+    var traceErrorCases: [TraceCaseReport] = []
     var exactHits = 0
     var caseInsensitiveHits = 0
     var top5Hits = 0
@@ -198,8 +223,16 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
         let t0 = DispatchTime.now().uptimeNanoseconds
         let cands: [Candidate]
         let stageTimings: DecodeStageTimings
+        var caseTrace: DecodeTrace? = nil
         if let neuralEngine = activeEngine as? NeuralEngine {
-            (cands, stageTimings) = neuralEngine.decodeWithTimings(rawCode: testCase.raw_code, context: ctx, limit: decodeLimit)
+            if enableTrace {
+                let res = neuralEngine.decodeWithTrace(rawCode: testCase.raw_code, context: ctx, limit: decodeLimit)
+                cands = res.candidates
+                stageTimings = res.timings
+                caseTrace = res.trace
+            } else {
+                (cands, stageTimings) = neuralEngine.decodeWithTimings(rawCode: testCase.raw_code, context: ctx, limit: decodeLimit)
+            }
             neuralStageCollector.append(stageTimings)
         } else if let lexiconEngine = activeEngine as? LexiconEngine {
             (cands, stageTimings) = lexiconEngine.decodeWithTimings(rawCode: testCase.raw_code, context: ctx, limit: decodeLimit)
@@ -208,6 +241,26 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
             stageTimings = DecodeStageTimings()
         }
         let t1 = DispatchTime.now().uptimeNanoseconds
+
+        if let tr = caseTrace {
+            let analysis = tr.analyze(expected: testCase.expected)
+            traceOutcomeCounts[analysis.outcome, default: 0] += 1
+            if analysis.inRescorerBudgetExact { traceInBudgetExact += 1 }
+            if analysis.inRescorerBudgetCI { traceInBudgetCI += 1 }
+            for st in analysis.stages {
+                if st.exactRank != nil { traceStageRecallExact[st.stage, default: 0] += 1 }
+                if st.ciRank != nil { traceStageRecallCI[st.stage, default: 0] += 1 }
+            }
+            if analysis.outcome != "top1_exact" {
+                traceErrorCases.append(TraceCaseReport(
+                    id: testCase.id,
+                    category: category,
+                    raw_code: testCase.raw_code,
+                    expected: testCase.expected,
+                    analysis: analysis
+                ))
+            }
+        }
         let elapsedMs = Double(t1 &- t0) / 1_000_000.0
         latencies.append(elapsedMs)
         dpUsSamples.append(Double(stageTimings.dpNs) / 1_000.0)
@@ -353,6 +406,29 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
         for item in fpSamples.prefix(15) {
             fputs("  * \(item.id): expected=\(item.expected) got=\(item.predicted)\n", stderr)
         }
+    }
+
+    if enableTrace, let tracePath = opts.traceJSONPath {
+        fputs("[MixedBenchCLI] Candidate Lifecycle Funnel (total=\(total)):\n", stderr)
+        for st in ["rawBeam", "sanitized", "fallback", "mergedPool", "rescored", "postRanked", "casingResolved", "final"] {
+            let ex = traceStageRecallExact[st] ?? 0
+            let ci = traceStageRecallCI[st] ?? 0
+            fputs("  - stage \(st): exact=\(ex)/\(total), ci=\(ci)/\(total)\n", stderr)
+        }
+        fputs("  - in_rescorer_budget: exact=\(traceInBudgetExact)/\(total), ci=\(traceInBudgetCI)/\(total)\n", stderr)
+        for key in traceOutcomeCounts.keys.sorted() {
+            fputs("  - outcome \(key): \(traceOutcomeCounts[key]!)\n", stderr)
+        }
+        let traceReport = TraceReportSummary(
+            total_cases: total,
+            outcome_counts: traceOutcomeCounts,
+            stage_recall_exact: traceStageRecallExact,
+            stage_recall_ci: traceStageRecallCI,
+            in_rescorer_budget_exact: traceInBudgetExact,
+            in_rescorer_budget_ci: traceInBudgetCI,
+            error_cases: traceErrorCases
+        )
+        try writeJSONSummary(traceReport, to: tracePath)
     }
 
     if let summaryPath = opts.summaryJSONPath {
