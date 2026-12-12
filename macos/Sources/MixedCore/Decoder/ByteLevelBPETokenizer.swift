@@ -216,7 +216,7 @@ public final class ByteLevelBPETokenizer: @unchecked Sendable {
     private func storeCachedFull(_ ids: [Int32], for key: String) {
         cacheLock.lock()
         defer { cacheLock.unlock() }
-        if fullStringCache.count > 2048 {
+        if fullStringCache.count > 4096 {
             fullStringCache.removeAll(keepingCapacity: true)
         }
         fullStringCache[key] = ids

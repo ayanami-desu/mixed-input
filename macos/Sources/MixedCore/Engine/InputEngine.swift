@@ -1,7 +1,23 @@
 import Foundation
 
+/// Immutable state fingerprint for safe short-lived prefix/backspace decode caching.
+/// Any mutation to `UserMemory`, `LexiconStore` (hotwords/workspace overlay), or engine reload
+/// changes the version so stale cached candidates are never served.
+public struct EngineCacheVersion: Hashable, Sendable {
+    public let engineIdentity: UInt
+    public let memoryVersion: UInt64
+    public let lexiconVersion: UInt64
+
+    public init(engineIdentity: UInt, memoryVersion: UInt64, lexiconVersion: UInt64) {
+        self.engineIdentity = engineIdentity
+        self.memoryVersion = memoryVersion
+        self.lexiconVersion = lexiconVersion
+    }
+}
+
 /// Minimal boundary protocol isolating the macOS IMK shell (`MixedInputApp`) from the decoding engine (`MixedCore`).
 public protocol InputEngine: Sendable {
+    var cacheVersion: EngineCacheVersion? { get }
     func decode(rawCode: String, context: TypingContext, limit: Int) -> [Candidate]
     func decode(rawCode: String, context: TypingContext, limit: Int, includePrefixes: Bool) -> [Candidate]
     func recordSelection(rawCode: String, selectedText: String)
@@ -25,6 +41,7 @@ public protocol InputEngine: Sendable {
 }
 
 public extension InputEngine {
+    var cacheVersion: EngineCacheVersion? { nil }
     func decode(rawCode: String, context: TypingContext, limit: Int, includePrefixes: Bool) -> [Candidate] {
         decode(rawCode: rawCode, context: context, limit: limit)
     }
@@ -72,6 +89,14 @@ public final class LexiconEngine: InputEngine, @unchecked Sendable {
     public let mmapLexicon: MmapLexicon?
     public let userMemory: UserMemory
     public let decoder: LexiconFallbackDecoder
+
+    public var cacheVersion: EngineCacheVersion? {
+        EngineCacheVersion(
+            engineIdentity: UInt(bitPattern: ObjectIdentifier(self)),
+            memoryVersion: userMemory.snapshot().version,
+            lexiconVersion: lexicon?.mutationVersion ?? 0
+        )
+    }
 
     public init(
         scheme: ShuangpinScheme,

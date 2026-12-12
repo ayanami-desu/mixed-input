@@ -48,6 +48,12 @@ private struct InteractionSummary: Codable {
     let burst_p95_ms: Double
     let burst_max_ms: Double
     let burst_lock_wait_p95_us: Double
+    let backspace_keystrokes: Int
+    let backspace_e2e_p50_ms: Double
+    let backspace_e2e_p95_ms: Double
+    let backspace_e2e_max_ms: Double
+    let backspace_decode_p50_us: Double
+    let backspace_cache_hit_pct: Double
     let length_buckets: [InteractionLengthBucket]
     let engine_diagnostics: EngineDiagnostics
 }
@@ -192,6 +198,9 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
     var prefixUsSamples: [Double] = []
     var candCounts: [Int] = []
     var bucketSamples: [String: [Double]] = [:]
+    var bsE2EMsSamples: [Double] = []
+    var bsDecodeUsSamples: [Double] = []
+    var bsCacheHits = 0
 
     let sessionID = "interaction-bench-session"
     var generation: UInt64 = 1
@@ -270,6 +279,39 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
                 postRankUsSamples.append(et.postRankUs)
                 prefixUsSamples.append(et.prefixUs)
                 candCounts.append(et.candidateCount)
+            }
+        }
+
+        // Probe real Backspace latency (up to 3 backspaces per case with len >= 4) before resetting session.
+        let bsSteps = min(3, max(0, testCase.raw_code.count - 1))
+        if testCase.raw_code.count >= 4 {
+            for _ in 0..<bsSteps {
+                seq += 1
+                let bsEvent = ShellKeyEvent(
+                    sessionID: sessionID,
+                    generation: generation,
+                    sequence: seq,
+                    kind: .keyDown,
+                    keyCode: 51,
+                    characters: "",
+                    charactersIgnoringModifiers: "",
+                    modifiers: [],
+                    timestamp: Double(totalKeystrokes + bsE2EMsSamples.count) * 0.08,
+                    pageSize: 7,
+                    context: nil,
+                    collectTimings: true
+                )
+                let bt0 = DispatchTime.now().uptimeNanoseconds
+                guard let bsResp = client.handleKeyEvent(bsEvent) else {
+                    fputs("Error: XPC timeout during backspace probe at case=\(testCase.id)\n", stderr)
+                    exit(1)
+                }
+                let bt1 = DispatchTime.now().uptimeNanoseconds
+                bsE2EMsSamples.append(Double(bt1 &- bt0) / 1_000_000.0)
+                if let et = bsResp.engineTimings {
+                    bsDecodeUsSamples.append(et.decodeUs)
+                    if et.cacheHit { bsCacheHits += 1 }
+                }
             }
         }
 
@@ -358,6 +400,13 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
     let burstMax = sortedBurst.last ?? 0.0
     let burstLockP95 = percentile(burstLockWaitUsSamples.sorted(), 0.95)
 
+    let sortedBsE2E = bsE2EMsSamples.sorted()
+    let bsP50 = percentile(sortedBsE2E, 0.50)
+    let bsP95 = percentile(sortedBsE2E, 0.95)
+    let bsMax = sortedBsE2E.last ?? 0.0
+    let bsDecP50 = percentile(bsDecodeUsSamples.sorted(), 0.50)
+    let bsHitPct = bsE2EMsSamples.isEmpty ? 0.0 : Double(bsCacheHits) * 100.0 / Double(bsE2EMsSamples.count)
+
     let orderedBuckets = ["1-2", "3-4", "5-8", "9-16", "17+"].compactMap { label -> InteractionLengthBucket? in
         guard let arr = bucketSamples[label], !arr.isEmpty else { return nil }
         let s = arr.sorted()
@@ -391,6 +440,13 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
         String(
             format: "[MixedBenchCLI] Burst (2x8 concurrent): P50=%.3f ms P95=%.3f ms Max=%.3f ms | LockWait P95=%.1f us\n",
             burstP50, burstP95, burstMax, burstLockP95
+        ),
+        stderr
+    )
+    fputs(
+        String(
+            format: "[MixedBenchCLI] Backspace Probe (n=%d): E2E P50=%.3f ms P95=%.3f ms Max=%.3f ms | Decode P50=%.1f us | CacheHit=%.1f%%\n",
+            bsE2EMsSamples.count, bsP50, bsP95, bsMax, bsDecP50, bsHitPct
         ),
         stderr
     )
@@ -441,6 +497,12 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
             burst_p95_ms: roundTo(burstP95, decimals: 4),
             burst_max_ms: roundTo(burstMax, decimals: 4),
             burst_lock_wait_p95_us: roundTo(burstLockP95, decimals: 2),
+            backspace_keystrokes: bsE2EMsSamples.count,
+            backspace_e2e_p50_ms: roundTo(bsP50, decimals: 4),
+            backspace_e2e_p95_ms: roundTo(bsP95, decimals: 4),
+            backspace_e2e_max_ms: roundTo(bsMax, decimals: 4),
+            backspace_decode_p50_us: roundTo(bsDecP50, decimals: 2),
+            backspace_cache_hit_pct: roundTo(bsHitPct, decimals: 2),
             length_buckets: orderedBuckets,
             engine_diagnostics: diagnostics
         )

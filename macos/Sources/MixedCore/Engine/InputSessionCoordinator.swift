@@ -43,6 +43,7 @@ public struct EngineHandleTimings: Sendable, Equatable, Codable {
     public let postRankUs: Double
     public let prefixUs: Double
     public let candidateCount: Int
+    public let cacheHit: Bool
 
     public init(
         totalUs: Double,
@@ -53,7 +54,8 @@ public struct EngineHandleTimings: Sendable, Equatable, Codable {
         rescorerUs: Double = 0,
         postRankUs: Double = 0,
         prefixUs: Double = 0,
-        candidateCount: Int = 0
+        candidateCount: Int = 0,
+        cacheHit: Bool = false
     ) {
         self.totalUs = totalUs
         self.lockWaitUs = lockWaitUs
@@ -64,6 +66,25 @@ public struct EngineHandleTimings: Sendable, Equatable, Codable {
         self.postRankUs = postRankUs
         self.prefixUs = prefixUs
         self.candidateCount = candidateCount
+        self.cacheHit = cacheHit
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case totalUs, lockWaitUs, decodeUs, stage1AneUs, stage1BeamUs, rescorerUs, postRankUs, prefixUs, candidateCount, cacheHit
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        totalUs = try c.decode(Double.self, forKey: .totalUs)
+        lockWaitUs = try c.decode(Double.self, forKey: .lockWaitUs)
+        decodeUs = try c.decode(Double.self, forKey: .decodeUs)
+        stage1AneUs = try c.decodeIfPresent(Double.self, forKey: .stage1AneUs) ?? 0
+        stage1BeamUs = try c.decodeIfPresent(Double.self, forKey: .stage1BeamUs) ?? 0
+        rescorerUs = try c.decodeIfPresent(Double.self, forKey: .rescorerUs) ?? 0
+        postRankUs = try c.decodeIfPresent(Double.self, forKey: .postRankUs) ?? 0
+        prefixUs = try c.decodeIfPresent(Double.self, forKey: .prefixUs) ?? 0
+        candidateCount = try c.decodeIfPresent(Int.self, forKey: .candidateCount) ?? 0
+        cacheHit = try c.decodeIfPresent(Bool.self, forKey: .cacheHit) ?? false
     }
 }
 
@@ -424,6 +445,16 @@ public final class InputSessionHost: @unchecked Sendable {
         let timestamp: TimeInterval
     }
 
+    private struct PrefixDecodeCacheKey: Hashable {
+        let rawCode: String
+        let precedingText: String
+        let appPrior: AppLanguagePrior
+        let workspaceCollidingTokens: Set<String>
+        let limit: Int
+        let includePrefixes: Bool
+        let cacheVersion: EngineCacheVersion
+    }
+
     private struct SessionState {
         var session = CompositionSession()
         var normalPanel = CandidatePresentationState()
@@ -431,6 +462,7 @@ public final class InputSessionHost: @unchecked Sendable {
         var quoteState = PairedQuoteState()
         var punctuationFlipState = PunctuationFlipState()
         var pendingPartialSkippedFeedback: [String: [String]] = [:]
+        var prefixDecodeCache: [PrefixDecodeCacheKey: [Candidate]] = [:]
         var lastLearnedCommit: LearnedCommitState?
         var recentUndoneCommit: (rawCode: String, text: String, timestamp: TimeInterval)?
         var lastCommitTop5: [String] = []
@@ -451,6 +483,7 @@ public final class InputSessionHost: @unchecked Sendable {
         var decodeNs: UInt64 = 0
         var stageTimings: DecodeStageTimings = DecodeStageTimings()
         var candidateCount: Int = 0
+        var cacheHit: Bool = false
     }
 
     private let lock = NSLock()
@@ -795,7 +828,8 @@ public final class InputSessionHost: @unchecked Sendable {
                     rescorerUs: Double(builder.stageTimings.rescorerNs) / 1_000.0,
                     postRankUs: Double(builder.stageTimings.postRankNs) / 1_000.0,
                     prefixUs: Double(builder.stageTimings.prefixNs) / 1_000.0,
-                    candidateCount: builder.candidateCount
+                    candidateCount: builder.candidateCount,
+                    cacheHit: builder.cacheHit
                 )
             } else {
                 timings = nil
@@ -1021,39 +1055,67 @@ public final class InputSessionHost: @unchecked Sendable {
         let decoded: [Candidate]
         let decSp = InteractionSignposts.begin("EngineDecode", generation: state.generation, sequence: state.lastSequence)
         let tDec0 = DispatchTime.now().uptimeNanoseconds
+        var hitCache = false
         if let engine = engineProvider() {
-            if let neural = engine as? NeuralEngine {
-                let (cands, st) = neural.decodeWithTimings(
+            let cacheKey: PrefixDecodeCacheKey? = engine.cacheVersion.map { ver in
+                PrefixDecodeCacheKey(
                     rawCode: decodeCode,
-                    context: ctx,
+                    precedingText: ctx.precedingText,
+                    appPrior: ctx.appPrior,
+                    workspaceCollidingTokens: ctx.workspaceCollidingTokens,
                     limit: 210,
-                    includePrefixes: true
+                    includePrefixes: true,
+                    cacheVersion: ver
                 )
-                decoded = cands
-                builder.stageTimings = st
-            } else if let lex = engine as? LexiconEngine {
-                let (cands, st) = lex.decodeWithTimings(
-                    rawCode: decodeCode,
-                    context: ctx,
-                    limit: 210,
-                    includePrefixes: true
-                )
-                decoded = cands
-                builder.stageTimings = st
+            }
+            if let cacheKey, let cached = state.prefixDecodeCache[cacheKey] {
+                decoded = cached
+                hitCache = true
             } else {
-                decoded = engine.decode(
-                    rawCode: decodeCode,
-                    context: ctx,
-                    limit: 210,
-                    includePrefixes: true
-                )
+                if let neural = engine as? NeuralEngine {
+                    let (cands, st) = neural.decodeWithTimings(
+                        rawCode: decodeCode,
+                        context: ctx,
+                        limit: 210,
+                        includePrefixes: true
+                    )
+                    decoded = cands
+                    builder.stageTimings = st
+                } else if let lex = engine as? LexiconEngine {
+                    let (cands, st) = lex.decodeWithTimings(
+                        rawCode: decodeCode,
+                        context: ctx,
+                        limit: 210,
+                        includePrefixes: true
+                    )
+                    decoded = cands
+                    builder.stageTimings = st
+                } else {
+                    decoded = engine.decode(
+                        rawCode: decodeCode,
+                        context: ctx,
+                        limit: 210,
+                        includePrefixes: true
+                    )
+                }
+                if let cacheKey {
+                    if state.prefixDecodeCache.count >= 64 {
+                        state.prefixDecodeCache.removeAll(keepingCapacity: true)
+                    }
+                    state.prefixDecodeCache[cacheKey] = decoded
+                }
             }
         } else {
             decoded = Self.fallbackCandidates(rawCode: decodeCode)
         }
         builder.decodeNs = DispatchTime.now().uptimeNanoseconds &- tDec0
         builder.candidateCount = decoded.count
-        InteractionSignposts.end("EngineDecode", decSp, detail: "len=\(decodeCode.count) cands=\(decoded.count)")
+        builder.cacheHit = hitCache
+        InteractionSignposts.end(
+            "EngineDecode",
+            decSp,
+            detail: "len=\(decodeCode.count) cands=\(decoded.count) cache_hit=\(hitCache ? 1 : 0)"
+        )
         state.normalPanel.set(decoded)
         presentActivePanelLocked(state: state, builder: &builder)
     }
@@ -1151,12 +1213,28 @@ public final class InputSessionHost: @unchecked Sendable {
                 }
             }
             if let engine = engineProvider() {
-                let fullDecoded = engine.decode(
-                    rawCode: state.session.remainingRawCode,
-                    context: ctx,
-                    limit: 5,
-                    includePrefixes: false
-                )
+                let fullDecoded: [Candidate]
+                if let ver = engine.cacheVersion,
+                   let cached = state.prefixDecodeCache[
+                       PrefixDecodeCacheKey(
+                           rawCode: state.session.remainingRawCode,
+                           precedingText: ctx.precedingText,
+                           appPrior: ctx.appPrior,
+                           workspaceCollidingTokens: ctx.workspaceCollidingTokens,
+                           limit: 210,
+                           includePrefixes: true,
+                           cacheVersion: ver
+                       )
+                   ] {
+                    fullDecoded = cached
+                } else {
+                    fullDecoded = engine.decode(
+                        rawCode: state.session.remainingRawCode,
+                        context: ctx,
+                        limit: 5,
+                        includePrefixes: false
+                    )
+                }
                 fullSpanFallback = fullDecoded.first(where: { !$0.isPartial && $0.consumedCodeLength >= state.session.remainingRawCode.count })
                 highlighted = fullSpanFallback
             }
@@ -1346,6 +1424,7 @@ public final class InputSessionHost: @unchecked Sendable {
             )
         }
         engineProvider()?.forgetSelection(rawCode: rawSlice, selectedText: chosen.text)
+        state.prefixDecodeCache.removeAll(keepingCapacity: true)
         refreshCandidatesLocked(state: &state, fallbackContext: fallbackContext, builder: &builder)
     }
 
@@ -1354,6 +1433,7 @@ public final class InputSessionHost: @unchecked Sendable {
         state.sessionBaseContext = nil
         state.normalPanel.reset()
         state.pendingPartialSkippedFeedback.removeAll()
+        state.prefixDecodeCache.removeAll(keepingCapacity: true)
         builder.markedText = .empty
         builder.candidatePanel = .hidden
         builder.resetCursorRect = true

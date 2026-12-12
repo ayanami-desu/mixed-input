@@ -45,6 +45,14 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
         rescorer?.loadedBucketNames ?? []
     }
 
+    public var cacheVersion: EngineCacheVersion? {
+        EngineCacheVersion(
+            engineIdentity: UInt(bitPattern: ObjectIdentifier(self)),
+            memoryVersion: userMemory.snapshot().version,
+            lexiconVersion: fallback.lexicon?.mutationVersion ?? 0
+        )
+    }
+
     let idToTok: [String]
     let idToFirstScalar: [UInt32]
     let tokToID: [Character: Int32]

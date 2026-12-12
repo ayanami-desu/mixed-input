@@ -89,7 +89,216 @@ public final class NeuralRescorer: @unchecked Sendable {
     private let legacyMaskArray: MLMultiArray?
     private let legacyProvider: MLDictionaryFeatureProvider?
     private let predictLock = NSLock()
+    /// Pre-built `[BOS]` prefix for empty context (zero lock, zero allocation).
+    private let emptyPrefixIDs: [Int32]
+    /// Small MRU cache of tokenized & truncated `[BOS] + encode(context).suffix(maxCtxToks)` prefixes.
+    private let prefixCacheLock = NSLock()
+    private var prefixCache: [(context: String, prefixIDs: [Int32])] = []
+    private static let maxPrefixCacheEntries = 16
     #endif
+
+    // MARK: - Single-Pass Packed-Trie Plan (Internal for Unit Testing)
+
+    struct PackedTrieNodeSpec: Equatable {
+        let tokenID: Int32
+        let parentSlot: Int
+        let depth: Int32
+    }
+
+    struct PackedTrieEdgeSpec: Equatable {
+        let scorePos: Int32
+        let targetID: Int32
+    }
+
+    struct PackedTrieCandEdges: Equatable {
+        let candIdx: Int
+        let edges: [Int]
+    }
+
+    struct PackedTrieChunkPlan: Equatable {
+        let usedNodes: Int
+        let usedEdges: Int
+        let addedNodes: [PackedTrieNodeSpec]
+        let edges: [PackedTrieEdgeSpec]
+        let candEdges: [PackedTrieCandEdges]
+    }
+
+    /// Build exact Packed-Trie chunk plan(s) in a single pass over `candTokLists` with zero dry-run
+    /// Set allocations on the fast path. Output is bit-exact with the previous multi-pass builder.
+    static func buildPackedTriePlans(
+        prefixLength P: Int,
+        candTokLists: [[Int32]],
+        maxSeqLen: Int,
+        maxEdges: Int
+    ) -> [PackedTrieChunkPlan] {
+        let count = candTokLists.count
+        guard count > 0, P >= 1, maxSeqLen >= P, maxEdges >= 1 else { return [] }
+
+        var plans: [PackedTrieChunkPlan] = []
+        var edgeMap: [UInt64: Int] = [:]
+        var childNodeMap: [UInt64: Int] = [:]
+        edgeMap.reserveCapacity(maxEdges)
+        childNodeMap.reserveCapacity(maxEdges)
+
+        var addedNodes: [PackedTrieNodeSpec] = []
+        var edges: [PackedTrieEdgeSpec] = []
+        var nodeDepths: [Int32] = []
+        var chunkCandEdges: [PackedTrieCandEdges] = []
+        addedNodes.reserveCapacity(max(0, maxSeqLen - P))
+        edges.reserveCapacity(maxEdges)
+        nodeDepths.reserveCapacity(maxSeqLen)
+        chunkCandEdges.reserveCapacity(count)
+
+        var insertedEdgeKeys: [UInt64] = []
+        var insertedChildKeys: [UInt64] = []
+
+        var startIdx = 0
+        while startIdx < count {
+            var usedNodes = P
+            var usedEdges = 0
+            edgeMap.removeAll(keepingCapacity: true)
+            childNodeMap.removeAll(keepingCapacity: true)
+            addedNodes.removeAll(keepingCapacity: true)
+            edges.removeAll(keepingCapacity: true)
+            chunkCandEdges.removeAll(keepingCapacity: true)
+            nodeDepths.removeAll(keepingCapacity: true)
+            for i in 0..<P {
+                nodeDepths.append(Int32(i))
+            }
+
+            var endIdx = startIdx
+            while endIdx < count {
+                let cids = candTokLists[endIdx]
+                if cids.isEmpty {
+                    endIdx += 1
+                    continue
+                }
+
+                let cLen = cids.count
+                let worstAddNodes = max(0, cLen - 1)
+                let mayOverflow = (usedNodes + worstAddNodes > maxSeqLen) || (usedEdges + cLen > maxEdges)
+
+                if !mayOverflow {
+                    // Fast path (99.9% of queries): guaranteed to fit within (maxSeqLen, maxEdges).
+                    var curNode = P - 1
+                    var cEdges: [Int] = []
+                    cEdges.reserveCapacity(cLen)
+                    for j in 0..<cLen {
+                        let tid = cids[j]
+                        let key = (UInt64(UInt32(curNode)) << 32) | UInt64(UInt32(bitPattern: tid))
+                        let eIdx: Int
+                        if let existingE = edgeMap[key] {
+                            eIdx = existingE
+                        } else {
+                            eIdx = usedEdges
+                            edgeMap[key] = eIdx
+                            edges.append(PackedTrieEdgeSpec(scorePos: Int32(curNode), targetID: tid))
+                            usedEdges += 1
+                        }
+                        cEdges.append(eIdx)
+
+                        if j < cLen - 1 {
+                            if let existingSlot = childNodeMap[key] {
+                                curNode = existingSlot
+                            } else {
+                                let newSlot = usedNodes
+                                let depth = nodeDepths[curNode] + 1
+                                usedNodes += 1
+                                addedNodes.append(PackedTrieNodeSpec(tokenID: tid, parentSlot: curNode, depth: depth))
+                                nodeDepths.append(depth)
+                                childNodeMap[key] = newSlot
+                                curNode = newSlot
+                            }
+                        }
+                    }
+                    chunkCandEdges.append(PackedTrieCandEdges(candIdx: endIdx, edges: cEdges))
+                    endIdx += 1
+                } else {
+                    // Tight-capacity path: insert speculatively and roll back only if limits are actually exceeded.
+                    let savedNodes = usedNodes
+                    let savedEdges = usedEdges
+                    let savedAddedCount = addedNodes.count
+                    let savedEdgesCount = edges.count
+                    let savedDepthsCount = nodeDepths.count
+                    insertedEdgeKeys.removeAll(keepingCapacity: true)
+                    insertedChildKeys.removeAll(keepingCapacity: true)
+
+                    var curNode = P - 1
+                    var cEdges: [Int] = []
+                    cEdges.reserveCapacity(cLen)
+                    var overflowed = false
+
+                    for j in 0..<cLen {
+                        let tid = cids[j]
+                        let key = (UInt64(UInt32(curNode)) << 32) | UInt64(UInt32(bitPattern: tid))
+                        let eIdx: Int
+                        if let existingE = edgeMap[key] {
+                            eIdx = existingE
+                        } else {
+                            if usedEdges >= maxEdges {
+                                overflowed = true
+                                break
+                            }
+                            eIdx = usedEdges
+                            edgeMap[key] = eIdx
+                            insertedEdgeKeys.append(key)
+                            edges.append(PackedTrieEdgeSpec(scorePos: Int32(curNode), targetID: tid))
+                            usedEdges += 1
+                        }
+                        cEdges.append(eIdx)
+
+                        if j < cLen - 1 {
+                            if let existingSlot = childNodeMap[key] {
+                                curNode = existingSlot
+                            } else {
+                                if usedNodes >= maxSeqLen {
+                                    overflowed = true
+                                    break
+                                }
+                                let newSlot = usedNodes
+                                let depth = nodeDepths[curNode] + 1
+                                usedNodes += 1
+                                addedNodes.append(PackedTrieNodeSpec(tokenID: tid, parentSlot: curNode, depth: depth))
+                                nodeDepths.append(depth)
+                                childNodeMap[key] = newSlot
+                                insertedChildKeys.append(key)
+                                curNode = newSlot
+                            }
+                        }
+                    }
+
+                    if overflowed && !chunkCandEdges.isEmpty {
+                        for k in insertedEdgeKeys { edgeMap.removeValue(forKey: k) }
+                        for k in insertedChildKeys { childNodeMap.removeValue(forKey: k) }
+                        usedNodes = savedNodes
+                        usedEdges = savedEdges
+                        addedNodes.removeSubrange(savedAddedCount..<addedNodes.count)
+                        edges.removeSubrange(savedEdgesCount..<edges.count)
+                        nodeDepths.removeSubrange(savedDepthsCount..<nodeDepths.count)
+                        break
+                    }
+
+                    chunkCandEdges.append(PackedTrieCandEdges(candIdx: endIdx, edges: cEdges))
+                    endIdx += 1
+                }
+            }
+
+            if !chunkCandEdges.isEmpty {
+                plans.append(
+                    PackedTrieChunkPlan(
+                        usedNodes: usedNodes,
+                        usedEdges: usedEdges,
+                        addedNodes: addedNodes,
+                        edges: edges,
+                        candEdges: chunkCandEdges
+                    )
+                )
+            }
+            startIdx = endIdx
+        }
+
+        return plans
+    }
 
     public init?(modelURL: URL, tokenizerURL: URL) {
         #if canImport(CoreML)
@@ -166,6 +375,7 @@ public final class NeuralRescorer: @unchecked Sendable {
             self.legacyMaskArray = nil
             self.legacyProvider = nil
             self.tokenizer = tok
+            self.emptyPrefixIDs = [tok.bosTokenID]
             self.batchSize = 8
             self.seqLen = loadedBuckets.last!.seqLen
             self.isPackedTrie = true
@@ -191,6 +401,7 @@ public final class NeuralRescorer: @unchecked Sendable {
             self.legacyMaskArray = maskArr
             self.legacyProvider = provider
             self.tokenizer = tok
+            self.emptyPrefixIDs = [tok.bosTokenID]
             self.batchSize = detectedB
             self.seqLen = detectedL
             self.isPackedTrie = false
@@ -218,23 +429,52 @@ public final class NeuralRescorer: @unchecked Sendable {
     }
 
     #if canImport(CoreML)
+    private func cachedPrefixTokenIDs(for context: String, maxCtxToks: Int) -> [Int32] {
+        guard !context.isEmpty else { return emptyPrefixIDs }
+        prefixCacheLock.lock()
+        // Fast path: check MRU tail first (almost always hits during sequential typing/backspacing).
+        if let last = prefixCache.last, last.context == context {
+            let hit = last.prefixIDs
+            prefixCacheLock.unlock()
+            return hit
+        }
+        if let idx = prefixCache.firstIndex(where: { $0.context == context }) {
+            let entry = prefixCache.remove(at: idx)
+            prefixCache.append(entry)
+            prefixCacheLock.unlock()
+            return entry.prefixIDs
+        }
+        prefixCacheLock.unlock()
+
+        var ctxIDs = tokenizer.encode(context)
+        if ctxIDs.count > maxCtxToks {
+            ctxIDs = Array(ctxIDs.suffix(maxCtxToks))
+        }
+        var prefixIDs: [Int32] = [tokenizer.bosTokenID]
+        prefixIDs.reserveCapacity(ctxIDs.count + 1)
+        prefixIDs.append(contentsOf: ctxIDs)
+
+        prefixCacheLock.lock()
+        if let idx = prefixCache.firstIndex(where: { $0.context == context }) {
+            prefixCache.remove(at: idx)
+        } else if prefixCache.count >= Self.maxPrefixCacheEntries {
+            prefixCache.removeFirst()
+        }
+        prefixCache.append((context: context, prefixIDs: prefixIDs))
+        prefixCacheLock.unlock()
+        return prefixIDs
+    }
+
     private func scoreCandidatesPackedTrie(context: String, candidates: [String]) -> [Double]? {
         guard let maxBucket = trieBuckets.last else {
             return nil
         }
         let count = min(candidates.count, batchSize)
-        let bos = tokenizer.bosTokenID
         let pad = tokenizer.padTokenID
 
         // Match training tokenization: prefix = [BOS] + encode(context)[-maxCtxToks:], cand = encode(cand)
         let maxCtxToks = min(32, maxBucket.seqLen / 2)
-        var ctxIDs = context.isEmpty ? [] : tokenizer.encode(context)
-        if ctxIDs.count > maxCtxToks {
-            ctxIDs = Array(ctxIDs.suffix(maxCtxToks))
-        }
-        var prefixIDs: [Int32] = [bos]
-        prefixIDs.reserveCapacity(ctxIDs.count + 1)
-        prefixIDs.append(contentsOf: ctxIDs)
+        let prefixIDs = cachedPrefixTokenIDs(for: context, maxCtxToks: maxCtxToks)
         let P = prefixIDs.count
 
         var candTokLists: [[Int32]] = []
@@ -248,47 +488,30 @@ public final class NeuralRescorer: @unchecked Sendable {
             candTokLists.append(cids)
         }
 
-        // Pre-compute exact total Trie size to route directly to the smallest fitting Multi-Function ANE bucket.
-        var estNodes = P
-        var estEdges = 0
-        if trieBuckets.count > 1 {
-            var estEdgeSet = Set<UInt64>()
-            estEdgeSet.reserveCapacity(maxBucket.maxEdges)
-            var estChildMap: [UInt64: Int] = [:]
-            estChildMap.reserveCapacity(maxBucket.maxEdges)
-            for cids in candTokLists where !cids.isEmpty {
-                var cur = P - 1
-                for (j, tid) in cids.enumerated() {
-                    let key = (UInt64(UInt32(cur)) << 32) | UInt64(UInt32(bitPattern: tid))
-                    if estEdgeSet.insert(key).inserted { estEdges += 1 }
-                    if j < cids.count - 1 {
-                        if let ex = estChildMap[key] {
-                            cur = ex
-                        } else {
-                            let ns = estNodes
-                            estNodes += 1
-                            estChildMap[key] = ns
-                            cur = ns
-                        }
-                    }
-                }
-            }
+        // Single-pass Packed-Trie construction outside predictLock:
+        // gives exact (usedNodes, usedEdges) for optimal bucket selection AND linear MLMultiArray write plan.
+        let plans = Self.buildPackedTriePlans(
+            prefixLength: P,
+            candTokLists: candTokLists,
+            maxSeqLen: maxBucket.seqLen,
+            maxEdges: maxBucket.maxEdges
+        )
+        var scores = Array(repeating: -100.0, count: count)
+        guard !plans.isEmpty else {
+            return scores
         }
 
         // Choose smallest bucket that fits all candidates in 1 pass; otherwise fall back to largest bucket (chunked).
         let bucket: PackedTrieBucket
-        if trieBuckets.count == 1 {
+        if trieBuckets.count == 1 || plans.count > 1 {
             bucket = maxBucket
         } else {
-            bucket = trieBuckets.first(where: { estNodes <= $0.seqLen && estEdges <= $0.maxEdges }) ?? maxBucket
+            let plan = plans[0]
+            bucket = trieBuckets.first(where: { plan.usedNodes <= $0.seqLen && plan.usedEdges <= $0.maxEdges }) ?? maxBucket
         }
 
         let bSeqLen = bucket.seqLen
         let bMaxEdges = bucket.maxEdges
-
-        // Partition candidates into one or more packed-trie chunks that fit within (bSeqLen nodes, bMaxEdges edges).
-        var scores = Array(repeating: -100.0, count: count)
-        var startIdx = 0
 
         predictLock.lock()
         defer { predictLock.unlock() }
@@ -301,13 +524,11 @@ public final class NeuralRescorer: @unchecked Sendable {
         let negInf = Float16(-10000.0)
         let zero16 = Float16(0.0)
 
-        var edgeMap: [UInt64: Int] = [:]
-        var childNodeMap: [UInt64: Int] = [:]
-        edgeMap.reserveCapacity(bMaxEdges)
-        childNodeMap.reserveCapacity(bMaxEdges)
-
-        while startIdx < count {
+        for plan in plans {
+            let usedNodes = plan.usedNodes
+            let usedEdges = plan.usedEdges
             let dirtyLimit = max(P, bucket.prevUsedNodes)
+
             // Reset prefix slots 0..<P (only clear columns up to dirtyLimit; cols >= dirtyLimit are already negInf)
             for i in 0..<P {
                 idsPtr[i] = prefixIDs[i]
@@ -319,164 +540,91 @@ public final class NeuralRescorer: @unchecked Sendable {
                 }
             }
 
-            var usedNodes = P
-            var usedEdges = 0
-            edgeMap.removeAll(keepingCapacity: true)
-            childNodeMap.removeAll(keepingCapacity: true)
-
-            var chunkCandEdges: [(candIdx: Int, edges: [Int])] = []
-            chunkCandEdges.reserveCapacity(count - startIdx)
-            var endIdx = startIdx
-
-            while endIdx < count {
-                let cids = candTokLists[endIdx]
-                if cids.isEmpty {
-                    scores[endIdx] = -100.0
-                    endIdx += 1
-                    continue
-                }
-
-                // Dry-run check whether adding this candidate exceeds (bSeqLen, bMaxEdges)
-                var needNodes = 0
-                var needEdges = 0
-                var simNode = P - 1
-                var simEdgeKeys = Set<UInt64>()
-                var simChildKeys = Set<UInt64>()
-                var simChildSlot = usedNodes
-                for (j, tid) in cids.enumerated() {
-                    let key = (UInt64(UInt32(simNode)) << 32) | UInt64(UInt32(bitPattern: tid))
-                    if edgeMap[key] == nil && simEdgeKeys.insert(key).inserted {
-                        needEdges += 1
-                    }
-                    if j < cids.count - 1 {
-                        if let existing = childNodeMap[key] {
-                            simNode = existing
-                        } else if simChildKeys.insert(key).inserted {
-                            needNodes += 1
-                            simNode = simChildSlot
-                            simChildSlot += 1
-                        }
+            // Linearly materialize Trie nodes and copy each parent's attention mask row in bulk.
+            for idx in 0..<plan.addedNodes.count {
+                let node = plan.addedNodes[idx]
+                let newSlot = P + idx
+                idsPtr[newSlot] = node.tokenID
+                posPtr[newSlot] = node.depth
+                let srcOff = node.parentSlot * bSeqLen
+                let dstOff = newSlot * bSeqLen
+                maskPtr.advanced(by: dstOff).update(from: maskPtr.advanced(by: srcOff), count: newSlot)
+                maskPtr[dstOff + newSlot] = zero16
+                if newSlot + 1 < dirtyLimit {
+                    for col in (newSlot + 1)..<dirtyLimit {
+                        maskPtr[dstOff + col] = negInf
                     }
                 }
-
-                if endIdx > startIdx && (usedNodes + needNodes > bSeqLen || usedEdges + needEdges > bMaxEdges) {
-                    break
-                }
-
-                // Commit candidate into Trie
-                var curNode = P - 1
-                var cEdges: [Int] = []
-                cEdges.reserveCapacity(cids.count)
-                for (j, tid) in cids.enumerated() {
-                    let key = (UInt64(UInt32(curNode)) << 32) | UInt64(UInt32(bitPattern: tid))
-                    let eIdx: Int
-                    if let existingE = edgeMap[key] {
-                        eIdx = existingE
-                    } else {
-                        guard usedEdges < bMaxEdges else { break }
-                        eIdx = usedEdges
-                        edgeMap[key] = eIdx
-                        sPosPtr[eIdx] = Int32(curNode)
-                        tgtPtr[eIdx] = tid
-                        usedEdges += 1
-                    }
-                    cEdges.append(eIdx)
-
-                    if j < cids.count - 1 {
-                        if let existingSlot = childNodeMap[key] {
-                            curNode = existingSlot
-                        } else {
-                            guard usedNodes < bSeqLen else { break }
-                            let newSlot = usedNodes
-                            usedNodes += 1
-                            idsPtr[newSlot] = tid
-                            posPtr[newSlot] = posPtr[curNode] + 1
-                            let srcOff = curNode * bSeqLen
-                            let dstOff = newSlot * bSeqLen
-                            // Copy parent's active columns (0..<newSlot) and clear any stale columns up to dirtyLimit
-                            for col in 0..<newSlot {
-                                maskPtr[dstOff + col] = maskPtr[srcOff + col]
-                            }
-                            maskPtr[dstOff + newSlot] = zero16
-                            if newSlot + 1 < dirtyLimit {
-                                for col in (newSlot + 1)..<dirtyLimit {
-                                    maskPtr[dstOff + col] = negInf
-                                }
-                            }
-                            childNodeMap[key] = newSlot
-                            curNode = newSlot
-                        }
-                    }
-                }
-                chunkCandEdges.append((endIdx, cEdges))
-                endIdx += 1
             }
 
-            if !chunkCandEdges.isEmpty {
-                // Clean only previously-dirty padding rows `usedNodes..<prevUsedNodes`
-                let prevUsed = bucket.prevUsedNodes
-                if usedNodes < prevUsed {
-                    for slot in usedNodes..<prevUsed {
-                        idsPtr[slot] = pad
-                        posPtr[slot] = 0
-                        let rowOff = slot * bSeqLen
-                        maskPtr[rowOff] = zero16
-                        for col in 1..<prevUsed { maskPtr[rowOff + col] = negInf }
-                    }
-                }
-                // Ensure ids/pos for remaining pad slots are clean (cheap O(L) linear writes)
-                for slot in max(usedNodes, prevUsed)..<bSeqLen {
+            // Materialize scored edges
+            for e in 0..<usedEdges {
+                let edge = plan.edges[e]
+                sPosPtr[e] = edge.scorePos
+                tgtPtr[e] = edge.targetID
+            }
+
+            // Clean only previously-dirty padding rows `usedNodes..<prevUsedNodes`
+            let prevUsed = bucket.prevUsedNodes
+            if usedNodes < prevUsed {
+                for slot in usedNodes..<prevUsed {
                     idsPtr[slot] = pad
                     posPtr[slot] = 0
+                    let rowOff = slot * bSeqLen
+                    maskPtr[rowOff] = zero16
+                    for col in 1..<prevUsed { maskPtr[rowOff + col] = negInf }
                 }
-                bucket.prevUsedNodes = usedNodes
+            }
+            // Ensure ids/pos for remaining pad slots are clean (cheap O(L) linear writes)
+            for slot in max(usedNodes, prevUsed)..<bSeqLen {
+                idsPtr[slot] = pad
+                posPtr[slot] = 0
+            }
+            bucket.prevUsedNodes = usedNodes
 
-                // Pad remaining edge slots
-                for e in usedEdges..<bMaxEdges {
-                    sPosPtr[e] = 0
-                    tgtPtr[e] = 0
-                }
-
-                let ok: Bool = autoreleasepool {
-                    guard let outProvider = try? bucket.model.prediction(from: bucket.inputProvider),
-                          let lpArray = outProvider.featureValue(for: "tok_logp")?.multiArrayValue else {
-                        return false
-                    }
-                    var edgeLPs = Array(repeating: 0.0, count: usedEdges)
-                    if lpArray.dataType == .float16 {
-                        let ptr = lpArray.dataPointer.bindMemory(to: Float16.self, capacity: bMaxEdges)
-                        for e in 0..<usedEdges {
-                            let v = Double(ptr[e])
-                            if !v.isFinite { return false }
-                            edgeLPs[e] = v
-                        }
-                    } else if lpArray.dataType == .float32 {
-                        let ptr = lpArray.dataPointer.bindMemory(to: Float32.self, capacity: bMaxEdges)
-                        for e in 0..<usedEdges {
-                            let v = Double(ptr[e])
-                            if !v.isFinite { return false }
-                            edgeLPs[e] = v
-                        }
-                    } else {
-                        for e in 0..<usedEdges {
-                            let v = lpArray[e].doubleValue
-                            if !v.isFinite { return false }
-                            edgeLPs[e] = v
-                        }
-                    }
-                    for item in chunkCandEdges {
-                        var sum = 0.0
-                        for e in item.edges {
-                            sum += edgeLPs[e]
-                        }
-                        scores[item.candIdx] = sum
-                    }
-                    return true
-                }
-                if !ok { return nil }
+            // Pad remaining edge slots
+            for e in usedEdges..<bMaxEdges {
+                sPosPtr[e] = 0
+                tgtPtr[e] = 0
             }
 
-            startIdx = endIdx
+            let ok: Bool = autoreleasepool {
+                guard let outProvider = try? bucket.model.prediction(from: bucket.inputProvider),
+                      let lpArray = outProvider.featureValue(for: "tok_logp")?.multiArrayValue else {
+                    return false
+                }
+                var edgeLPs = Array(repeating: 0.0, count: usedEdges)
+                if lpArray.dataType == .float16 {
+                    let ptr = lpArray.dataPointer.bindMemory(to: Float16.self, capacity: bMaxEdges)
+                    for e in 0..<usedEdges {
+                        let v = Double(ptr[e])
+                        if !v.isFinite { return false }
+                        edgeLPs[e] = v
+                    }
+                } else if lpArray.dataType == .float32 {
+                    let ptr = lpArray.dataPointer.bindMemory(to: Float32.self, capacity: bMaxEdges)
+                    for e in 0..<usedEdges {
+                        let v = Double(ptr[e])
+                        if !v.isFinite { return false }
+                        edgeLPs[e] = v
+                    }
+                } else {
+                    for e in 0..<usedEdges {
+                        let v = lpArray[e].doubleValue
+                        if !v.isFinite { return false }
+                        edgeLPs[e] = v
+                    }
+                }
+                for item in plan.candEdges {
+                    var sum = 0.0
+                    for e in item.edges {
+                        sum += edgeLPs[e]
+                    }
+                    scores[item.candIdx] = sum
+                }
+                return true
+            }
+            if !ok { return nil }
         }
 
         return scores
