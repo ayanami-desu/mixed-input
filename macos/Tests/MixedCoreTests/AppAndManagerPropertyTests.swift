@@ -29,6 +29,16 @@ final class AppAndManagerPropertyTests: XCTestCase {
             "Info.plist must set top-level TISIntendedLanguage = zh-Hans (matching SCIM)"
         )
         XCTAssertEqual(
+            plist["TISIconIsTemplate"] as? Bool,
+            true,
+            "Info.plist must set TISIconIsTemplate = true so macOS tints the badge in Dark/Light mode"
+        )
+        XCTAssertEqual(
+            plist["tsInputMethodIconFileKey"] as? String,
+            "icon_zh.pdf",
+            "Info.plist must set top-level tsInputMethodIconFileKey = icon_zh.pdf so parent TIS source also shows 双"
+        )
+        XCTAssertEqual(
             plist["TICapsLockLanguageSwitchCapable"] as? Bool,
             true,
             "Info.plist must set TICapsLockLanguageSwitchCapable = true so macOS Caps Lock ABC switching works"
@@ -48,117 +58,122 @@ final class AppAndManagerPropertyTests: XCTestCase {
 
         let resourcesDir = appDir.appendingPathComponent("Resources")
 
-        for modeID in orderedModes {
-            guard let cfg = modeList[modeID] else {
-                XCTFail("Visible mode '\(modeID)' missing from tsInputModeListKey")
-                continue
-            }
-            // Explicit TISInputSourceID inside each mode dict prevents macOS from synthesizing a double-prefixed ID!
-            XCTAssertEqual(
-                cfg["TISInputSourceID"] as? String,
-                modeID,
-                "Mode '\(modeID)' must explicitly set TISInputSourceID == '\(modeID)' to match AppleEnabledInputSources"
-            )
-            let iconLabels = cfg["TISIconLabels"] as? [String: String]
-            XCTAssertEqual(
-                iconLabels?["Primary"],
-                "m",
-                "Mode '\(modeID)' must define TISIconLabels.Primary == 'm' matching the vector icon glyph"
-            )
-            XCTAssertEqual(cfg["tsInputModeIsVisibleKey"] as? Bool, true)
-            let menuIcon = cfg["tsInputModeMenuIconFileKey"] as? String
-            let paletteIcon = cfg["tsInputModePaletteIconFileKey"] as? String
-            let altIcon = cfg["tsInputModeAlternateMenuIconFileKey"] as? String
-            XCTAssertEqual(menuIcon, "icon.pdf")
-            XCTAssertEqual(paletteIcon, "icon.pdf")
-            XCTAssertEqual(altIcon, "icon.pdf")
-
-            // Every localization must provide a human-readable display name (never raw bundle ID).
-            for lproj in ["zh-Hans.lproj", "en.lproj", "Base.lproj"] {
-                let stringsURL = resourcesDir.appendingPathComponent("\(lproj)/InfoPlist.strings")
-                let dict = NSDictionary(contentsOf: stringsURL) as? [String: String]
-                let localized = dict?[modeID]
-                XCTAssertNotNil(localized, "\(lproj)/InfoPlist.strings must localize '\(modeID)'")
-                XCTAssertFalse(
-                    localized?.contains("io.mixedinput.") ?? true,
-                    "Localized name in \(lproj) must not expose raw bundle ID"
-                )
-            }
-        }
-
-        // Guard against stale raster icon.tiff coexisting with vector icon.pdf.
-        XCTAssertFalse(
-            FileManager.default.fileExists(atPath: resourcesDir.appendingPathComponent("icon.tiff").path),
-            "Stale raster Resources/icon.tiff must be removed in favor of vector Resources/icon.pdf"
+        let expectedModeID = "io.mixedinput.inputmethod.MixedInput.xiaohe"
+        XCTAssertEqual(
+            orderedModes,
+            [expectedModeID],
+            "ComponentInputModeDict must expose only the single xiaohe (双) mode (pure English uses macOS ABC)"
         )
 
-        // Verify icon.pdf is a true scalable vector PDF (22x16 pt) with transparent borderless background
-        // (no solid box that would render as a white square inside the macOS blue cursor indicator capsule).
-        let iconURL = resourcesDir.appendingPathComponent("icon.pdf")
-        guard let img = NSImage(contentsOf: iconURL) else {
-            return XCTFail("Failed to load Resources/icon.pdf")
+        guard let cfg = modeList[expectedModeID] else {
+            return XCTFail("Visible mode '\(expectedModeID)' missing from tsInputModeListKey")
         }
-        XCTAssertEqual(img.size.width, 22, accuracy: 0.5, "Input source vector icon must be 22 pt wide")
-        XCTAssertEqual(img.size.height, 16, accuracy: 0.5, "Input source vector icon must be 16 pt tall")
-        XCTAssertTrue(
-            img.representations.contains(where: { $0 is NSPDFImageRep }),
-            "icon.pdf must contain an NSPDFImageRep so cursor capsule and switcher HUD render crisply at any scale"
+        XCTAssertEqual(modeList.count, 1, "ComponentInputModeDict must register exactly one input mode")
+        // Explicit TISInputSourceID inside the mode dict prevents macOS from synthesizing a double-prefixed ID!
+        XCTAssertEqual(
+            cfg["TISInputSourceID"] as? String,
+            expectedModeID,
+            "Mode '\(expectedModeID)' must explicitly set TISInputSourceID == '\(expectedModeID)' to match AppleEnabledInputSources"
         )
+        let iconLabels = cfg["TISIconLabels"] as? [String: String]
+        XCTAssertEqual(
+            iconLabels?["Primary"],
+            "双",
+            "Mode '\(expectedModeID)' must define TISIconLabels.Primary == '双' matching the borderless vector icon glyph"
+        )
+        XCTAssertEqual(cfg["TISIconIsTemplate"] as? Bool, true)
+        XCTAssertEqual(cfg["tsInputModeIsVisibleKey"] as? Bool, true)
+        XCTAssertEqual(cfg["tsInputModeMenuIconFileKey"] as? String, "icon_zh.pdf")
+        XCTAssertEqual(cfg["tsInputModePaletteIconFileKey"] as? String, "icon_zh.pdf")
+        XCTAssertEqual(cfg["tsInputModeAlternateMenuIconFileKey"] as? String, "icon_zh.pdf")
 
-        for scale in [2, 3] {
-            let w = 22 * scale
-            let h = 16 * scale
-            guard let rep = NSBitmapImageRep(
-                bitmapDataPlanes: nil,
-                pixelsWide: w,
-                pixelsHigh: h,
-                bitsPerSample: 8,
-                samplesPerPixel: 4,
-                hasAlpha: true,
-                isPlanar: false,
-                colorSpaceName: .deviceRGB,
-                bytesPerRow: 0,
-                bitsPerPixel: 0
-            ) else {
-                return XCTFail("Failed to allocate bitmap for \(scale)x icon.pdf render check")
-            }
-            NSGraphicsContext.saveGraphicsState()
-            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-            img.draw(in: NSRect(x: 0, y: 0, width: w, height: h))
-            NSGraphicsContext.restoreGraphicsState()
+        // Every localization must provide a human-readable display name (never raw bundle ID).
+        for lproj in ["zh-Hans.lproj", "en.lproj", "Base.lproj"] {
+            let stringsURL = resourcesDir.appendingPathComponent("\(lproj)/InfoPlist.strings")
+            let dict = NSDictionary(contentsOf: stringsURL) as? [String: String]
+            let localized = dict?[expectedModeID]
+            XCTAssertNotNil(localized, "\(lproj)/InfoPlist.strings must localize '\(expectedModeID)'")
+            XCTAssertFalse(
+                localized?.contains("io.mixedinput.") ?? true,
+                "Localized name in \(lproj) must not expose raw bundle ID"
+            )
+            XCTAssertNil(dict?["io.mixedinput.inputmethod.MixedInput.english"], "\(lproj)/InfoPlist.strings must not define removed .english mode")
+        }
 
-            // Outer perimeter must be fully transparent (borderless glyph, no filled box background).
-            for x in 0..<w {
-                let topAlpha = rep.colorAt(x: x, y: 0)?.alphaComponent ?? 1
-                let bottomAlpha = rep.colorAt(x: x, y: h - 1)?.alphaComponent ?? 1
-                XCTAssertLessThan(topAlpha, 0.05, "icon.pdf @\(scale)x top border must be transparent (no filled box)")
-                XCTAssertLessThan(bottomAlpha, 0.05, "icon.pdf @\(scale)x bottom border must be transparent (no filled box)")
-            }
-            for y in 0..<h {
-                let leftAlpha = rep.colorAt(x: 0, y: y)?.alphaComponent ?? 1
-                let rightAlpha = rep.colorAt(x: w - 1, y: y)?.alphaComponent ?? 1
-                XCTAssertLessThan(leftAlpha, 0.05, "icon.pdf @\(scale)x left border must be transparent (no filled box)")
-                XCTAssertLessThan(rightAlpha, 0.05, "icon.pdf @\(scale)x right border must be transparent (no filled box)")
-            }
+        // Guard against stale raster icon.tiff, legacy icon.pdf, or removed icon_en.pdf / capsule PDF coexisting with icon_zh.pdf.
+        for obsoleteIcon in ["icon.tiff", "icon.pdf", "icon_en.pdf", "icon_zh_capsule@2x.pdf"] {
+            XCTAssertFalse(
+                FileManager.default.fileExists(atPath: resourcesDir.appendingPathComponent(obsoleteIcon).path),
+                "Obsolete icon Resources/\(obsoleteIcon) must be removed"
+            )
+        }
 
-            // Interior must contain crisp monochrome black template glyph pixels without solid-box overfill.
-            var opaqueCount = 0
-            var nonMonochromeCount = 0
-            for y in 0..<h {
+        // Verify icon_zh.pdf (双) is a true scalable borderless monochrome vector PDF (22x16 pt)
+        // so both the menu bar and the macOS blue cursor capsule render a crisp rounded `双` with zero white box.
+        let iconFile = "icon_zh.pdf"
+        do {
+            let iconURL = resourcesDir.appendingPathComponent(iconFile)
+            guard let img = NSImage(contentsOf: iconURL) else {
+                return XCTFail("Failed to load Resources/\(iconFile)")
+            }
+            XCTAssertEqual(img.size.width, 22, accuracy: 0.5, "\(iconFile) must be 22 pt wide")
+            XCTAssertEqual(img.size.height, 16, accuracy: 0.5, "\(iconFile) must be 16 pt tall")
+            XCTAssertTrue(
+                img.representations.contains(where: { $0 is NSPDFImageRep }),
+                "\(iconFile) must contain an NSPDFImageRep so menu bar and cursor capsule render crisply at any scale"
+            )
+
+            for scale in [2, 3] {
+                let w = 22 * scale
+                let h = 16 * scale
+                guard let rep = NSBitmapImageRep(
+                    bitmapDataPlanes: nil,
+                    pixelsWide: w,
+                    pixelsHigh: h,
+                    bitsPerSample: 8,
+                    samplesPerPixel: 4,
+                    hasAlpha: true,
+                    isPlanar: false,
+                    colorSpaceName: .deviceRGB,
+                    bytesPerRow: 0,
+                    bitsPerPixel: 0
+                ) else {
+                    return XCTFail("Failed to allocate bitmap for \(scale)x \(iconFile) render check")
+                }
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+                img.draw(in: NSRect(x: 0, y: 0, width: w, height: h))
+                NSGraphicsContext.restoreGraphicsState()
+
+                // Outer perimeter must be fully transparent (borderless glyph, no filled box background).
                 for x in 0..<w {
-                    guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
-                    if c.alphaComponent > 0.5 {
-                        opaqueCount += 1
-                        if c.redComponent > 0.15 || c.greenComponent > 0.15 || c.blueComponent > 0.15 {
-                            nonMonochromeCount += 1
+                    XCTAssertLessThan(rep.colorAt(x: x, y: 0)?.alphaComponent ?? 1, 0.05, "\(iconFile) @\(scale)x top border must be transparent")
+                    XCTAssertLessThan(rep.colorAt(x: x, y: h - 1)?.alphaComponent ?? 1, 0.05, "\(iconFile) @\(scale)x bottom border must be transparent")
+                }
+                for y in 0..<h {
+                    XCTAssertLessThan(rep.colorAt(x: 0, y: y)?.alphaComponent ?? 1, 0.05, "\(iconFile) @\(scale)x left border must be transparent")
+                    XCTAssertLessThan(rep.colorAt(x: w - 1, y: y)?.alphaComponent ?? 1, 0.05, "\(iconFile) @\(scale)x right border must be transparent")
+                }
+
+                // Interior must contain crisp monochrome black template glyph pixels without solid-box overfill.
+                var opaqueCount = 0
+                var nonMonochromeCount = 0
+                for y in 0..<h {
+                    for x in 0..<w {
+                        guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                        if c.alphaComponent > 0.5 {
+                            opaqueCount += 1
+                            if c.redComponent > 0.15 || c.greenComponent > 0.15 || c.blueComponent > 0.15 {
+                                nonMonochromeCount += 1
+                            }
                         }
                     }
                 }
+                let coverage = Double(opaqueCount) / Double(w * h)
+                XCTAssertGreaterThan(coverage, 0.08, "\(iconFile) @\(scale)x glyph must be clearly visible (not blank)")
+                XCTAssertLessThan(coverage, 0.45, "\(iconFile) @\(scale)x must be borderless (no filled box, coverage=\(coverage))")
+                XCTAssertEqual(nonMonochromeCount, 0, "\(iconFile) @\(scale)x template foreground pixels must be monochrome black")
             }
-            let coverage = Double(opaqueCount) / Double(w * h)
-            XCTAssertGreaterThan(coverage, 0.08, "icon.pdf @\(scale)x glyph must be clearly visible (not blank)")
-            XCTAssertLessThan(coverage, 0.50, "icon.pdf @\(scale)x must be a borderless glyph, not a solid filled box (coverage=\(coverage))")
-            XCTAssertEqual(nonMonochromeCount, 0, "icon.pdf @\(scale)x template foreground pixels must be monochrome black")
         }
     }
 
@@ -338,10 +353,14 @@ final class AppAndManagerPropertyTests: XCTestCase {
         for jargon in ["盘古之白", "语境自适应", "纠错样本", "深度上下文", "直接上屏"] {
             XCTAssertFalse(menuBody.contains(jargon), "Menu items must avoid jargon '\(jargon)'")
         }
-        for expected in [
+        for removed in [
             "中英混输模式",
             "纯英文模式（直接输入英文）",
             "轻按 Shift 切换中/英文",
+        ] {
+            XCTAssertFalse(menuBody.contains(removed), "Removed mode/Shift menu item '\(removed)' must stay absent")
+        }
+        for expected in [
             "中英文之间自动加空格",
             "自动匹配中/英文标点",
             "连按两次标点切换中/英样式",

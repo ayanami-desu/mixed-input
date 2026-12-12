@@ -19,7 +19,6 @@ public struct KeyEventModifiers: OptionSet, Sendable, Equatable, Codable {
 
 public enum ShellEventKind: String, Sendable, Equatable, Codable {
     case keyDown
-    case flagsChanged
 }
 
 public struct ShellKeyEvent: Sendable, Equatable, Codable {
@@ -69,7 +68,6 @@ public enum SessionCommandKind: Sendable, Equatable, Codable {
     case selectCandidate(index: Int)
     case toggleExpanded(pageSize: Int)
     case commitComposition
-    case setInputMode(mode: InputMode, showIndicator: Bool)
 }
 
 public struct SessionCommandRequest: Sendable, Equatable, Codable {
@@ -87,7 +85,6 @@ public struct SessionCommandRequest: Sendable, Equatable, Codable {
 public enum SessionLifecycleKind: Sendable, Equatable, Codable {
     case activate
     case deactivate
-    case syncInputMode(InputMode)
 }
 
 public struct SessionLifecycleNotification: Sendable, Equatable, Codable {
@@ -151,41 +148,32 @@ public enum SessionBufferCommand: Sendable, Equatable, Codable {
 public struct ShellActionResponse: Sendable, Equatable, Codable {
     public let consumed: Bool
     public let isComposing: Bool
-    public let inputMode: InputMode
     public let commits: [CommitTextAction]
     public let markedText: MarkedTextUpdate?
     public let candidatePanel: CandidatePanelUpdate?
-    public let hideModeIndicator: Bool
-    public let showModeIndicator: InputMode?
     public let contextBufferCommands: [SessionBufferCommand]
     public let resetCursorRect: Bool
 
     public init(
         consumed: Bool,
         isComposing: Bool,
-        inputMode: InputMode,
         commits: [CommitTextAction] = [],
         markedText: MarkedTextUpdate? = nil,
         candidatePanel: CandidatePanelUpdate? = nil,
-        hideModeIndicator: Bool = false,
-        showModeIndicator: InputMode? = nil,
         contextBufferCommands: [SessionBufferCommand] = [],
         resetCursorRect: Bool = false
     ) {
         self.consumed = consumed
         self.isComposing = isComposing
-        self.inputMode = inputMode
         self.commits = commits
         self.markedText = markedText
         self.candidatePanel = candidatePanel
-        self.hideModeIndicator = hideModeIndicator
-        self.showModeIndicator = showModeIndicator
         self.contextBufferCommands = contextBufferCommands
         self.resetCursorRect = resetCursorRect
     }
 
-    public static func passThrough(isComposing: Bool = false, inputMode: InputMode = .chineseMixed) -> ShellActionResponse {
-        ShellActionResponse(consumed: false, isComposing: isComposing, inputMode: inputMode)
+    public static func passThrough(isComposing: Bool = false) -> ShellActionResponse {
+        ShellActionResponse(consumed: false, isComposing: isComposing)
     }
 }
 
@@ -260,7 +248,7 @@ public struct CandidatePresentationState: Sendable, Equatable {
 /// Pure, UI-independent state machine host for all IMK sessions.
 /// Runs inside `MixedInputEngine.xpc` (and directly in unit tests) so every interaction rule —
 /// key routing, backspace priority, partial selection, pagination, punctuation/spacing formatting,
-/// Shift-tap mode switching, learning undo, and friction logging — can be hot-updated via
+/// learning undo, and friction logging — can be hot-updated via
 /// `hot_update_engine.sh` without restarting the thin `MixedInputApp` IMK shell.
 public final class InputSessionHost: @unchecked Sendable {
     private struct FeedbackRecord {
@@ -285,7 +273,6 @@ public final class InputSessionHost: @unchecked Sendable {
         var quoteState = PairedQuoteState()
         var punctuationFlipState = PunctuationFlipState()
         var pendingPartialSkippedFeedback: [String: [String]] = [:]
-        var shiftTapDetector = ShiftTapDetector()
         var lastLearnedCommit: LearnedCommitState?
         var recentUndoneCommit: (rawCode: String, text: String, timestamp: TimeInterval)?
         var lastCommitTop5: [String] = []
@@ -299,15 +286,12 @@ public final class InputSessionHost: @unchecked Sendable {
         var commits: [CommitTextAction] = []
         var markedText: MarkedTextUpdate?
         var candidatePanel: CandidatePanelUpdate?
-        var hideModeIndicator: Bool = false
-        var showModeIndicator: InputMode?
         var contextBufferCommands: [SessionBufferCommand] = []
         var resetCursorRect: Bool = false
     }
 
     private let lock = NSLock()
     private var sessions: [String: SessionState] = [:]
-    private var inputMode: InputMode = .chineseMixed
     private var settings: AppSettingsSnapshot
 
     private let engineProvider: @Sendable () -> (any InputEngine)?
@@ -344,10 +328,6 @@ public final class InputSessionHost: @unchecked Sendable {
         }
     }
 
-    public var currentInputMode: InputMode {
-        lock.withLock { inputMode }
-    }
-
     // MARK: - Public Event Entrypoints
 
     public func handleKeyEvent(_ event: ShellKeyEvent) -> ShellActionResponse {
@@ -358,42 +338,7 @@ public final class InputSessionHost: @unchecked Sendable {
         var builder = ResponseBuilder()
 
         switch event.kind {
-        case .flagsChanged:
-            if settings.enableShiftToggleEnglish {
-                let hasShift = event.modifiers.contains(.shift)
-                let otherMods = event.modifiers.intersection([.command, .control, .option, .function])
-                if state.shiftTapDetector.handleFlagsChanged(
-                    keyCode: event.keyCode,
-                    hasShift: hasShift,
-                    hasOtherModifiers: !otherMods.isEmpty,
-                    timestamp: event.timestamp
-                ) {
-                    applySetInputModeLocked(
-                        inputMode.toggled,
-                        state: &state,
-                        context: event.context,
-                        showIndicator: true,
-                        builder: &builder
-                    )
-                }
-            }
-            builder.consumed = false
-            saveSessionLocked(state, id: event.sessionID)
-            return makeResponse(from: builder, state: state)
-
         case .keyDown:
-            state.shiftTapDetector.recordKeyDown()
-
-            if inputMode == .english {
-                state.punctuationFlipState.reset()
-                if state.session.isComposing {
-                    clearCompositionLocked(state: &state, builder: &builder)
-                }
-                builder.consumed = false
-                saveSessionLocked(state, id: event.sessionID)
-                return makeResponse(from: builder, state: state)
-            }
-
             let hasShift = event.modifiers.contains(.shift)
             let hasControl = event.modifiers.contains(.control)
             let hasOption = event.modifiers.contains(.option)
@@ -443,7 +388,6 @@ public final class InputSessionHost: @unchecked Sendable {
                 candidateCount: state.normalPanel.candidates.count,
                 selectedIndex: state.normalPanel.selectedIndex,
                 pageSize: pageSize,
-                inputMode: inputMode,
                 isCapsLockOn: hasCapsLock,
                 isExpanded: state.normalPanel.isExpanded,
                 hasShift: hasShift,
@@ -575,21 +519,21 @@ public final class InputSessionHost: @unchecked Sendable {
             case .moveSelection(let newIndex):
                 state.punctuationFlipState.reset()
                 if state.normalPanel.applyMove(to: newIndex, pageSize: pageSize) {
-                    presentActivePanelLocked(state: state, hideModeIndicator: false, builder: &builder)
+                    presentActivePanelLocked(state: state, builder: &builder)
                 }
                 builder.consumed = true
 
             case .paginate(let newIndex):
                 state.punctuationFlipState.reset()
                 if state.normalPanel.applyPaginate(to: newIndex, pageSize: pageSize) {
-                    presentActivePanelLocked(state: state, hideModeIndicator: false, builder: &builder)
+                    presentActivePanelLocked(state: state, builder: &builder)
                 }
                 builder.consumed = true
 
             case .setExpanded(let expanded, let newIndex):
                 state.punctuationFlipState.reset()
                 if state.normalPanel.applySetExpanded(expanded, to: newIndex, pageSize: pageSize) {
-                    presentActivePanelLocked(state: state, hideModeIndicator: false, builder: &builder)
+                    presentActivePanelLocked(state: state, builder: &builder)
                 }
                 builder.consumed = true
 
@@ -683,27 +627,16 @@ public final class InputSessionHost: @unchecked Sendable {
 
         case .toggleExpanded(let pageSize):
             if state.normalPanel.toggleExpanded(pageSize: max(1, pageSize)) {
-                presentActivePanelLocked(state: state, hideModeIndicator: false, builder: &builder)
+                presentActivePanelLocked(state: state, builder: &builder)
             }
             builder.consumed = true
 
         case .commitComposition:
-            state.shiftTapDetector.reset()
             state.punctuationFlipState.reset()
             if state.session.isComposing {
                 _ = commitAllCompositionLocked(state: &state, fallbackContext: request.context, builder: &builder)
             }
             state.pendingEnglishAutoSpace = false
-            builder.consumed = true
-
-        case .setInputMode(let mode, let showIndicator):
-            applySetInputModeLocked(
-                mode,
-                state: &state,
-                context: request.context,
-                showIndicator: showIndicator,
-                builder: &builder
-            )
             builder.consumed = true
         }
 
@@ -717,17 +650,12 @@ public final class InputSessionHost: @unchecked Sendable {
             case .activate:
                 var state = fetchSessionLocked(id: notification.sessionID)
                 state.sessionBaseContext = nil
-                state.shiftTapDetector.reset()
                 state.punctuationFlipState.reset()
                 saveSessionLocked(state, id: notification.sessionID)
                 return true
 
             case .deactivate:
                 sessions.removeValue(forKey: notification.sessionID)
-                return false
-
-            case .syncInputMode(let mode):
-                inputMode = mode
                 return false
             }
         }
@@ -774,39 +702,12 @@ public final class InputSessionHost: @unchecked Sendable {
         ShellActionResponse(
             consumed: builder.consumed,
             isComposing: state.session.isComposing,
-            inputMode: inputMode,
             commits: builder.commits,
             markedText: builder.markedText,
             candidatePanel: builder.candidatePanel,
-            hideModeIndicator: builder.hideModeIndicator,
-            showModeIndicator: builder.showModeIndicator,
             contextBufferCommands: builder.contextBufferCommands,
             resetCursorRect: builder.resetCursorRect
         )
-    }
-
-    private func applySetInputModeLocked(
-        _ mode: InputMode,
-        state: inout SessionState,
-        context: TypingContext?,
-        showIndicator: Bool,
-        builder: inout ResponseBuilder
-    ) {
-        if mode == .english, state.session.isComposing {
-            let result = state.session.commitRawAll(formatter: currentFormatterLocked())
-            finalizeCommitResultLocked(result, state: &state, fallbackContext: context, recordLearning: false, builder: &builder)
-        }
-        inputMode = mode
-        state.pendingEnglishAutoSpace = false
-        state.quoteState.reset()
-        state.punctuationFlipState.reset()
-        builder.contextBufferCommands.append(.clear)
-        if mode == .english {
-            builder.candidatePanel = .hidden
-        }
-        if showIndicator {
-            builder.showModeIndicator = mode
-        }
     }
 
     private func refreshCandidatesLocked(
@@ -850,7 +751,7 @@ public final class InputSessionHost: @unchecked Sendable {
             decoded = Self.fallbackCandidates(rawCode: decodeCode)
         }
         state.normalPanel.set(decoded)
-        presentActivePanelLocked(state: state, hideModeIndicator: true, builder: &builder)
+        presentActivePanelLocked(state: state, builder: &builder)
     }
 
     private func makeMarkedTextUpdateLocked(state: SessionState) -> MarkedTextUpdate {
@@ -871,13 +772,9 @@ public final class InputSessionHost: @unchecked Sendable {
 
     private func presentActivePanelLocked(
         state: SessionState,
-        hideModeIndicator: Bool,
         builder: inout ResponseBuilder
     ) {
         builder.markedText = makeMarkedTextUpdateLocked(state: state)
-        if hideModeIndicator {
-            builder.hideModeIndicator = true
-        }
         let texts = state.normalPanel.candidates.map(\.text)
         builder.candidatePanel = CandidatePanelUpdate(
             visible: !texts.isEmpty,

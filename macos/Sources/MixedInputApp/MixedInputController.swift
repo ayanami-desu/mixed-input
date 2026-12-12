@@ -18,46 +18,15 @@ final class MixedInputController: IMKInputController {
     }
 
     override func recognizedEvents(_ sender: Any!) -> Int {
-        Int(NSEvent.EventTypeMask.keyDown.rawValue | NSEvent.EventTypeMask.flagsChanged.rawValue)
+        Int(NSEvent.EventTypeMask.keyDown.rawValue)
     }
 
     override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
-        guard let event, let textClient = sender as? IMKTextInput else {
+        guard let event, event.type == .keyDown, let textClient = sender as? IMKTextInput else {
             return false
         }
 
         let modifiers = Self.encodeModifiers(event.modifierFlags)
-
-        if event.type == .flagsChanged {
-            guard SharedRuntime.shared.settings.enableShiftToggleEnglish else {
-                return false
-            }
-            let shellEvent = ShellKeyEvent(
-                sessionID: sessionID,
-                kind: .flagsChanged,
-                keyCode: event.keyCode,
-                modifiers: modifiers,
-                timestamp: event.timestamp,
-                pageSize: CandidateWindowController.pageSize
-            )
-            if let response = SharedRuntime.shared.engineClient.handleKeyEvent(shellEvent) {
-                applyResponse(response, client: textClient)
-            }
-            return false
-        }
-
-        guard event.type == .keyDown else {
-            return false
-        }
-
-        // Fast local pass-through in pure English mode when idle and Shift isn't held
-        // (avoids unnecessary XPC calls while still letting Shift+key cancel Shift-tap detection).
-        if SharedRuntime.shared.inputMode == .english
-            && !cachedIsComposing
-            && !modifiers.contains(.shift) {
-            return false
-        }
-
         let chars = event.characters ?? ""
         let charsIgnoringMods = event.charactersIgnoringModifiers ?? ""
 
@@ -134,7 +103,6 @@ final class MixedInputController: IMKInputController {
         )
         runOnMainActor {
             CandidateWindowController.shared.hide()
-            ModeIndicatorWindowController.shared.hide()
         }
         super.deactivateServer(sender)
     }
@@ -143,7 +111,6 @@ final class MixedInputController: IMKInputController {
 
     private func applyResponse(_ response: ShellActionResponse, client: IMKTextInput) {
         cachedIsComposing = response.isComposing
-        SharedRuntime.shared.inputMode = response.inputMode
 
         for commit in response.commits {
             if commit.replaceBackwardCount > 0 {
@@ -181,25 +148,12 @@ final class MixedInputController: IMKInputController {
             applyMarkedText(marked, client: client)
         }
 
-        let panelUpdate = response.candidatePanel
-        let hideIndicator = response.hideModeIndicator
-        let showIndicatorMode = response.showModeIndicator
-        if panelUpdate != nil || hideIndicator || showIndicatorMode != nil {
+        if let panelUpdate = response.candidatePanel {
             runOnMainActor {
-                if hideIndicator {
-                    ModeIndicatorWindowController.shared.hide()
-                }
-                if let panelUpdate {
-                    if panelUpdate.visible && !panelUpdate.candidates.isEmpty {
-                        self.renderCandidateWindow(panelUpdate, for: client)
-                    } else {
-                        CandidateWindowController.shared.hide()
-                    }
-                }
-                if let mode = showIndicatorMode {
-                    var lineRect = NSRect.zero
-                    client.attributes(forCharacterIndex: 0, lineHeightRectangle: &lineRect)
-                    ModeIndicatorWindowController.shared.show(mode: mode, near: lineRect)
+                if panelUpdate.visible && !panelUpdate.candidates.isEmpty {
+                    self.renderCandidateWindow(panelUpdate, for: client)
+                } else {
+                    CandidateWindowController.shared.hide()
                 }
             }
         }
@@ -320,24 +274,6 @@ final class MixedInputController: IMKInputController {
     override func menu() -> NSMenu! {
         let menu = NSMenu(title: "MixedInput")
         let settings = SharedRuntime.shared.settings
-        let currentMode = SharedRuntime.shared.inputMode
-
-        let cnModeItem = NSMenuItem(title: "中英混输模式", action: #selector(switchToChineseMixedMode(_:)), keyEquivalent: "")
-        cnModeItem.state = (currentMode == .chineseMixed) ? .on : .off
-        cnModeItem.target = self
-        menu.addItem(cnModeItem)
-
-        let enModeItem = NSMenuItem(title: "纯英文模式（直接输入英文）", action: #selector(switchToEnglishMode(_:)), keyEquivalent: "")
-        enModeItem.state = (currentMode == .english) ? .on : .off
-        enModeItem.target = self
-        menu.addItem(enModeItem)
-
-        let shiftToggleItem = NSMenuItem(title: "轻按 Shift 切换中/英文", action: #selector(toggleShiftSwitch(_:)), keyEquivalent: "")
-        shiftToggleItem.state = settings.enableShiftToggleEnglish ? .on : .off
-        shiftToggleItem.target = self
-        menu.addItem(shiftToggleItem)
-
-        menu.addItem(.separator())
 
         let panguItem = NSMenuItem(title: "中英文之间自动加空格", action: #selector(togglePanguSpacing(_:)), keyEquivalent: "")
         panguItem.state = settings.enablePanguSpacing ? .on : .off
@@ -390,19 +326,6 @@ final class MixedInputController: IMKInputController {
         return menu
     }
 
-    @objc private func switchToChineseMixedMode(_ sender: Any?) {
-        setInputModeViaEngine(.chineseMixed)
-    }
-
-    @objc private func switchToEnglishMode(_ sender: Any?) {
-        setInputModeViaEngine(.english)
-    }
-
-    @objc private func toggleShiftSwitch(_ sender: Any?) {
-        SharedRuntime.shared.settings.enableShiftToggleEnglish.toggle()
-        SharedRuntime.shared.syncEngineSettings()
-    }
-
     @objc private func togglePanguSpacing(_ sender: Any?) {
         SharedRuntime.shared.settings.enablePanguSpacing.toggle()
         SharedRuntime.shared.syncEngineSettings()
@@ -442,22 +365,5 @@ final class MixedInputController: IMKInputController {
 
     @objc private func requestAccessibility(_ sender: Any?) {
         SharedRuntime.shared.requestAccessibilityPermission()
-    }
-
-    private func setInputModeViaEngine(_ mode: InputMode) {
-        if let textClient = client() {
-            sendCommand(.setInputMode(mode: mode, showIndicator: true), client: textClient)
-            return
-        }
-        SharedRuntime.shared.inputMode = mode
-        SharedRuntime.shared.contextProvider.clearSessionBuffer()
-        SharedRuntime.shared.engineClient.notifySessionLifecycle(
-            SessionLifecycleNotification(sessionID: sessionID, kind: .syncInputMode(mode))
-        )
-        if mode == .english {
-            runOnMainActor {
-                CandidateWindowController.shared.hide()
-            }
-        }
     }
 }

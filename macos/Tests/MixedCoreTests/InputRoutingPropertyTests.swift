@@ -127,96 +127,10 @@ final class InputRoutingPropertyTests: XCTestCase {
         XCTAssertNotEqual(zeroCandHyphen, .appendRawChar("-"))
     }
 
-    // MARK: - Prop 10: Pure English Mode Pass-Through, Caps Lock & Shift-Tap Switcher Invariants
+    // MARK: - Prop 10: Native Caps Lock Pass-Through & English-Mode / Shift-Toggle Removal Invariants
 
-    func testProp10_EnglishModeSwitchAndShiftTapInvariants() {
-        // 1. InputMode toggling, badge labels & uniform badge color role (prevents 中/英 color mismatch)
-        XCTAssertEqual(InputMode.chineseMixed.toggled, .english)
-        XCTAssertEqual(InputMode.english.toggled, .chineseMixed)
-        XCTAssertEqual(InputMode.chineseMixed.shortBadgeText, "中")
-        XCTAssertEqual(InputMode.english.shortBadgeText, "英")
-        let badgeRoles = Set(InputMode.allCases.map(\.badgeColorRole))
-        XCTAssertEqual(
-            badgeRoles,
-            [.primaryLabel],
-            "All InputMode badges (中/英) must share a single unified color role"
-        )
-        let indicatorSourceURL = PropertyTestHelpers.repoRootURL()
-            .appendingPathComponent("macos/Sources/MixedInputApp/ModeIndicatorWindowController.swift")
-        if let src = try? String(contentsOf: indicatorSourceURL, encoding: .utf8) {
-            XCTAssertTrue(
-                src.contains("mode.badgeColorRole"),
-                "ModeIndicatorWindowController must derive text color from mode.badgeColorRole"
-            )
-            XCTAssertFalse(
-                src.contains("controlAccentColor"),
-                "ModeIndicatorWindowController must not tint 英 differently with controlAccentColor"
-            )
-        }
-
-        // 2. ShiftTapDetector: clean Left & Right Shift taps toggle; combos, holds, and resets never trigger.
-        var detector = ShiftTapDetector(maxTapDuration: 0.8)
-
-        // Clean Left Shift tap
-        XCTAssertFalse(detector.handleFlagsChanged(keyCode: 56, hasShift: true, hasOtherModifiers: false, timestamp: 10.0))
-        XCTAssertTrue(detector.handleFlagsChanged(keyCode: 56, hasShift: false, hasOtherModifiers: false, timestamp: 10.15))
-
-        // Clean Right Shift tap
-        XCTAssertFalse(detector.handleFlagsChanged(keyCode: 60, hasShift: true, hasOtherModifiers: false, timestamp: 11.0))
-        XCTAssertTrue(detector.handleFlagsChanged(keyCode: 60, hasShift: false, hasOtherModifiers: false, timestamp: 11.20))
-
-        // Shift + keyDown (e.g. typing uppercase 'A' or '!') must NOT toggle
-        XCTAssertFalse(detector.handleFlagsChanged(keyCode: 56, hasShift: true, hasOtherModifiers: false, timestamp: 12.0))
-        detector.recordKeyDown()
-        XCTAssertFalse(detector.handleFlagsChanged(keyCode: 56, hasShift: false, hasOtherModifiers: false, timestamp: 12.18))
-
-        // Shift + Cmd / Ctrl / Opt / Fn must NOT toggle regardless of release order
-        XCTAssertFalse(detector.handleFlagsChanged(keyCode: 56, hasShift: true, hasOtherModifiers: false, timestamp: 13.0))
-        XCTAssertFalse(detector.handleFlagsChanged(keyCode: 55, hasShift: true, hasOtherModifiers: true, timestamp: 13.05))
-        XCTAssertFalse(detector.handleFlagsChanged(keyCode: 55, hasShift: true, hasOtherModifiers: false, timestamp: 13.10))
-        XCTAssertFalse(detector.handleFlagsChanged(keyCode: 56, hasShift: false, hasOtherModifiers: false, timestamp: 13.15))
-
-        // Cmd pressed first, then Shift
-        XCTAssertFalse(detector.handleFlagsChanged(keyCode: 56, hasShift: true, hasOtherModifiers: true, timestamp: 14.0))
-        XCTAssertFalse(detector.handleFlagsChanged(keyCode: 56, hasShift: false, hasOtherModifiers: true, timestamp: 14.1))
-
-        // Long Shift hold (> maxTapDuration, e.g. Shift-click) must NOT toggle
-        XCTAssertFalse(detector.handleFlagsChanged(keyCode: 56, hasShift: true, hasOtherModifiers: false, timestamp: 15.0))
-        XCTAssertFalse(detector.handleFlagsChanged(keyCode: 56, hasShift: false, hasOtherModifiers: false, timestamp: 16.0))
-
-        // Caps Lock alone or Shift + Caps Lock must NOT toggle
-        XCTAssertFalse(detector.handleFlagsChanged(keyCode: 57, hasShift: false, hasOtherModifiers: false, timestamp: 17.0))
-        XCTAssertFalse(detector.handleFlagsChanged(keyCode: 56, hasShift: true, hasOtherModifiers: false, timestamp: 18.0))
-        XCTAssertFalse(detector.handleFlagsChanged(keyCode: 57, hasShift: true, hasOtherModifiers: false, timestamp: 18.05))
-        XCTAssertFalse(detector.handleFlagsChanged(keyCode: 56, hasShift: false, hasOtherModifiers: false, timestamp: 18.10))
-
-        // Reset clears pending state
-        XCTAssertFalse(detector.handleFlagsChanged(keyCode: 56, hasShift: true, hasOtherModifiers: false, timestamp: 19.0))
-        detector.reset()
-        XCTAssertFalse(detector.handleFlagsChanged(keyCode: 56, hasShift: false, hasOtherModifiers: false, timestamp: 19.1))
-
-        // 3. CompositionKeyRouter in pure English mode passes ALL keys straight through.
-        let englishModeSamples: [(UInt16, String)] = [
-            (0, "a"), (0, "Z"), (18, "1"), (49, " "), (36, "\r"),
-            (51, "\u{8}"), (53, "\u{1B}"), (27, "-"), (24, "="),
-            (43, ","), (47, "."), (39, "'"), (39, "\""),
-        ]
-        for (code, ch) in englishModeSamples {
-            let act = CompositionKeyRouter.route(
-                keyCode: code,
-                characters: ch,
-                hasCommandControlOption: false,
-                isComposing: false,
-                rawBufferLastChar: nil,
-                candidateCount: 0,
-                selectedIndex: 0,
-                inputMode: .english,
-                isCapsLockOn: false
-            )
-            XCTAssertEqual(act, .passThrough, "English mode must pass through key '\(ch)' (\(code))")
-        }
-
-        // 4. Caps Lock ON when not composing passes letters and punctuation straight through.
+    func testProp10_CapsLockPassThroughAndEnglishModeRemovalInvariants() throws {
+        // 1. Caps Lock ON when not composing passes letters and punctuation straight through.
         XCTAssertEqual(
             CompositionKeyRouter.route(
                 keyCode: 0,
@@ -226,7 +140,6 @@ final class InputRoutingPropertyTests: XCTestCase {
                 rawBufferLastChar: nil,
                 candidateCount: 0,
                 selectedIndex: 0,
-                inputMode: .chineseMixed,
                 isCapsLockOn: true
             ),
             .passThrough
@@ -240,19 +153,19 @@ final class InputRoutingPropertyTests: XCTestCase {
                 rawBufferLastChar: nil,
                 candidateCount: 0,
                 selectedIndex: 0,
-                inputMode: .chineseMixed,
                 isCapsLockOn: true
             ),
             .passThrough
         )
 
-        // 5. SettingsStore.enableShiftToggleEnglish defaults to true and toggles persistently in backing store.
-        let backing = InMemorySettingsBackingStore()
-        let store = SettingsStore(backingStore: backing)
-        XCTAssertTrue(store.enableShiftToggleEnglish)
-        store.enableShiftToggleEnglish = false
-        XCTAssertFalse(store.enableShiftToggleEnglish)
-        XCTAssertFalse(SettingsStore(backingStore: backing).enableShiftToggleEnglish)
+        // 2. Internal pure-English mode and Shift-tap toggle are removed (macOS ABC handles English).
+        let appSources = try PropertyTestHelpers.loadSwiftSources(inRelativeDir: "macos/Sources/MixedInputApp")
+        XCTAssertFalse(appSources.contains("ModeIndicatorWindowController"))
+        XCTAssertFalse(appSources.contains("flagsChanged"))
+
+        let settingsURL = PropertyTestHelpers.repoRootURL().appendingPathComponent("macos/Sources/MixedCore/Config/SettingsStore.swift")
+        let settingsSrc = try String(contentsOf: settingsURL, encoding: .utf8)
+        XCTAssertFalse(settingsSrc.contains("enableShiftToggleEnglish"))
     }
 
     // MARK: - Prop 14: Expandable macOS-Style Candidate Grid Navigation & Windowing Invariants
@@ -560,7 +473,6 @@ final class InputRoutingPropertyTests: XCTestCase {
                             candidateCount: count,
                             selectedIndex: selected,
                             pageSize: 7,
-                            inputMode: .chineseMixed,
                             isExpanded: expanded
                         )
                         XCTAssertEqual(

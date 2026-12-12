@@ -244,7 +244,6 @@ final class FrictionUXImprovementsTests: XCTestCase {
                         candidateCount: count,
                         selectedIndex: 0,
                         pageSize: 5,
-                        inputMode: .chineseMixed,
                         isExpanded: expanded
                     )
                     XCTAssertEqual(
@@ -265,7 +264,6 @@ final class FrictionUXImprovementsTests: XCTestCase {
                 candidateCount: 0,
                 selectedIndex: 0,
                 pageSize: 5,
-                inputMode: .chineseMixed,
                 isExpanded: false
             )
             XCTAssertEqual(

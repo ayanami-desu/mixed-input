@@ -48,6 +48,7 @@ rm -rf \
   "${INSTALLED_APP}/Contents/XPCServices" \
   "${INSTALLED_APP}/Contents/Resources"
 ditto "${BUILT_APP}" "${INSTALLED_APP}"
+touch "${INSTALLED_APP}"
 codesign --verify --deep --strict "${INSTALLED_APP}"
 
 echo "=== [4/5] 清理构建缓存并刷新 LaunchServices ==="
@@ -74,7 +75,8 @@ echo "=== [5/5] 重启 IMK 外壳与独立引擎进程 ==="
 pkill -x MixedInputManager >/dev/null 2>&1 || true
 pkill -9 -x MixedInputEngine >/dev/null 2>&1 || true
 pkill -x MixedInputApp >/dev/null 2>&1 || true
-killall TextInputMenuAgent TextInputSwitcher CursorUIViewService >/dev/null 2>&1 || true
+killall TextInputMenuAgent TextInputSwitcher KeyboardSettings KeyboardSettingsIntents >/dev/null 2>&1 || true
+pkill -9 -x CursorUIViewService >/dev/null 2>&1 || true
 sleep 0.6
 
 swift "${REPO_ROOT}/scripts/register_input_method.swift" "${INSTALLED_APP}" || true

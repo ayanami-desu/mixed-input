@@ -3,7 +3,7 @@ import Foundation
 public enum MixedInputEngineXPC {
     public static let serviceName = "io.mixedinput.inputmethod.MixedInputEngine"
     public static let reloadNotificationName = "io.mixedinput.reloadEngine"
-    public static let protocolVersion = 2
+    public static let protocolVersion = 3
 }
 
 public struct EngineStatusResponse: Sendable, Codable, Equatable {
@@ -38,7 +38,7 @@ public struct EngineStatusResponse: Sendable, Codable, Equatable {
 ///
 /// Guarantees:
 /// - Never crashes `MixedInputApp` if `MixedInputEngine.xpc` crashes or is hot-swapped.
-/// - Automatically reconnects on `interruptionHandler` and re-syncs latest settings and input mode.
+/// - Automatically reconnects on `interruptionHandler` and re-syncs latest settings.
 /// - Enforces strict reply timeouts so keystrokes never stall the foreground application.
 public final class EngineXPCClient: @unchecked Sendable {
     private let serviceName: String
@@ -49,7 +49,6 @@ public final class EngineXPCClient: @unchecked Sendable {
     private var connection: NSXPCConnection?
     private var hasCompletedHandshake: Bool = false
     private var latestSettings: AppSettingsSnapshot?
-    private var latestInputMode: InputMode = .chineseMixed
     private var interruptionCallback: (@Sendable () -> Void)?
 
     private let backgroundQueue = DispatchQueue(label: "io.mixedinput.xpc.client", qos: .userInitiated)
@@ -150,10 +149,7 @@ public final class EngineXPCClient: @unchecked Sendable {
         guard let reqData = try? JSONEncoder().encode(event) else { return nil }
         let conn = activeConnection()
         let timeout: TimeInterval = lock.withLock {
-            if event.kind == .flagsChanged {
-                return hasCompletedHandshake ? 0.08 : 0.15
-            }
-            return hasCompletedHandshake ? requestTimeoutSeconds : coldStartTimeoutSeconds
+            hasCompletedHandshake ? requestTimeoutSeconds : coldStartTimeoutSeconds
         }
 
         let box = ReplyBox<ShellActionResponse>()
@@ -165,7 +161,7 @@ public final class EngineXPCClient: @unchecked Sendable {
         guard let proxy else { return nil }
         proxy.handleKeyEvent(requestData: reqData) { [weak self] data in
             if let resp = try? JSONDecoder().decode(ShellActionResponse.self, from: data) {
-                self?.recordResponseHandshake(inputMode: resp.inputMode)
+                self?.markHandshakeComplete()
                 box.complete(resp)
             } else {
                 box.complete(nil)
@@ -190,7 +186,7 @@ public final class EngineXPCClient: @unchecked Sendable {
         guard let proxy else { return nil }
         proxy.handleSessionCommand(requestData: reqData) { [weak self] data in
             if let resp = try? JSONDecoder().decode(ShellActionResponse.self, from: data) {
-                self?.recordResponseHandshake(inputMode: resp.inputMode)
+                self?.markHandshakeComplete()
                 box.complete(resp)
             } else {
                 box.complete(nil)
@@ -200,9 +196,6 @@ public final class EngineXPCClient: @unchecked Sendable {
     }
 
     public func notifySessionLifecycle(_ notification: SessionLifecycleNotification) {
-        if case .syncInputMode(let mode) = notification.kind {
-            lock.withLock { latestInputMode = mode }
-        }
         sendEncodable(notification) { proxy, data in
             proxy.notifySessionLifecycle(requestData: data)
         }
@@ -241,25 +234,15 @@ public final class EngineXPCClient: @unchecked Sendable {
     private func handleConnectionInterrupted() {
         // The XPC service crashed or exited for hot-update. NSXPCConnection stays valid and launchd
         // will automatically respawn the (potentially newly replaced) XPC binary on the next message.
-        let (settingsToSync, modeToSync, callback): (AppSettingsSnapshot?, InputMode, (@Sendable () -> Void)?) = lock.withLock {
+        let (settingsToSync, callback): (AppSettingsSnapshot?, (@Sendable () -> Void)?) = lock.withLock {
             hasCompletedHandshake = false
-            return (latestSettings, latestInputMode, interruptionCallback)
+            return (latestSettings, interruptionCallback)
         }
         callback?()
         backgroundQueue.async { [weak self] in
             guard let self else { return }
             if let settingsToSync {
                 self.pushSettings(settingsToSync)
-            }
-            if modeToSync != .chineseMixed {
-                let sync = SessionLifecycleNotification(sessionID: "_global", kind: .syncInputMode(modeToSync))
-                if let data = try? JSONEncoder().encode(sync) {
-                    let conn = self.activeConnection()
-                    let proxy = conn.remoteObjectProxyWithErrorHandler { [weak self] _ in
-                        self?.handleConnectionError()
-                    } as? MixedInputEngineXPCProtocol
-                    proxy?.notifySessionLifecycle(requestData: data)
-                }
             }
         }
     }
@@ -282,13 +265,6 @@ public final class EngineXPCClient: @unchecked Sendable {
     private func markHandshakeComplete() {
         lock.lock()
         hasCompletedHandshake = true
-        lock.unlock()
-    }
-
-    private func recordResponseHandshake(inputMode: InputMode) {
-        lock.lock()
-        hasCompletedHandshake = true
-        latestInputMode = inputMode
         lock.unlock()
     }
 

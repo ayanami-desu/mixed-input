@@ -59,7 +59,7 @@ targets:
         excludes:
           - Info.plist
           - Resources/**
-      - path: Sources/MixedInputApp/Resources/icon.pdf
+      - path: Sources/MixedInputApp/Resources/icon_zh.pdf
         buildPhase: resources
       - path: Sources/MixedInputApp/Resources/zh-Hans.lproj
         buildPhase: resources

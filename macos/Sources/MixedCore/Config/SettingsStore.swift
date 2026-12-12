@@ -8,7 +8,6 @@ public struct AppSettingsSnapshot: Sendable, Equatable, Codable {
     public var enablePanguSpacing: Bool
     public var enableSmartAutoSpace: Bool
     public var enableContextPunctuation: Bool
-    public var enableShiftToggleEnglish: Bool
     public var enableFuzzyTyping: Bool
     public var enablePunctuationTapFlip: Bool
     public var enableFrictionLogging: Bool
@@ -17,7 +16,6 @@ public struct AppSettingsSnapshot: Sendable, Equatable, Codable {
         enablePanguSpacing: Bool = true,
         enableSmartAutoSpace: Bool = true,
         enableContextPunctuation: Bool = true,
-        enableShiftToggleEnglish: Bool = true,
         enableFuzzyTyping: Bool = true,
         enablePunctuationTapFlip: Bool = true,
         enableFrictionLogging: Bool = false
@@ -25,7 +23,6 @@ public struct AppSettingsSnapshot: Sendable, Equatable, Codable {
         self.enablePanguSpacing = enablePanguSpacing
         self.enableSmartAutoSpace = enableSmartAutoSpace
         self.enableContextPunctuation = enableContextPunctuation
-        self.enableShiftToggleEnglish = enableShiftToggleEnglish
         self.enableFuzzyTyping = enableFuzzyTyping
         self.enablePunctuationTapFlip = enablePunctuationTapFlip
         self.enableFrictionLogging = enableFrictionLogging
@@ -89,7 +86,6 @@ public final class SettingsStore: @unchecked Sendable {
         static let enablePanguSpacing = "mixedinput.enablePanguSpacing"
         static let enableSmartAutoSpace = "mixedinput.enableSmartAutoSpace"
         static let enableContextPunctuation = "mixedinput.enableContextPunctuation"
-        static let enableShiftToggleEnglish = "mixedinput.enableShiftToggleEnglish"
         static let enableFuzzyTyping = "mixedinput.enableFuzzyTyping"
         static let enablePunctuationTapFlip = "mixedinput.enablePunctuationTapFlip"
         static let enableFrictionLogging = "mixedinput.enableFrictionLogging"
@@ -105,7 +101,6 @@ public final class SettingsStore: @unchecked Sendable {
             Keys.enablePanguSpacing: true,
             Keys.enableSmartAutoSpace: true,
             Keys.enableContextPunctuation: true,
-            Keys.enableShiftToggleEnglish: true,
             Keys.enableFuzzyTyping: true,
             Keys.enablePunctuationTapFlip: true,
             Keys.enableFrictionLogging: false,
@@ -115,7 +110,6 @@ public final class SettingsStore: @unchecked Sendable {
             enablePanguSpacing: backingStore.bool(forKey: Keys.enablePanguSpacing),
             enableSmartAutoSpace: backingStore.bool(forKey: Keys.enableSmartAutoSpace),
             enableContextPunctuation: backingStore.bool(forKey: Keys.enableContextPunctuation),
-            enableShiftToggleEnglish: backingStore.bool(forKey: Keys.enableShiftToggleEnglish),
             enableFuzzyTyping: backingStore.bool(forKey: Keys.enableFuzzyTyping),
             enablePunctuationTapFlip: backingStore.bool(forKey: Keys.enablePunctuationTapFlip),
             enableFrictionLogging: backingStore.bool(forKey: Keys.enableFrictionLogging)
@@ -158,11 +152,6 @@ public final class SettingsStore: @unchecked Sendable {
     public var enableContextPunctuation: Bool {
         get { snapshot.enableContextPunctuation }
         set { update(Keys.enableContextPunctuation, value: newValue) { $0.enableContextPunctuation = newValue } }
-    }
-
-    public var enableShiftToggleEnglish: Bool {
-        get { snapshot.enableShiftToggleEnglish }
-        set { update(Keys.enableShiftToggleEnglish, value: newValue) { $0.enableShiftToggleEnglish = newValue } }
     }
 
     public var enableFuzzyTyping: Bool {
