@@ -302,7 +302,8 @@ public enum CompositionKeyRouter {
         hasControl: Bool = false,
         hasOption: Bool = false,
         charactersIgnoringModifiers: String = "",
-        allowHyphenInToken: Bool = false
+        allowHyphenInToken: Bool = false,
+        isCursorAtEnd: Bool = true
     ) -> CompositionKeyAction {
         // Shift+Delete while composing forgets/demotes the highlighted candidate.
         if isComposing && candidateCount > 0 && keyCode == 51 && hasShift && !hasControl && !hasCommandControlOption {
@@ -361,7 +362,7 @@ public enum CompositionKeyRouter {
             let hasMultipleRows = candidateCount > safePageSize
 
             switch keyCode {
-            case 123: // Left arrow: move preedit caret when collapsed (Apple Pinyin / Rime style), navigate grid when expanded
+            case 123: // Left arrow: navigate candidates left when expanded or selectedIndex > 0, else move preedit caret left
                 if isExpanded {
                     let prev = max(0, clampedSelected - 1)
                     if clampedSelected >= safePageSize && prev < safePageSize {
@@ -369,9 +370,12 @@ public enum CompositionKeyRouter {
                     }
                     return .moveSelection(newSelectedIndex: prev)
                 }
+                if clampedSelected > 0 {
+                    return .moveSelection(newSelectedIndex: clampedSelected - 1)
+                }
                 return .moveCursorLeft
-            case 124: // Right arrow: move preedit caret when collapsed, navigate grid when expanded
-                if isExpanded {
+            case 124: // Right arrow: navigate candidates right when at end/expanded/selectedIndex > 0, else move preedit caret right
+                if isExpanded || isCursorAtEnd || clampedSelected > 0 {
                     return .moveSelection(newSelectedIndex: (clampedSelected + 1) % candidateCount)
                 }
                 return .moveCursorRight
