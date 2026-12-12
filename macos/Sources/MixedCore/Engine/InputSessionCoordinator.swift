@@ -394,7 +394,8 @@ public final class InputSessionHost: @unchecked Sendable {
                 hasControl: hasControl,
                 hasOption: hasOption,
                 charactersIgnoringModifiers: event.charactersIgnoringModifiers,
-                allowHyphenInToken: allowHyphenInToken
+                allowHyphenInToken: allowHyphenInToken,
+                isCursorAtEnd: state.session.cursorOffset >= state.session.remainingRawCode.count
             )
 
             switch action {

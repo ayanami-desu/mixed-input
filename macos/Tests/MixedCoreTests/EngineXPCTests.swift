@@ -236,6 +236,53 @@ final class EngineXPCTests: XCTestCase {
         XCTAssertEqual(punctMid.commits, [CommitTextAction(text: "可以了吗"), CommitTextAction(text: "？")])
     }
 
+    func testLeftRightArrowsNavigateCandidatesAtEndAndMoveCaretMidString() throws {
+        let root = PropertyTestHelpers.repoRootURL()
+        let scheme = try ShuangpinScheme.load(from: root.appendingPathComponent("config/shuangpin/xiaohe.json"))
+        let lexicon = LexiconStore()
+        lexicon.addChineseEntry(spCode: "dazi", text: "打字", weight: 900_000)
+        lexicon.addChineseEntry(spCode: "dazi", text: "大姊", weight: 800_000)
+        lexicon.addChineseEntry(spCode: "dazi", text: "搭子", weight: 700_000)
+        lexicon.addChineseEntry(spCode: "da", text: "打", weight: 600_000)
+        let engine = LexiconEngine(scheme: scheme, lexicon: lexicon)
+
+        let host = InputSessionHost(settings: AppSettingsSnapshot(), engineProvider: { engine })
+        let sid = "arrow-candidate-nav"
+
+        for ch in "dazi" {
+            _ = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .keyDown, keyCode: 0, characters: String(ch), charactersIgnoringModifiers: String(ch)))
+        }
+
+        // Caret at rightmost end (`da'zi|`): Right arrow advances candidate highlight 0 -> 1 -> 2.
+        let r1 = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .keyDown, keyCode: 124))
+        XCTAssertEqual(r1.candidatePanel?.selectedIndex, 1)
+        let r2 = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .keyDown, keyCode: 124))
+        XCTAssertEqual(r2.candidatePanel?.selectedIndex, 2)
+
+        // Left arrow steps candidate highlight back 2 -> 1 -> 0 before moving the preedit caret.
+        let l1 = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .keyDown, keyCode: 123))
+        XCTAssertEqual(l1.candidatePanel?.selectedIndex, 1)
+        XCTAssertEqual(l1.markedText?.isEditingMidString, false)
+
+        let l2 = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .keyDown, keyCode: 123))
+        XCTAssertEqual(l2.candidatePanel?.selectedIndex, 0)
+        XCTAssertEqual(l2.markedText?.isEditingMidString, false)
+
+        // Another Left arrow at index 0 moves caret left into mid-string (`da'z|i`).
+        let l3 = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .keyDown, keyCode: 123))
+        XCTAssertEqual(l3.markedText?.isEditingMidString, true)
+        XCTAssertEqual(l3.candidatePanel?.selectedIndex, 0)
+
+        // Right arrow while mid-string at index 0 moves caret back to the end (`da'zi|`),
+        // and the next Right arrow resumes candidate selection (0 -> 1).
+        let rBackToEnd = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .keyDown, keyCode: 124))
+        XCTAssertEqual(rBackToEnd.markedText?.isEditingMidString, false)
+        XCTAssertEqual(rBackToEnd.candidatePanel?.selectedIndex, 0)
+
+        let rNextCand = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .keyDown, keyCode: 124))
+        XCTAssertEqual(rNextCand.candidatePanel?.selectedIndex, 1)
+    }
+
     func testIdleDigitAfterCJKInsertsSymmetricPanguLeadingSpace() {
         let host = InputSessionHost(settings: AppSettingsSnapshot(enablePanguSpacing: true), engineProvider: { nil })
         let sid = "idle-digit-pangu"
