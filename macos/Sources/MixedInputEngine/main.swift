@@ -10,51 +10,29 @@ final class EngineXPCServiceHandler: NSObject, MixedInputEngineXPCProtocol {
         reply(data)
     }
 
-    func decode(requestData: Data, reply: @escaping (Data) -> Void) {
-        guard let req = try? JSONDecoder().decode(EngineDecodeRequest.self, from: requestData) else {
+    func handleKeyEvent(requestData: Data, reply: @escaping (Data) -> Void) {
+        guard let req = try? JSONDecoder().decode(ShellKeyEvent.self, from: requestData) else {
             reply(Data())
             return
         }
-        let resp = runtime.decode(req)
+        let resp = runtime.handleKeyEvent(req)
         let data = (try? JSONEncoder().encode(resp)) ?? Data()
         reply(data)
     }
 
-    func recordSelection(requestData: Data) {
-        guard let req = try? JSONDecoder().decode(EngineSelectionRequest.self, from: requestData) else { return }
-        runtime.recordSelection(req)
+    func handleSessionCommand(requestData: Data, reply: @escaping (Data) -> Void) {
+        guard let req = try? JSONDecoder().decode(SessionCommandRequest.self, from: requestData) else {
+            reply(Data())
+            return
+        }
+        let resp = runtime.handleSessionCommand(req)
+        let data = (try? JSONEncoder().encode(resp)) ?? Data()
+        reply(data)
     }
 
-    func revertSelection(requestData: Data) {
-        guard let req = try? JSONDecoder().decode(EngineSelectionRequest.self, from: requestData) else { return }
-        runtime.revertSelection(req)
-    }
-
-    func forgetSelection(requestData: Data) {
-        guard let req = try? JSONDecoder().decode(EngineSelectionRequest.self, from: requestData) else { return }
-        runtime.forgetSelection(req)
-    }
-
-    func recordSelectionWithFeedback(requestData: Data) {
-        guard let req = try? JSONDecoder().decode(EngineFeedbackRequest.self, from: requestData) else { return }
-        runtime.recordSelectionWithFeedback(req)
-    }
-
-    func revertSelectionWithFeedback(requestData: Data) {
-        guard let req = try? JSONDecoder().decode(EngineFeedbackRequest.self, from: requestData) else { return }
-        runtime.revertSelectionWithFeedback(req)
-    }
-
-    func observeTopicText(_ text: String) {
-        runtime.observeTopicText(text)
-    }
-
-    func recordCommittedWorkspaceText(_ text: String) {
-        runtime.recordCommittedWorkspaceTextAsync(text)
-    }
-
-    func refreshWorkspace() {
-        runtime.refreshWorkspaceAsync()
+    func notifySessionLifecycle(requestData: Data) {
+        guard let notif = try? JSONDecoder().decode(SessionLifecycleNotification.self, from: requestData) else { return }
+        runtime.notifySessionLifecycle(notif)
     }
 
     func updateSettings(settingsData: Data) {
@@ -67,13 +45,6 @@ final class EngineXPCServiceHandler: NSObject, MixedInputEngineXPCProtocol {
             let status = self.runtime.reloadEngineSync()
             let data = (try? JSONEncoder().encode(status)) ?? Data()
             reply(data)
-        }
-    }
-
-    func shutdownForHotUpdate(reply: @escaping () -> Void) {
-        reply()
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.03) {
-            exit(0)
         }
     }
 }

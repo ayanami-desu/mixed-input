@@ -2,38 +2,6 @@ import XCTest
 @testable import MixedCore
 
 final class EngineXPCTests: XCTestCase {
-    func testDecodeRequestAndResponseCodableRoundTrip() throws {
-        let ctx = TypingContext(
-            precedingText: "外面正在下",
-            frontmostBundleID: "com.microsoft.VSCode",
-            appPrior: .englishHeavy,
-            isSecureField: false,
-            workspaceCollidingTokens: ["api", "xpc"]
-        )
-        let req = EngineDecodeRequest(
-            rawCode: "yu",
-            context: ctx,
-            limit: 63,
-            includePrefixes: true
-        )
-        let reqData = try JSONEncoder().encode(req)
-        let decodedReq = try JSONDecoder().decode(EngineDecodeRequest.self, from: reqData)
-        XCTAssertEqual(decodedReq, req)
-
-        let cand = Candidate(
-            text: "雨",
-            rawCode: "yu",
-            score: -1.25,
-            source: .neuralRescorer,
-            segments: [DecodedSegment(rawSlice: "yu", text: "雨", isEnglish: false)],
-            consumedCodeLength: 2
-        )
-        let resp = EngineDecodeResponse(candidates: [cand])
-        let respData = try JSONEncoder().encode(resp)
-        let decodedResp = try JSONDecoder().decode(EngineDecodeResponse.self, from: respData)
-        XCTAssertEqual(decodedResp, resp)
-    }
-
     func testSettingsAndStatusCodableRoundTrip() throws {
         let settings = AppSettingsSnapshot(
             enablePanguSpacing: false,
@@ -56,16 +24,6 @@ final class EngineXPCTests: XCTestCase {
         let stData = try JSONEncoder().encode(status)
         XCTAssertEqual(try JSONDecoder().decode(EngineStatusResponse.self, from: stData), status)
     }
-
-    #if os(macOS)
-    func testEmergencyFallbackProducesRawCandidate() {
-        let fallback = EngineXPCClient.emergencyFallback(rawCode: "nihk")
-        XCTAssertEqual(fallback.count, 1)
-        XCTAssertEqual(fallback[0].text, "nihk")
-        XCTAssertEqual(fallback[0].consumedCodeLength, 4)
-        XCTAssertTrue(EngineXPCClient.emergencyFallback(rawCode: "").isEmpty)
-    }
-    #endif
 
     func testContextProviderClearsGhostBufferOnBackspaceAppSwitchTimeoutAndEmptyIMK() {
         final class FakeClock: @unchecked Sendable {
@@ -101,5 +59,161 @@ final class EngineXPCTests: XCTestCase {
 
         // 6. Multiline preceding text keeps only the active trailing line
         XCTAssertEqual(ContextProvider.normalizePrecedingLine("第一行古诗\n第二行实际"), "第二行实际")
+    }
+
+    func testShellWireTypesCodableRoundTrip() throws {
+        let keyEvent = ShellKeyEvent(
+            sessionID: "sess-1",
+            kind: .keyDown,
+            keyCode: 51,
+            characters: "\u{7F}",
+            charactersIgnoringModifiers: "\u{7F}",
+            modifiers: [.shift],
+            timestamp: 123.45,
+            pageSize: 7,
+            context: TypingContext(precedingText: "测试", appPrior: .balanced),
+            selectionLocation: 2,
+            selectionLength: 0
+        )
+        let encodedKey = try JSONEncoder().encode(keyEvent)
+        XCTAssertEqual(try JSONDecoder().decode(ShellKeyEvent.self, from: encodedKey), keyEvent)
+
+        let cmd = SessionCommandRequest(
+            sessionID: "sess-1",
+            command: .setInputMode(mode: .english, showIndicator: true),
+            context: nil
+        )
+        let encodedCmd = try JSONEncoder().encode(cmd)
+        XCTAssertEqual(try JSONDecoder().decode(SessionCommandRequest.self, from: encodedCmd), cmd)
+
+        let notif = SessionLifecycleNotification(sessionID: "sess-1", kind: .syncInputMode(.english))
+        let encodedNotif = try JSONEncoder().encode(notif)
+        XCTAssertEqual(try JSONDecoder().decode(SessionLifecycleNotification.self, from: encodedNotif), notif)
+
+        let resp = ShellActionResponse(
+            consumed: true,
+            isComposing: true,
+            inputMode: .chineseMixed,
+            commits: [CommitTextAction(text: ",", replaceBackwardCount: 1)],
+            markedText: MarkedTextUpdate(text: "比如xl've'yh", utf16CursorLocation: 10, isEditingMidString: false),
+            candidatePanel: CandidatePanelUpdate(visible: true, candidates: ["想这样", "像这样"], selectedIndex: 0, isExpanded: false),
+            hideModeIndicator: true,
+            showModeIndicator: nil,
+            contextBufferCommands: [.deleteLast(1), .append(",")],
+            resetCursorRect: false
+        )
+        let encodedResp = try JSONEncoder().encode(resp)
+        XCTAssertEqual(try JSONDecoder().decode(ShellActionResponse.self, from: encodedResp), resp)
+    }
+
+    func testInputSessionHostEndToEndBackspacePriorityPunctuationAndShiftTap() throws {
+        let root = PropertyTestHelpers.repoRootURL()
+        let scheme = try ShuangpinScheme.load(from: root.appendingPathComponent("config/shuangpin/xiaohe.json"))
+        let lexicon = LexiconStore()
+        lexicon.addChineseEntry(spCode: "biru", text: "比如", weight: 500_000)
+        lexicon.addChineseEntry(spCode: "xl", text: "像", weight: 400_000)
+        lexicon.addChineseEntry(spCode: "veyh", text: "这样", weight: 600_000)
+        lexicon.addChineseEntry(spCode: "nihk", text: "你好", weight: 800_000)
+        let engine = LexiconEngine(scheme: scheme, lexicon: lexicon)
+
+        final class FakeClock: @unchecked Sendable { var now: TimeInterval = 100.0 }
+        let clock = FakeClock()
+        let host = InputSessionHost(
+            settings: AppSettingsSnapshot(),
+            engineProvider: { engine },
+            nowProvider: { clock.now }
+        )
+
+        let sid = "test-session"
+        // 1. Type `biruxlveyh`, select `比如`, then `像`, then verify Backspace cancels `像` -> `比如` -> deletes `h`.
+        var lastResp: ShellActionResponse!
+        for ch in "biruxlveyh" {
+            lastResp = host.handleKeyEvent(ShellKeyEvent(
+                sessionID: sid,
+                kind: .keyDown,
+                keyCode: 0,
+                characters: String(ch),
+                charactersIgnoringModifiers: String(ch),
+                timestamp: clock.now
+            ))
+            XCTAssertTrue(lastResp.consumed)
+            XCTAssertTrue(lastResp.isComposing)
+        }
+
+        guard let idxBiru = lastResp.candidatePanel?.candidates.firstIndex(of: "比如") else {
+            return XCTFail("Expected `比如` prefix candidate, got \(lastResp.candidatePanel?.candidates ?? [])")
+        }
+        let afterBiru = host.handleSessionCommand(SessionCommandRequest(sessionID: sid, command: .selectCandidate(index: idxBiru)))
+        XCTAssertTrue(afterBiru.isComposing)
+        XCTAssertEqual(afterBiru.markedText?.text, "比如xl've'yh")
+
+        guard let idxXiang = afterBiru.candidatePanel?.candidates.firstIndex(of: "像") else {
+            return XCTFail("Expected `像` prefix candidate, got \(afterBiru.candidatePanel?.candidates ?? [])")
+        }
+        let afterXiang = host.handleSessionCommand(SessionCommandRequest(sessionID: sid, command: .selectCandidate(index: idxXiang)))
+        XCTAssertEqual(afterXiang.markedText?.text, "比如像ve'yh")
+
+        let bs1 = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .keyDown, keyCode: 51, characters: "\u{7F}"))
+        XCTAssertEqual(bs1.markedText?.text, "比如xl've'yh")
+
+        let bs2 = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .keyDown, keyCode: 51, characters: "\u{7F}"))
+        XCTAssertEqual(bs2.markedText?.text, "bi'ru'xl've'yh")
+
+        let bs3 = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .keyDown, keyCode: 51, characters: "\u{7F}"))
+        XCTAssertEqual(bs3.markedText?.text, "bi'ru'xl've'y")
+
+        // Clear composition via Escape
+        let esc = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .keyDown, keyCode: 53, characters: "\u{1B}"))
+        XCTAssertFalse(esc.isComposing)
+        XCTAssertEqual(esc.markedText, .empty)
+        XCTAssertEqual(esc.candidatePanel, .hidden)
+
+        // 2. Typing `nihk` + `,` commits `你好` and appends full-width `，` in one response, then double-tap flips to `,`.
+        for ch in "nihk" {
+            _ = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .keyDown, keyCode: 0, characters: String(ch), charactersIgnoringModifiers: String(ch), timestamp: clock.now))
+        }
+        let commaResp = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .keyDown, keyCode: 43, characters: ",", charactersIgnoringModifiers: ",", timestamp: clock.now))
+        XCTAssertTrue(commaResp.consumed)
+        XCTAssertFalse(commaResp.isComposing)
+        XCTAssertEqual(commaResp.commits, [CommitTextAction(text: "你好"), CommitTextAction(text: "，")])
+
+        // Second `,` within tap-flip window replaces `，` with `,`
+        clock.now += 0.2
+        let flipResp = host.handleKeyEvent(ShellKeyEvent(
+            sessionID: sid,
+            kind: .keyDown,
+            keyCode: 43,
+            characters: ",",
+            charactersIgnoringModifiers: ",",
+            timestamp: clock.now,
+            context: TypingContext(precedingText: "你好，"),
+            selectionLocation: 3,
+            selectionLength: 0
+        ))
+        XCTAssertTrue(flipResp.consumed)
+        XCTAssertEqual(flipResp.commits, [CommitTextAction(text: ",", replaceBackwardCount: 1)])
+        XCTAssertEqual(flipResp.contextBufferCommands, [.deleteLast(1), .append(",")])
+
+        // 3. Clean Shift tap toggles to pure English mode; Shift+A does not toggle back.
+        let shiftDown = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .flagsChanged, keyCode: 56, modifiers: [.shift], timestamp: 200.0))
+        XCTAssertEqual(shiftDown.inputMode, .chineseMixed)
+        let shiftUp = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .flagsChanged, keyCode: 56, modifiers: [], timestamp: 200.12))
+        XCTAssertEqual(shiftUp.inputMode, .english)
+        XCTAssertEqual(shiftUp.showModeIndicator, .english)
+
+        _ = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .flagsChanged, keyCode: 56, modifiers: [.shift], timestamp: 201.0))
+        _ = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .keyDown, keyCode: 0, characters: "A", charactersIgnoringModifiers: "a", modifiers: [.shift], timestamp: 201.05))
+        let shiftUpAfterKey = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .flagsChanged, keyCode: 56, modifiers: [], timestamp: 201.10))
+        XCTAssertEqual(shiftUpAfterKey.inputMode, .english, "Shift+A in English mode must not toggle back to Chinese")
+    }
+
+    func testThinIMKShellDoesNotEmbedBusinessStateMachine() throws {
+        let appSources = try PropertyTestHelpers.loadSwiftSources(inRelativeDir: "macos/Sources/MixedInputApp")
+        for forbidden in ["CompositionSession", "CompositionKeyRouter", "MixedTextFormatter", "PreeditFormatter", "ShiftTapDetector", "FrictionLogger", "CandidatePresentationState"] {
+            XCTAssertFalse(
+                appSources.contains(forbidden),
+                "Ultra-thin MixedInputApp shell must delegate '\(forbidden)' to MixedInputEngine.xpc"
+            )
+        }
     }
 }

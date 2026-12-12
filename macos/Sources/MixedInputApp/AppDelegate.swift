@@ -25,31 +25,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-/// Thin IMK shell runtime: owns ONLY UI/session/context state and a fault-tolerant XPC proxy
-/// to `MixedInputEngine.xpc`. All heavy model loading, CoreML inference, SQLite UserMemory,
-/// lexicon mmap, and workspace scanning are isolated in the out-of-process XPC service.
+/// Ultra-thin IMK shell runtime: owns ONLY macOS-bound bridges (context probe, preferences,
+/// UI window triggers) and a fault-tolerant XPC client to `MixedInputEngine.xpc`.
+/// All composition state, key routing, formatting, learning, friction logging, and decoding
+/// live out-of-process inside `MixedInputEngine.xpc` so they hot-update with zero IMK restarts.
 final class SharedRuntime: @unchecked Sendable {
     static let shared = SharedRuntime()
 
     let settings = SettingsStore.shared
     let contextProvider = ContextProvider(maxLength: 64)
-    let frictionLogger = FrictionLogger(logURL: SettingsStore.frictionLogURL)
     let engineClient = EngineXPCClient()
 
     private let modeLock = NSLock()
     private var _inputMode: InputMode = .chineseMixed
 
-    var engine: any InputEngine {
-        engineClient
-    }
-
+    /// Cached mirror of the engine's global input mode for zero-IPC English pass-through and menu state.
     var inputMode: InputMode {
         get { modeLock.withLock { _inputMode } }
         set { modeLock.withLock { _inputMode = newValue } }
-    }
-
-    var formatter: MixedTextFormatter {
-        MixedTextFormatter(settings: settings.formattingSettings)
     }
 
     private init() {}
@@ -59,6 +52,11 @@ final class SharedRuntime: @unchecked Sendable {
             at: SettingsStore.appSupportDirectory,
             withIntermediateDirectories: true
         )
+        engineClient.setInterruptionHandler {
+            Task { @MainActor in
+                CandidateWindowController.shared.hide()
+            }
+        }
         // Non-blocking warmup: IMKServer stays responsive immediately while launchd spawns MixedInputEngine.xpc.
         engineClient.warmUpAsync(settings: settings.snapshot)
     }
@@ -69,14 +67,6 @@ final class SharedRuntime: @unchecked Sendable {
 
     func reloadEngineAsync() {
         engineClient.reloadEngineAsync()
-    }
-
-    func refreshWorkspaceAsync() {
-        engineClient.refreshWorkspaceAsync()
-    }
-
-    func recordCommittedWorkspaceText(_ text: String) {
-        engineClient.recordCommittedWorkspaceTextAsync(text)
     }
 
     func openManagerApp(tab: String) {

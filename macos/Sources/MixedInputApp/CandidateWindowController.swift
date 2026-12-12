@@ -164,7 +164,7 @@ final class CandidateWindowController {
     }
 
     func show(
-        candidates: [Candidate],
+        candidates: [String],
         selectedIndex: Int,
         isExpanded: Bool = false,
         near cursorRect: NSRect,
@@ -221,7 +221,7 @@ final class CandidateWindowController {
     // MARK: - Collapsed Single-Row Bar
 
     private func renderCollapsedBar(
-        candidates: [Candidate],
+        candidates: [String],
         selectedIndex: Int,
         totalRows: Int,
         near cursorRect: NSRect
@@ -242,7 +242,7 @@ final class CandidateWindowController {
         for globalIdx in pageStart..<pageEnd {
             let localNumber = (globalIdx - pageStart) + 1
             let item = makeCollapsedCandidateItem(
-                text: candidates[globalIdx].text,
+                text: candidates[globalIdx],
                 number: localNumber,
                 globalIndex: globalIdx,
                 isSelected: globalIdx == selectedIndex,
@@ -281,7 +281,7 @@ final class CandidateWindowController {
     // MARK: - Expanded Uniform-Column Vertically Scrollable Grid
 
     private func renderExpandedScrollableGrid(
-        candidates: [Candidate],
+        candidates: [String],
         selectedIndex: Int,
         totalRows: Int,
         near cursorRect: NSRect
@@ -310,9 +310,9 @@ final class CandidateWindowController {
             + Self.interColumnGap
             + 2 // rounding buffer
         var columnNaturalWidths = Array(repeating: 0.0, count: cols)
-        for (idx, candidate) in candidates.enumerated() {
+        for (idx, candidateText) in candidates.enumerated() {
             let col = idx % cols
-            let textW = (candidate.text as NSString).size(withAttributes: measureAttrs).width
+            let textW = (candidateText as NSString).size(withAttributes: measureAttrs).width
             let desired = min(ceil(textW) + cellChromeWidth, Self.maxExpandedColumnWidth)
             columnNaturalWidths[col] = max(columnNaturalWidths[col], Double(desired))
         }
@@ -351,7 +351,7 @@ final class CandidateWindowController {
                 pageSize: cols
             )
             let cellView = makeUniformGridCell(
-                text: candidates[col].text,
+                text: candidates[col],
                 number: cellNumber,
                 globalIndex: col,
                 frame: cellFrame,
@@ -417,7 +417,7 @@ final class CandidateWindowController {
                     pageSize: cols
                 )
                 let cellView = makeUniformGridCell(
-                    text: candidates[globalIdx].text,
+                    text: candidates[globalIdx],
                     number: cellNumber,
                     globalIndex: globalIdx,
                     frame: cellFrame,
