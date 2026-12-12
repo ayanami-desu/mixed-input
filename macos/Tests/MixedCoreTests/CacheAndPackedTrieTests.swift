@@ -407,4 +407,148 @@ final class CacheAndPackedTrieTests: XCTestCase {
             XCTAssertEqual(actual, expected, "Mismatch on fuzz trial \(trial) (P=\(P), maxL=\(maxSeqLen), maxE=\(maxEdges))")
         }
     }
+
+    // MARK: - Stage-2 High-Confidence Early-Exit Gate Tests
+
+    private func makeFsa(
+        text: String,
+        score: Double,
+        hasEn: Bool = false,
+        consumed: Int,
+        nEdits: UInt8 = 0,
+        isTypoRescue: Bool = false,
+        isUserHotword: Bool = false
+    ) -> NeuralEngine.FsaCandidate {
+        NeuralEngine.FsaCandidate(
+            text: text,
+            decoderScore: score,
+            lexScore: 0.0,
+            hasEn: hasEn,
+            nSwitches: 0,
+            nSpaces: 0,
+            cnRatio: hasEn ? 0.0 : 1.0,
+            consumedCodeLength: consumed,
+            isTypoRescue: isTypoRescue,
+            bypassHijackGuard: false,
+            isUserHotword: isUserHotword,
+            isExactUserHotword: false,
+            isWorkspaceSafe: false,
+            nEdits: nEdits
+        )
+    }
+
+    func testStage2EarlyExitSkipsDecisiveMarginAndOddPendingButGuardsAmbiguity() {
+        let mem = UserMemory()
+        let snap = mem.snapshot()
+
+        // 1. Decisive margin (>= 3.5) without context -> skip Stage-2.
+        let decisivePool = [
+            makeFsa(text: "你好", score: -1.0, consumed: 4),
+            makeFsa(text: "拟好", score: -5.0, consumed: 4),
+        ]
+        XCTAssertTrue(
+            NeuralEngine.shouldSkipRescorerHighConfidence(
+                pool: decisivePool[...],
+                rawCode: "nihk",
+                context: TypingContext(),
+                enableTypoRescue: false,
+                hasForgotten: false,
+                hasUserMargins: false,
+                hasActiveTopics: false,
+                memSnap: snap,
+                rawLower: "nihk",
+                verifiedLexiconFullSpan: ["你好"],
+                fallbackHotwordByText: [:],
+                hasUnknownEn: { _ in false }
+            )
+        )
+
+        // 2. Close homophone margin (1.0 < 3.5) -> must run Stage-2.
+        let closePool = [
+            makeFsa(text: "意义", score: -2.0, consumed: 4),
+            makeFsa(text: "异议", score: -3.0, consumed: 4),
+        ]
+        XCTAssertFalse(
+            NeuralEngine.shouldSkipRescorerHighConfidence(
+                pool: closePool[...],
+                rawCode: "yiyi",
+                context: TypingContext(),
+                enableTypoRescue: false,
+                hasForgotten: false,
+                hasUserMargins: false,
+                hasActiveTopics: false,
+                memSnap: snap,
+                rawLower: "yiyi",
+                verifiedLexiconFullSpan: ["意义", "异议"],
+                fallbackHotwordByText: [:],
+                hasUnknownEn: { _ in false }
+            )
+        )
+
+        // 3. Odd-length pure-CN suspended initial (`wox`) with no EN/verified abbrev -> skip Stage-2.
+        let oddPool = [
+            makeFsa(text: "我", score: -2.0, consumed: 2),
+            makeFsa(text: "握", score: -2.5, consumed: 2),
+        ]
+        XCTAssertTrue(
+            NeuralEngine.shouldSkipRescorerHighConfidence(
+                pool: oddPool[...],
+                rawCode: "wox",
+                context: TypingContext(),
+                enableTypoRescue: false,
+                hasForgotten: false,
+                hasUserMargins: false,
+                hasActiveTopics: false,
+                memSnap: snap,
+                rawLower: "wox",
+                verifiedLexiconFullSpan: [],
+                fallbackHotwordByText: [:],
+                hasUnknownEn: { _ in false }
+            )
+        )
+
+        // 4. Case-variant tie on top0 -> must run Stage-2.
+        let caseTiePool = [
+            makeFsa(text: "Windows", score: -1.0, hasEn: true, consumed: 7),
+            makeFsa(text: "windows", score: -6.0, hasEn: true, consumed: 7),
+        ]
+        XCTAssertFalse(
+            NeuralEngine.shouldSkipRescorerHighConfidence(
+                pool: caseTiePool[...],
+                rawCode: "windows",
+                context: TypingContext(),
+                enableTypoRescue: false,
+                hasForgotten: false,
+                hasUserMargins: false,
+                hasActiveTopics: false,
+                memSnap: snap,
+                rawLower: "windows",
+                verifiedLexiconFullSpan: ["Windows"],
+                fallbackHotwordByText: [:],
+                hasUnknownEn: { _ in false }
+            )
+        )
+
+        // 5. Competing user hotword in pool -> must run Stage-2.
+        let hotwordPool = [
+            makeFsa(text: "普通", score: -1.0, consumed: 4),
+            makeFsa(text: "热词", score: -6.0, consumed: 4, isUserHotword: true),
+        ]
+        XCTAssertFalse(
+            NeuralEngine.shouldSkipRescorerHighConfidence(
+                pool: hotwordPool[...],
+                rawCode: "putk",
+                context: TypingContext(),
+                enableTypoRescue: false,
+                hasForgotten: false,
+                hasUserMargins: false,
+                hasActiveTopics: false,
+                memSnap: snap,
+                rawLower: "putk",
+                verifiedLexiconFullSpan: [],
+                fallbackHotwordByText: [:],
+                hasUnknownEn: { _ in false }
+            )
+        )
+    }
 }

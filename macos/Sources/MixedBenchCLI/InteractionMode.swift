@@ -34,6 +34,7 @@ private struct InteractionSummary: Codable {
     let stage1_ane_p50_us: Double
     let stage1_beam_p50_us: Double
     let rescorer_p50_us: Double
+    let rescorer_skipped_pct: Double
     let post_rank_p50_us: Double
     let prefix_p50_us: Double
     let over_1_frame_count: Int
@@ -194,6 +195,8 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
     var s1AneUsSamples: [Double] = []
     var s1BeamUsSamples: [Double] = []
     var rescorerUsSamples: [Double] = []
+    var stage1FiredCount = 0
+    var rescorerSkippedCount = 0
     var postRankUsSamples: [Double] = []
     var prefixUsSamples: [Double] = []
     var candCounts: [Int] = []
@@ -276,6 +279,12 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
                 s1AneUsSamples.append(et.stage1AneUs)
                 s1BeamUsSamples.append(et.stage1BeamUs)
                 rescorerUsSamples.append(et.rescorerUs)
+                if et.stage1AneUs > 0 {
+                    stage1FiredCount += 1
+                    if et.rescorerUs < 50.0 {
+                        rescorerSkippedCount += 1
+                    }
+                }
                 postRankUsSamples.append(et.postRankUs)
                 prefixUsSamples.append(et.prefixUs)
                 candCounts.append(et.candidateCount)
@@ -429,10 +438,11 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
         ),
         stderr
     )
+    let rescorerSkippedPct = stage1FiredCount > 0 ? Double(rescorerSkippedCount) * 100.0 / Double(stage1FiredCount) : 0.0
     fputs(
         String(
-            format: "[MixedBenchCLI] Breakdown P50/P95: XPC+JSON=%.1f/%.1f us (max=%.1f us) | HostOverhead=%.1f/%.1f us | EngineDecode=%.3f/%.3f ms | WirePayload avg=%.0f B max=%d B (avg %.1f cands)\n",
-            ipcP50, ipcP95, ipcMax, hostP50, hostP95, decP50, decP95, avgBytes, maxBytes, avgCands
+            format: "[MixedBenchCLI] Breakdown P50/P95: XPC+JSON=%.1f/%.1f us (max=%.1f us) | HostOverhead=%.1f/%.1f us | EngineDecode=%.3f/%.3f ms | RescorerSkipped=%.1f%% (%d/%d) | WirePayload avg=%.0f B max=%d B (avg %.1f cands)\n",
+            ipcP50, ipcP95, ipcMax, hostP50, hostP95, decP50, decP95, rescorerSkippedPct, rescorerSkippedCount, stage1FiredCount, avgBytes, maxBytes, avgCands
         ),
         stderr
     )
@@ -483,6 +493,7 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
             stage1_ane_p50_us: roundTo(percentile(s1AneUsSamples.sorted(), 0.50), decimals: 2),
             stage1_beam_p50_us: roundTo(percentile(s1BeamUsSamples.sorted(), 0.50), decimals: 2),
             rescorer_p50_us: roundTo(percentile(rescorerUsSamples.sorted(), 0.50), decimals: 2),
+            rescorer_skipped_pct: roundTo(rescorerSkippedPct, decimals: 2),
             post_rank_p50_us: roundTo(percentile(postRankUsSamples.sorted(), 0.50), decimals: 2),
             prefix_p50_us: roundTo(percentile(prefixUsSamples.sorted(), 0.50), decimals: 2),
             over_1_frame_count: over1Frame,

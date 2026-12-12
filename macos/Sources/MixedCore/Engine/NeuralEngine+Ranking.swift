@@ -520,16 +520,37 @@ extension NeuralEngine {
             )
         }
 
-        // Stage 2 ANE Rescoring (NeuralRescorer) for >=3 keystrokes, or 2-key single-char when preceding context exists
+        // Stage 2 ANE Rescoring (NeuralRescorer) for >=3 keystrokes, or 2-key single-char when preceding context exists.
+        // High-confidence early-exit gate: when Stage 1 already has a decisive margin with zero structural
+        // ambiguity (no typo/1-edit, no CN/EN script conflict, no casing tie, no hotword/memory conflict),
+        // skip the second ANE invocation to save ~10–15 ms on real-time intermittent keystrokes.
         var rescorerScores: [Double]? = nil
+        var skippedRescorerHighConfidence = false
         let allowRescorer = rawCode.count >= 3 || (rawCode.count == 2 && !context.precedingText.isEmpty)
         let tRes0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
         if let rescorer, allowRescorer, mergedFsa.count >= 2 {
             let scoreN = min(mergedFsa.count, rescorer.batchSize)
-            rescorerScores = rescorer.scoreCandidates(
-                context: context.precedingText,
-                candidates: mergedFsa.prefix(scoreN).map(\.text)
-            )
+            if Self.shouldSkipRescorerHighConfidence(
+                pool: mergedFsa.prefix(scoreN),
+                rawCode: rawCode,
+                context: context,
+                enableTypoRescue: enableTypoRescue,
+                hasForgotten: hasForgotten,
+                hasUserMargins: hasUserMargins,
+                hasActiveTopics: hasActiveTopics,
+                memSnap: memSnap,
+                rawLower: rawLower,
+                verifiedLexiconFullSpan: verifiedLexiconFullSpan,
+                fallbackHotwordByText: fallbackHotwordByText,
+                hasUnknownEn: cachedHasUnknownEn
+            ) {
+                skippedRescorerHighConfidence = true
+            } else {
+                rescorerScores = rescorer.scoreCandidates(
+                    context: context.precedingText,
+                    candidates: mergedFsa.prefix(scoreN).map(\.text)
+                )
+            }
         }
         if let timings {
             timings.pointee.rescorerNs = DispatchTime.now().uptimeNanoseconds &- tRes0
@@ -582,6 +603,7 @@ extension NeuralEngine {
             let isKnownCleanEn = fc.hasEn && !cachedHasUnknownEn(fc.text)
             let isVerifiedLex = verifiedLexiconFullSpan.contains(fc.text)
             let isRescored = (rescorerScores != nil && idx < rescorerCount)
+            let isEarlyExitHead = (skippedRescorerHighConfidence && idx < rescorerBudget)
             let hwFlags = fallbackHotwordByText[fc.text]
             let isUserHotword = fc.isUserHotword || (hwFlags?.isUserHotword ?? false)
             let isExactUserHotword = fc.isExactUserHotword || (hwFlags?.isExactUserHotword ?? false)
@@ -620,6 +642,14 @@ extension NeuralEngine {
                     + w[7] * fc.cnRatio
             } else if rescorerScores != nil {
                 score = w[0] * fc.decoderScore + w[1] * (rescorerMin - 4.0) + w[2] * fc.lexScore
+            } else if isEarlyExitHead {
+                score = w[0] * fc.decoderScore
+                    + w[2] * fc.lexScore
+                    + w[3] * (fc.hasEn ? 1.0 : 0.0)
+                    + w[4] * Double(fc.nSwitches)
+                    + w[5] * Double(fc.nSpaces)
+                    + w[6] * Double(fc.text.count)
+                    + w[7] * fc.cnRatio
             } else {
                 score = fc.decoderScore
             }
@@ -725,7 +755,7 @@ extension NeuralEngine {
                 tier = 4
             } else if isExactUserHotword && marginScore >= 0.0 {
                 tier = 0
-            } else if isRescored {
+            } else if isRescored || isEarlyExitHead {
                 if score < -80.0 {
                     tier = 3
                 } else if isUnverifiedShortSplice {
@@ -1025,6 +1055,103 @@ extension NeuralEngine {
             timings.pointee.postRankNs = DispatchTime.now().uptimeNanoseconds &- tPost0
         }
         return Array(rescored.prefix(limit).map(\.cand))
+    }
+
+    static func shouldSkipRescorerHighConfidence(
+        pool: ArraySlice<FsaCandidate>,
+        rawCode: String,
+        context: TypingContext,
+        enableTypoRescue: Bool,
+        hasForgotten: Bool,
+        hasUserMargins: Bool,
+        hasActiveTopics: Bool,
+        memSnap: UserMemorySnapshot,
+        rawLower: String,
+        verifiedLexiconFullSpan: Set<String>,
+        fallbackHotwordByText: [String: (isUserHotword: Bool, isExactUserHotword: Bool, isWorkspaceSafe: Bool)],
+        hasUnknownEn: (String) -> Bool
+    ) -> Bool {
+        let baseMargin = 3.5
+
+        if pool.count < 2 { return false }
+        if hasUserMargins && memSnap.marginRawCodes.contains(rawLower) { return false }
+        if hasActiveTopics && rawCode.count <= 6 { return false }
+
+        let top0 = pool[pool.startIndex]
+        if hasForgotten && memSnap.isForgotten(rawCode: rawLower, text: top0.text) { return false }
+        if top0.nEdits > 0 || top0.isTypoRescue { return false }
+        if top0.hasEn && hasUnknownEn(top0.text) { return false }
+
+        let top0Lower = top0.text.lowercased()
+        let top0IsVerifiedShort = (rawCode.count <= 8) && verifiedLexiconFullSpan.contains(top0.text)
+        var runnerUpScore = -1e9
+        var crossScriptRunnerUp = -1e9
+        var anyKnownEnInPool = top0.hasEn && !hasUnknownEn(top0.text)
+
+        for fc in pool.dropFirst() {
+            if fc.isTypoRescue { return false }
+            if hasForgotten && memSnap.isForgotten(rawCode: rawLower, text: fc.text) { continue }
+
+            if fc.nEdits > 0 {
+                if rawCode.count >= 6 && !top0IsVerifiedShort && fc.decoderScore >= top0.decoderScore - 4.5 {
+                    return false
+                }
+                continue
+            }
+
+            let hw = fallbackHotwordByText[fc.text]
+            if fc.isUserHotword || fc.isWorkspaceSafe || (hw?.isUserHotword ?? false) || (hw?.isWorkspaceSafe ?? false) {
+                return false
+            }
+
+            if fc.text.lowercased() == top0Lower {
+                return false
+            }
+
+            let isKnownEn = fc.hasEn && !hasUnknownEn(fc.text)
+            if isKnownEn { anyKnownEnInPool = true }
+
+            if fc.decoderScore > runnerUpScore {
+                runnerUpScore = fc.decoderScore
+            }
+            if fc.hasEn != top0.hasEn && fc.decoderScore > crossScriptRunnerUp {
+                crossScriptRunnerUp = fc.decoderScore
+            }
+        }
+
+        // Odd-length pure-CN suspended initial (e.g. `wox` while typing `woxc`):
+        // skip Stage-2 when there is no typo rescue, no valid English candidate in pool,
+        // and no verified full-span abbreviation in lexicon.
+        if !enableTypoRescue,
+           rawCode.count >= 3,
+           rawCode.count % 2 == 1,
+           !top0.hasEn,
+           !anyKnownEnInPool,
+           context.appPrior != .englishHeavy,
+           verifiedLexiconFullSpan.isEmpty {
+            return true
+        }
+
+        guard !enableTypoRescue else { return false }
+        guard runnerUpScore > -1e8 else { return true }
+        let margin = top0.decoderScore - runnerUpScore
+
+        if crossScriptRunnerUp > -1e8 {
+            if context.appPrior == .englishHeavy && anyKnownEnInPool { return false }
+            let crossMargin = top0.decoderScore - crossScriptRunnerUp
+            if crossMargin < max(baseMargin + 1.5, 4.5) {
+                return false
+            }
+        }
+
+        var requiredMargin = baseMargin
+        if !context.precedingText.isEmpty {
+            requiredMargin += 1.2
+            if rawCode.count == 2 {
+                requiredMargin += 1.0
+            }
+        }
+        return margin >= requiredMargin
     }
     #endif
 }
