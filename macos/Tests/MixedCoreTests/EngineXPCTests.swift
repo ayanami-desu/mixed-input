@@ -207,6 +207,51 @@ final class EngineXPCTests: XCTestCase {
         XCTAssertEqual(shiftUpAfterKey.inputMode, .english, "Shift+A in English mode must not toggle back to Chinese")
     }
 
+    func testCursorMovementRedecodesPrefixCandidatesAndCommitsSafely() throws {
+        let root = PropertyTestHelpers.repoRootURL()
+        let scheme = try ShuangpinScheme.load(from: root.appendingPathComponent("config/shuangpin/xiaohe.json"))
+        let lexicon = LexiconStore()
+        lexicon.addChineseEntry(spCode: "ke", text: "可", weight: 500_000)
+        lexicon.addChineseEntry(spCode: "yi", text: "以", weight: 500_000)
+        lexicon.addChineseEntry(spCode: "keyi", text: "可以", weight: 800_000)
+        lexicon.addChineseEntry(spCode: "le", text: "了", weight: 700_000)
+        lexicon.addChineseEntry(spCode: "ma", text: "吗", weight: 700_000)
+        lexicon.addChineseEntry(spCode: "keyile", text: "可以了", weight: 900_000)
+        lexicon.addChineseEntry(spCode: "keyilema", text: "可以了吗", weight: 950_000)
+        let engine = LexiconEngine(scheme: scheme, lexicon: lexicon)
+
+        let host = InputSessionHost(settings: AppSettingsSnapshot(), engineProvider: { engine })
+        let sid = "cursor-prefix-session"
+
+        for ch in "keyilema" {
+            _ = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .keyDown, keyCode: 0, characters: String(ch), charactersIgnoringModifiers: String(ch)))
+        }
+
+        // Move left twice: `ke'yi'le'ma` -> caret after `keyile` (offset 6) -> candidates switch to `可以了`
+        _ = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .keyDown, keyCode: 123))
+        let atKeyile = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .keyDown, keyCode: 123))
+        XCTAssertEqual(atKeyile.markedText?.text, "ke'yi'le'ma")
+        XCTAssertEqual(atKeyile.markedText?.utf16CursorLocation, 8)
+        XCTAssertEqual(atKeyile.candidatePanel?.candidates.first, "可以了")
+
+        // Selecting top candidate `可以了` locks prefix and keeps remaining tail `ma` active (`可以了ma`)
+        let afterPick = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .keyDown, keyCode: 49, characters: " "))
+        XCTAssertTrue(afterPick.isComposing)
+        XCTAssertEqual(afterPick.markedText?.text, "可以了ma")
+        XCTAssertEqual(afterPick.candidatePanel?.candidates.first, "吗")
+
+        // Moving caret to mid-string and typing punctuation still commits the full phrase cleanly (never drops or duplicates tail)
+        _ = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .keyDown, keyCode: 53, characters: "\u{1B}"))
+        for ch in "keyilema" {
+            _ = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .keyDown, keyCode: 0, characters: String(ch), charactersIgnoringModifiers: String(ch)))
+        }
+        _ = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .keyDown, keyCode: 123))
+        _ = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .keyDown, keyCode: 123))
+        let punctMid = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .keyDown, keyCode: 44, characters: "?", charactersIgnoringModifiers: "?"))
+        XCTAssertFalse(punctMid.isComposing)
+        XCTAssertEqual(punctMid.commits, [CommitTextAction(text: "可以了吗"), CommitTextAction(text: "？")])
+    }
+
     func testThinIMKShellDoesNotEmbedBusinessStateMachine() throws {
         let appSources = try PropertyTestHelpers.loadSwiftSources(inRelativeDir: "macos/Sources/MixedInputApp")
         for forbidden in ["CompositionSession", "CompositionKeyRouter", "MixedTextFormatter", "PreeditFormatter", "ShiftTapDetector", "FrictionLogger", "CandidatePresentationState"] {

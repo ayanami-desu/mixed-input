@@ -326,19 +326,33 @@ public enum PreeditFormatter {
 
     public static func format(rawCode: String, candidate: Candidate?) -> String {
         guard !rawCode.isEmpty else { return "" }
-        guard let candidate,
-              !candidate.segments.isEmpty,
-              candidate.segments.map(\.rawSlice).joined() == rawCode else {
+        guard let candidate, !candidate.segments.isEmpty else {
+            return splitShuangpinPairs(rawCode)
+        }
+
+        let segRaw = candidate.segments.map(\.rawSlice).joined()
+        let isFullMatch = (segRaw == rawCode)
+        let isEnglishPrefixMatch = !isFullMatch
+            && !segRaw.isEmpty
+            && rawCode.hasPrefix(segRaw)
+            && candidate.segments.contains(where: \.isEnglish)
+        guard isFullMatch || isEnglishPrefixMatch else {
             return splitShuangpinPairs(rawCode)
         }
 
         var parts: [String] = []
-        parts.reserveCapacity(candidate.segments.count * 2)
+        parts.reserveCapacity(candidate.segments.count * 2 + 4)
         for seg in candidate.segments where !seg.rawSlice.isEmpty {
             if seg.isEnglish {
                 parts.append(seg.rawSlice)
             } else {
                 appendShuangpinPairs(seg.rawSlice, into: &parts)
+            }
+        }
+        if isEnglishPrefixMatch {
+            let tail = String(rawCode.dropFirst(segRaw.count))
+            if !tail.isEmpty {
+                appendShuangpinPairs(tail, into: &parts)
             }
         }
         guard !parts.isEmpty else { return rawCode }

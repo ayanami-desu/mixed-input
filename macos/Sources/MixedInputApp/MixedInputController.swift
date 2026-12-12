@@ -220,30 +220,11 @@ final class MixedInputController: IMKInputController {
         let caretLoc = min(max(0, marked.utf16CursorLocation), totalLen)
         let attr = NSMutableAttributedString(string: marked.text)
 
-        if marked.isEditingMidString {
-            if caretLoc > 0 {
-                attr.addAttributes(
-                    [
-                        .underlineStyle: NSUnderlineStyle.thick.rawValue,
-                        .markedClauseSegment: 0,
-                    ],
-                    range: NSRange(location: 0, length: caretLoc)
-                )
-            }
-            if caretLoc < totalLen {
-                attr.addAttributes(
-                    [
-                        .underlineStyle: NSUnderlineStyle.single.rawValue,
-                        .foregroundColor: NSColor.secondaryLabelColor,
-                        .markedClauseSegment: 1,
-                    ],
-                    range: NSRange(location: caretLoc, length: totalLen - caretLoc)
-                )
-            }
-        } else if totalLen > 0 {
+        if totalLen > 0 {
             attr.addAttributes(
                 [
                     .underlineStyle: NSUnderlineStyle.single.rawValue,
+                    .underlineColor: NSColor.secondaryLabelColor,
                     .markedClauseSegment: 0,
                 ],
                 range: NSRange(location: 0, length: totalLen)
