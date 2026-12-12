@@ -146,14 +146,20 @@ final class UserMemoryPropertyTests: XCTestCase {
         let step2 = session.select(candidate: pickShuru, formatter: formatter)
         XCTAssertEqual(step2, .partialLocked(lockedText: "在输入", remainingRawCode: "ihcizu"))
 
-        // Backspace deletes remaining tail char-by-char, then unlocks last locked prefix (`输入` -> `uuru`)
+        // Backspace prioritizes unlocking locked prefixes (`输入` -> `uuru`, then `在` -> `zd`)
+        // before deleting trailing raw code characters (`ihcizu`).
         var rollbackSession = session
-        for _ in 0..<6 { XCTAssertTrue(rollbackSession.backspace()) }
-        XCTAssertEqual(rollbackSession.remainingRawCode, "")
-        XCTAssertEqual(rollbackSession.lockedText(formatter: formatter), "在输入")
         XCTAssertTrue(rollbackSession.backspace())
         XCTAssertEqual(rollbackSession.lockedText(formatter: formatter), "在")
-        XCTAssertEqual(rollbackSession.remainingRawCode, "uuru")
+        XCTAssertEqual(rollbackSession.remainingRawCode, "uuruihcizu")
+        XCTAssertEqual(rollbackSession.cursorOffset, rollbackSession.remainingRawCode.count)
+        XCTAssertTrue(rollbackSession.backspace())
+        XCTAssertEqual(rollbackSession.lockedText(formatter: formatter), "")
+        XCTAssertEqual(rollbackSession.remainingRawCode, "zduuruihcizu")
+        XCTAssertEqual(rollbackSession.cursorOffset, rollbackSession.remainingRawCode.count)
+        XCTAssertTrue(rollbackSession.backspace())
+        XCTAssertEqual(rollbackSession.remainingRawCode, "zduuruihciz")
+        XCTAssertEqual(rollbackSession.cursorOffset, rollbackSession.remainingRawCode.count)
 
         // Finish selecting `长` + `词组`
         let cands3 = engine.decode(rawCode: session.remainingRawCode, context: TypingContext(), limit: 45, includePrefixes: true)
