@@ -33,6 +33,118 @@ struct CandidateMergeResult {
 /// full-span lookups, user hotwords, user memory / topic cache hits, 1-edit sub-beams, and
 /// full-span ordering guarantees within the Stage-2 rescorer batch budget.
 enum CandidateMerger {
+    private enum ScriptMix: Equatable {
+        case pureCn
+        case pureEn
+        case mixed
+    }
+
+    private static func scriptMix(of text: String, hasEn: Bool) -> ScriptMix {
+        let hasCjk = text.contains(where: MixedTextFormatter.isCJK)
+        if hasEn && hasCjk { return .mixed }
+        if hasEn { return .pureEn }
+        return .pureCn
+    }
+
+    private static func hasMultiCharAsciiToken(_ text: String) -> Bool {
+        var run = 0
+        for ch in text {
+            if ch.isASCII && ch.isLetter {
+                run += 1
+                if run >= 2 { return true }
+            } else {
+                run = 0
+            }
+        }
+        return false
+    }
+
+    /// Build 1-CJK-character wildcard templates for strings with `>= 3` characters
+    /// so candidates differing by only a single CJK character at the same position
+    /// (e.g. `书/树/数/述系统类型系统`) share a common template key.
+    private static func singleCjkDiffTemplates(of text: String) -> [String] {
+        let chars = Array(text)
+        guard chars.count >= 3 else { return [] }
+        var templates: [String] = []
+        templates.reserveCapacity(chars.count)
+        for i in 0..<chars.count where MixedTextFormatter.isCJK(chars[i]) {
+            var copy = chars
+            copy[i] = "\u{0000}"
+            templates.append(String(copy))
+        }
+        return templates
+    }
+
+    /// Limit candidates differing by only 1 CJK character at the same position to at most
+    /// `maxVariantsPerTemplate` within the Stage-2 rescorer head (`headLimit`), deferring excess
+    /// homophones behind clean full-span diverse hypotheses while never deleting candidates.
+    static func applyHomophoneDiversityCap(
+        _ candidates: [NeuralEngine.FsaCandidate],
+        headLimit: Int,
+        rawCodeLength: Int,
+        topScore: Double,
+        maxVariantsPerTemplate: Int = 2,
+        hasUnknownEn: (String) -> Bool
+    ) -> [NeuralEngine.FsaCandidate] {
+        guard rawCodeLength >= 5,
+              candidates.count > maxVariantsPerTemplate,
+              headLimit > maxVariantsPerTemplate else {
+            return candidates
+        }
+        var selected: [NeuralEngine.FsaCandidate] = []
+        selected.reserveCapacity(headLimit)
+        var deferred: [NeuralEngine.FsaCandidate] = []
+        var tailOverflow: [NeuralEngine.FsaCandidate] = []
+        var templateCounts: [String: Int] = [:]
+        templateCounts.reserveCapacity(headLimit * 8)
+
+        var scanIdx = 0
+        while scanIdx < candidates.count && selected.count < headLimit {
+            let fc = candidates[scanIdx]
+            scanIdx += 1
+            let templates = singleCjkDiffTemplates(of: fc.text)
+            let hitsCap = !templates.isEmpty && templates.contains(where: { templateCounts[$0, default: 0] >= maxVariantsPerTemplate })
+            if hitsCap {
+                deferred.append(fc)
+                continue
+            }
+            if !deferred.isEmpty {
+                let isCleanDiversePull = fc.consumedCodeLength >= rawCodeLength
+                    && (!fc.hasEn || !hasUnknownEn(fc.text))
+                    && fc.decoderScore >= topScore - 5.5
+                if !isCleanDiversePull {
+                    tailOverflow.append(fc)
+                    continue
+                }
+            }
+            selected.append(fc)
+            for tmpl in templates {
+                templateCounts[tmpl, default: 0] += 1
+            }
+        }
+
+        // Backfill remaining head slots from deferred homophones if diverse hypotheses did not fill `headLimit`.
+        var deferredIdx = 0
+        while selected.count < headLimit && deferredIdx < deferred.count {
+            selected.append(deferred[deferredIdx])
+            deferredIdx += 1
+        }
+
+        var result: [NeuralEngine.FsaCandidate] = []
+        result.reserveCapacity(candidates.count)
+        result.append(contentsOf: selected)
+        if deferredIdx < deferred.count {
+            result.append(contentsOf: deferred[deferredIdx...])
+        }
+        if !tailOverflow.isEmpty {
+            result.append(contentsOf: tailOverflow)
+        }
+        if scanIdx < candidates.count {
+            result.append(contentsOf: candidates[scanIdx...])
+        }
+        return result
+    }
+
     static func merge(
         fsaCands: [NeuralEngine.FsaCandidate],
         subEditFsa: [NeuralEngine.FsaCandidate],
@@ -112,7 +224,15 @@ enum CandidateMerger {
         }
 
         let isDenseFourKey = (rawCode.count == 4 && verifiedLexiconFullSpan.count >= 3 && !enableTypoRescue)
-        let nonForgottenFsa = hasForgotten ? fsaCands.filter(isNotForgotten) : fsaCands
+        let rawNonForgottenFsa = hasForgotten ? fsaCands.filter(isNotForgotten) : fsaCands
+        let nonForgottenFsa = applyHomophoneDiversityCap(
+            rawNonForgottenFsa,
+            headLimit: min(rescorerBudget, rawNonForgottenFsa.count),
+            rawCodeLength: rawCode.count,
+            topScore: topNonForgotten.decoderScore,
+            maxVariantsPerTemplate: 2,
+            hasUnknownEn: hasUnknownEn
+        )
         let forgottenFsa = hasForgotten ? fsaCands.filter { !isNotForgotten($0) } : []
 
         let hasExactLexEn = fallbackFullSpan.contains(where: {
@@ -381,9 +501,11 @@ enum CandidateMerger {
             }
         }
 
-        // Priority 4: Verified dictionary full-span backup + language-intent merge budget protection.
-        // Ensure strong clean EN/mixed candidates enter the Stage-2 rescorer budget alongside pure-CN
-        // candidates whenever `LanguageIntentClassifier` signals non-trivial English intent.
+        // Priority 4: Verified dictionary full-span backup + 1-slot distinct-script EN protection.
+        // Ensure at most 1 clean full-span candidate containing an exact dictionary English token
+        // (with script mix differing from top-1) enters the Stage-2 rescorer budget strictly AFTER
+        // `topFallbackPureCnText` and survives `subEditFsa` insertion.
+        var protectedEnText: String? = nil
         if injected.count < maxInject && rawCode.count >= 2 {
             let maxBackup = isDenseFourKey ? (maxInject - injected.count) : 2
             var backupCount = 0
@@ -412,6 +534,7 @@ enum CandidateMerger {
                         isTypoRescue: false,
                         bypassHijackGuard: topWasForgotten
                     ))
+                    protectedEnText = exactEnFb.text
                     backupCount += 1
                 }
             }
@@ -434,41 +557,63 @@ enum CandidateMerger {
                 backupCount += 1
             }
 
-            if rawCode.count > 4 && languageIntent.shouldProtectEnRescorerSlot && backupCount < maxBackup && injected.count < maxInject {
-                // For longer mixed clauses (>4 keys, e.g. `goxp...` / `tsbmyi...` / `uxzzia...`),
-                // promote the strongest clean full-span EN/mixed hypothesis from Stage-1 tail or
-                // top fallback into the Stage-2 budget if the head is purely Chinese.
-                let hasCleanEnInHead = mergedFsa.prefix(headKeep).contains(where: {
-                    $0.hasEn && $0.consumedCodeLength >= rawCode.count && !hasUnknownEn($0.text)
-                }) || injected.contains(where: {
-                    $0.hasEn && $0.consumedCodeLength >= rawCode.count && !hasUnknownEn($0.text)
+            if rawCode.count > 4 {
+                let top1ScriptMix = scriptMix(of: topNonForgotten.text, hasEn: topNonForgotten.hasEn)
+                let rawHasSpace = rawCode.contains(" ")
+                func isCleanDistinctScriptEn(text: String, hasEn: Bool, cnRatio: Double, nSpaces: Int, consumed: Int) -> Bool {
+                    hasEn
+                        && consumed >= rawCode.count
+                        && scriptMix(of: text, hasEn: hasEn) != top1ScriptMix
+                        && hasMultiCharAsciiToken(text)
+                        && !hasUnknownEn(text)
+                        && !(cnRatio == 0.0 && nSpaces > 0 && !rawHasSpace)
+                }
+
+                let hasDistinctEnInHead = mergedFsa.prefix(headKeep).contains(where: {
+                    isCleanDistinctScriptEn(text: $0.text, hasEn: $0.hasEn, cnRatio: $0.cnRatio, nSpaces: $0.nSpaces, consumed: $0.consumedCodeLength)
                 })
-                if !hasCleanEnInHead {
-                    if let stage1En = nonForgottenFsa.dropFirst(headKeep).first(where: {
-                        $0.hasEn
-                            && $0.consumedCodeLength >= rawCode.count
-                            && !hasUnknownEn($0.text)
-                            && ($0.decoderScore >= topNonForgotten.decoderScore - 4.5)
-                    }), headSeen.insert(stage1En.text).inserted {
-                        injected.append(stage1En)
-                        backupCount += 1
-                    } else if let fbEn = fallbackFullSpan.prefix(6).first(where: {
-                        !$0.isPartial
-                            && $0.consumedCodeLength >= rawCode.count
-                            && $0.text.contains(where: { $0.isASCII && $0.isLetter })
-                            && !hasUnknownEn($0.text)
-                            && !(hasForgotten && memSnap.isForgotten(rawCode: rawLower, text: $0.text))
-                    }), headSeen.insert(fbEn.text).inserted {
-                        let matchingScores = fsaCands.prefix(8).filter { $0.hasEn && isNotForgotten($0) }.map(\.decoderScore)
-                        let decoderFloor = (matchingScores.min() ?? safeAnchor(forHasEn: true, fallbackOffset: 0.0)) - 0.75
-                        injected.append(makeInjectedFsa(
-                            from: fbEn,
-                            decoderScore: decoderFloor,
-                            lexScore: 0.5,
-                            isTypoRescue: false,
-                            bypassHijackGuard: false
-                        ))
-                        backupCount += 1
+                if !hasDistinctEnInHead {
+                    if let existingInjectedEn = injected.first(where: {
+                        isCleanDistinctScriptEn(text: $0.text, hasEn: $0.hasEn, cnRatio: $0.cnRatio, nSpaces: $0.nSpaces, consumed: $0.consumedCodeLength)
+                    }) {
+                        protectedEnText = existingInjectedEn.text
+                    } else if backupCount < maxBackup && injected.count < maxInject {
+                        let enMarginDelta = 4.5
+                        if let stage1En = mergedFsa.dropFirst(headKeep).first(where: {
+                            isCleanDistinctScriptEn(text: $0.text, hasEn: $0.hasEn, cnRatio: $0.cnRatio, nSpaces: $0.nSpaces, consumed: $0.consumedCodeLength)
+                                && ($0.decoderScore >= topNonForgotten.decoderScore - enMarginDelta)
+                        }), headSeen.insert(stage1En.text).inserted {
+                            injected.append(stage1En)
+                            protectedEnText = stage1En.text
+                            backupCount += 1
+                        } else if let fbEn = fallbackFullSpan.prefix(6).first(where: { fb in
+                            guard !fb.isPartial,
+                                  fb.fuzzyPenalty >= -0.01,
+                                  fb.consumedCodeLength >= rawCode.count,
+                                  !(hasForgotten && memSnap.isForgotten(rawCode: rawLower, text: fb.text)) else {
+                                return false
+                            }
+                            let fbHasEn = fb.text.contains(where: { $0.isASCII && $0.isLetter })
+                            let fbHasCjk = fb.text.contains(where: MixedTextFormatter.isCJK)
+                            let fbCnRatio = fbHasCjk ? 0.5 : 0.0
+                            let fbSpaces = fb.text.filter { $0 == " " }.count
+                            if !fbHasCjk && !verifiedLexiconFullSpan.contains(fb.text) {
+                                return false
+                            }
+                            return isCleanDistinctScriptEn(text: fb.text, hasEn: fbHasEn, cnRatio: fbCnRatio, nSpaces: fbSpaces, consumed: fb.consumedCodeLength)
+                        }), headSeen.insert(fbEn.text).inserted {
+                            let matchingScores = fsaCands.prefix(8).filter { $0.hasEn && isNotForgotten($0) }.map(\.decoderScore)
+                            let decoderFloor = (matchingScores.min() ?? safeAnchor(forHasEn: true, fallbackOffset: 0.0)) - 0.75
+                            injected.append(makeInjectedFsa(
+                                from: fbEn,
+                                decoderScore: decoderFloor,
+                                lexScore: 0.5,
+                                isTypoRescue: false,
+                                bypassHijackGuard: false
+                            ))
+                            protectedEnText = fbEn.text
+                            backupCount += 1
+                        }
                     }
                 }
             }
@@ -502,19 +647,34 @@ enum CandidateMerger {
             mergedFsa.insert(contentsOf: injected, at: insertPos)
         }
 
-        // Reserve up to 2 Stage-2 batch slots (strictly after clean head/hotword/memory) for 1-edit sub-beams.
+        // Guarantee neither `topFallbackPureCnText` nor `protectedEnText` is pushed past `rescorerBudget`
+        // by `subEditFsa` insertion.
+        var protectedAnchorEnd = min(headKeep, mergedFsa.count)
+        if let cnText = topFallbackPureCnText,
+           let idx = mergedFsa.prefix(rescorerBudget).firstIndex(where: { $0.text == cnText }) {
+            protectedAnchorEnd = max(protectedAnchorEnd, idx + 1)
+        }
+        if let enText = protectedEnText,
+           let idx = mergedFsa.prefix(rescorerBudget).firstIndex(where: { $0.text == enText }) {
+            protectedAnchorEnd = max(protectedAnchorEnd, idx + 1)
+        }
+
+        // Reserve up to 2 Stage-2 batch slots (strictly after clean head/hotword/memory/protected anchors) for 1-edit sub-beams.
         if !subEditFsa.isEmpty && rawCode.count >= 4 {
             let existingHeadSet = Set(mergedFsa.prefix(rescorerBudget).map(\.text))
-            let editSlots = (rawCode.count >= 6) ? 2 : 1
-            let minEditDecoderScore = topNonForgotten.decoderScore - 6.5
-            let freshEdits = subEditFsa.filter {
-                !existingHeadSet.contains($0.text)
-                    && $0.consumedCodeLength >= rawCode.count
-                    && $0.decoderScore >= minEditDecoderScore
-            }.prefix(editSlots)
-            if !freshEdits.isEmpty {
-                let insertPos = min(max(headKeep, rescorerBudget - freshEdits.count), mergedFsa.count)
-                mergedFsa.insert(contentsOf: freshEdits, at: insertPos)
+            let maxEditSlotsForBudget = max(0, rescorerBudget - protectedAnchorEnd)
+            let editSlots = min((rawCode.count >= 6) ? 2 : 1, maxEditSlotsForBudget)
+            if editSlots > 0 {
+                let minEditDecoderScore = topNonForgotten.decoderScore - 6.5
+                let freshEdits = subEditFsa.filter {
+                    !existingHeadSet.contains($0.text)
+                        && $0.consumedCodeLength >= rawCode.count
+                        && $0.decoderScore >= minEditDecoderScore
+                }.prefix(editSlots)
+                if !freshEdits.isEmpty {
+                    let insertPos = min(max(protectedAnchorEnd, rescorerBudget - freshEdits.count), mergedFsa.count)
+                    mergedFsa.insert(contentsOf: freshEdits, at: insertPos)
+                }
             }
         }
 

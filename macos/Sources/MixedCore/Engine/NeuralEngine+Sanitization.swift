@@ -86,20 +86,17 @@ extension NeuralEngine {
         return false
     }
 
-    /// Filter malformed mixed-case English beams, resolve canonical English casing, deduplicate identical
-    /// resolved hypotheses to 1 slot (collapsing brand/standalone casing variants before Stage 2), and cap
-    /// remaining context-dependent case variants at 2 so Gemma-3 can still arbitrate common words (`Metal`/`metal`, `reject`/`Reject`).
+    /// Filter malformed mixed-case English beams, resolve canonical English casing, apply Pangu spacing
+    /// normalization and deduplicate Pangu-equivalent hypotheses (merging highest scores and OR-merging
+    /// safety/hotword flags before Stage 2), and cap remaining context-dependent case variants at 2 so
+    /// Gemma-3 can still arbitrate common words (`Metal`/`metal`, `reject`/`Reject`).
     func sanitizeAndDeduplicateFsaCandidates(
         _ cands: [FsaCandidate],
         rawCode: String,
         userMemory: UserMemorySnapshot? = nil
     ) -> [FsaCandidate] {
-        var cleaned: [FsaCandidate] = []
-        cleaned.reserveCapacity(cands.count)
-        var seenExactText: Set<String> = []
-        seenExactText.reserveCapacity(cands.count)
-        var caseGroupCounts: [String: Int] = [:]
-        caseGroupCounts.reserveCapacity(cands.count)
+        var preNormalized: [FsaCandidate] = []
+        preNormalized.reserveCapacity(cands.count)
         for fc in cands {
             if fc.hasEn && hasMalformedEnglishCasing(fc.text, rawCode: rawCode) {
                 continue
@@ -119,9 +116,9 @@ extension NeuralEngine {
                     continue
                 }
             }
-            let resolvedText: String
+            let casingResolved: String
             if fc.hasEn {
-                resolvedText = CanonicalCasingResolver.resolve(
+                casingResolved = CanonicalCasingResolver.resolve(
                     text: fc.text,
                     rawCode: rawCode,
                     lexicon: fallback.lexicon,
@@ -129,26 +126,13 @@ extension NeuralEngine {
                     userMemory: userMemory
                 )
             } else {
-                resolvedText = fc.text
+                casingResolved = fc.text
             }
-            // Keep clean and 1-edit sub-beam hypotheses in separate dedup namespaces.
-            let exactKey = fc.nEdits > 0 ? "e:\(resolvedText)" : resolvedText
-            guard seenExactText.insert(exactKey).inserted else {
-                continue
-            }
-            if fc.hasEn {
-                let ciKey = fc.nEdits > 0 ? "e:\(resolvedText.lowercased())" : resolvedText.lowercased()
-                let count = caseGroupCounts[ciKey, default: 0]
-                if count >= 2 {
-                    continue
-                }
-                caseGroupCounts[ciKey] = count + 1
-            }
-            if resolvedText == fc.text {
-                cleaned.append(fc)
+            if casingResolved == fc.text {
+                preNormalized.append(fc)
             } else {
-                cleaned.append(FsaCandidate(
-                    text: resolvedText,
+                preNormalized.append(FsaCandidate(
+                    text: casingResolved,
                     decoderScore: fc.decoderScore,
                     lexScore: fc.lexScore,
                     hasEn: fc.hasEn,
@@ -165,6 +149,10 @@ extension NeuralEngine {
                 ))
             }
         }
+        let cleaned = Self.normalizePanguAndDeduplicateFsaCandidates(
+            preNormalized,
+            formatter: fallback.decoder.formatter
+        )
         return cleaned.isEmpty ? cands : cleaned
     }
 
@@ -283,6 +271,98 @@ extension NeuralEngine {
         return segMargin
     }
     #endif
+
+    /// Normalize candidate text via Pangu spacing (`MixedTextFormatter` rules, preserving single-letter
+    /// compounds such as `U盘`, `B站`, `C语言`, `C++`, `macOS`, and preserving existing spaces) and deduplicate
+    /// Pangu-equivalent candidates (e.g. `UI设计稿更新了` vs `UI 设计稿更新了`, `DB索引` vs `DB 索引`).
+    /// When merging duplicates, retains the Pangu-normalized surface text, highest `decoderScore`/`lexScore`,
+    /// highest `consumedCodeLength`, and OR-merges boolean safety/hotword flags, while capping remaining
+    /// context-dependent case variants at 2.
+    static func normalizePanguAndDeduplicateFsaCandidates(
+        _ cands: [FsaCandidate],
+        formatter: MixedTextFormatter = MixedTextFormatter()
+    ) -> [FsaCandidate] {
+        var cleaned: [FsaCandidate] = []
+        cleaned.reserveCapacity(cands.count)
+        var exactIndexByKey: [String: Int] = [:]
+        exactIndexByKey.reserveCapacity(cands.count)
+        var caseGroupCounts: [String: Int] = [:]
+        caseGroupCounts.reserveCapacity(cands.count)
+
+        for fc in cands {
+            let normalizedText = formatter.applyPanguSpacing(fc.text)
+            let textChanged = (normalizedText != fc.text)
+            let normalizedSpaces = textChanged ? normalizedText.filter { $0 == " " }.count : fc.nSpaces
+            let normalizedCnRatio: Double
+            if textChanged {
+                var cjkCount = 0
+                var totalCount = 0
+                for ch in normalizedText {
+                    totalCount += 1
+                    if MixedTextFormatter.isCJK(ch) { cjkCount += 1 }
+                }
+                normalizedCnRatio = Double(cjkCount) / Double(max(1, totalCount))
+            } else {
+                normalizedCnRatio = fc.cnRatio
+            }
+
+            // Keep clean and 1-edit sub-beam hypotheses in separate dedup namespaces.
+            let exactKey = fc.nEdits > 0 ? "e:\(normalizedText)" : normalizedText
+            if let existingIdx = exactIndexByKey[exactKey] {
+                let existing = cleaned[existingIdx]
+                let winner = fc.decoderScore > existing.decoderScore ? fc : existing
+                cleaned[existingIdx] = FsaCandidate(
+                    text: existing.text,
+                    decoderScore: max(existing.decoderScore, fc.decoderScore),
+                    lexScore: max(existing.lexScore, fc.lexScore),
+                    hasEn: existing.hasEn || fc.hasEn,
+                    nSwitches: winner.nSwitches,
+                    nSpaces: normalizedSpaces,
+                    cnRatio: normalizedCnRatio,
+                    consumedCodeLength: max(existing.consumedCodeLength, fc.consumedCodeLength),
+                    isTypoRescue: existing.isTypoRescue || fc.isTypoRescue,
+                    bypassHijackGuard: existing.bypassHijackGuard || fc.bypassHijackGuard,
+                    isUserHotword: existing.isUserHotword || fc.isUserHotword,
+                    isExactUserHotword: existing.isExactUserHotword || fc.isExactUserHotword,
+                    isWorkspaceSafe: existing.isWorkspaceSafe || fc.isWorkspaceSafe,
+                    nEdits: existing.nEdits
+                )
+                continue
+            }
+
+            if fc.hasEn {
+                let ciKey = fc.nEdits > 0 ? "e:\(normalizedText.lowercased())" : normalizedText.lowercased()
+                let count = caseGroupCounts[ciKey, default: 0]
+                if count >= 2 {
+                    continue
+                }
+                caseGroupCounts[ciKey] = count + 1
+            }
+
+            exactIndexByKey[exactKey] = cleaned.count
+            if !textChanged {
+                cleaned.append(fc)
+            } else {
+                cleaned.append(FsaCandidate(
+                    text: normalizedText,
+                    decoderScore: fc.decoderScore,
+                    lexScore: fc.lexScore,
+                    hasEn: fc.hasEn,
+                    nSwitches: fc.nSwitches,
+                    nSpaces: normalizedSpaces,
+                    cnRatio: normalizedCnRatio,
+                    consumedCodeLength: fc.consumedCodeLength,
+                    isTypoRescue: fc.isTypoRescue,
+                    bypassHijackGuard: fc.bypassHijackGuard,
+                    isUserHotword: fc.isUserHotword,
+                    isExactUserHotword: fc.isExactUserHotword,
+                    isWorkspaceSafe: fc.isWorkspaceSafe,
+                    nEdits: fc.nEdits
+                ))
+            }
+        }
+        return cleaned
+    }
 
     /// Split `text` into CJK/English `DecodedSegment`s and align each segment's `rawSlice` back to `rawCode`
     /// (2 Xiaohe keystrokes per CJK char, 1 keystroke per ASCII char) so per-segment `userContextMargin`

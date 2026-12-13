@@ -49,7 +49,7 @@
 {"id": "hae_04", "category": "short_code_disambig_en", "context": "端侧推理", "hotwords": ["AI"], "raw_code": "aijxsukagshcdi", "expected": "AI 加速卡功耗低"}
 {"id": "hae_05", "category": "short_code_disambig_en", "context": "浏览器里", "hotwords": ["JS"], "raw_code": "jsybqkzoleyzhx", "expected": "JS 引擎做了优化"}
 {"id": "hae_06", "category": "short_code_disambig_en", "context": "代码评审", "hotwords": ["PR"], "raw_code": "prligdleuijigewfjm", "expected": "PR 里改了十几个文件"}
-{"id": "hae_07", "category": "short_code_disambig_en", "context": "流水线", "hotwords": ["CI"], "raw_code": "cigxleycvspc", "expected": "CI 挂了要重跑"}
+{"id": "hae_07", "category": "short_code_disambig_en", "context": "流水线", "hotwords": ["CI"], "raw_code": "cigxleycispc", "expected": "CI 挂了要重跑"}
 {"id": "hae_08", "category": "short_code_disambig_en", "context": "跨平台", "hotwords": ["OS"], "raw_code": "oscgzoleizxl", "expected": "OS 层做了抽象"}
 {"id": "hae_09", "category": "short_code_disambig_en", "context": "存储", "hotwords": ["DB"], "raw_code": "dbsoybycisjm", "expected": "DB 索引要重建"}
 {"id": "hae_10", "category": "short_code_disambig_en", "context": "模型", "hotwords": ["ML"], "raw_code": "mlxylmjnbfzdpc", "expected": "ML 训练脚本在跑"}

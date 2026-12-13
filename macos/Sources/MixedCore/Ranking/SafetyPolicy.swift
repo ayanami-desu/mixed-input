@@ -18,6 +18,109 @@ enum SafetyPolicy {
     static let editAutoMargin: Double = 7.5
     static let editSuggestMargin: Double = 1.5
 
+    /// Exact set of valid 2-key lowercase Xiaohe Shuangpin codes (matching `config/shuangpin/xiaohe.json`),
+    /// used to distinguish invalid-Shuangpin 2-letter English tokens (`db`, `ml`, `pr`, `qa`, `os`) from
+    /// valid Shuangpin syllables (`ui`, `ts`, `go`, `ai`, `pm`, `ci`, `ux`) without requiring runtime I/O.
+    private static let xiaoheValidTwoKeyPairs: Set<String> = {
+        let initials: [String: String] = [
+            "b": "b", "p": "p", "m": "m", "f": "f", "d": "d", "t": "t", "n": "n", "l": "l",
+            "g": "g", "k": "k", "h": "h", "j": "j", "q": "q", "x": "x", "r": "r", "z": "z",
+            "c": "c", "s": "s", "y": "y", "w": "w", "v": "zh", "i": "ch", "u": "sh",
+        ]
+        let finals: [String: [String]] = [
+            "a": ["a"], "o": ["uo", "o"], "e": ["e"], "i": ["i"], "u": ["u"], "v": ["v", "ui"],
+            "q": ["iu"], "w": ["ei"], "r": ["uan"], "t": ["ue", "ve"], "y": ["un"], "p": ["ie"],
+            "s": ["ong", "iong"], "d": ["ai"], "f": ["en"], "g": ["eng"], "h": ["ang"], "j": ["an"],
+            "k": ["ing", "uai"], "l": ["iang", "uang"], "z": ["ou"], "x": ["ia", "ua"], "c": ["ao"],
+            "b": ["in"], "n": ["iao"], "m": ["ian"],
+        ]
+        let zeroInitials: [String: String] = [
+            "aa": "a", "oo": "o", "ee": "e", "ai": "ai", "ei": "ei", "ao": "ao",
+            "ou": "ou", "an": "an", "en": "en", "er": "er", "ah": "ang", "eg": "eng",
+        ]
+        let validSyllables: Set<String> = [
+            "a", "ai", "an", "ang", "ao",
+            "ba", "bai", "ban", "bang", "bao", "bei", "ben", "beng", "bi", "bian", "biao", "bie", "bin", "bing", "bo", "bu",
+            "ca", "cai", "can", "cang", "cao", "ce", "cen", "ceng", "cha", "chai", "chan", "chang", "chao", "che", "chen", "cheng", "chi", "chong", "chou", "chu", "chua", "chuai", "chuan", "chuang", "chui", "chun", "chuo", "ci", "cong", "cou", "cu", "cuan", "cui", "cun", "cuo",
+            "da", "dai", "dan", "dang", "dao", "de", "dei", "den", "deng", "di", "dia", "dian", "diao", "die", "ding", "diu", "dong", "dou", "du", "duan", "dui", "dun", "duo",
+            "e", "ei", "en", "eng", "er",
+            "fa", "fan", "fang", "fei", "fen", "feng", "fo", "fou", "fu",
+            "ga", "gai", "gan", "gang", "gao", "ge", "gei", "gen", "geng", "gong", "gou", "gu", "gua", "guai", "guan", "guang", "gui", "gun", "guo",
+            "ha", "hai", "han", "hang", "hao", "he", "hei", "hen", "heng", "hong", "hou", "hu", "hua", "huai", "huan", "huang", "hui", "hun", "huo",
+            "ji", "jia", "jian", "jiang", "jiao", "jie", "jin", "jing", "jiong", "jiu", "ju", "juan", "jue", "jun",
+            "ka", "kai", "kan", "kang", "kao", "ke", "kei", "ken", "keng", "kong", "kou", "ku", "kua", "kuai", "kuan", "kuang", "kui", "kun", "kuo",
+            "la", "lai", "lan", "lang", "lao", "le", "lei", "leng", "li", "lia", "lian", "liang", "liao", "lie", "lin", "ling", "liu", "long", "lou", "lu", "luan", "lun", "luo", "lv", "lve",
+            "ma", "mai", "man", "mang", "mao", "me", "mei", "men", "meng", "mi", "mian", "miao", "mie", "min", "ming", "miu", "mo", "mou", "mu",
+            "na", "nai", "nan", "nang", "nao", "ne", "nei", "nen", "neng", "ni", "nian", "niang", "niao", "nie", "nin", "ning", "niu", "nong", "nou", "nu", "nuan", "nun", "nuo", "nv", "nve",
+            "o", "ou",
+            "pa", "pai", "pan", "pang", "pao", "pei", "pen", "peng", "pi", "pian", "piao", "pie", "pin", "ping", "po", "pou", "pu",
+            "qi", "qia", "qian", "qiang", "qiao", "qie", "qin", "qing", "qiong", "qiu", "qu", "quan", "que", "qun",
+            "ran", "rang", "rao", "re", "ren", "reng", "ri", "rong", "rou", "ru", "rua", "ruan", "rui", "run", "ruo",
+            "sa", "sai", "san", "sang", "sao", "se", "sen", "seng", "sha", "shai", "shan", "shang", "shao", "she", "shei", "shen", "sheng", "shi", "shou", "shu", "shua", "shuai", "shuan", "shuang", "shui", "shun", "shuo", "si", "song", "sou", "su", "suan", "sui", "sun", "suo",
+            "ta", "tai", "tan", "tang", "tao", "te", "tei", "teng", "ti", "tian", "tiao", "tie", "ting", "tong", "tou", "tu", "tuan", "tui", "tun", "tuo",
+            "wa", "wai", "wan", "wang", "wei", "wen", "weng", "wo", "wu",
+            "xi", "xia", "xian", "xiang", "xiao", "xie", "xin", "xing", "xiong", "xiu", "xu", "xuan", "xue", "xun",
+            "ya", "yan", "yang", "yao", "ye", "yi", "yin", "ying", "yo", "yong", "you", "yu", "yuan", "yue", "yun",
+            "za", "zai", "zan", "zang", "zao", "ze", "zei", "zen", "zeng", "zha", "zhai", "zhan", "zhang", "zhao", "zhe", "zhei", "zhen", "zheng", "zhi", "zhong", "zhou", "zhu", "zhua", "zhuai", "zhuan", "zhuang", "zhui", "zhun", "zhuo", "zi", "zong", "zou", "zu", "zuan", "zui", "zun", "zuo",
+        ]
+        var pairs = Set<String>()
+        pairs.reserveCapacity(420)
+        for (code, syl) in zeroInitials where validSyllables.contains(syl) {
+            pairs.insert(code)
+        }
+        for (ik, iv) in initials {
+            for (fk, fvs) in finals {
+                let code = ik + fk
+                if pairs.contains(code) { continue }
+                for fv in fvs where validSyllables.contains(iv + fv) {
+                    pairs.insert(code)
+                    break
+                }
+            }
+        }
+        return pairs
+    }()
+
+    static func isValidXiaoheTwoKeyPair(_ code: String) -> Bool {
+        xiaoheValidTwoKeyPairs.contains(code.lowercased())
+    }
+
+    /// Returns true if `text` contains a 2-letter ASCII alphabetic token starting at an even Shuangpin
+    /// keystroke offset (each CJK char = 2 keys, ASCII non-space = 1 key, space = 0 keys) whose 2-key
+    /// span is NOT a valid Xiaohe Shuangpin syllable. Because any pure-Chinese input of valid Xiaohe
+    /// syllables has valid pairs at every even offset, this never exempts pure-CN syllable boundaries.
+    static func hasEvenAlignedInvalidShuangpinTwoKeyEnToken(
+        _ text: String,
+        isValidTwoKeyPair: (String) -> Bool = isValidXiaoheTwoKeyPair
+    ) -> Bool {
+        var keyOffset = 0
+        var token = ""
+        var tokenStartOffset = 0
+        func flushToken() -> Bool {
+            defer { token.removeAll(keepingCapacity: true) }
+            guard token.count == 2, tokenStartOffset % 2 == 0 else { return false }
+            return !isValidTwoKeyPair(token.lowercased())
+        }
+        for ch in text {
+            if ch.isASCII && ch.isLetter {
+                if token.isEmpty { tokenStartOffset = keyOffset }
+                token.append(ch)
+                keyOffset += 1
+            } else {
+                if !token.isEmpty && flushToken() { return true }
+                if ch == " " {
+                    continue
+                } else if MixedTextFormatter.isCJK(ch) {
+                    keyOffset += 2
+                } else {
+                    keyOffset += 1
+                }
+            }
+        }
+        if !token.isEmpty && flushToken() { return true }
+        return false
+    }
+
     /// Hard CN-Hijack Guard: blocks unexempted English readings when Stage-1's top non-forgotten
     /// hypothesis is pure Chinese and English lags beyond `cnHijackMargin`.
     static func isCnHijackBlocked(
@@ -35,7 +138,8 @@ enum SafetyPolicy {
         topicCache: Double,
         appPrior: AppLanguagePrior,
         isKnownCleanEn: Bool,
-        precedingEndsWithCJK: Bool = false
+        precedingEndsWithCJK: Bool = false,
+        isValidTwoKeySyllable: ((String) -> Bool)? = nil
     ) -> Bool {
         let stage1Generated = (stage1DecoderScore != nil)
         let effectiveMargin: Double
@@ -53,12 +157,19 @@ enum SafetyPolicy {
             && isKnownCleanEn
             && !(fc.cnRatio == 0.0 && fc.nSpaces > 0)
             && (!precedingEndsWithCJK || (stage1Generated && effectiveMargin >= -2.5))
+        let invalidShuangpinTwoKeyEnExempt = isKnownCleanEn
+            && !(fc.cnRatio == 0.0 && fc.nSpaces > 0)
+            && hasEvenAlignedInvalidShuangpinTwoKeyEnToken(
+                fc.text,
+                isValidTwoKeyPair: isValidTwoKeySyllable ?? isValidXiaoheTwoKeyPair
+            )
         let exempt = fc.bypassHijackGuard
             || isUserHotword
             || isWorkspaceSafe
             || userMargin > 0.4
             || (topicCache > 0.4 && fc.cnRatio == 0.0)
             || englishHeavyExempt
+            || invalidShuangpinTwoKeyEnExempt
         return !exempt
     }
 
@@ -113,7 +224,11 @@ enum SafetyPolicy {
             if score < -80.0 {
                 return 3
             }
-            if isRescorerRejectedHybrid {
+            // Only demote rescorer-rejected hybrids to Tier 2 when Stage-1 top-1 was pure CN,
+            // the candidate has OOV English, or it is a multi-word pure-EN splice (`cnRatio == 0.0`).
+            // Do not demote clean mixed CN-EN hypotheses when Stage-1 itself predicted mixed-EN
+            // (`!top1IsPureCn && isKnownCleanEn && cnRatio > 0.0`) solely due to Pangu-space LM token lag.
+            if isRescorerRejectedHybrid && (top1IsPureCn || !isKnownCleanEn || cnRatio == 0.0) {
                 return 2
             }
             return isUnverifiedShortSplice ? 2 : 1

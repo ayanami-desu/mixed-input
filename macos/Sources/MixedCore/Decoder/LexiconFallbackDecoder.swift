@@ -191,27 +191,39 @@ public final class LexiconFallbackDecoder: @unchecked Sendable {
                         }
                     }
 
-                    // 4c. 2-char single-syllable fuzzy fallback when exact 2-char Xiaohe code is invalid/empty
+                    // 4c. 2-char single-syllable fuzzy fallback when exact 2-char Xiaohe code is invalid/empty.
+                    // Suppress fuzzy Chinese substitution/transposition when the 2-key span is NOT a valid Xiaohe
+                    // Shuangpin syllable and has an exact known English dictionary entry (e.g. `db`, `ml`, `pr`, `qa`, `os`),
+                    // so exact short English acronyms are not hijacked by fuzzy single-character Chinese guesses.
                     if remaining >= 2 && !hasExact2 {
                         let sp2 = String(lowerStr[lowerStr.index(lowerStr.startIndex, offsetBy: pos)..<lowerStr.index(lowerStr.startIndex, offsetBy: pos + 2)])
-                        for tr in KeyboardGeometry.fuzzyShuangpinTranspositions(for: sp2, scheme: scheme, allowExactTwoCharCode: false) {
-                            for entry in lookupChineseMerged(code: tr.code, memSnap: memSnap, limit: 2) {
-                                edges.append((
-                                    2,
-                                    DecodedSegment(rawSlice: sp2, text: entry.text, isEnglish: false),
-                                    entry.score - 0.55 + tr.penalty,
-                                    abs(tr.penalty), true
-                                ))
+                        let isValidXiaohePair = scheme.isValidExactLowerPair(lowerBytes[pos], lowerBytes[pos + 1])
+                        let suppressForExactEn2 = !isValidXiaohePair && hasExactTwoKeyEnglish(
+                            lowerBytes: lowerBytes,
+                            start: pos,
+                            sp2: sp2,
+                            overlaySnap: overlaySnap
+                        )
+                        if !suppressForExactEn2 {
+                            for tr in KeyboardGeometry.fuzzyShuangpinTranspositions(for: sp2, scheme: scheme, allowExactTwoCharCode: false) {
+                                for entry in lookupChineseMerged(code: tr.code, memSnap: memSnap, limit: 2) {
+                                    edges.append((
+                                        2,
+                                        DecodedSegment(rawSlice: sp2, text: entry.text, isEnglish: false),
+                                        entry.score - 0.55 + tr.penalty,
+                                        abs(tr.penalty), true
+                                    ))
+                                }
                             }
-                        }
-                        for sub in KeyboardGeometry.fuzzyShuangpinSubstitutions(for: sp2, scheme: scheme, maxNeighborsPerPosition: 3, maxResults: 4) {
-                            for entry in lookupChineseMerged(code: sub.code, memSnap: memSnap, limit: 2) {
-                                edges.append((
-                                    2,
-                                    DecodedSegment(rawSlice: sp2, text: entry.text, isEnglish: false),
-                                    entry.score - 0.55 + sub.penalty,
-                                    abs(sub.penalty), true
-                                ))
+                            for sub in KeyboardGeometry.fuzzyShuangpinSubstitutions(for: sp2, scheme: scheme, maxNeighborsPerPosition: 3, maxResults: 4) {
+                                for entry in lookupChineseMerged(code: sub.code, memSnap: memSnap, limit: 2) {
+                                    edges.append((
+                                        2,
+                                        DecodedSegment(rawSlice: sp2, text: entry.text, isEnglish: false),
+                                        entry.score - 0.55 + sub.penalty,
+                                        abs(sub.penalty), true
+                                    ))
+                                }
                             }
                         }
                     }
@@ -688,6 +700,33 @@ public final class LexiconFallbackDecoder: @unchecked Sendable {
             combined.append(contentsOf: lex.lookupChineseInitial(initial: initial, limit: limit))
         }
         return memSnap.applyUserFreqBoosts(combined, rawCode: String(initial), limit: limit, isSingleInitialKey: true, includeUserChinesePhrases: false)
+    }
+
+    private func hasExactTwoKeyEnglish(
+        lowerBytes: [UInt8],
+        start: Int,
+        sp2: String,
+        overlaySnap: EnglishOverlaySnapshot?
+    ) -> Bool {
+        if let mmap = mmapLexicon {
+            var found = false
+            lowerBytes.withUnsafeBufferPointer { buf in
+                mmap.forEachEnglishExact(lowerBytes: buf, start: start, end: start + 2, limit: 1) { _ in
+                    found = true
+                }
+            }
+            if found { return true }
+        }
+        if let overlaySnap, overlaySnap.hasEntries {
+            let hasOverlayEn = lowerBytes.withUnsafeBufferPointer { buf in
+                overlaySnap.lookupExact(lowerBytes: buf, start: start, end: start + 2).contains(where: \.isEnglish)
+            }
+            if hasOverlayEn { return true }
+        }
+        if let lex = lexicon, !lex.lookupEnglish(key: sp2, limit: 1).isEmpty {
+            return true
+        }
+        return false
     }
 
     private func preserveExplicitUppercase(rawSlice: String, canonical: String) -> String {
