@@ -26,6 +26,7 @@ struct CandidateMergeResult {
     let top1IsPureCn: Bool
     let hasFullSpanCandidate: Bool
     let stage1DecoderScoreByText: [String: Double]
+    let languageIntent: LanguageIntentEstimate
 }
 
 /// Pure, unit-testable candidate pool merger combining Stage-1 FSA beams, `LexiconFallbackDecoder`
@@ -113,6 +114,37 @@ enum CandidateMerger {
         let isDenseFourKey = (rawCode.count == 4 && verifiedLexiconFullSpan.count >= 3 && !enableTypoRescue)
         let nonForgottenFsa = hasForgotten ? fsaCands.filter(isNotForgotten) : fsaCands
         let forgottenFsa = hasForgotten ? fsaCands.filter { !isNotForgotten($0) } : []
+
+        let hasExactLexEn = fallbackFullSpan.contains(where: {
+            !$0.isPartial
+                && verifiedLexiconFullSpan.contains($0.text)
+                && $0.text.contains(where: { $0.isASCII && $0.isLetter })
+                && !hasUnknownEn($0.text)
+        })
+        let hasExactLexCn = fallbackFullSpan.contains(where: {
+            !$0.isPartial
+                && verifiedLexiconFullSpan.contains($0.text)
+                && $0.text.allSatisfy(MixedTextFormatter.isCJK)
+        })
+        let hasUserEnMemory = userBoosts.keys.contains(where: { $0.contains(where: { $0.isASCII && $0.isLetter }) })
+        let hasActiveEnTopic = hasActiveTopics && fallbackFullSpan.prefix(6).contains(where: { fb in
+            fb.text.contains(where: { $0.isASCII && $0.isLetter })
+                && memSnap.cacheBonus(forCandidateText: fb.text, segments: fb.segments) > 0.25
+        })
+        let hasWorkspaceEnMatch = fallbackFullSpan.prefix(8).contains(where: {
+            $0.hasWorkspaceSafe && $0.text.contains(where: { $0.isASCII && $0.isLetter })
+        })
+        let languageIntent = LanguageIntentClassifier.estimate(LanguageIntentInputs(
+            rawCode: rawCode,
+            precedingText: context.precedingText,
+            appPrior: context.appPrior,
+            hasExactLexiconEn: hasExactLexEn,
+            hasExactLexiconCn: hasExactLexCn,
+            hasUserEnMemory: hasUserEnMemory,
+            hasActiveEnTopic: hasActiveEnTopic,
+            hasWorkspaceEnMatch: hasWorkspaceEnMatch,
+            stage1EnMargin: (bestEnDecoder > -1e8 && bestCnDecoder > -1e8) ? decoderEnMargin : nil
+        ))
 
         let headKeep = isDenseFourKey
             ? min(3, nonForgottenFsa.count)
@@ -349,9 +381,9 @@ enum CandidateMerger {
             }
         }
 
-        // Priority 4: Verified dictionary full-span backup + short-code CN/EN merge budget protection.
-        // For ambiguous 2-4 key codes with both valid Chinese and exact English readings, ensure at least
-        // one verified English entry enters the Stage-2 budget alongside verified Chinese entries.
+        // Priority 4: Verified dictionary full-span backup + language-intent merge budget protection.
+        // Ensure strong clean EN/mixed candidates enter the Stage-2 rescorer budget alongside pure-CN
+        // candidates whenever `LanguageIntentClassifier` signals non-trivial English intent.
         if injected.count < maxInject && rawCode.count >= 2 {
             let maxBackup = isDenseFourKey ? (maxInject - injected.count) : 2
             var backupCount = 0
@@ -400,6 +432,45 @@ enum CandidateMerger {
                     bypassHijackGuard: false
                 ))
                 backupCount += 1
+            }
+
+            if rawCode.count > 4 && languageIntent.shouldProtectEnRescorerSlot && backupCount < maxBackup && injected.count < maxInject {
+                // For longer mixed clauses (>4 keys, e.g. `goxp...` / `tsbmyi...` / `uxzzia...`),
+                // promote the strongest clean full-span EN/mixed hypothesis from Stage-1 tail or
+                // top fallback into the Stage-2 budget if the head is purely Chinese.
+                let hasCleanEnInHead = mergedFsa.prefix(headKeep).contains(where: {
+                    $0.hasEn && $0.consumedCodeLength >= rawCode.count && !hasUnknownEn($0.text)
+                }) || injected.contains(where: {
+                    $0.hasEn && $0.consumedCodeLength >= rawCode.count && !hasUnknownEn($0.text)
+                })
+                if !hasCleanEnInHead {
+                    if let stage1En = nonForgottenFsa.dropFirst(headKeep).first(where: {
+                        $0.hasEn
+                            && $0.consumedCodeLength >= rawCode.count
+                            && !hasUnknownEn($0.text)
+                            && ($0.decoderScore >= topNonForgotten.decoderScore - 4.5)
+                    }), headSeen.insert(stage1En.text).inserted {
+                        injected.append(stage1En)
+                        backupCount += 1
+                    } else if let fbEn = fallbackFullSpan.prefix(6).first(where: {
+                        !$0.isPartial
+                            && $0.consumedCodeLength >= rawCode.count
+                            && $0.text.contains(where: { $0.isASCII && $0.isLetter })
+                            && !hasUnknownEn($0.text)
+                            && !(hasForgotten && memSnap.isForgotten(rawCode: rawLower, text: $0.text))
+                    }), headSeen.insert(fbEn.text).inserted {
+                        let matchingScores = fsaCands.prefix(8).filter { $0.hasEn && isNotForgotten($0) }.map(\.decoderScore)
+                        let decoderFloor = (matchingScores.min() ?? safeAnchor(forHasEn: true, fallbackOffset: 0.0)) - 0.75
+                        injected.append(makeInjectedFsa(
+                            from: fbEn,
+                            decoderScore: decoderFloor,
+                            lexScore: 0.5,
+                            isTypoRescue: false,
+                            bypassHijackGuard: false
+                        ))
+                        backupCount += 1
+                    }
+                }
             }
 
             for fb in fallbackFullSpan where !fb.isPartial {
@@ -475,7 +546,8 @@ enum CandidateMerger {
             decoderEnMargin: decoderEnMargin,
             top1IsPureCn: top1IsPureCn,
             hasFullSpanCandidate: hasFullSpanCandidate,
-            stage1DecoderScoreByText: stage1DecoderScoreByText
+            stage1DecoderScoreByText: stage1DecoderScoreByText,
+            languageIntent: languageIntent
         )
     }
 }

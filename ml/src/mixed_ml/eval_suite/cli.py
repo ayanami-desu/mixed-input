@@ -71,6 +71,10 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--no-neural", action="store_true", help="Disable NeuralEngine (run LexiconEngine only)")
     parser.add_argument("--with-no-fuzzy", action="store_true", help="Also run --no-fuzzy ablation alongside Full")
     parser.add_argument("--with-4way-fuzzy", action="store_true", help="Run 4-way fuzzy ablation (Off / Lexicon-only / Neural-only / Full) on Dim 3 Fluency")
+    parser.add_argument("--with-interaction", action="store_true", help="Run real Mach XPC interaction benchmark (Dim 2C: Echo-First, Candidate Paint, Backspace cache, Burst)")
+    parser.add_argument("--interaction-gap-ms", type=int, default=0, help="Inter-keystroke delay in ms for --with-interaction ANE DVFS sweep (default: 0)")
+    parser.add_argument("--no-trace", action="store_true", help="Disable automatic DecodeTrace stage drop-off capture on benchmark_heldout")
+    parser.add_argument("--trace-all", action="store_true", help="Capture DecodeTrace stage drop-off on all Core static datasets (benchmark_all, benchmark_heldout, benchmark_real_pain)")
     parser.add_argument("--strict-assets", action="store_true", help="Abort if neural calibrator/lexicon/rescorer fail to load instead of silently degrading (auto-enabled by --strict)")
     parser.add_argument("--stream-limit", type=int, default=210, help="Candidate budget for streaming evaluation (default: 210, matching production InputSessionCoordinator)")
     parser.add_argument("--sealed-with-env", action="store_true", help="Pass global hotwords & workspace noise into Dim 6/8 sealed runs (default: clean zero-hotword/zero-noise sealed runs)")
@@ -208,15 +212,41 @@ def _resolve_static_datasets(
     return static_datasets, wild_dataset_name, wild_dataset_path, multisource_dataset_name
 
 
+def _summarize_trace_report(raw_trace: Dict[str, Any]) -> Dict[str, Any]:
+    by_cat_outcomes: Dict[str, Dict[str, int]] = {}
+    for err in raw_trace.get("error_cases") or []:
+        if not isinstance(err, dict):
+            continue
+        cat = str(err.get("category") or "unknown")
+        outcome = str((err.get("analysis") or {}).get("outcome") or "unknown")
+        cat_map = by_cat_outcomes.setdefault(cat, {})
+        cat_map[outcome] = cat_map.get(outcome, 0) + 1
+    return {
+        "total_cases": int(raw_trace.get("total_cases", 0)),
+        "outcome_counts": dict(raw_trace.get("outcome_counts") or {}),
+        "stage_recall_exact": dict(raw_trace.get("stage_recall_exact") or {}),
+        "stage_recall_ci": dict(raw_trace.get("stage_recall_ci") or {}),
+        "in_rescorer_budget_exact": int(raw_trace.get("in_rescorer_budget_exact", 0)),
+        "in_rescorer_budget_ci": int(raw_trace.get("in_rescorer_budget_ci", 0)),
+        "by_category_error_outcomes": by_cat_outcomes,
+    }
+
+
 def _run_dim1_static(
     ctx: EvalContext,
     static_datasets: Sequence[Tuple[str, Path]],
     wild_dataset_name: Optional[str],
     dataset_coverage: List[Dict[str, Any]],
-) -> Tuple[Dict[str, Dict[str, StaticSystemMetrics]], List[Dict[str, Any]], List[Dict[str, Any]]]:
+) -> Tuple[Dict[str, Dict[str, StaticSystemMetrics]], List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, Dict[str, Any]]]:
     static_results: Dict[str, Dict[str, StaticSystemMetrics]] = {}
     all_cases_cache: List[Dict[str, Any]] = []
     wild_cases_cache: List[Dict[str, Any]] = []
+    trace_summaries: Dict[str, Dict[str, Any]] = {}
+    trace_targets: Set[str] = set()
+    if not ctx.args.no_trace and ctx.use_neural and "--trace-json" in ctx.bench_flags:
+        trace_targets.add("benchmark_heldout")
+        if ctx.args.trace_all:
+            trace_targets.update({"benchmark_all", "benchmark_real_pain"})
 
     for ds_name, ds_path in static_datasets:
         if not ds_path.exists():
@@ -250,13 +280,38 @@ def _run_dim1_static(
             tag = "nofuzzy" if extra else "full"
             out_p = ctx.work_dir / f"bench_{tag}_{safe_ds}.jsonl"
             sum_p = ctx.work_dir / f"bench_{tag}_{safe_ds}_summary.json"
-            rows, sum_json = _run_bench(ctx, "static", ds_path, extra, out_p, sum_p)
+            run_extra = list(extra)
+            trace_p: Optional[Path] = None
+            if sys_label == "MixedInput (Full)" and ds_name in trace_targets:
+                trace_p = ctx.work_dir / f"bench_{tag}_{safe_ds}_trace.json"
+                run_extra.extend(["--trace-json", str(trace_p)])
+            rows, sum_json = _run_bench(ctx, "static", ds_path, run_extra, out_p, sum_p)
             preds = {str(r["id"]): r for r in (rows or [])}
             ds_map[sys_label] = compute_static_from_predictions(sys_label, ds_name, cases, preds, sum_json)
+            if trace_p is not None and trace_p.exists():
+                try:
+                    raw_trace = json.loads(trace_p.read_text(encoding="utf-8"))
+                    if isinstance(raw_trace, dict):
+                        trace_summaries[ds_name] = _summarize_trace_report(raw_trace)
+                except Exception:
+                    pass
 
         static_results[ds_name] = ds_map
 
-    return static_results, all_cases_cache, wild_cases_cache
+    return static_results, all_cases_cache, wild_cases_cache, trace_summaries
+
+
+def _run_dim2c_interaction(
+    ctx: EvalContext,
+) -> Optional[Dict[str, Any]]:
+    if not ctx.args.with_interaction or not ctx.args.streaming_dataset.exists():
+        return None
+    extra: List[str] = []
+    if ctx.args.interaction_gap_ms > 0 and "--gap-ms" in ctx.bench_flags:
+        extra.extend(["--gap-ms", str(ctx.args.interaction_gap_ms)])
+    sum_p = ctx.work_dir / "bench_full_interaction_summary.json"
+    _, sum_json = _run_bench(ctx, "interaction", ctx.args.streaming_dataset, extra, None, sum_p)
+    return sum_json
 
 
 def _run_dim2_streaming(
@@ -699,9 +754,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         static_results: Dict[str, Dict[str, StaticSystemMetrics]] = {}
         all_cases_cache: List[Dict[str, Any]] = []
         wild_cases_cache: List[Dict[str, Any]] = []
+        trace_summaries: Dict[str, Dict[str, Any]] = {}
         streaming_results: Dict[str, Dict[str, Any]] = {}
         streaming_dataset_name = args.streaming_dataset.stem
         wild_streaming_results: Dict[str, Dict[str, Any]] = {}
+        interaction_summary: Optional[Dict[str, Any]] = None
         fluency_no_fuzzy: Optional[StaticSystemMetrics] = None
         fluency_full: Optional[StaticSystemMetrics] = None
         fluency_4way: Optional[Dict[str, StaticSystemMetrics]] = None
@@ -714,7 +771,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         external_cs_summary: Optional[Dict[str, Any]] = None
 
         if run_core:
-            static_results, all_cases_cache, wild_cases_cache = _run_dim1_static(
+            static_results, all_cases_cache, wild_cases_cache, trace_summaries = _run_dim1_static(
                 ctx, static_datasets, wild_dataset_name, dataset_coverage
             )
             streaming_results, streaming_dataset_name = _run_dim2_streaming(ctx, dataset_coverage)
@@ -722,6 +779,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 wild_streaming_results = _run_dim2b_wild_streaming(
                     ctx, wild_cases_cache, wild_dataset_name, wild_dataset_path, static_results, dataset_coverage
                 )
+            interaction_summary = _run_dim2c_interaction(ctx)
             fluency_no_fuzzy, fluency_full, fl_cases, fluency_4way = _run_dim3_fluency(ctx, dataset_coverage)
             session_summary = _run_dim4_sessions(ctx, dataset_coverage)
             formatting_summary = _run_dim5_formatting(ctx, dataset_coverage)
@@ -844,6 +902,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "stream_limit": args.stream_limit,
             "with_no_fuzzy": bool(args.with_no_fuzzy),
             "with_4way_fuzzy": bool(args.with_4way_fuzzy),
+            "with_interaction": bool(args.with_interaction),
+            "interaction_gap_ms": int(args.interaction_gap_ms) if args.with_interaction else None,
             "wild_noisy_seed": args.wild_noisy_seed if run_lockbox else None,
         },
         engine_diagnostics=engine_diagnostics,
@@ -872,6 +932,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         fingerprint=fingerprint,
         fluency_4way=fluency_4way,
         case_outcomes=case_outcomes or None,
+        trace_summaries=trace_summaries or None,
+        interaction_summary=interaction_summary,
     )
 
     comparison: Optional[Dict[str, Any]] = None
@@ -912,6 +974,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         comparison=comparison,
         fingerprint=fingerprint,
         fluency_4way=fluency_4way,
+        trace_summaries=trace_summaries or None,
+        interaction_summary=interaction_summary,
     )
 
     md_path, json_path = _resolve_output_paths(args)

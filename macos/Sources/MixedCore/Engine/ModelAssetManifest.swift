@@ -95,7 +95,44 @@ public struct ModelAssetManifest: Codable, Sendable, Equatable {
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
+    /// Compute deterministic recursive SHA-256 digest of a model bundle directory (e.g. `.mlmodelc`).
+    /// Each regular file's relative path and raw contents are hashed in sorted lexicographical order.
+    public static func sha256Hex(ofDirectory dirURL: URL) -> String? {
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(
+            at: dirURL,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return nil
+        }
+        var relFiles: [(rel: String, url: URL)] = []
+        let basePath = dirURL.standardizedFileURL.path
+        for case let fileURL as URL in enumerator {
+            guard let vals = try? fileURL.resourceValues(forKeys: [.isRegularFileKey]),
+                  vals.isRegularFile == true else { continue }
+            let full = fileURL.standardizedFileURL.path
+            let rel = full.hasPrefix(basePath + "/") ? String(full.dropFirst(basePath.count + 1)) : fileURL.lastPathComponent
+            relFiles.append((rel, fileURL))
+        }
+        guard !relFiles.isEmpty else { return nil }
+        relFiles.sort { $0.rel < $1.rel }
+        var hasher = SHA256()
+        for entry in relFiles {
+            hasher.update(data: Data(entry.rel.utf8))
+            hasher.update(data: Data([0]))
+            guard let data = try? Data(contentsOf: entry.url, options: .mappedIfSafe) else {
+                return nil
+            }
+            hasher.update(data: data)
+            hasher.update(data: Data([0]))
+        }
+        let digest = hasher.finalize()
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
     /// Verify all checksums declared by this manifest inside `modelDirectory`.
+    /// Supports both regular files and `.mlmodelc` bundle directories.
     /// Returns a list of human-readable issues (empty means all declared assets verified cleanly).
     public func verifyAssets(in modelDirectory: URL) -> [String] {
         var issues: [String] = []
@@ -103,11 +140,13 @@ public struct ModelAssetManifest: Codable, Sendable, Equatable {
             let expected = checksums[fileName]?.lowercased() ?? ""
             guard !expected.isEmpty else { continue }
             let fileURL = modelDirectory.appendingPathComponent(fileName)
-            guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: fileURL.path, isDirectory: &isDir) else {
                 issues.append("\(fileName): missing")
                 continue
             }
-            guard let actual = Self.sha256Hex(of: fileURL) else {
+            let actual = isDir.boolValue ? Self.sha256Hex(ofDirectory: fileURL) : Self.sha256Hex(of: fileURL)
+            guard let actual else {
                 issues.append("\(fileName): unreadable")
                 continue
             }

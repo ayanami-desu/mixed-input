@@ -247,6 +247,112 @@ def _build_external_cs_lines(external_cs_summary: Dict[str, Any]) -> List[str]:
     return lines
 
 
+def _render_trace_dropoff_lines(ds_name: str, trace: Dict[str, Any]) -> List[str]:
+    total = int(trace.get("total_cases", 0))
+    if total <= 0:
+        return []
+    outcomes = trace.get("outcome_counts") or {}
+    rec_ex = trace.get("stage_recall_exact") or {}
+    rec_ci = trace.get("stage_recall_ci") or {}
+    in_b_ex = int(trace.get("in_rescorer_budget_exact", 0))
+    in_b_ci = int(trace.get("in_rescorer_budget_ci", 0))
+
+    lines: List[str] = [
+        f"#### Candidate Lifecycle & Stage Drop-Off Attribution (`{ds_name}`)",
+        "",
+        "| Stage | Exact Recall | CI Recall | Notes |",
+        "|---|---:|---:|---|",
+    ]
+    stage_meta = [
+        ("rawBeam", "Stage-1 neural decoder beam"),
+        ("fallback", "Lexicon fallback full-span"),
+        ("sanitized", "After casing/hygiene sanitization"),
+        ("mergedPool", "Merged Stage-1 + fallback pool"),
+        ("__budget__", "Within Stage-2 rescorer batch budget"),
+        ("rescored", "Scored by Stage-2 Gemma-3 ANE"),
+        ("postRanked", "After calibrated ranking & safety guards"),
+        ("casingResolved", "After canonical casing resolution"),
+        ("final", "Final top candidates"),
+    ]
+    for st_key, note in stage_meta:
+        if st_key == "__budget__":
+            lines.append(f"| `rescorerBudget` | {pct_str(in_b_ex, total)} | {pct_str(in_b_ci, total)} | {note} |")
+            continue
+        if st_key in rec_ex or st_key in rec_ci:
+            ex_v = int(rec_ex.get(st_key, 0))
+            ci_v = int(rec_ci.get(st_key, 0))
+            lines.append(f"| `{st_key}` | {pct_str(ex_v, total)} | {pct_str(ci_v, total)} | {note} |")
+    lines.append("")
+
+    outcome_meta = [
+        ("top1_exact", "Exact match at Top-1"),
+        ("casing_only_at_top1", "Canonical casing resolver"),
+        ("ranked_2_to_5", "Rescorer / calibration / language prior"),
+        ("dropped_at_merge_budget", "CandidateMerger budget & short-code protection"),
+        ("demoted_after_rescorer", "SafetyPolicy / CN-hijack / tier arbitration"),
+        ("dropped_at_sanitize", "Sanitization filter review"),
+        ("dropped_at_prefix_interleave", "Prefix interleaving / presentation"),
+        ("ranked_beyond_5", "Ranking / rescorer calibration"),
+        ("never_recalled", "Stage-1 decoder / Beam / Lexicon coverage"),
+        ("lost_in_pipeline", "Pipeline attribution audit"),
+    ]
+    lines.extend([
+        "| Drop-Off / Outcome | Count | Share | Primary Optimization Lever |",
+        "|---|---:|---:|---|",
+    ])
+    for key, lever in outcome_meta:
+        cnt = int(outcomes.get(key, 0))
+        if cnt > 0:
+            lines.append(f"| `{key}` | {cnt} | {cnt * 100.0 / total:.1f}% | {lever} |")
+    lines.append("")
+    return lines
+
+
+def _render_interaction_lines(inter: Dict[str, Any]) -> List[str]:
+    total_cases = int(inter.get("total_cases", 0))
+    total_ks = int(inter.get("total_keystrokes", 0))
+    gap_ms = int(inter.get("gap_ms", 0))
+    limit = int(inter.get("candidate_limit", 210))
+    lines: List[str] = [
+        f"### Real Mach XPC Interaction Benchmark (`limit={limit}`, `gap_ms={gap_ms}`, {total_cases} cases / {total_ks} keystrokes)",
+        "",
+        "| Metric | Value |",
+        "|---|---:|",
+        f"| Cold Handshake / First Keystroke | {float(inter.get('cold_handshake_ms', 0.0)):.2f} ms / {float(inter.get('first_keystroke_ms', 0.0)):.2f} ms |",
+        f"| Echo-First Latency (P50 / P95 / Max) | {float(inter.get('echo_p50_ms', 0.0)):.3f} / {float(inter.get('echo_p95_ms', 0.0)):.3f} / {float(inter.get('echo_max_ms', 0.0)):.3f} ms |",
+        f"| Candidate Paint Latency (P50 / P95 / Max) | {float(inter.get('candidate_paint_p50_ms', 0.0)):.3f} / {float(inter.get('candidate_paint_p95_ms', 0.0)):.3f} / {float(inter.get('candidate_paint_max_ms', 0.0)):.3f} ms |",
+        f"| Frame Budget Violations (>16.7ms / >33.3ms) | {int(inter.get('over_1_frame_count', 0))} ({float(inter.get('over_1_frame_pct', 0.0)):.2f}%) / {int(inter.get('over_2_frames_count', 0))} ({float(inter.get('over_2_frames_pct', 0.0)):.2f}%) |",
+        f"| Async Pending Rate / Rollover Barrier Wait P95 | {float(inter.get('candidates_pending_pct', 0.0)):.1f}% / {float(inter.get('barrier_wait_p95_ms', 0.0)):.3f} ms (n={int(inter.get('barrier_wait_count', 0))}) |",
+        f"| XPC + JSON IPC Overhead (P50 / P95 / Max) | {float(inter.get('xpc_ipc_codec_p50_us', 0.0)):.1f} / {float(inter.get('xpc_ipc_codec_p95_us', 0.0)):.1f} / {float(inter.get('xpc_ipc_codec_max_us', 0.0)):.1f} us |",
+        f"| Engine Decode (P50 / P95 / P99) | {float(inter.get('engine_decode_p50_ms', 0.0)):.3f} / {float(inter.get('engine_decode_p95_ms', 0.0)):.3f} / {float(inter.get('engine_decode_p99_ms', 0.0)):.3f} ms |",
+        f"| Stage-1 ANE Active (P50 / P95) | {float(inter.get('active_stage1_ane_p50_us', 0.0)) / 1000.0:.3f} / {float(inter.get('active_stage1_ane_p95_us', 0.0)) / 1000.0:.3f} ms |",
+        f"| Stage-2 Rescorer Active (P50 / P95) / Skipped | {float(inter.get('active_rescorer_p50_us', 0.0)) / 1000.0:.3f} / {float(inter.get('active_rescorer_p95_us', 0.0)) / 1000.0:.3f} ms / {float(inter.get('rescorer_skipped_pct', 0.0)):.1f}% |",
+        f"| Wire Payload (avg / max) | {float(inter.get('avg_response_json_bytes', 0.0)):.0f} B / {int(inter.get('max_response_json_bytes', 0))} B (avg {float(inter.get('avg_response_candidates', 0.0)):.1f} cands) |",
+        f"| Backspace Prefix-Cache Probe (E2E P50 / P95 / Hit%) | {float(inter.get('backspace_e2e_p50_ms', 0.0)):.3f} / {float(inter.get('backspace_e2e_p95_ms', 0.0)):.3f} ms / {float(inter.get('backspace_cache_hit_pct', 0.0)):.1f}% (n={int(inter.get('backspace_keystrokes', 0))}) |",
+        f"| Burst 2x8 Contention (P50 / P95 / LockWait P95) | {float(inter.get('burst_p50_ms', 0.0)):.3f} / {float(inter.get('burst_p95_ms', 0.0)):.3f} ms / {float(inter.get('burst_lock_wait_p95_us', 0.0)):.1f} us |",
+        "",
+    ]
+    bucket_hits = inter.get("rescorer_bucket_hits") or {}
+    if bucket_hits:
+        hit_str = ", ".join(f"`{k}`={v}" for k, v in sorted(bucket_hits.items()))
+        lines.append(f"- Stage-2 Bucket Hits: {hit_str}")
+        lines.append("")
+    len_buckets = inter.get("length_buckets") or []
+    if len_buckets:
+        lines.extend([
+            "| Keystroke Length Bucket | N | Echo P50 (ms) | Echo P95 (ms) | Max (ms) | >16.7ms |",
+            "|---|---:|---:|---:|---:|---:|",
+        ])
+        for b in len_buckets:
+            lines.append(
+                f"| `{b.get('bucket', '')}` | {int(b.get('count', 0))} "
+                f"| {float(b.get('p50_ms', 0.0)):.3f} | {float(b.get('p95_ms', 0.0)):.3f} "
+                f"| {float(b.get('max_ms', 0.0)):.3f} | {int(b.get('over_1_frame', 0))} |"
+            )
+        lines.append("")
+    return lines
+
+
 def _render_fingerprint_lines(fingerprint: Optional[Dict[str, Any]]) -> List[str]:
     if not isinstance(fingerprint, dict):
         return []
@@ -393,6 +499,8 @@ def build_scorecard_markdown(
     comparison: Optional[Dict[str, Any]] = None,
     fingerprint: Optional[Dict[str, Any]] = None,
     fluency_4way: Optional[Dict[str, StaticSystemMetrics]] = None,
+    trace_summaries: Optional[Dict[str, Dict[str, Any]]] = None,
+    interaction_summary: Optional[Dict[str, Any]] = None,
 ) -> str:
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     passed_hard = sum(1 for g in hard_gates if g.passed)
@@ -524,9 +632,11 @@ def build_scorecard_markdown(
                 ])
             if ds_name in {wild_dataset_name, multisource_dataset_name, "benchmark_wild_blind", "benchmark_cn_hijack_guard"}:
                 lines.extend(_build_static_category_breakdown_lines(ds_name, ds_results))
+            if trace_summaries and ds_name in trace_summaries:
+                lines.extend(_render_trace_dropoff_lines(ds_name, trace_summaries[ds_name]))
 
     # Dimension 2
-    if streaming_results or wild_streaming_results:
+    if streaming_results or wild_streaming_results or interaction_summary:
         lines.extend(["## Dimension 2 — Streaming Keystroke Replay", ""])
     if streaming_results:
         lines.extend([
@@ -603,6 +713,9 @@ def build_scorecard_markdown(
                     f"| {esc_md(ev['prev_top1'])} | {esc_md(ev['curr_top1'])} | {ev['case_flickers']}/{ev['case_transitions']} |"
                 )
         lines.append("")
+
+    if interaction_summary:
+        lines.extend(_render_interaction_lines(interaction_summary))
 
     # Dimension 3
     if fluency_full is not None:
@@ -1023,6 +1136,8 @@ def build_json_payload(
     fingerprint: Optional[Dict[str, Any]] = None,
     fluency_4way: Optional[Dict[str, StaticSystemMetrics]] = None,
     case_outcomes: Optional[Dict[str, Dict[str, Dict[str, Any]]]] = None,
+    trace_summaries: Optional[Dict[str, Dict[str, Any]]] = None,
+    interaction_summary: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     static_json: Dict[str, Dict[str, Any]] = {
         ds_name: {sys_name: _static_metric_to_dict(m) for sys_name, m in ds_map.items()}
@@ -1067,5 +1182,7 @@ def build_json_payload(
         "paragraph": paragraph_summary,
         "external_cs": external_cs_summary,
         "case_outcomes": case_outcomes,
+        "trace_summaries": trace_summaries,
+        "interaction": interaction_summary,
         "comparison": comparison,
     }

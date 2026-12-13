@@ -796,6 +796,154 @@ class TestEvalSuiteContract(unittest.TestCase):
             self.assertFalse(payload["fingerprint"]["hotwords_audit"]["per_case_hotwords_applied"])
             self.assertIn("benchmark_cn_hijack_guard", payload["static"])
 
+    def test_trace_dropoff_and_interaction_benchmark_wiring(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            bench_bin = tmp / "mixed-bench"
+            bench_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            lexicon_bin = tmp / "lexicon.bin"
+            lexicon_bin.write_bytes(b"MXLEX01")
+            scheme = tmp / "xiaohe.json"
+            scheme.write_text("{}", encoding="utf-8")
+            models_dir = tmp / "neural"
+            models_dir.mkdir()
+            (models_dir / "decoder.mlmodelc").mkdir()
+
+            heldout_ds = tmp / "heldout.jsonl"
+            heldout_ds.write_text(
+                json.dumps({"id": "h1", "category": "short_code_disambig_en", "context": "", "raw_code": "goxp", "expected": "Go 写"}, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            sessions_ds = tmp / "sessions.jsonl"
+            sessions_ds.write_text(json.dumps({"id": "s1", "category": "one_shot_correction", "steps": []}) + "\n", encoding="utf-8")
+            formatting_ds = tmp / "formatting.jsonl"
+            formatting_ds.write_text(json.dumps({"id": "f1", "category": "pangu_spacing", "text": "a", "expected": "a"}) + "\n", encoding="utf-8")
+
+            seen_modes = []
+            seen_trace_flags = []
+
+            def fake_subproc(cmd, **_kwargs):
+                if "--help" in cmd:
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        stdout="--mode --lexicon-bin --scheme --dataset --models-dir --output --summary-json --trace-json --gap-ms --stream-limit --strict-assets",
+                        stderr="",
+                    )
+                mode = cmd[cmd.index("--mode") + 1]
+                seen_modes.append(mode)
+                out_p = Path(cmd[cmd.index("--output") + 1]) if "--output" in cmd else None
+                sum_p = Path(cmd[cmd.index("--summary-json") + 1]) if "--summary-json" in cmd else None
+                trace_p = Path(cmd[cmd.index("--trace-json") + 1]) if "--trace-json" in cmd else None
+                if trace_p is not None:
+                    seen_trace_flags.append((mode, str(trace_p)))
+                    trace_p.write_text(
+                        json.dumps({
+                            "total_cases": 1,
+                            "outcome_counts": {"dropped_at_merge_budget": 1},
+                            "stage_recall_exact": {"rawBeam": 1, "sanitized": 1, "mergedPool": 1, "rescored": 0, "final": 0},
+                            "stage_recall_ci": {"rawBeam": 1, "sanitized": 1, "mergedPool": 1, "rescored": 0, "final": 0},
+                            "in_rescorer_budget_exact": 0,
+                            "in_rescorer_budget_ci": 0,
+                            "error_cases": [{"id": "h1", "category": "short_code_disambig_en", "analysis": {"outcome": "dropped_at_merge_budget"}}],
+                        }),
+                        encoding="utf-8",
+                    )
+                if mode == "static" and out_p and sum_p:
+                    out_p.write_text(json.dumps({"id": "h1", "predicted": "过写", "exact": False, "case_insensitive_exact": False, "cer_edits": 1, "top_candidates": ["过写"], "latency_ms": 5.0}) + "\n", encoding="utf-8")
+                    sum_p.write_text(json.dumps({"total": 1, "top1": 0, "top5": 0, "p50_ms": 5.0, "p95_ms": 6.0}), encoding="utf-8")
+                elif mode == "streaming" and sum_p:
+                    sum_p.write_text(json.dumps({"total_cases": 1, "total_keystrokes": 4, "preedit_fidelity": 1.0, "preedit_fidelity_hits": 4, "prefix_stability": 1.0, "even_to_odd_stability": 1.0, "candidate_monotonicity": 1.0, "monotonic_hits": 4, "keystroke_p50_us": 6000.0, "keystroke_p95_us": 7000.0, "keystroke_p99_us": 8000.0}), encoding="utf-8")
+                elif mode == "interaction" and sum_p:
+                    self.assertIn("--gap-ms", cmd)
+                    self.assertEqual(cmd[cmd.index("--gap-ms") + 1], "40")
+                    sum_p.write_text(
+                        json.dumps({
+                            "mode": "interaction",
+                            "total_cases": 1,
+                            "total_keystrokes": 4,
+                            "candidate_limit": 210,
+                            "gap_ms": 40,
+                            "cold_handshake_ms": 12.3,
+                            "first_keystroke_ms": 8.4,
+                            "echo_p50_ms": 0.42,
+                            "echo_p95_ms": 0.85,
+                            "echo_max_ms": 1.12,
+                            "candidate_paint_p50_ms": 6.8,
+                            "candidate_paint_p95_ms": 9.1,
+                            "candidate_paint_max_ms": 11.2,
+                            "candidates_pending_pct": 75.0,
+                            "barrier_wait_count": 2,
+                            "barrier_wait_p95_ms": 4.2,
+                            "xpc_ipc_codec_p50_us": 180.0,
+                            "xpc_ipc_codec_p95_us": 290.0,
+                            "xpc_ipc_codec_max_us": 410.0,
+                            "engine_decode_p50_ms": 6.2,
+                            "engine_decode_p95_ms": 8.5,
+                            "engine_decode_p99_ms": 9.9,
+                            "active_stage1_ane_p50_us": 2400.0,
+                            "active_stage1_ane_p95_us": 3100.0,
+                            "active_rescorer_p50_us": 3900.0,
+                            "active_rescorer_p95_us": 5100.0,
+                            "rescorer_skipped_pct": 12.5,
+                            "rescorer_bucket_hits": {"f_48_32": 3, "f_64_40": 1},
+                            "over_1_frame_count": 0,
+                            "over_1_frame_pct": 0.0,
+                            "over_2_frames_count": 0,
+                            "over_2_frames_pct": 0.0,
+                            "avg_response_candidates": 42.0,
+                            "avg_response_json_bytes": 6200.0,
+                            "max_response_json_bytes": 12000,
+                            "backspace_keystrokes": 3,
+                            "backspace_e2e_p50_ms": 0.35,
+                            "backspace_e2e_p95_ms": 0.60,
+                            "backspace_cache_hit_pct": 100.0,
+                            "burst_p50_ms": 0.55,
+                            "burst_p95_ms": 1.25,
+                            "burst_lock_wait_p95_us": 45.0,
+                            "length_buckets": [{"bucket": "3-4", "count": 4, "p50_ms": 0.42, "p95_ms": 0.85, "max_ms": 1.12, "over_1_frame": 0}],
+                        }),
+                        encoding="utf-8",
+                    )
+                elif mode == "session" and sum_p:
+                    sum_p.write_text(json.dumps({"total": 1, "passed": 1, "pass_rate": 1.0, "post_mutation_passed": 1, "effective_learning_pass_rate": 1.0}), encoding="utf-8")
+                elif mode == "formatting" and sum_p:
+                    sum_p.write_text(json.dumps({"total": 1, "passed": 1, "pass_rate": 1.0, "categories": {}}), encoding="utf-8")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            out_md = tmp / "quick.md"
+            out_json = tmp / "quick.json"
+            with mock.patch("mixed_ml.eval_suite.runners.subprocess.run", side_effect=fake_subproc), mock.patch(
+                "mixed_ml.eval_suite.models.DEFAULT_STATIC_DATASETS", [("benchmark_heldout", heldout_ds)]
+            ):
+                rc = main([
+                    "--profile", "quick",
+                    "--bench-bin", str(bench_bin),
+                    "--lexicon-bin", str(lexicon_bin),
+                    "--scheme", str(scheme),
+                    "--models-dir", str(models_dir),
+                    "--streaming-dataset", str(heldout_ds),
+                    "--fluency-dataset", str(tmp / "missing_fl.jsonl"),
+                    "--sessions-dataset", str(sessions_ds),
+                    "--formatting-dataset", str(formatting_ds),
+                    "--with-interaction",
+                    "--interaction-gap-ms", "40",
+                    "--no-archive",
+                    "--output", str(out_md),
+                    "--json-output", str(out_json),
+                ])
+            self.assertEqual(rc, 0)
+            self.assertIn("interaction", seen_modes)
+            self.assertEqual(len(seen_trace_flags), 1)
+            md_text = out_md.read_text(encoding="utf-8")
+            payload = json.loads(out_json.read_text(encoding="utf-8"))
+            self.assertIn("Candidate Lifecycle & Stage Drop-Off Attribution (`benchmark_heldout`)", md_text)
+            self.assertIn("dropped_at_merge_budget", md_text)
+            self.assertIn("Real Mach XPC Interaction Benchmark", md_text)
+            self.assertIn("Backspace Prefix-Cache Probe", md_text)
+            self.assertIn("benchmark_heldout", payload["trace_summaries"])
+            self.assertEqual(payload["interaction"]["gap_ms"], 40)
+
 
 if __name__ == "__main__":
     unittest.main()

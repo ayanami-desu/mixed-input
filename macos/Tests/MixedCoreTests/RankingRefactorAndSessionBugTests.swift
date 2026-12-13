@@ -647,4 +647,96 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
             2
         )
     }
+
+    func testLanguageIntentClassifierAndLongClauseEnMergeBudgetProtection() {
+        // 1. Classifier probability ordering: ASCII + Shift + englishHeavy >> balanced CJK >> chineseHeavy CJK
+        let strongEn = LanguageIntentClassifier.estimate(LanguageIntentInputs(
+            rawCode: "Go",
+            precedingText: "use ",
+            appPrior: .englishHeavy,
+            hasExactLexiconEn: true,
+            hasExactLexiconCn: true,
+            hasUserEnMemory: false,
+            hasActiveEnTopic: true,
+            hasWorkspaceEnMatch: false,
+            stage1EnMargin: 1.5
+        ))
+        let pureCn = LanguageIntentClassifier.estimate(LanguageIntentInputs(
+            rawCode: "nihk",
+            precedingText: "我们今天",
+            appPrior: .chineseHeavy,
+            hasExactLexiconEn: false,
+            hasExactLexiconCn: true,
+            hasUserEnMemory: false,
+            hasActiveEnTopic: false,
+            hasWorkspaceEnMatch: false,
+            stage1EnMargin: -5.0
+        ))
+        XCTAssertGreaterThan(strongEn.englishProbability, 0.9)
+        XCTAssertTrue(strongEn.shouldProtectEnRescorerSlot)
+        XCTAssertLessThan(pureCn.englishProbability, 0.15)
+        XCTAssertFalse(pureCn.shouldProtectEnRescorerSlot)
+        XCTAssertTrue(pureCn.shouldProtectCnRescorerSlot)
+
+        // 2. CandidateMerger promotes a clean Stage-1 mixed-EN hypothesis sitting outside headKeep (rank 6)
+        //    into the Stage-2 rescorer budget (<= 8) when the head is purely Chinese.
+        let mem = UserMemory()
+        let snap = mem.snapshot()
+        let rawCode = "tsbmyibccole"
+        let fsa: [NeuralEngine.FsaCandidate] = [
+            makeFsa(text: "通编译报错了", score: 0.2, consumed: rawCode.count),
+            makeFsa(text: "同编译报错了", score: 0.0, consumed: rawCode.count),
+            makeFsa(text: "统编译报错了", score: -0.2, consumed: rawCode.count),
+            makeFsa(text: "痛编译报错了", score: -0.4, consumed: rawCode.count),
+            makeFsa(text: "铜编译报错了", score: -0.6, consumed: rawCode.count),
+            makeFsa(text: "童编译报错了", score: -0.8, consumed: rawCode.count),
+            makeFsa(text: "TS 编译报错了", score: -1.05, hasEn: true, consumed: rawCode.count, nSwitches: 1, nSpaces: 1, cnRatio: 0.6),
+        ]
+        let merged = CandidateMerger.merge(
+            fsaCands: fsa,
+            subEditFsa: [],
+            fallbackFullSpan: [],
+            rawCode: rawCode,
+            rawLower: rawCode,
+            context: TypingContext(precedingText: "", appPrior: .balanced),
+            memSnap: snap,
+            rescorerBudget: 8,
+            hasUnknownEn: { _ in false },
+            userContextMargin: { _, _, _ in 0.0 }
+        )
+        let enIdx = merged.mergedFsa.firstIndex(where: { $0.text == "TS 编译报错了" })
+        XCTAssertNotNil(enIdx)
+        XCTAssertLessThan(enIdx ?? 99, 8, "Clean mixed-EN hypothesis should be promoted into Stage-2 rescorer budget")
+    }
+
+    func testModelAssetManifestVerifiesBundleDirectories() throws {
+        let fm = FileManager.default
+        let tmpDir = fm.temporaryDirectory.appendingPathComponent("manifest_dir_test_\(UUID().uuidString)")
+        let bundleDir = tmpDir.appendingPathComponent("decoder.mlmodelc")
+        try fm.createDirectory(at: bundleDir.appendingPathComponent("weights"), withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmpDir) }
+
+        let weightFile = bundleDir.appendingPathComponent("weights/weight.bin")
+        try Data("v1-weights".utf8).write(to: weightFile)
+        try Data("{\"net\":1}".utf8).write(to: bundleDir.appendingPathComponent("model.mil"))
+
+        let bundleHash = try XCTUnwrap(ModelAssetManifest.sha256Hex(ofDirectory: bundleDir))
+        let manifest = ModelAssetManifest(
+            decoderVersion: "v1",
+            rescorerVersion: "v1",
+            checksums: ["decoder.mlmodelc": bundleHash]
+        )
+        let manifestData = try JSONEncoder().encode(manifest)
+        try manifestData.write(to: tmpDir.appendingPathComponent(ModelAssetManifest.fileName))
+
+        XCTAssertEqual(ModelAssetManifest.loadAndVerify(in: tmpDir), .verified(manifest))
+
+        // Mutating a file inside `.mlmodelc` must be caught as a checksum mismatch.
+        try Data("v2-tampered".utf8).write(to: weightFile)
+        if case .mismatch(_, let issues) = ModelAssetManifest.loadAndVerify(in: tmpDir) {
+            XCTAssertTrue(issues.contains(where: { $0.contains("decoder.mlmodelc") && $0.contains("mismatch") }))
+        } else {
+            XCTFail("Expected manifest mismatch after mutating .mlmodelc directory contents")
+        }
+    }
 }

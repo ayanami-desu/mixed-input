@@ -15,6 +15,45 @@ INSTALLED_XPC_DIR="${INSTALLED_APP}/Contents/XPCServices"
 INSTALLED_XPC="${INSTALLED_XPC_DIR}/MixedInputEngine.xpc"
 
 if [ "${1:-}" = "--models-only" ]; then
+  MODELS_NEURAL_DIR="${HOME}/Library/Application Support/MixedInput/models/neural"
+  MANIFEST_PATH="${MODELS_NEURAL_DIR}/manifest.json"
+  if [ -f "${MANIFEST_PATH}" ]; then
+    echo "=== [Preflight] 校验 ${MANIFEST_PATH} 资产完整性 ==="
+    python3 - "${MODELS_NEURAL_DIR}" "${MANIFEST_PATH}" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+
+model_dir = Path(sys.argv[1])
+manifest = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+checksums = manifest.get("checksums") or {}
+issues = []
+for name, expected in sorted(checksums.items()):
+    expected = str(expected).strip().lower()
+    if not expected:
+        continue
+    target = model_dir / name
+    if not target.exists():
+        issues.append(f"{name}: missing")
+        continue
+    if target.is_dir():
+        h = hashlib.sha256()
+        files = sorted(p for p in target.rglob("*") if p.is_file() and not p.name.startswith("."))
+        for f in files:
+            h.update(f.relative_to(target).as_posix().encode("utf-8") + b"\x00")
+            h.update(f.read_bytes() + b"\x00")
+        actual = h.hexdigest()
+    else:
+        actual = hashlib.sha256(target.read_bytes()).hexdigest()
+    if actual != expected:
+        issues.append(f"{name}: sha256 mismatch (expected {expected[:12]}, got {actual[:12]})")
+if issues:
+    print("ERROR: manifest.json 校验失败，已中止热重载:", file=sys.stderr)
+    for item in issues:
+        print("  -", item, file=sys.stderr)
+    sys.exit(1)
+print(f"OK: manifest.json 校验通过（{len(checksums)} 项资产一致）。")
+PY
+  fi
   echo "=== [Hot-Reload Models] 向运行中的 MixedInputEngine.xpc 发送热重载通知 ==="
   swift - <<'SWIFT'
 import Foundation

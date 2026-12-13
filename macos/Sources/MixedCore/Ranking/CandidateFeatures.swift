@@ -25,6 +25,7 @@ public struct CandidateFeatures: Sendable, Equatable {
     public let hotwordBoost: Double
     public let workspaceBoost: Double
     public let typoPenalty: Double
+    public let languagePrior: Double
 
     public init(
         decoderScore: Double,
@@ -42,7 +43,8 @@ public struct CandidateFeatures: Sendable, Equatable {
         appPriorDelta: Double,
         hotwordBoost: Double,
         workspaceBoost: Double,
-        typoPenalty: Double
+        typoPenalty: Double,
+        languagePrior: Double = 0.5
     ) {
         self.decoderScore = decoderScore
         self.rescorerScore = rescorerScore
@@ -60,6 +62,7 @@ public struct CandidateFeatures: Sendable, Equatable {
         self.hotwordBoost = hotwordBoost
         self.workspaceBoost = workspaceBoost
         self.typoPenalty = typoPenalty
+        self.languagePrior = languagePrior
     }
 
     /// Extract observable ranking features from a merged FSA candidate and contextual signals.
@@ -78,7 +81,8 @@ public struct CandidateFeatures: Sendable, Equatable {
         forgotten: Bool,
         userMargin: Double,
         topicCache: Double,
-        userBoostCount: Int
+        userBoostCount: Int,
+        languagePrior: Double = 0.5
     ) -> CandidateFeatures {
         let typoPenalty: Double = (enableTypoRescue && fc.hasEn && !isKnownCleanEn && !isUserHotword && !isWorkspaceSafe) ? 3.2 : 0.0
 
@@ -148,7 +152,8 @@ public struct CandidateFeatures: Sendable, Equatable {
             appPriorDelta: appPriorDelta,
             hotwordBoost: hotwordBoost,
             workspaceBoost: workspaceBoost,
-            typoPenalty: typoPenalty
+            typoPenalty: typoPenalty,
+            languagePrior: languagePrior
         )
     }
 
@@ -353,7 +358,8 @@ enum CandidateRanker {
                 forgotten: forgotten,
                 userMargin: effectiveMarginScore,
                 topicCache: effectiveTopicCache,
-                userBoostCount: max(0, boostCount)
+                userBoostCount: max(0, boostCount),
+                languagePrior: mergeResult.languageIntent.englishProbability
             )
 
             let scoreMode: CandidateFeatures.CalibratedScoreMode
