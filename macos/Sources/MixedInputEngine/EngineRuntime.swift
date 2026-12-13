@@ -113,8 +113,23 @@ final class EngineRuntime: @unchecked Sendable {
             forName: Notification.Name(MixedInputEngineXPC.reloadNotificationName),
             object: nil,
             queue: nil
-        ) { [weak self] _ in
-            _ = self?.reloadEngineSync()
+        ) { [weak self] note in
+            let requestID = (note.object as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            DispatchQueue.global(qos: .userInitiated).async {
+                guard let self else { return }
+                let status = self.reloadEngineSync()
+                guard let requestID, !requestID.isEmpty else { return }
+                let reply = EngineReloadNotificationReply(requestID: requestID, status: status)
+                if let data = try? JSONEncoder().encode(reply),
+                   let payload = String(data: data, encoding: .utf8) {
+                    DistributedNotificationCenter.default().postNotificationName(
+                        Notification.Name(MixedInputEngineXPC.reloadResultNotificationName),
+                        object: payload,
+                        userInfo: nil,
+                        deliverImmediately: true
+                    )
+                }
+            }
         }
 
         rebuildEngineLocked()

@@ -1,30 +1,98 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Zero-disconnect hot-update for MixedInputEngine.xpc and/or external models.
+# Zero-disconnect hot-update for MixedInputEngine.xpc and/or external neural models.
 # NEVER kills or restarts `MixedInputApp` (`IMKServer`), so open Electron/Chrome/IDE windows
 # keep their active IMKClient connections intact!
 #
 # Usage:
-#   bash scripts/hot_update_engine.sh               # Rebuild & hot-swap MixedInputEngine.xpc code
-#   bash scripts/hot_update_engine.sh --models-only # Trigger in-place model/lexicon reload (no rebuild)
+#   bash scripts/hot_update_engine.sh                                 # Rebuild & hot-swap MixedInputEngine.xpc code
+#   bash scripts/hot_update_engine.sh --models-only                   # Synchronously verify & reload active models/neural
+#   bash scripts/hot_update_engine.sh --models-staging <dir>          # Atomic versioned bundle swap + sync verify + auto-rollback
+#   bash scripts/hot_update_engine.sh --models-only --models-staging <dir> [--timeout <sec>]
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 INSTALLED_APP="${HOME}/Library/Input Methods/MixedInput.app"
 INSTALLED_XPC_DIR="${INSTALLED_APP}/Contents/XPCServices"
 INSTALLED_XPC="${INSTALLED_XPC_DIR}/MixedInputEngine.xpc"
+APP_SUPPORT_DIR="${MIXEDINPUT_APP_SUPPORT_DIR:-${HOME}/Library/Application Support/MixedInput}"
+MODELS_ROOT="${APP_SUPPORT_DIR}/models"
+MODELS_NEURAL_DIR="${MODELS_ROOT}/neural"
+XIAOHE_SCHEME="${REPO_ROOT}/config/shuangpin/xiaohe.json"
 
-if [ "${1:-}" = "--models-only" ]; then
-  MODELS_NEURAL_DIR="${HOME}/Library/Application Support/MixedInput/models/neural"
-  MANIFEST_PATH="${MODELS_NEURAL_DIR}/manifest.json"
-  if [ -f "${MANIFEST_PATH}" ]; then
-    echo "=== [Preflight] 校验 ${MANIFEST_PATH} 资产完整性 ==="
-    python3 - "${MODELS_NEURAL_DIR}" "${MANIFEST_PATH}" <<'PY'
+MODE="binary"
+STAGING_DIR=""
+RELOAD_TIMEOUT="20"
+
+usage() {
+  cat >&2 <<'EOF'
+Usage:
+  bash scripts/hot_update_engine.sh
+  bash scripts/hot_update_engine.sh --models-only [--timeout <sec>]
+  bash scripts/hot_update_engine.sh [--models-only] --models-staging <dir> [--timeout <sec>]
+EOF
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --models-only)
+      MODE="models"
+      shift
+      ;;
+    --models-staging)
+      if [ "$#" -lt 2 ]; then
+        echo "ERROR: --models-staging requires a directory path" >&2
+        usage
+        exit 64
+      fi
+      MODE="models"
+      STAGING_DIR="$2"
+      shift 2
+      ;;
+    --timeout)
+      if [ "$#" -lt 2 ]; then
+        echo "ERROR: --timeout requires a positive number" >&2
+        usage
+        exit 64
+      fi
+      RELOAD_TIMEOUT="$2"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "ERROR: Unknown argument: $1" >&2
+      usage
+      exit 64
+      ;;
+  esac
+done
+
+verify_manifest_dir() {
+  local target_dir="$1"
+  local manifest_path="${target_dir}/manifest.json"
+  if [ ! -d "${target_dir}" ]; then
+    echo "ERROR: 模型目录不存在: ${target_dir}" >&2
+    return 1
+  fi
+  if [ ! -f "${manifest_path}" ]; then
+    return 0
+  fi
+  echo "=== [Preflight] 校验 ${manifest_path} 资产完整性 ==="
+  python3 - "${target_dir}" "${manifest_path}" <<'PY'
 import hashlib, json, sys
 from pathlib import Path
 
 model_dir = Path(sys.argv[1])
-manifest = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+manifest_path = Path(sys.argv[2])
+try:
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+except Exception as exc:
+    print(f"ERROR: manifest.json JSON 解析失败: {exc}", file=sys.stderr)
+    sys.exit(1)
+
 checksums = manifest.get("checksums") or {}
 issues = []
 for name, expected in sorted(checksums.items()):
@@ -38,6 +106,9 @@ for name, expected in sorted(checksums.items()):
     if target.is_dir():
         h = hashlib.sha256()
         files = sorted(p for p in target.rglob("*") if p.is_file() and not p.name.startswith("."))
+        if not files:
+            issues.append(f"{name}: empty directory")
+            continue
         for f in files:
             h.update(f.relative_to(target).as_posix().encode("utf-8") + b"\x00")
             h.update(f.read_bytes() + b"\x00")
@@ -53,18 +124,192 @@ if issues:
     sys.exit(1)
 print(f"OK: manifest.json 校验通过（{len(checksums)} 项资产一致）。")
 PY
+}
+
+compute_bundle_sha12() {
+  local target_dir="$1"
+  python3 - "${target_dir}" <<'PY'
+import hashlib, sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+manifest = root / "manifest.json"
+h = hashlib.sha256()
+if manifest.is_file():
+    h.update(manifest.read_bytes())
+else:
+    files = sorted(p for p in root.rglob("*") if p.is_file() and not p.name.startswith("."))
+    for f in files:
+        h.update(f.relative_to(root).as_posix().encode("utf-8") + b"\x00")
+        h.update(f.read_bytes() + b"\x00")
+print(h.hexdigest()[:12])
+PY
+}
+
+atomic_switch_symlink() {
+  local link_target="$1"
+  local link_path="$2"
+  local tmp_link="${MODELS_ROOT}/.neural.link.$$.${RANDOM}"
+  rm -f "${tmp_link}"
+  ln -s "${link_target}" "${tmp_link}"
+  # Direct POSIX rename(2) atomically replaces an existing symlink pointing to a directory
+  # without dereferencing the destination symlink (unlike BSD `mv`).
+  python3 - "${tmp_link}" "${link_path}" <<'PY'
+import os, sys
+os.replace(sys.argv[1], sys.argv[2])
+PY
+}
+
+resolve_control_bin() {
+  if [ -n "${MIXEDINPUT_CONTROL_BIN:-}" ]; then
+    if [ ! -x "${MIXEDINPUT_CONTROL_BIN}" ]; then
+      echo "ERROR: MIXEDINPUT_CONTROL_BIN is not executable: ${MIXEDINPUT_CONTROL_BIN}" >&2
+      return 1
+    fi
+    echo "${MIXEDINPUT_CONTROL_BIN}"
+    return 0
   fi
-  echo "=== [Hot-Reload Models] 向运行中的 MixedInputEngine.xpc 发送热重载通知 ==="
-  swift - <<'SWIFT'
-import Foundation
-DistributedNotificationCenter.default().postNotificationName(
-    Notification.Name("io.mixedinput.reloadEngine"),
-    object: nil,
-    userInfo: nil,
-    deliverImmediately: true
-)
-SWIFT
-  echo "OK: 已触发热重载（MixedInputApp 与 MixedInputEngine 均未重启）。"
+
+  local debug_bin="${REPO_ROOT}/macos/.build/debug/mixed-engine-control"
+  local release_bin="${REPO_ROOT}/macos/.build/release/mixed-engine-control"
+  local src_main="${REPO_ROOT}/macos/Sources/MixedEngineControl/main.swift"
+  local src_xpc="${REPO_ROOT}/macos/Sources/MixedCore/XPC/EngineXPCProtocol.swift"
+
+  if [ -x "${release_bin}" ] && [ "${release_bin}" -nt "${src_main}" ] && [ "${release_bin}" -nt "${src_xpc}" ]; then
+    echo "${release_bin}"
+    return 0
+  fi
+  if [ -x "${debug_bin}" ] && [ "${debug_bin}" -nt "${src_main}" ] && [ "${debug_bin}" -nt "${src_xpc}" ]; then
+    echo "${debug_bin}"
+    return 0
+  fi
+
+  echo "=== [Control CLI] 编译同步热重载校验工具 mixed-engine-control ===" >&2
+  (cd "${REPO_ROOT}/macos" && swift build --product mixed-engine-control >&2)
+  if [ ! -x "${debug_bin}" ]; then
+    echo "ERROR: 编译后未找到 ${debug_bin}" >&2
+    return 1
+  fi
+  echo "${debug_bin}"
+}
+
+is_live_engine_running() {
+  case "${MIXEDINPUT_RELOAD_MODE:-auto}" in
+    live)
+      return 0
+      ;;
+    offline)
+      return 1
+      ;;
+    auto)
+      pgrep -x MixedInputEngine >/dev/null 2>&1
+      return $?
+      ;;
+    *)
+      echo "ERROR: Invalid MIXEDINPUT_RELOAD_MODE='${MIXEDINPUT_RELOAD_MODE}'" >&2
+      return 1
+      ;;
+  esac
+}
+
+verify_and_reload_neural() {
+  local control_bin="$1"
+  if is_live_engine_running; then
+    echo "=== [Sync Reload] 向运行中的 MixedInputEngine.xpc 发起同步重载并校验 neural 状态 ==="
+    "${control_bin}" reload --timeout "${RELOAD_TIMEOUT}" --require-engine neural
+  else
+    echo "=== [Offline Verify] MixedInputEngine 当前未运行，执行本地 NeuralEngine 完整加载校验 ==="
+    "${control_bin}" verify-bundle --models-dir "${MODELS_NEURAL_DIR}" --scheme "${XIAOHE_SCHEME}"
+  fi
+}
+
+if [ "${MODE}" = "models" ]; then
+  CONTROL_BIN="$(resolve_control_bin)"
+  PREV_LINK_TARGET=""
+  DID_SWAP_SYMLINK="0"
+  ACTIVE_VERSIONED_NAME=""
+
+  if [ -n "${STAGING_DIR}" ]; then
+    if [ ! -d "${STAGING_DIR}" ]; then
+      echo "ERROR: --models-staging 目录不存在: ${STAGING_DIR}" >&2
+      exit 1
+    fi
+    if [ ! -d "${STAGING_DIR}/decoder.mlmodelc" ]; then
+      echo "ERROR: staging 目录缺少 decoder.mlmodelc: ${STAGING_DIR}" >&2
+      exit 1
+    fi
+
+    # 1. Verify manifest checksums in staging BEFORE touching live models/neural.
+    verify_manifest_dir "${STAGING_DIR}"
+
+    mkdir -p "${MODELS_ROOT}"
+    BUNDLE_SHA12="$(compute_bundle_sha12 "${STAGING_DIR}")"
+    ACTIVE_VERSIONED_NAME="neural-${BUNDLE_SHA12}"
+    if [ -L "${MODELS_NEURAL_DIR}" ]; then
+      CURRENT_TARGET="$(readlink "${MODELS_NEURAL_DIR}")"
+      if [ "${CURRENT_TARGET}" = "${ACTIVE_VERSIONED_NAME}" ] || [ "${CURRENT_TARGET}" = "${MODELS_ROOT}/${ACTIVE_VERSIONED_NAME}" ]; then
+        ACTIVE_VERSIONED_NAME="neural-${BUNDLE_SHA12}-$(date +%Y%m%d%H%M%S)-$$"
+      fi
+    fi
+
+    VERSIONED_DIR="${MODELS_ROOT}/${ACTIVE_VERSIONED_NAME}"
+    TMP_STAGE_DIR="${MODELS_ROOT}/.${ACTIVE_VERSIONED_NAME}.staging.$$"
+    rm -rf "${TMP_STAGE_DIR}"
+    echo "=== [Atomic Stage] 拷贝模型包至版本目录 ${VERSIONED_DIR} ==="
+    ditto "${STAGING_DIR}" "${TMP_STAGE_DIR}"
+    verify_manifest_dir "${TMP_STAGE_DIR}"
+
+    rm -rf "${VERSIONED_DIR}"
+    mv "${TMP_STAGE_DIR}" "${VERSIONED_DIR}"
+
+    # 2. Record previous bundle target; cleanly migrate legacy plain directory only on staging swap.
+    if [ -L "${MODELS_NEURAL_DIR}" ]; then
+      PREV_LINK_TARGET="$(readlink "${MODELS_NEURAL_DIR}")"
+    elif [ -d "${MODELS_NEURAL_DIR}" ]; then
+      MIGRATED_NAME="neural-legacy-$(date +%Y%m%d%H%M%S)-$$"
+      echo "=== [Migrate] 将旧版实体目录 models/neural 迁移为版本目录 ${MIGRATED_NAME} ==="
+      mv "${MODELS_NEURAL_DIR}" "${MODELS_ROOT}/${MIGRATED_NAME}"
+      ln -s "${MIGRATED_NAME}" "${MODELS_NEURAL_DIR}"
+      PREV_LINK_TARGET="${MIGRATED_NAME}"
+    fi
+
+    # 3. Atomically flip models/neural symlink to the new versioned bundle.
+    echo "=== [Atomic Swap] 原子切换 ${MODELS_NEURAL_DIR} -> ${ACTIVE_VERSIONED_NAME} ==="
+    atomic_switch_symlink "${ACTIVE_VERSIONED_NAME}" "${MODELS_NEURAL_DIR}"
+    DID_SWAP_SYMLINK="1"
+  else
+    # Preserve existing --models-only behavior (no forced directory migration),
+    # but strictly preflight-verify manifest + synchronously verify neural reload!
+    if [ ! -e "${MODELS_NEURAL_DIR}" ]; then
+      echo "ERROR: 模型目录不存在: ${MODELS_NEURAL_DIR}" >&2
+      exit 1
+    fi
+    verify_manifest_dir "${MODELS_NEURAL_DIR}"
+  fi
+
+  # 4. Synchronous reload verification with automatic rollback on failure.
+  if ! verify_and_reload_neural "${CONTROL_BIN}"; then
+    echo "ERROR: 模型热重载校验失败（engineKind != neural 或 isReady != true）。" >&2
+    if [ "${DID_SWAP_SYMLINK}" = "1" ] && [ -n "${PREV_LINK_TARGET}" ]; then
+      echo "=== [Auto-Rollback] 正在原子回滚 ${MODELS_NEURAL_DIR} -> ${PREV_LINK_TARGET} ===" >&2
+      atomic_switch_symlink "${PREV_LINK_TARGET}" "${MODELS_NEURAL_DIR}"
+      if is_live_engine_running; then
+        echo "=== [Auto-Rollback] 重新触发引擎同步重载以恢复旧版 neural 模型 ===" >&2
+        if "${CONTROL_BIN}" reload --timeout "${RELOAD_TIMEOUT}" --require-engine neural >&2; then
+          echo "OK: 回滚并恢复旧版 neural 引擎成功（${PREV_LINK_TARGET}）。" >&2
+        else
+          echo "WARNING: 回滚 symlink 已完成，但重新重载旧版引擎仍未通过校验！" >&2
+        fi
+      fi
+    fi
+    exit 1
+  fi
+
+  if [ -n "${ACTIVE_VERSIONED_NAME}" ]; then
+    echo "OK: 原子切换并同步热重载验证通过（bundle=${ACTIVE_VERSIONED_NAME}, MixedInputApp 与 MixedInputEngine 均未重启）。"
+  else
+    echo "OK: 同步热重载验证通过（engineKind=neural, isReady=true；MixedInputApp 与 MixedInputEngine 均未重启）。"
+  fi
   pgrep -fl "MixedInput(App|Engine)" || true
   exit 0
 fi

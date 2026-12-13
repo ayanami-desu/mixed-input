@@ -29,6 +29,11 @@ packageTargets.append(contentsOf: [
         dependencies: ["MixedCore"],
         path: "Sources/MixedBenchCLI"
     ),
+    .executableTarget(
+        name: "MixedEngineControl",
+        dependencies: ["MixedCore"],
+        path: "Sources/MixedEngineControl"
+    ),
     .testTarget(
         name: "MixedCoreTests",
         dependencies: ["MixedCore"],
@@ -44,6 +49,7 @@ let package = Package(
     products: [
         .library(name: "MixedCore", targets: ["MixedCore"]),
         .executable(name: "mixed-bench", targets: ["MixedBenchCLI"]),
+        .executable(name: "mixed-engine-control", targets: ["MixedEngineControl"]),
     ],
     dependencies: [],
     targets: packageTargets

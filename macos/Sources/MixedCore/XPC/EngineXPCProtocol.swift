@@ -3,7 +3,18 @@ import Foundation
 public enum MixedInputEngineXPC {
     public static let serviceName = "io.mixedinput.inputmethod.MixedInputEngine"
     public static let reloadNotificationName = "io.mixedinput.reloadEngine"
+    public static let reloadResultNotificationName = "io.mixedinput.reloadEngineResult"
     public static let protocolVersion = 5
+}
+
+public struct EngineReloadNotificationReply: Sendable, Codable, Equatable {
+    public let requestID: String
+    public let status: EngineStatusResponse
+
+    public init(requestID: String, status: EngineStatusResponse) {
+        self.requestID = requestID
+        self.status = status
+    }
 }
 
 public struct EngineStatusResponse: Sendable, Codable, Equatable {
@@ -126,28 +137,32 @@ public final class EngineXPCClient: @unchecked Sendable {
         return box.wait(timeout: timeout)
     }
 
+    public func reloadEngineSync(timeout: TimeInterval = 15.0) -> EngineStatusResponse? {
+        let conn = activeConnection()
+        let box = ReplyBox<EngineStatusResponse>()
+        let proxy = conn.remoteObjectProxyWithErrorHandler { [weak self] _ in
+            self?.handleConnectionError()
+            box.complete(nil)
+        } as? MixedInputEngineXPCProtocol
+
+        guard let proxy else { return nil }
+        proxy.reloadEngine { [weak self] data in
+            let parsed = try? JSONDecoder().decode(EngineStatusResponse.self, from: data)
+            if parsed != nil {
+                self?.markHandshakeComplete()
+            }
+            box.complete(parsed)
+        }
+        return box.wait(timeout: timeout)
+    }
+
     public func reloadEngineAsync(completion: ((EngineStatusResponse?) -> Void)? = nil) {
         backgroundQueue.async { [weak self] in
             guard let self else {
                 completion?(nil)
                 return
             }
-            let conn = self.activeConnection()
-            let box = ReplyBox<EngineStatusResponse>()
-            let proxy = conn.remoteObjectProxyWithErrorHandler { [weak self] _ in
-                self?.handleConnectionError()
-                box.complete(nil)
-            } as? MixedInputEngineXPCProtocol
-
-            guard let proxy else {
-                completion?(nil)
-                return
-            }
-            proxy.reloadEngine { data in
-                let parsed = try? JSONDecoder().decode(EngineStatusResponse.self, from: data)
-                box.complete(parsed)
-            }
-            let status = box.wait(timeout: 15.0)
+            let status = self.reloadEngineSync(timeout: 15.0)
             completion?(status)
         }
     }
