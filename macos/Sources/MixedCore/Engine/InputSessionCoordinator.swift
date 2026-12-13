@@ -276,7 +276,38 @@ public final class InputSessionHost: @unchecked Sendable {
         var barrierTimedOut: Bool = false
     }
 
+    public enum DecodeLengthBucket: String, CaseIterable, Hashable, Sendable {
+        case len1to2 = "1-2"
+        case len3to4 = "3-4"
+        case len5to8 = "5-8"
+        case len9to16 = "9-16"
+        case len17Plus = "17+"
+
+        public static func bucket(forLength length: Int) -> DecodeLengthBucket {
+            switch length {
+            case ...2: return .len1to2
+            case 3...4: return .len3to4
+            case 5...8: return .len5to8
+            case 9...16: return .len9to16
+            default: return .len17Plus
+            }
+        }
+    }
+
+    public struct AdaptiveDecodeBucketStats: Sendable, Equatable {
+        public var ewmaDecodeMs: Double
+        public var sampleCount: Int
+
+        public init(ewmaDecodeMs: Double, sampleCount: Int) {
+            self.ewmaDecodeMs = ewmaDecodeMs
+            self.sampleCount = sampleCount
+        }
+    }
+
     static let fastSyncWaitBudgetSeconds: TimeInterval = 0.004
+    static let adaptiveSyncWaitThresholdMs: Double = 3.0
+    static let adaptiveSyncWaitWarmupSamples: Int = 2
+    static let adaptiveSyncWaitEWMAAlpha: Double = 0.3
     static let panelBarrierTimeoutSeconds: TimeInterval = 0.120
     static let commitBarrierTimeoutSeconds: TimeInterval = 0.016
     static let specialNonLetterKeyCodes: Set<UInt16> = [
@@ -287,6 +318,7 @@ public final class InputSessionHost: @unchecked Sendable {
     let decodeQueue = DispatchQueue(label: "io.mixedinput.engine.decode", qos: .userInteractive)
     var sessions: [String: SessionState] = [:]
     var activeGenerationBySession: [String: UInt64] = [:]
+    var adaptiveDecodeStatsByBucket: [DecodeLengthBucket: AdaptiveDecodeBucketStats] = [:]
     var nextJobID: UInt64 = 0
     var lastKnownEngine: (any InputEngine)?
     var settings: AppSettingsSnapshot
@@ -328,9 +360,22 @@ public final class InputSessionHost: @unchecked Sendable {
     public func invalidateCache() {
         lock.withLock {
             lastKnownEngine = nil
+            adaptiveDecodeStatsByBucket.removeAll(keepingCapacity: true)
             for key in sessions.keys {
                 sessions[key]?.prefixDecodeCache.removeAll(keepingCapacity: true)
             }
+        }
+    }
+
+    public func adaptiveSyncWaitBudgetSeconds(forCodeLength length: Int) -> TimeInterval {
+        lock.withLock {
+            adaptiveSyncWaitBudgetSecondsLocked(forCodeLength: length)
+        }
+    }
+
+    public func adaptiveDecodeBucketStats(for bucket: DecodeLengthBucket) -> AdaptiveDecodeBucketStats? {
+        lock.withLock {
+            adaptiveDecodeStatsByBucket[bucket]
         }
     }
 

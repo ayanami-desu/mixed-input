@@ -224,6 +224,7 @@ extension InputSessionHost {
 
         // Compute instant provisional markedText (<0.2ms, zero ANE) and enqueue latest-wins DecodeJob
         let provisionalMarkedText = makeMarkedTextUpdateLocked(state: state)
+        let syncWaitBudget = adaptiveSyncWaitBudgetSecondsLocked(forCodeLength: decodeCode.count)
         state.pendingDecodeJob?.markSuperseded()
         nextJobID &+= 1
         let job = DecodeJob(
@@ -247,10 +248,10 @@ extension InputSessionHost {
             self.runDecodeJob(job)
         }
 
-        // Invariant I3: release lock before waiting up to 4 ms!
+        // Invariant I3: release lock before waiting up to adaptive sync-wait budget!
         lock.unlock()
 
-        let finishedInBudget = job.wait(timeoutSeconds: Self.fastSyncWaitBudgetSeconds)
+        let finishedInBudget = syncWaitBudget > 0 ? job.wait(timeoutSeconds: syncWaitBudget) : false
         if finishedInBudget {
             lock.lock()
             guard let freshState = sessions[event.sessionID],
@@ -299,7 +300,8 @@ extension InputSessionHost {
             return .staleDropped(generation: event.generation, sequence: event.sequence)
         }
 
-        // Did not finish within 4 ms: return instant provisional markedText + candidatesPending=true!
+        // Did not finish within adaptive sync-wait budget (or skipped via 0ms budget):
+        // return instant provisional markedText + candidatesPending=true!
         let timings = event.collectTimings ? makeEngineTimings(
             totalNs: DispatchTime.now().uptimeNanoseconds &- tStart,
             lockWaitNs: tLocked &- tStart,
@@ -308,7 +310,11 @@ extension InputSessionHost {
             candidateCount: 0,
             cacheHit: false
         ) : nil
-        InteractionSignposts.end("EngineHandleKeyEvent", spState, detail: "consumed=true pending=1")
+        InteractionSignposts.end(
+            "EngineHandleKeyEvent",
+            spState,
+            detail: "consumed=true pending=1 adaptive_skip=\(syncWaitBudget <= 0 ? 1 : 0)"
+        )
         return ShellActionResponse(
             consumed: true,
             isComposing: true,
@@ -389,6 +395,9 @@ extension InputSessionHost {
         lock.lock()
         if let engine {
             lastKnownEngine = engine
+        }
+        if !wasCancelled {
+            recordDecodeLatencyLocked(codeLength: job.decodeCode.count, decodeNs: decodeNs)
         }
         if var state = sessions[job.sessionID], state.generation == job.generation {
             if !wasCancelled,
@@ -515,6 +524,7 @@ extension InputSessionHost {
             if let engine {
                 lastKnownEngine = engine
             }
+            recordDecodeLatencyLocked(codeLength: decodeCode.count, decodeNs: decodeNs)
             guard var freshState = sessions[sessionID],
                   freshState.generation == generation,
                   (sequence == 0 || freshState.lastSequence == sequence) else {
@@ -663,6 +673,7 @@ extension InputSessionHost {
             saveSessionLocked(state, id: sessionID)
             lock.unlock()
 
+            let tDec0 = DispatchTime.now().uptimeNanoseconds
             let engine = engineProvider()
             let preDecodeVersion = engine?.cacheVersion
             let decodedResult = performDecodeOutsideLock(
@@ -672,11 +683,13 @@ extension InputSessionHost {
                 limit: 210,
                 includePrefixes: true
             )
+            let decodeNs = DispatchTime.now().uptimeNanoseconds &- tDec0
 
             lock.lock()
             if let engine {
                 lastKnownEngine = engine
             }
+            recordDecodeLatencyLocked(codeLength: decodeCode.count, decodeNs: decodeNs)
             guard var freshState = sessions[sessionID],
                   freshState.generation == generation,
                   (sequence == 0 || freshState.lastSequence == sequence) else {
@@ -785,6 +798,33 @@ extension InputSessionHost {
             }
         }
         state.normalPanel.set(Self.fallbackCandidates(rawCode: decodeCode))
+    }
+
+    // MARK: - Per-Bucket Adaptive Sync-Wait Budget
+
+    func recordDecodeLatencyLocked(codeLength: Int, decodeNs: UInt64) {
+        let bucket = DecodeLengthBucket.bucket(forLength: codeLength)
+        let decodeMs = Double(decodeNs) / 1_000_000.0
+        if var existing = adaptiveDecodeStatsByBucket[bucket] {
+            let alpha = Self.adaptiveSyncWaitEWMAAlpha
+            existing.ewmaDecodeMs = alpha * decodeMs + (1.0 - alpha) * existing.ewmaDecodeMs
+            existing.sampleCount += 1
+            adaptiveDecodeStatsByBucket[bucket] = existing
+        } else {
+            adaptiveDecodeStatsByBucket[bucket] = AdaptiveDecodeBucketStats(
+                ewmaDecodeMs: decodeMs,
+                sampleCount: 1
+            )
+        }
+    }
+
+    func adaptiveSyncWaitBudgetSecondsLocked(forCodeLength length: Int) -> TimeInterval {
+        let bucket = DecodeLengthBucket.bucket(forLength: length)
+        guard let stats = adaptiveDecodeStatsByBucket[bucket],
+              stats.sampleCount >= Self.adaptiveSyncWaitWarmupSamples else {
+            return Self.fastSyncWaitBudgetSeconds
+        }
+        return stats.ewmaDecodeMs > Self.adaptiveSyncWaitThresholdMs ? 0.0 : Self.fastSyncWaitBudgetSeconds
     }
 
     func isJobSuperseded(sessionID: String, generation: UInt64, sequence: UInt64) -> Bool {

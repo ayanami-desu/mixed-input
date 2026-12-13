@@ -1,5 +1,8 @@
 import Foundation
 import MixedCore
+#if canImport(CoreML)
+import CoreML
+#endif
 
 // MARK: - Mode 6: Interaction (Real Mach XPC + InputSessionHost + Live NeuralEngine)
 
@@ -18,6 +21,9 @@ private struct InteractionSummary: Codable {
     let total_keystrokes: Int
     let candidate_limit: Int
     let gap_ms: Int
+    let stress_enabled: Bool
+    let stress_threads: Int
+    let stress_ane_enabled: Bool
     let cold_handshake_ms: Double
     let first_keystroke_ms: Double
     let echo_p50_ms: Double
@@ -165,6 +171,146 @@ private final class BenchXPCListenerDelegate: NSObject, NSXPCListenerDelegate {
         return true
     }
 }
+
+private final class InteractionStressHarness: @unchecked Sendable {
+    private let stateLock = NSLock()
+    private var _shouldStop = false
+    private var _stopped = false
+    private var _cpuSink: UInt64 = 0
+    private var _aneIterations: UInt64 = 0
+    private let group = DispatchGroup()
+
+    let cpuThreadCount: Int
+    let aneEnabled: Bool
+
+    var aneIterations: UInt64 {
+        stateLock.withLock { _aneIterations }
+    }
+
+    private var shouldStop: Bool {
+        stateLock.withLock { _shouldStop }
+    }
+
+    private init(cpuThreadCount: Int, aneEnabled: Bool) {
+        self.cpuThreadCount = cpuThreadCount
+        self.aneEnabled = aneEnabled
+    }
+
+    static func start(cpuThreads: Int, modelsDirPath: String?) -> InteractionStressHarness {
+        #if canImport(CoreML)
+        var aneModel: MLModel?
+        var aneProvider: MLDictionaryFeatureProvider?
+        if let modelsDirPath {
+            let decoderURL = URL(fileURLWithPath: modelsDirPath, isDirectory: true)
+                .appendingPathComponent("decoder.mlmodelc")
+            if FileManager.default.fileExists(atPath: decoderURL.path) {
+                let cfg = MLModelConfiguration()
+                cfg.computeUnits = .cpuAndNeuralEngine
+                let encLen = 105
+                let maxCtx = 40
+                if let loaded = try? MLModel(contentsOf: decoderURL, configuration: cfg),
+                   let encArr = try? MLMultiArray(shape: [1, NSNumber(value: encLen)], dataType: .int32),
+                   let shArr = try? MLMultiArray(shape: [1, NSNumber(value: encLen)], dataType: .int32),
+                   let pbArr = try? MLMultiArray(shape: [1, 1, 1, NSNumber(value: encLen)], dataType: .float32),
+                   let provider = try? MLDictionaryFeatureProvider(dictionary: [
+                       "enc_ids": MLFeatureValue(multiArray: encArr),
+                       "shift_ids": MLFeatureValue(multiArray: shArr),
+                       "pad_bias": MLFeatureValue(multiArray: pbArr),
+                   ]) {
+                    let encPtr = encArr.dataPointer.bindMemory(to: Int32.self, capacity: encLen)
+                    let shPtr = shArr.dataPointer.bindMemory(to: Int32.self, capacity: encLen)
+                    let pbPtr = pbArr.dataPointer.bindMemory(to: Float32.self, capacity: encLen)
+                    for i in 0..<encLen {
+                        encPtr[i] = 0
+                        shPtr[i] = 0
+                        pbPtr[i] = -10000.0
+                    }
+                    // Active separator + 16 token slots with valid UNK token ID (4)
+                    encPtr[maxCtx] = 3
+                    pbPtr[maxCtx] = 0.0
+                    for i in 0..<16 {
+                        encPtr[maxCtx + 1 + i] = 4
+                        pbPtr[maxCtx + 1 + i] = 0.0
+                    }
+                    let warmupOK: Bool = autoreleasepool {
+                        (try? loaded.prediction(from: provider)) != nil
+                    }
+                    if warmupOK {
+                        aneModel = loaded
+                        aneProvider = provider
+                    }
+                }
+            }
+        }
+        let hasANE = (aneModel != nil && aneProvider != nil)
+        #else
+        let hasANE = false
+        #endif
+
+        let harness = InteractionStressHarness(cpuThreadCount: cpuThreads, aneEnabled: hasANE)
+
+        for idx in 0..<cpuThreads {
+            harness.group.enter()
+            let thread = Thread { [weak harness] in
+                guard let harness else { return }
+                defer { harness.group.leave() }
+                var acc: UInt64 = 0x9E37_79B9_7F4A_7C15 &+ UInt64(idx &+ 1)
+                var fp: Double = 1.000_000_1 + Double(idx) * 0.000_1
+                while !harness.shouldStop {
+                    for _ in 0..<8192 {
+                        acc = acc &* 6364136223846793005 &+ 1442695040888963407
+                        fp = fp * 1.000_000_01 + Double(acc & 0xFF) * 1e-6
+                        if fp > 1e12 { fp *= 1e-12 }
+                    }
+                }
+                harness.stateLock.withLock {
+                    harness._cpuSink ^= acc ^ fp.bitPattern
+                }
+            }
+            thread.name = "mixed-bench.stress.cpu.\(idx)"
+            thread.qualityOfService = .default
+            thread.start()
+        }
+
+        #if canImport(CoreML)
+        if let model = aneModel, let provider = aneProvider {
+            harness.group.enter()
+            let aneThread = Thread { [weak harness] in
+                guard let harness else { return }
+                defer { harness.group.leave() }
+                var localIters: UInt64 = 0
+                while !harness.shouldStop {
+                    autoreleasepool {
+                        if (try? model.prediction(from: provider)) != nil {
+                            localIters &+= 1
+                        }
+                    }
+                }
+                harness.stateLock.withLock {
+                    harness._aneIterations &+= localIters
+                }
+            }
+            aneThread.name = "mixed-bench.stress.ane"
+            aneThread.qualityOfService = .default
+            aneThread.start()
+        }
+        #endif
+
+        return harness
+    }
+
+    func stop() {
+        let shouldWait: Bool = stateLock.withLock {
+            if _stopped { return false }
+            _shouldStop = true
+            _stopped = true
+            return true
+        }
+        if shouldWait {
+            group.wait()
+        }
+    }
+}
 #endif
 
 private func lengthBucketLabel(for keyLen: Int) -> String {
@@ -207,6 +353,20 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
         requestTimeoutSeconds: 0.25,
         coldStartTimeoutSeconds: 2.5
     )
+
+    let stressHarness: InteractionStressHarness? = opts.stress
+        ? InteractionStressHarness.start(cpuThreads: opts.stressThreads, modelsDirPath: opts.modelsDirPath)
+        : nil
+    defer { stressHarness?.stop() }
+    let stressEnabled = (stressHarness != nil)
+    let stressThreads = stressHarness?.cpuThreadCount ?? 0
+    let stressAneEnabled = stressHarness?.aneEnabled ?? false
+    if stressEnabled {
+        fputs(
+            "[MixedBenchCLI] Stress contention active: stress_enabled=true stress_threads=\(stressThreads) stress_ane_enabled=\(stressAneEnabled)\n",
+            stderr
+        )
+    }
 
     let tHandshake0 = DispatchTime.now().uptimeNanoseconds
     guard let status = client.fetchStatus(timeout: 2.5), status.isReady else {
@@ -506,6 +666,7 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
         }
     }
     burstGroup.wait()
+    stressHarness?.stop()
 
     let sortedE2E = e2eMsSamples.sorted()
     let e2eP50 = percentile(sortedE2E, 0.50)
@@ -589,8 +750,9 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
     let diagnostics = config.makeDiagnostics(neural: built.neural)
     fputs(
         String(
-            format: "[MixedBenchCLI] Interaction (Real Mach XPC, limit=210, gapMs=%d): cases=%d keystrokes=%d | Handshake=%.2f ms FirstKey=%.2f ms | Echo P50=%.3f ms P95=%.3f ms P99=%.3f ms Max=%.3f ms | CandPaint P50=%.3f ms P95=%.3f ms Max=%.3f ms (Pending=%.1f%%) | BarrierWait count=%d P95=%.3f ms | >16.7ms: %d (%.2f%%) >33.3ms: %d (%.2f%%)\n",
-            opts.gapMs, totalCases, totalKeystrokes, coldHandshakeMs, firstKeystrokeMs,
+            format: "[MixedBenchCLI] Interaction (Real Mach XPC, limit=210, gapMs=%d, stress_enabled=%@, stress_threads=%d, stress_ane_enabled=%@): cases=%d keystrokes=%d | Handshake=%.2f ms FirstKey=%.2f ms | Echo P50=%.3f ms P95=%.3f ms P99=%.3f ms Max=%.3f ms | CandPaint P50=%.3f ms P95=%.3f ms Max=%.3f ms (Pending=%.1f%%) | BarrierWait count=%d P95=%.3f ms | >16.7ms: %d (%.2f%%) >33.3ms: %d (%.2f%%)\n",
+            opts.gapMs, stressEnabled ? "true" : "false", stressThreads, stressAneEnabled ? "true" : "false",
+            totalCases, totalKeystrokes, coldHandshakeMs, firstKeystrokeMs,
             e2eP50, e2eP95, e2eP99, e2eMax,
             paintP50, paintP95, paintMax, pendingPct,
             barrierWaitCount, barrierWaitP95,
@@ -598,6 +760,12 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
         ),
         stderr
     )
+    if let stressHarness {
+        fputs(
+            "[MixedBenchCLI] Stress Summary: stress_enabled=true stress_threads=\(stressThreads) stress_ane_enabled=\(stressAneEnabled) ane_contention_iters=\(stressHarness.aneIterations)\n",
+            stderr
+        )
+    }
     let rescorerSkippedPct = stage1FiredCount > 0 ? Double(rescorerSkippedCount) * 100.0 / Double(stage1FiredCount) : 0.0
     fputs(
         String(
@@ -647,6 +815,9 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
             total_keystrokes: totalKeystrokes,
             candidate_limit: 210,
             gap_ms: opts.gapMs,
+            stress_enabled: stressEnabled,
+            stress_threads: stressThreads,
+            stress_ane_enabled: stressAneEnabled,
             cold_handshake_ms: roundTo(coldHandshakeMs, decimals: 3),
             first_keystroke_ms: roundTo(firstKeystrokeMs, decimals: 3),
             echo_p50_ms: roundTo(e2eP50, decimals: 4),
