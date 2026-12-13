@@ -245,6 +245,22 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
         )
         XCTAssertTrue(blocked)
 
+        let blockedEarlyExit = SafetyPolicy.isCnHijackBlocked(
+            isRescored: false,
+            isEarlyExitHead: true,
+            top1IsPureCn: true,
+            fc: fcEn,
+            decoderEnMargin: -10.4,
+            cnHijackMargin: -1.0,
+            isUserHotword: false,
+            isWorkspaceSafe: false,
+            userMargin: 0.0,
+            topicCache: 0.0,
+            appPrior: .balanced,
+            isKnownCleanEn: true
+        )
+        XCTAssertTrue(blockedEarlyExit)
+
         let exemptEnHeavy = SafetyPolicy.isCnHijackBlocked(
             isRescored: true,
             top1IsPureCn: true,
@@ -503,5 +519,132 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
         }
         let vidcAfter = neural.decode(rawCode: "vidc", context: TypingContext(), limit: 5)
         XCTAssertEqual(vidcAfter.first?.text, "知道", "sess_60: expected '知道' at Top-1, got \(vidcAfter.map(\.text))")
+    }
+
+    func testContextAwareEnglishHeavyGuardAndRejectedSpliceDemotion() {
+        let fcSingleEn = makeFsa(text: "code", score: -11.4, hasEn: true, consumed: 4)
+        let fcMultiEn = makeFsa(text: "name do", score: -0.66, hasEn: true, consumed: 6, nSpaces: 1)
+
+        // 1. After CJK in englishHeavy without memory/topic/hotword, a deeply lagging EN candidate is blocked.
+        XCTAssertTrue(SafetyPolicy.isCnHijackBlocked(
+            isRescored: true,
+            top1IsPureCn: true,
+            fc: fcSingleEn,
+            decoderEnMargin: -12.4,
+            stage1DecoderScore: -11.4,
+            bestCnDecoder: 1.0,
+            cnHijackMargin: -1.0,
+            isUserHotword: false,
+            isWorkspaceSafe: false,
+            userMargin: 0.0,
+            topicCache: 0.0,
+            appPrior: .englishHeavy,
+            isKnownCleanEn: true,
+            precedingEndsWithCJK: true
+        ))
+
+        // 2. After CJK in englishHeavy, a competitive Stage-1 EN candidate (margin >= -2.5) stays exempt.
+        let fcCompetitiveEn = makeFsa(text: "AI", score: -6.82, hasEn: true, consumed: 2)
+        XCTAssertFalse(SafetyPolicy.isCnHijackBlocked(
+            isRescored: true,
+            top1IsPureCn: true,
+            fc: fcCompetitiveEn,
+            decoderEnMargin: -0.05,
+            stage1DecoderScore: -6.82,
+            bestCnDecoder: -6.77,
+            cnHijackMargin: -1.0,
+            isUserHotword: false,
+            isWorkspaceSafe: false,
+            userMargin: 0.0,
+            topicCache: 0.0,
+            appPrior: .englishHeavy,
+            isKnownCleanEn: true,
+            precedingEndsWithCJK: true
+        ))
+
+        // 3. After CJK in englishHeavy, an ungenerated fallback EN candidate (stage1DecoderScore == nil) is blocked.
+        let fcInjectedDiff = makeFsa(text: "diff", score: -1.5, hasEn: true, consumed: 4)
+        XCTAssertTrue(SafetyPolicy.isCnHijackBlocked(
+            isRescored: true,
+            top1IsPureCn: true,
+            fc: fcInjectedDiff,
+            decoderEnMargin: -1e9,
+            stage1DecoderScore: nil,
+            bestCnDecoder: 0.15,
+            cnHijackMargin: -1.0,
+            isUserHotword: false,
+            isWorkspaceSafe: false,
+            userMargin: 0.0,
+            topicCache: 0.0,
+            appPrior: .englishHeavy,
+            isKnownCleanEn: true,
+            precedingEndsWithCJK: true
+        ))
+
+        // 4. Multi-word pure-EN splices (`nSpaces > 0`) are never exempted by englishHeavy.
+        XCTAssertTrue(SafetyPolicy.isCnHijackBlocked(
+            isRescored: true,
+            top1IsPureCn: true,
+            fc: fcMultiEn,
+            decoderEnMargin: -3.0,
+            stage1DecoderScore: -4.0,
+            bestCnDecoder: -1.0,
+            cnHijackMargin: -1.0,
+            isUserHotword: false,
+            isWorkspaceSafe: false,
+            userMargin: 0.0,
+            topicCache: 0.0,
+            appPrior: .englishHeavy,
+            isKnownCleanEn: true,
+            precedingEndsWithCJK: false
+        ))
+
+        // 5. CandidateFeatures.extract: bare short EN after CJK in englishHeavy gets 0.0 appPriorDelta;
+        //    with topicCache > 0 or ASCII context it keeps +2.1; multi-word pure-EN splice gets 0.0.
+        let cjkCtx = TypingContext(precedingText: "先在本地", appPrior: .englishHeavy)
+        let asciiCtx = TypingContext(precedingText: "let ", appPrior: .englishHeavy)
+        let bareAfterCjk = CandidateFeatures.extract(
+            fc: fcSingleEn, rescorerScore: -10.0, lexiconPrior: nil, segments: [], rawCode: "code",
+            context: cjkCtx, isKnownCleanEn: true, isUserHotword: false, isExactUserHotword: false,
+            isWorkspaceSafe: false, enableTypoRescue: false, forgotten: false,
+            userMargin: 0.0, topicCache: 0.0, userBoostCount: 0
+        )
+        XCTAssertEqual(bareAfterCjk.appPriorDelta, 0.0, accuracy: 1e-9)
+
+        let topicBackedAfterCjk = CandidateFeatures.extract(
+            fc: fcSingleEn, rescorerScore: -10.0, lexiconPrior: nil, segments: [], rawCode: "code",
+            context: cjkCtx, isKnownCleanEn: true, isUserHotword: false, isExactUserHotword: false,
+            isWorkspaceSafe: false, enableTypoRescue: false, forgotten: false,
+            userMargin: 0.0, topicCache: 0.6, userBoostCount: 0
+        )
+        XCTAssertEqual(topicBackedAfterCjk.appPriorDelta, 2.1, accuracy: 1e-9)
+
+        let afterAscii = CandidateFeatures.extract(
+            fc: fcSingleEn, rescorerScore: -10.0, lexiconPrior: nil, segments: [], rawCode: "code",
+            context: asciiCtx, isKnownCleanEn: true, isUserHotword: false, isExactUserHotword: false,
+            isWorkspaceSafe: false, enableTypoRescue: false, forgotten: false,
+            userMargin: 0.0, topicCache: 0.0, userBoostCount: 0
+        )
+        XCTAssertEqual(afterAscii.appPriorDelta, 2.1, accuracy: 1e-9)
+
+        let multiEnFeatures = CandidateFeatures.extract(
+            fc: fcMultiEn, rescorerScore: -18.0, lexiconPrior: nil, segments: [], rawCode: "namedo",
+            context: asciiCtx, isKnownCleanEn: true, isUserHotword: false, isExactUserHotword: false,
+            isWorkspaceSafe: false, enableTypoRescue: false, forgotten: false,
+            userMargin: 0.0, topicCache: 0.0, userBoostCount: 0
+        )
+        XCTAssertEqual(multiEnFeatures.appPriorDelta, 0.0, accuracy: 1e-9)
+
+        // 6. SafetyPolicy.classifyTier demotes rescorer-rejected multi-word pure-EN splices to Tier 2.
+        XCTAssertEqual(
+            SafetyPolicy.classifyTier(
+                forgotten: false, isIncomplete: false, isExactUserHotword: false, userMargin: 0.0,
+                isRescored: true, isEarlyExitHead: false, score: -14.6, isTwoKey: false,
+                isVerifiedLex: false, isKnownCleanEn: true, isUserHotword: false, isWorkspaceSafe: false,
+                isTypoRescue: false, topicCache: 0.0, hasUserBoost: false, rawCodeLength: 6, cnRatio: 0.0,
+                isRescorerRejectedHybrid: true
+            ),
+            2
+        )
     }
 }

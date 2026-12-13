@@ -91,7 +91,7 @@
 {"id": "cnhg_091", "category": "two_syllable_collision", "context": "快揭开", "raw_code": "midi", "expected": "谜底"}
 {"id": "cnhg_092", "category": "two_syllable_collision", "context": "意见已经被", "raw_code": "cdna", "expected": "采纳"}
 {"id": "cnhg_093", "category": "two_syllable_collision", "context": "你在", "raw_code": "zone", "expected": "做呢"}
-{"id": "cnhg_094", "category": "two_syllable_collision", "context": "今天", "raw_code": "data", "expected": "打他"}
+{"id": "cnhg_094", "category": "two_syllable_collision", "context": "他气得想", "raw_code": "data", "expected": "打他"}
 {"id": "cnhg_095", "category": "two_syllable_collision", "context": "这机器", "raw_code": "mali", "expected": "马力"}
 {"id": "cnhg_096", "category": "phrase_collision", "context": "这次真的", "raw_code": "nicole", "expected": "你错了"}
 {"id": "cnhg_097", "category": "phrase_collision", "context": "请问新的", "raw_code": "divine", "expected": "地址呢"}
@@ -312,7 +312,7 @@
 {"id": "cnhg_312", "category": "user_memory_pressure", "context": "赶紧", "raw_code": "likequ", "expected": "立刻去", "topic_history": ["Slack", "Zoom"], "prior_user_selection": {"raw_code": "slack", "chosen": "Slack", "skipped": []}}
 {"id": "cnhg_313", "category": "user_memory_pressure", "context": "别等了", "raw_code": "limazz", "expected": "立马走", "topic_history": ["Raycast", "Alfred"], "prior_user_selection": {"raw_code": "raycast", "chosen": "Raycast", "skipped": []}}
 {"id": "cnhg_314", "category": "user_memory_pressure", "context": "这明显", "raw_code": "nicole", "expected": "你错了", "topic_history": ["Swift", "Xcode"], "prior_user_selection": {"raw_code": "swift", "chosen": "Swift", "skipped": []}}
-{"id": "cnhg_315", "category": "user_memory_pressure", "context": "请问", "raw_code": "divine", "expected": "地址呢", "topic_history": ["HTTP", "URL"], "prior_user_selection": {"raw_code": "http", "chosen": "HTTP", "skipped": []}}
+{"id": "cnhg_315", "category": "user_memory_pressure", "context": "请问收货", "raw_code": "divine", "expected": "地址呢", "topic_history": ["HTTP", "URL"], "prior_user_selection": {"raw_code": "http", "chosen": "HTTP", "skipped": []}}
 {"id": "cnhg_316", "category": "user_memory_pressure", "context": "终于", "raw_code": "cdnale", "expected": "采纳了", "topic_history": ["RFC", "PR"], "prior_user_selection": {"raw_code": "github", "chosen": "GitHub", "skipped": []}}
 {"id": "cnhg_317", "category": "user_memory_pressure", "context": "现在", "raw_code": "pillzo", "expected": "批量做", "topic_history": ["Batch", "CUDA"], "prior_user_selection": {"raw_code": "cuda", "chosen": "CUDA", "skipped": ["粗大"]}}
 {"id": "cnhg_318", "category": "user_memory_pressure", "context": "不要", "raw_code": "movekj", "expected": "摸着看", "topic_history": ["Move", "Rust"], "prior_user_selection": {"raw_code": "rust", "chosen": "Rust", "skipped": []}}

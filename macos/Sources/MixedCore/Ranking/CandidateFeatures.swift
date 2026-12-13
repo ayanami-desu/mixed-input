@@ -82,11 +82,21 @@ public struct CandidateFeatures: Sendable, Equatable {
     ) -> CandidateFeatures {
         let typoPenalty: Double = (enableTypoRescue && fc.hasEn && !isKnownCleanEn && !isUserHotword && !isWorkspaceSafe) ? 3.2 : 0.0
 
+        let precedingEndsWithCJK = context.precedingText.last.map(MixedTextFormatter.isCJK) ?? false
+        let hasExplicitEnEvidence = !precedingEndsWithCJK
+            || userMargin > 0.0
+            || topicCache > 0.0
+            || isUserHotword
+            || isWorkspaceSafe
+
         var appPriorDelta = 0.0
         if context.appPrior == .englishHeavy {
             if isKnownCleanEn {
-                let isPureShortEn = (fc.cnRatio == 0.0 && rawCode.count <= 6)
-                appPriorDelta = isPureShortEn ? 2.1 : 1.15
+                if fc.cnRatio == 0.0 && fc.nSpaces == 0 && rawCode.count <= 6 {
+                    appPriorDelta = hasExplicitEnEvidence ? 2.1 : 0.0
+                } else if fc.cnRatio > 0.0 {
+                    appPriorDelta = 1.15
+                }
             }
         } else if context.appPrior == .chineseHeavy {
             if !fc.hasEn {
@@ -107,7 +117,7 @@ public struct CandidateFeatures: Sendable, Equatable {
                 workspaceBoost = 2.2
             }
             if !context.workspaceCollidingTokens.isEmpty && fc.hasEn
-                && (context.appPrior == .englishHeavy || context.precedingText.last?.isASCII == true)
+                && context.precedingText.last?.isASCII == true
             {
                 if segments.contains(where: { $0.isEnglish && context.workspaceCollidingTokens.contains($0.text.lowercased()) }) {
                     workspaceBoost += 1.5
@@ -230,17 +240,29 @@ enum CandidateRanker {
         let hasActiveTopics = memSnap.hasActiveTopics
         let hasUserMargins = memSnap.hasUserMargins
         let emptyContext = context.precedingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let precedingEndsWithCJK = context.precedingText.last.map(MixedTextFormatter.isCJK) ?? false
 
         let rescorerCount = rescorerScores?.count ?? 0
         let rescorerMin = rescorerScores?.min() ?? 0.0
         let isTwoKey = (rawCode.count == 2)
 
         var bestCleanLM: Double = -1e9
+        var bestPureCnLM: Double = -1e9
+        var bestPureCnNeuralScore: Double = -1e9
+        var bestPureCnCharLen: Int = 0
         if let rScores = rescorerScores {
             for i in 0..<min(mergedFsa.count, rScores.count) where mergedFsa[i].nEdits == 0 {
                 let fc = mergedFsa[i]
                 if hasForgotten && memSnap.isForgotten(rawCode: rawLower, text: fc.text) { continue }
                 if rScores[i] > bestCleanLM { bestCleanLM = rScores[i] }
+                if !fc.hasEn && fc.cnRatio == 1.0 {
+                    if rScores[i] > bestPureCnLM { bestPureCnLM = rScores[i] }
+                    let neuralJoint = calWeights[0] * fc.decoderScore + calWeights[1] * rScores[i]
+                    if neuralJoint > bestPureCnNeuralScore {
+                        bestPureCnNeuralScore = neuralJoint
+                        bestPureCnCharLen = fc.text.count
+                    }
+                }
             }
         }
 
@@ -272,8 +294,49 @@ enum CandidateRanker {
 
             let forgotten = hasForgotten && memSnap.isForgotten(rawCode: rawLower, text: fc.text)
             let marginScore = (!forgotten && hasUserMargins) ? userContextMargin(rawLower, fc.text, segs) : 0.0
+            let fullCodeMargin = (!forgotten && hasUserMargins)
+                ? memSnap.contextMarginBonus(
+                    rawCode: rawLower,
+                    text: fc.text,
+                    precedingText: context.precedingText,
+                    appPrior: context.appPrior
+                )
+                : 0.0
             let cacheScore = (!forgotten && hasActiveTopics) ? memSnap.cacheBonus(forCandidateText: fc.text, segments: segs) : 0.0
             let boostCount = (!forgotten ? userBoosts[fc.text]?.count : nil) ?? 0
+            let hasMultiLetterEnSeg = segs.contains(where: { $0.isEnglish && $0.text.count >= 2 })
+
+            let isUnverifiedHybridAnyApp = isRescored
+                && fc.hasEn
+                && fc.cnRatio > 0.0
+                && hasMultiLetterEnSeg
+                && !isVerifiedLex
+                && !isUserHotword
+                && !isWorkspaceSafe
+                && !fc.isTypoRescue
+                && fullCodeMargin <= 0.0
+                && boostCount == 0
+            let isUnverifiedHybrid = isUnverifiedHybridAnyApp && context.appPrior != .englishHeavy
+            let isUnverifiedMultiWordEnSplice = isRescored
+                && fc.hasEn
+                && fc.cnRatio == 0.0
+                && fc.nSpaces > 0
+                && !rawCode.contains(" ")
+                && !isVerifiedLex
+                && !isUserHotword
+                && !isWorkspaceSafe
+                && !fc.isTypoRescue
+                && fullCodeMargin <= 0.0
+                && boostCount == 0
+            let spliceLmLag: Double = {
+                guard (isUnverifiedHybridAnyApp || isUnverifiedMultiWordEnSplice),
+                      bestPureCnLM > -1e8,
+                      let rScore = rescorerScores?[idx] else { return 0.0 }
+                return bestPureCnLM - rScore
+            }()
+            let suppressPollutedSpliceSignals = (isUnverifiedHybridAnyApp || isUnverifiedMultiWordEnSplice) && spliceLmLag >= 4.0
+            let effectiveTopicCache = suppressPollutedSpliceSignals ? 0.0 : cacheScore
+            let effectiveMarginScore = suppressPollutedSpliceSignals ? fullCodeMargin : marginScore
 
             let features = CandidateFeatures.extract(
                 fc: fc,
@@ -288,8 +351,8 @@ enum CandidateRanker {
                 isWorkspaceSafe: isWorkspaceSafe,
                 enableTypoRescue: mergeResult.enableTypoRescue,
                 forgotten: forgotten,
-                userMargin: marginScore,
-                topicCache: cacheScore,
+                userMargin: effectiveMarginScore,
+                topicCache: effectiveTopicCache,
                 userBoostCount: max(0, boostCount)
             )
 
@@ -307,22 +370,50 @@ enum CandidateRanker {
             var safetyPenalty = 0.0
             if SafetyPolicy.isCnHijackBlocked(
                 isRescored: isRescored,
+                isEarlyExitHead: isEarlyExitHead,
                 top1IsPureCn: mergeResult.top1IsPureCn,
                 fc: fc,
                 decoderEnMargin: mergeResult.decoderEnMargin,
+                stage1DecoderScore: mergeResult.stage1DecoderScoreByText[fc.text],
+                bestCnDecoder: mergeResult.bestCnDecoder,
                 cnHijackMargin: cnHijackMargin,
                 isUserHotword: isUserHotword,
                 isWorkspaceSafe: isWorkspaceSafe,
-                userMargin: marginScore,
-                topicCache: cacheScore,
+                userMargin: effectiveMarginScore,
+                topicCache: effectiveTopicCache,
                 appPrior: context.appPrior,
-                isKnownCleanEn: isKnownCleanEn
+                isKnownCleanEn: isKnownCleanEn,
+                precedingEndsWithCJK: precedingEndsWithCJK
             ) {
                 safetyPenalty += SafetyPolicy.cnHijackPenalty
             }
             if forgotten { safetyPenalty += SafetyPolicy.forgottenPenalty }
 
             let emptyContextUnigramActive = emptyContext && rawCode.count == 4 && !fc.hasEn && isVerifiedLex
+            if (isUnverifiedHybrid || isUnverifiedMultiWordEnSplice) && effectiveTopicCache <= 0.0 && effectiveMarginScore <= 0.0 && spliceLmLag >= 1.35 {
+                safetyPenalty -= calWeights[3]
+            }
+            if isRescored,
+               fc.hasEn,
+               fc.cnRatio == 0.0,
+               rawCode.count <= 4,
+               precedingEndsWithCJK,
+               !isUserHotword,
+               !isWorkspaceSafe,
+               effectiveMarginScore <= 0.0,
+               effectiveTopicCache <= 0.0,
+               boostCount == 0,
+               bestPureCnLM > -1e8,
+               bestPureCnNeuralScore > -1e8,
+               let rScore = rescorerScores?[idx],
+               (bestPureCnLM - rScore) >= 0.5
+            {
+                let enNeuralJoint = calWeights[0] * fc.decoderScore + calWeights[1] * rScore
+                if enNeuralJoint < bestPureCnNeuralScore {
+                    let lenBias = calWeights[6] * Double(max(0, fc.text.count - bestPureCnCharLen))
+                    safetyPenalty -= max(0.0, calWeights[3] - calWeights[7] + lenBias)
+                }
+            }
             let score = features.totalScore(
                 weights: calWeights,
                 mode: scoreMode,
@@ -339,11 +430,13 @@ enum CandidateRanker {
                 consumedCodeLength: fc.consumedCodeLength
             )
             let isIncomplete = mergeResult.hasFullSpanCandidate && fc.consumedCodeLength < rawCode.count
+            let isRescorerRejectedHybrid = (isUnverifiedHybridAnyApp && spliceLmLag >= 5.5)
+                || (isUnverifiedMultiWordEnSplice && spliceLmLag >= 5.0)
             let tier = SafetyPolicy.classifyTier(
                 forgotten: forgotten,
                 isIncomplete: isIncomplete,
                 isExactUserHotword: isExactUserHotword,
-                userMargin: marginScore,
+                userMargin: effectiveMarginScore,
                 isRescored: isRescored,
                 isEarlyExitHead: isEarlyExitHead,
                 score: score,
@@ -353,10 +446,14 @@ enum CandidateRanker {
                 isUserHotword: isUserHotword,
                 isWorkspaceSafe: isWorkspaceSafe,
                 isTypoRescue: fc.isTypoRescue,
-                topicCache: cacheScore,
+                topicCache: effectiveTopicCache,
                 hasUserBoost: boostCount > 0,
                 rawCodeLength: rawCode.count,
-                cnRatio: fc.cnRatio
+                cnRatio: fc.cnRatio,
+                top1IsPureCn: mergeResult.top1IsPureCn,
+                topWasForgotten: mergeResult.topWasForgotten,
+                appPrior: context.appPrior,
+                isRescorerRejectedHybrid: isRescorerRejectedHybrid
             )
             scored.append(RankedCandidateEntry(cand: cand, tier: tier, finalScore: score, forgotten: forgotten, incompleteTail: isIncomplete, origIdx: idx))
         }

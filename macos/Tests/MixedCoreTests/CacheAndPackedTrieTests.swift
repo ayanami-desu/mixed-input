@@ -437,11 +437,11 @@ final class CacheAndPackedTrieTests: XCTestCase {
         )
     }
 
-    func testStage2EarlyExitSkipsDecisiveMarginAndOddPendingButGuardsAmbiguity() {
+    func testStage2EarlyExitSkipsDecisiveMarginButGuardsOddAmbiguityAndCrossScript() {
         let mem = UserMemory()
         let snap = mem.snapshot()
 
-        // 1. Decisive margin (>= 3.5) without context -> skip Stage-2.
+        // 1. Decisive margin (>= 3.5) without context or cross-script competition -> skip Stage-2.
         let decisivePool = [
             makeFsa(text: "你好", score: -1.0, consumed: 4),
             makeFsa(text: "拟好", score: -5.0, consumed: 4),
@@ -485,12 +485,12 @@ final class CacheAndPackedTrieTests: XCTestCase {
             )
         )
 
-        // 3. Odd-length pure-CN suspended initial (`wox`) with no EN/verified abbrev -> skip Stage-2.
+        // 3. Odd-length ambiguous pure-CN pool (`wox` / `yzhcyix`) must NOT skip Stage-2 when margin < 3.5.
         let oddPool = [
             makeFsa(text: "我", score: -2.0, consumed: 2),
             makeFsa(text: "握", score: -2.5, consumed: 2),
         ]
-        XCTAssertTrue(
+        XCTAssertFalse(
             NeuralEngine.shouldSkipRescorerHighConfidence(
                 pool: oddPool[...],
                 rawCode: "wox",
@@ -502,6 +502,28 @@ final class CacheAndPackedTrieTests: XCTestCase {
                 memSnap: snap,
                 rawLower: "wox",
                 verifiedLexiconFullSpan: [],
+                fallbackHotwordByText: [:],
+                hasUnknownEn: { _ in false }
+            )
+        )
+
+        // 4. Any cross-script competition in pool (even with huge Stage-1 margin) -> must run Stage-2.
+        let crossScriptPool = [
+            makeFsa(text: "多呢", score: -0.1, consumed: 4),
+            makeFsa(text: "done", score: -8.0, hasEn: true, consumed: 4),
+        ]
+        XCTAssertFalse(
+            NeuralEngine.shouldSkipRescorerHighConfidence(
+                pool: crossScriptPool[...],
+                rawCode: "done",
+                context: TypingContext(precedingText: "这里的问题可", appPrior: .chineseHeavy),
+                enableTypoRescue: false,
+                hasForgotten: false,
+                hasUserMargins: false,
+                hasActiveTopics: false,
+                memSnap: snap,
+                rawLower: "done",
+                verifiedLexiconFullSpan: ["done"],
                 fallbackHotwordByText: [:],
                 hasUnknownEn: { _ in false }
             )

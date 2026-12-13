@@ -25,6 +25,7 @@ struct CandidateMergeResult {
     let decoderEnMargin: Double
     let top1IsPureCn: Bool
     let hasFullSpanCandidate: Bool
+    let stage1DecoderScoreByText: [String: Double]
 }
 
 /// Pure, unit-testable candidate pool merger combining Stage-1 FSA beams, `LexiconFallbackDecoder`
@@ -75,6 +76,7 @@ enum CandidateMerger {
         let hasActiveTopics = memSnap.hasActiveTopics
         let hasUserMargins = memSnap.hasUserMargins
         let isOddLong = (rawCode.count >= 3 && rawCode.count % 2 == 1)
+        let precedingEndsWithCJK = context.precedingText.last.map(MixedTextFormatter.isCJK) ?? false
 
         let isNotForgotten: (NeuralEngine.FsaCandidate) -> Bool = { fc in
             !(hasForgotten && memSnap.isForgotten(rawCode: rawLower, text: fc.text))
@@ -98,9 +100,14 @@ enum CandidateMerger {
             || hasCleanFallbackForOov
 
         var existingFsaByText: [String: NeuralEngine.FsaCandidate] = [:]
+        var stage1DecoderScoreByText: [String: Double] = [:]
         existingFsaByText.reserveCapacity(fsaCands.count)
+        stage1DecoderScoreByText.reserveCapacity(fsaCands.count)
         for fc in fsaCands {
-            if existingFsaByText[fc.text] == nil { existingFsaByText[fc.text] = fc }
+            if existingFsaByText[fc.text] == nil {
+                existingFsaByText[fc.text] = fc
+                stage1DecoderScoreByText[fc.text] = fc.decoderScore
+            }
         }
 
         let isDenseFourKey = (rawCode.count == 4 && verifiedLexiconFullSpan.count >= 3 && !enableTypoRescue)
@@ -211,13 +218,14 @@ enum CandidateMerger {
                 guard !hasUnknownEn(fb.text) else { continue }
                 guard headSeen.insert(fb.text).inserted else { continue }
                 let fuzzyAdj = fb.fuzzyPenalty < -0.01 ? (0.10 * max(fb.fuzzyPenalty, -6.0)) : 0.0
+                let fbIsActualTypoRescue = (fb.fuzzyPenalty < -0.01) || top1HasOovEn
                 let baseDecoderScore = topNonForgotten.decoderScore - (top1HasOovEn ? 0.25 : 0.55) + fuzzyAdj - Double(typoCount) * 0.20
                 injected.append(makeInjectedFsa(
                     from: fb,
                     decoderScore: baseDecoderScore,
                     lexScore: 0.6,
-                    isTypoRescue: true,
-                    bypassHijackGuard: true,
+                    isTypoRescue: fbIsActualTypoRescue,
+                    bypassHijackGuard: fbIsActualTypoRescue,
                     isUserHotword: fb.hasUserHotword,
                     isExactUserHotword: fb.segments.count == 1 && fb.hasUserHotword && fb.consumedCodeLength >= rawCode.count,
                     isWorkspaceSafe: fb.hasWorkspaceSafe
@@ -273,14 +281,22 @@ enum CandidateMerger {
         }
 
         // Priority 2: User-memory / TopicCache / englishHeavy short-EN hits missing from decoder head
-        if injected.count < maxInject {
+        // Reserve 1 injection slot when fallback's top full-span candidate is pure CJK missing from head.
+        let topFallbackPureCnText: String? = fallbackFullSpan.first(where: {
+            !$0.isPartial
+                && $0.consumedCodeLength >= rawCode.count
+                && !(hasForgotten && memSnap.isForgotten(rawCode: rawLower, text: $0.text))
+                && $0.text.allSatisfy(MixedTextFormatter.isCJK)
+        }).flatMap { headSeen.contains($0.text) ? nil : $0.text }
+        let priority2Limit = (topFallbackPureCnText != nil && maxInject > 1) ? (maxInject - 1) : maxInject
+        if injected.count < priority2Limit {
             let headMaxCache: Double = hasActiveTopics
                 ? (mergedFsa.prefix(headKeep).map {
                     memSnap.cacheBonus(forCandidateText: $0.text, segments: NeuralEngine.buildSegments(text: $0.text, rawCode: rawCode))
                 }.max() ?? 0.0)
                 : 0.0
             for (fbRank, fb) in fallbackFullSpan.prefix(14).enumerated() where !fb.isPartial {
-                guard injected.count < maxInject else { break }
+                guard injected.count < priority2Limit else { break }
                 let fbSegs = fb.segments.isEmpty ? NeuralEngine.buildSegments(text: fb.text, rawCode: rawCode) : fb.segments
                 let uMargin = hasUserMargins ? userContextMargin(rawLower, fb.text, fbSegs) : 0.0
                 let tCache = hasActiveTopics ? memSnap.cacheBonus(forCandidateText: fb.text, segments: fbSegs) : 0.0
@@ -288,6 +304,7 @@ enum CandidateMerger {
                 let isEnHeavyMatch = context.appPrior == .englishHeavy
                     && rawCode.count <= 6
                     && fbHasEn
+                    && fb.segments.count == 1
                     && !hasUnknownEn(fb.text)
                 let hasUserFreq = userBoosts[fb.text] != nil
                 let isBetterTopicHit = tCache > 0.25 && (tCache > headMaxCache + 0.05 || fbRank < 4)
@@ -295,6 +312,7 @@ enum CandidateMerger {
                 if uMargin > 0.25 || isBetterTopicHit || isEnHeavyMatch || hasUserFreq {
                     guard headSeen.insert(fb.text).inserted else { continue }
                     let isStrongMemoryHit = (uMargin > 0.25 || hasUserFreq)
+                    let allowTopicHijackBypass = isBetterTopicHit && (!fbHasEn || fb.segments.count == 1)
                     let refDecoderScore = isStrongMemoryHit
                         ? (topNonForgotten.decoderScore - 0.35)
                         : safeAnchor(forHasEn: fbHasEn, fallbackOffset: 0.55)
@@ -303,7 +321,7 @@ enum CandidateMerger {
                         decoderScore: refDecoderScore - Double(injected.count) * 0.15,
                         lexScore: 0.5,
                         isTypoRescue: false,
-                        bypassHijackGuard: true,
+                        bypassHijackGuard: isStrongMemoryHit || (isEnHeavyMatch && !precedingEndsWithCJK) || allowTopicHijackBypass || fb.hasUserHotword || fb.hasWorkspaceSafe,
                         isUserHotword: fb.hasUserHotword,
                         isExactUserHotword: fb.segments.count == 1 && fb.hasUserHotword && fb.consumedCodeLength >= rawCode.count,
                         isWorkspaceSafe: fb.hasWorkspaceSafe
@@ -364,6 +382,24 @@ enum CandidateMerger {
                     ))
                     backupCount += 1
                 }
+            }
+
+            if let topCnText = topFallbackPureCnText,
+               backupCount < maxBackup,
+               injected.count < maxInject,
+               let cnFb = fallbackFullSpan.first(where: { !$0.isPartial && $0.text == topCnText }),
+               headSeen.insert(cnFb.text).inserted
+            {
+                let matchingScores = fsaCands.prefix(6).filter { !$0.hasEn && isNotForgotten($0) }.map(\.decoderScore)
+                let decoderFloor = (matchingScores.min() ?? safeAnchor(forHasEn: false, fallbackOffset: 0.0)) - 0.75
+                injected.append(makeInjectedFsa(
+                    from: cnFb,
+                    decoderScore: decoderFloor - Double(backupCount) * 0.25,
+                    lexScore: 0.5,
+                    isTypoRescue: false,
+                    bypassHijackGuard: false
+                ))
+                backupCount += 1
             }
 
             for fb in fallbackFullSpan where !fb.isPartial {
@@ -438,7 +474,8 @@ enum CandidateMerger {
             bestEnDecoder: bestEnDecoder,
             decoderEnMargin: decoderEnMargin,
             top1IsPureCn: top1IsPureCn,
-            hasFullSpanCandidate: hasFullSpanCandidate
+            hasFullSpanCandidate: hasFullSpanCandidate,
+            stage1DecoderScoreByText: stage1DecoderScoreByText
         )
     }
 }

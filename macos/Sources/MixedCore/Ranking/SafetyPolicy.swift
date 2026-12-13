@@ -22,26 +22,43 @@ enum SafetyPolicy {
     /// hypothesis is pure Chinese and English lags beyond `cnHijackMargin`.
     static func isCnHijackBlocked(
         isRescored: Bool,
+        isEarlyExitHead: Bool = false,
         top1IsPureCn: Bool,
         fc: NeuralEngine.FsaCandidate,
         decoderEnMargin: Double,
+        stage1DecoderScore: Double? = nil,
+        bestCnDecoder: Double? = nil,
         cnHijackMargin: Double,
         isUserHotword: Bool,
         isWorkspaceSafe: Bool,
         userMargin: Double,
         topicCache: Double,
         appPrior: AppLanguagePrior,
-        isKnownCleanEn: Bool
+        isKnownCleanEn: Bool,
+        precedingEndsWithCJK: Bool = false
     ) -> Bool {
-        guard isRescored, top1IsPureCn, fc.hasEn, decoderEnMargin < cnHijackMargin else {
+        let stage1Generated = (stage1DecoderScore != nil)
+        let effectiveMargin: Double
+        if let realScore = stage1DecoderScore, let bestCn = bestCnDecoder {
+            effectiveMargin = realScore - bestCn
+        } else if let bestCn = bestCnDecoder {
+            effectiveMargin = min(decoderEnMargin, fc.decoderScore - bestCn)
+        } else {
+            effectiveMargin = decoderEnMargin
+        }
+        guard isRescored || isEarlyExitHead, top1IsPureCn, fc.hasEn, effectiveMargin < cnHijackMargin else {
             return false
         }
+        let englishHeavyExempt = appPrior == .englishHeavy
+            && isKnownCleanEn
+            && !(fc.cnRatio == 0.0 && fc.nSpaces > 0)
+            && (!precedingEndsWithCJK || (stage1Generated && effectiveMargin >= -2.5))
         let exempt = fc.bypassHijackGuard
             || isUserHotword
             || isWorkspaceSafe
             || userMargin > 0.4
-            || topicCache > 0.4
-            || (appPrior == .englishHeavy && isKnownCleanEn)
+            || (topicCache > 0.4 && fc.cnRatio == 0.0)
+            || englishHeavyExempt
         return !exempt
     }
 
@@ -68,7 +85,11 @@ enum SafetyPolicy {
         topicCache: Double,
         hasUserBoost: Bool,
         rawCodeLength: Int,
-        cnRatio: Double
+        cnRatio: Double,
+        top1IsPureCn: Bool = false,
+        topWasForgotten: Bool = false,
+        appPrior: AppLanguagePrior = .balanced,
+        isRescorerRejectedHybrid: Bool = false
     ) -> Int {
         if forgotten || isIncomplete {
             return 4
@@ -77,9 +98,11 @@ enum SafetyPolicy {
             return 0
         }
         let isPureKnownEn = (cnRatio == 0.0 && isKnownCleanEn)
+        let isPureCnRescued = (cnRatio == 1.0 && !topWasForgotten && (top1IsPureCn || appPrior == .chineseHeavy))
         let isUnverifiedShortSplice = rawCodeLength <= 4
             && !isVerifiedLex
             && !isPureKnownEn
+            && !isPureCnRescued
             && !isUserHotword
             && !isWorkspaceSafe
             && !isTypoRescue
@@ -89,6 +112,9 @@ enum SafetyPolicy {
         if isRescored || isEarlyExitHead {
             if score < -80.0 {
                 return 3
+            }
+            if isRescorerRejectedHybrid {
+                return 2
             }
             return isUnverifiedShortSplice ? 2 : 1
         }
@@ -211,8 +237,8 @@ enum SafetyPolicy {
         }
     }
 
-    /// Stage-2 high-confidence early-exit gate: skip the second ANE call when Stage-1 already has
-    /// a decisive margin with zero structural ambiguity, or on odd-length pure-CN suspended initials.
+    /// Stage-2 high-confidence early-exit gate: skip the second ANE call only when Stage-1 already
+    /// has a decisive margin with zero structural or cross-script ambiguity.
     static func shouldSkipRescorerHighConfidence(
         pool: ArraySlice<NeuralEngine.FsaCandidate>,
         rawCode: String,
@@ -242,7 +268,6 @@ enum SafetyPolicy {
         let top0IsVerifiedShort = (rawCode.count <= 8) && verifiedLexiconFullSpan.contains(top0.text)
         var runnerUpScore = -1e9
         var crossScriptRunnerUp = -1e9
-        var anyKnownEnInPool = top0.hasEn && !hasUnknownEn(top0.text)
 
         for fc in pool.dropFirst() {
             if fc.isTypoRescue { return false }
@@ -264,9 +289,6 @@ enum SafetyPolicy {
                 return false
             }
 
-            let isKnownEn = fc.hasEn && !hasUnknownEn(fc.text)
-            if isKnownEn { anyKnownEnInPool = true }
-
             if fc.decoderScore > runnerUpScore {
                 runnerUpScore = fc.decoderScore
             }
@@ -275,27 +297,12 @@ enum SafetyPolicy {
             }
         }
 
-        if !enableTypoRescue,
-           rawCode.count >= 3,
-           rawCode.count % 2 == 1,
-           !top0.hasEn,
-           !anyKnownEnInPool,
-           context.appPrior != .englishHeavy,
-           verifiedLexiconFullSpan.isEmpty {
-            return true
-        }
-
         guard !enableTypoRescue else { return false }
+        if crossScriptRunnerUp > -1e8 {
+            return false
+        }
         guard runnerUpScore > -1e8 else { return true }
         let margin = top0.decoderScore - runnerUpScore
-
-        if crossScriptRunnerUp > -1e8 {
-            if context.appPrior == .englishHeavy && anyKnownEnInPool { return false }
-            let crossMargin = top0.decoderScore - crossScriptRunnerUp
-            if crossMargin < max(baseMargin + 1.5, 4.5) {
-                return false
-            }
-        }
 
         var requiredMargin = baseMargin
         if !context.precedingText.isEmpty {
