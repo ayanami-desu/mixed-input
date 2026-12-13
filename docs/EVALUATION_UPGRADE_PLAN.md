@@ -10,7 +10,7 @@
 
 | 层级 | 数据集 | 定位与使用规则 |
 | :--- | :--- | :--- |
-| **Core · 回归护栏（Regression Guards）** | `benchmark_all` (296)、`benchmark_heldout` (128)、`benchmark_fluency_v2` (280)、`benchmark_real_pain` (170)、`benchmark_sessions` (60)、`benchmark_formatting` (240) | 对应 `scripts/eval_suite.py --profile quick`；日常开发与 CI 必跑，防止低级功能回退；**不再用来证明泛化能力提升** |
+| **Core · 回归护栏（Regression Guards）** | `benchmark_all` (296)、`benchmark_heldout` (128)、`benchmark_fluency_v2` (280)、`benchmark_real_pain` (170)、`benchmark_sessions` (60)、`benchmark_formatting` (282)、`benchmark_cn_hijack_guard` (320) | 对应 `scripts/eval_suite.py --profile quick`；日常开发与 CI 必跑，防止低级功能回退与中文误抢；**不再用来证明泛化能力提升** |
 | **Dev · 公开开发集（Dev / Error Analysis）** | `real_multisource_train` (15,914)、`real_multisource_heldout` (999)、`benchmark_wild_blind` (2,000) | 对应 `scripts/eval_suite.py --profile dev`（默认）；允许抽样做错因分析、特征权重训练与消融实验，工具层严格隔离不碰封箱集 |
 | **Blind · 封箱盲测集（Sealed Lockbox）** | `benchmark_sealed_ood.jsonl` (~3,000 题)、`benchmark_paragraphs.jsonl` (149 段)、随机种子 `Wild-Noisy` 动态考卷、外部学术双语（Dim 9 `ChiEngMixBench` + `lfang1`）、纯本地私有 `personal_replay.jsonl` | 对应 `scripts/eval_suite.py --profile milestone`（或 `--profile external` 单独复核外部集）；**严禁打印单题错例、严禁参与任何训练/调参**；仅在里程碑验收时跑一次聚合得分 |
 
@@ -131,3 +131,29 @@
 1. **野生整句模糊纠错远难于手写短句**：Core `benchmark_fluency_v2` 纠错率 70–80%，但 Blind `Wild-Noisy` 真实长句整句恢复率仅 11.5–13.6%（不过 CER 仍实打实下降了 18–19 个百分点，且 Clean Guard 误纠率为 0.00%）。
 2. **新领域与百科召回（Top-5）天花板**：`wiki_encyclopedia`（Top-5 60.3%）与 `tech_2025_2026`（Top-5 67.3%）的瓶颈主要在上游解码器词库与切分召回，而非重打分器（ANE 在 `tech_2025_2026` 上已几乎吃满 Top-5 召回：CI-Top1 66.4% vs Top-5 67.3%）。
 3. **现有 CoreML ANE 在未见 OOD 分布上具备扎实泛化**：全 5 个 OOD 领域与 3 个段落领域均实现全线正向提升（`+2.1` 至 `+9.6 pp`），CN-FPR 减半（1.0% → 0.5%）。
+
+---
+
+## 六、现行 9 维度两阶段神经引擎里程碑基线（2026-12-13）
+
+> **现行配置**：`NeuralEngine`（Stage-1 INT8 ANE + 物理邻键子束）+ `NeuralRescorer`（`Gemma-3-270M` 80K 裁剪版 4 档 Multi-Function 分桶 `48:32 / 64:40 / 80:48 / 96:64`）+ 严格 v2 `CalibratorConfig` + 自适应 Echo-First XPC；执行 `python3 scripts/eval_suite.py --profile milestone --strict --strict-assets --with-interaction`。所有封箱维度（Dim 6 / Dim 8 / Dim 9）仅记录聚合统计，单测 `Swift 140/140`、`Python 45/45` 全绿。
+
+| 维度 / 评测集 | 题量 | Top-1 | CI-Top1 | Top-5 | CER | CN-Hijack FPR | P50 / P95 |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Dim 1 · `benchmark_all`** | 296 | 78.4% | 81.8% | 87.8% | 4.13% | 0/95 (0.00%) | 7.66 / 9.59 ms |
+| **Dim 1 · `benchmark_heldout`** | 128 | 75.8% | 79.7% | 85.2% | 5.49% | 0/40 (0.00%) | 7.07 / 8.57 ms |
+| **Dim 1 · `benchmark_real_pain`** | 170 | 88.8% | 89.4% | 98.8% | 4.30% | 1/120 (0.83%) | 6.57 / 7.73 ms |
+| **Dim 1 · `benchmark_wild_blind`** | 2,000 | 68.1% | 75.7% | 82.5% | 7.20% | 3/1000 (0.30%) | 8.23 / 11.70 ms |
+| **Dim 1 · `real_multisource_heldout`** | 999 | 74.1% | 77.7% | 86.1% | 5.02% | 1/748 (0.13%) | 8.30 / 13.14 ms |
+| **Dim 1 · `benchmark_cn_hijack_guard`** | 320 | 92.8% | 92.8% | 99.4% | 3.12% | **3/320 (0.94%)** | 6.45 / 8.09 ms |
+| **Dim 3 · `benchmark_fluency_v2`** | 280 | 86.8% | 86.8% | 90.7% | 3.85% | 0/135 (0.00%) | 6.91 / 12.33 ms |
+| **Dim 6 · 封箱 OOD（`benchmark_sealed_ood`）** | 3,000 | **71.0%** | **75.5%** | 83.8% | **6.33%** | **3/1773 (0.17%)** | 7.81 / 14.61 ms |
+| **Dim 7 · 动态带噪（`seed=20261209`）** | 500 | 37.6%（Noisy 26.9%） | - | - | 19.31% | Guard 误纠 2/125 (1.60%) | - |
+| **Dim 8 · 连续段落（`benchmark_paragraphs`）** | 1,082 句 | Real **82.5%** / Oracle 84.8% | 84.8% | 93.1% | 2.74% | - | 8.15 / 13.89 ms |
+| **Dim 9 · `chieng_mix_all`** | 1,575 | 46.9% | **86.7%** | 88.6% | 4.52% | - | 10.6 / 18.6 ms |
+| **Dim 9 · `chieng_cn_control`** | 1,645 | **96.7%** | 96.7% | 98.9% | **0.39%** | **0/1645 (0.00%)** | 5.0 / 15.3 ms |
+| **Dim 9 · `lfang1_cs`** | 805 | 55.0% | **78.0%** | 82.2% | 7.01% | - | 8.3 / 13.5 ms |
+| **Dim 9 · `lfang1_non_cs`** | 1,375 | 80.9% | 80.9% | 90.5% | 3.98% | **3/1375 (0.22%)** | 7.1 / 11.4 ms |
+
+- **Dim 2 流式与真 Mach XPC 交互**：Heldout Streaming 稳定性 `76.66%`（P50/P95 `6.85 / 8.87 ms`），Wild Streaming `77.60%`（P50/P95 `7.56 / 11.98 ms`）；自适应 Echo-First 回显 P50/P95 **`0.195 / 0.485 ms`**、`>16.7 ms` 帧预算违例 **`0 (0.00%)`**、退格缓存命中率 **`100.0%`**（P50 `0.179 ms`）、First-Keystroke `5.26 ms`、引擎 RSS `129.88 MB`（4 线程 CPU + 并发 ANE `--stress` 压测下 Echo P50/P95 仍为 `0.176 / 0.295 ms`、`0%` 掉帧违例）。
+- **Dim 4 & Dim 5**：Sessions Effective Learning **`96.3% (52/54)`**，Formatting **`282/282 (100.0%)`**，5/5 硬红线门禁全部 **PASS**。
