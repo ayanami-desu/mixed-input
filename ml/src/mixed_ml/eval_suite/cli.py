@@ -24,6 +24,7 @@ from .models import (
     load_jsonl,
 )
 from .runners import (
+    capture_engine_rss_mb,
     inspect_supported_flags,
     run_mixed_bench,
     select_wild_streaming_cases,
@@ -311,6 +312,8 @@ def _run_dim2c_interaction(
         extra.extend(["--gap-ms", str(ctx.args.interaction_gap_ms)])
     sum_p = ctx.work_dir / "bench_full_interaction_summary.json"
     _, sum_json = _run_bench(ctx, "interaction", ctx.args.streaming_dataset, extra, None, sum_p)
+    if isinstance(sum_json, dict) and sum_json.get("engine_rss_mb") is None:
+        sum_json["engine_rss_mb"] = capture_engine_rss_mb()
     return sum_json
 
 

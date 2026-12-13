@@ -253,6 +253,19 @@ def _pick_primary_variant(container: Any) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _positive_float(container: Any, key: str) -> Optional[float]:
+    if not isinstance(container, dict):
+        return None
+    val = container.get(key)
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        fval = float(val)
+    except (TypeError, ValueError):
+        return None
+    return fval if fval > 0.0 else None
+
+
 def evaluate_regression_gates(
     baseline: Dict[str, Any],
     current: Dict[str, Any],
@@ -446,6 +459,44 @@ def evaluate_regression_gates(
                     else f"worst={worst_ds} ({w_bp95:.2f}->{w_cp95:.2f} ms, {w_pct:+.1f}%)"
                 ),
                 passed=not regressed_p95,
+                level="tier3_perf",
+            )
+        )
+
+    # 6. Tier-3 Performance: Engine RSS Memory rise <= 10%
+    b_inter = baseline.get("interaction")
+    c_inter = current.get("interaction")
+    b_rss = _positive_float(b_inter, "engine_rss_mb")
+    c_rss = _positive_float(c_inter, "engine_rss_mb")
+    if b_rss is not None and c_rss is not None:
+        rss_pct = (c_rss - b_rss) * 100.0 / b_rss
+        regressed_rss = rss_pct > 10.0 + 1e-9
+        rss_detail = f"{b_rss:.2f}->{c_rss:.2f} MB ({rss_pct:+.1f}%)"
+        checks.append(
+            GateResult(
+                name="Tier-3: Engine RSS Memory Regression",
+                rule="rise <= +10.0%",
+                actual=f"REGRESSION: {rss_detail}" if regressed_rss else rss_detail,
+                passed=not regressed_rss,
+                level="tier3_perf",
+            )
+        )
+
+    # 7. Tier-3 Performance: Cold-Start First-Keystroke rise <= max(+10.0%, +1.0 ms)
+    b_fk = _positive_float(b_inter, "first_keystroke_ms")
+    c_fk = _positive_float(c_inter, "first_keystroke_ms")
+    if b_fk is not None and c_fk is not None:
+        fk_delta = c_fk - b_fk
+        fk_pct = fk_delta * 100.0 / b_fk
+        allowed_rise_ms = max(b_fk * 0.10, 1.0)
+        regressed_fk = fk_delta > allowed_rise_ms + 1e-9
+        fk_detail = f"{b_fk:.2f}->{c_fk:.2f} ms ({fk_delta:+.2f} ms, {fk_pct:+.1f}%)"
+        checks.append(
+            GateResult(
+                name="Tier-3: Cold-Start First-Keystroke Regression",
+                rule="rise <= max(+10.0%, +1.0 ms)",
+                actual=f"REGRESSION: {fk_detail}" if regressed_fk else fk_detail,
+                passed=not regressed_fk,
                 level="tier3_perf",
             )
         )

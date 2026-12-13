@@ -330,8 +330,16 @@ def _render_interaction_lines(inter: Dict[str, Any]) -> List[str]:
         f"| Wire Payload (avg / max) | {float(inter.get('avg_response_json_bytes', 0.0)):.0f} B / {int(inter.get('max_response_json_bytes', 0))} B (avg {float(inter.get('avg_response_candidates', 0.0)):.1f} cands) |",
         f"| Backspace Prefix-Cache Probe (E2E P50 / P95 / Hit%) | {float(inter.get('backspace_e2e_p50_ms', 0.0)):.3f} / {float(inter.get('backspace_e2e_p95_ms', 0.0)):.3f} ms / {float(inter.get('backspace_cache_hit_pct', 0.0)):.1f}% (n={int(inter.get('backspace_keystrokes', 0))}) |",
         f"| Burst 2x8 Contention (P50 / P95 / LockWait P95) | {float(inter.get('burst_p50_ms', 0.0)):.3f} / {float(inter.get('burst_p95_ms', 0.0)):.3f} ms / {float(inter.get('burst_lock_wait_p95_us', 0.0)):.1f} us |",
-        "",
     ]
+    rss_raw = inter.get("engine_rss_mb")
+    if rss_raw is not None and not isinstance(rss_raw, bool):
+        try:
+            rss_mb = float(rss_raw)
+        except (TypeError, ValueError):
+            rss_mb = 0.0
+        if rss_mb > 0.0:
+            lines.append(f"| Engine RSS (MB) | {rss_mb:.2f} MB |")
+    lines.append("")
     bucket_hits = inter.get("rescorer_bucket_hits") or {}
     if bucket_hits:
         hit_str = ", ".join(f"`{k}`={v}" for k, v in sorted(bucket_hits.items()))

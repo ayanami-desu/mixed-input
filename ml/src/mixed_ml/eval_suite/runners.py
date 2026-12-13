@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -312,3 +313,57 @@ def select_wild_streaming_cases(
     for c in cats:
         selected.extend(by_cat[c][: quotas[c]])
     return selected
+
+
+def capture_engine_rss_mb(process_name: str = "MixedInputEngine") -> Optional[float]:
+    """Capture live MixedInputEngine RSS memory in MB via pgrep + ps, or None if not running."""
+    pids: List[int] = []
+    ignored_pids = {os.getpid(), os.getppid()}
+    for pgrep_cmd in (["pgrep", "-x", process_name], ["pgrep", "-f", process_name]):
+        try:
+            proc = subprocess.run(
+                pgrep_cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if proc.returncode == 0 and proc.stdout:
+            for line in proc.stdout.splitlines():
+                tok = line.strip()
+                if tok.isdigit():
+                    pid = int(tok)
+                    if pid > 0 and pid not in ignored_pids:
+                        pids.append(pid)
+            if pids:
+                break
+
+    if not pids:
+        return None
+
+    rss_kb_values: List[int] = []
+    for pid in pids:
+        try:
+            ps_proc = subprocess.run(
+                ["ps", "-o", "rss=", "-p", str(pid)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if ps_proc.returncode != 0 or not ps_proc.stdout:
+            continue
+        for line in ps_proc.stdout.splitlines():
+            tok = line.strip()
+            if tok.isdigit():
+                val = int(tok)
+                if val > 0:
+                    rss_kb_values.append(val)
+
+    if not rss_kb_values:
+        return None
+    return round(max(rss_kb_values) / 1024.0, 2)

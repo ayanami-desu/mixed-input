@@ -823,6 +823,10 @@ class TestEvalSuiteContract(unittest.TestCase):
             seen_trace_flags = []
 
             def fake_subproc(cmd, **_kwargs):
+                if cmd and cmd[0] == "pgrep":
+                    return subprocess.CompletedProcess(cmd, 0, stdout="4242\n", stderr="")
+                if cmd and cmd[0] == "ps":
+                    return subprocess.CompletedProcess(cmd, 0, stdout="  512000\n", stderr="")
                 if "--help" in cmd:
                     return subprocess.CompletedProcess(
                         cmd,
@@ -941,8 +945,159 @@ class TestEvalSuiteContract(unittest.TestCase):
             self.assertIn("dropped_at_merge_budget", md_text)
             self.assertIn("Real Mach XPC Interaction Benchmark", md_text)
             self.assertIn("Backspace Prefix-Cache Probe", md_text)
+            self.assertIn("| Engine RSS (MB) | 500.00 MB |", md_text)
             self.assertIn("benchmark_heldout", payload["trace_summaries"])
             self.assertEqual(payload["interaction"]["gap_ms"], 40)
+            self.assertEqual(payload["interaction"]["engine_rss_mb"], 500.0)
+
+    def test_capture_engine_rss_mb(self) -> None:
+        from mixed_ml.eval_suite.runners import capture_engine_rss_mb
+
+        # 1. Exact pgrep -x match with multiple PIDs picks max RSS in MB
+        def fake_exact(cmd, **_kwargs):
+            if cmd == ["pgrep", "-x", "MixedInputEngine"]:
+                return subprocess.CompletedProcess(cmd, 0, stdout="111\n222\n", stderr="")
+            if cmd == ["ps", "-o", "rss=", "-p", "111"]:
+                return subprocess.CompletedProcess(cmd, 0, stdout="  204800\n", stderr="")
+            if cmd == ["ps", "-o", "rss=", "-p", "222"]:
+                return subprocess.CompletedProcess(cmd, 0, stdout="  491520\n", stderr="")
+            raise AssertionError(f"Unexpected cmd: {cmd}")
+
+        with mock.patch("mixed_ml.eval_suite.runners.subprocess.run", side_effect=fake_exact):
+            self.assertEqual(capture_engine_rss_mb(), 480.0)
+
+        # 2. Fallback to pgrep -f when pgrep -x finds no process
+        def fake_fallback(cmd, **_kwargs):
+            if cmd == ["pgrep", "-x", "MixedInputEngine"]:
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+            if cmd == ["pgrep", "-f", "MixedInputEngine"]:
+                return subprocess.CompletedProcess(cmd, 0, stdout="9999\n", stderr="")
+            if cmd == ["ps", "-o", "rss=", "-p", "9999"]:
+                return subprocess.CompletedProcess(cmd, 0, stdout="  524288\n", stderr="")
+            raise AssertionError(f"Unexpected cmd: {cmd}")
+
+        with mock.patch("mixed_ml.eval_suite.runners.subprocess.run", side_effect=fake_fallback):
+            self.assertEqual(capture_engine_rss_mb(), 512.0)
+
+        # 3. No live process running -> gracefully returns None
+        def fake_none(cmd, **_kwargs):
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+
+        with mock.patch("mixed_ml.eval_suite.runners.subprocess.run", side_effect=fake_none):
+            self.assertIsNone(capture_engine_rss_mb())
+
+        # 4. OSError when pgrep unavailable -> gracefully returns None
+        with mock.patch("mixed_ml.eval_suite.runners.subprocess.run", side_effect=OSError("no pgrep")):
+            self.assertIsNone(capture_engine_rss_mb())
+
+    def test_tier3_engine_rss_and_cold_start_regression_gates(self) -> None:
+        from mixed_ml.eval_suite import build_scorecard_markdown
+
+        # 1. PASS case: both within +10.0% budget (and exact boundary passes)
+        base = {"interaction": {"engine_rss_mb": 500.0, "first_keystroke_ms": 20.0}}
+        curr_pass = {"interaction": {"engine_rss_mb": 545.0, "first_keystroke_ms": 21.8}}
+        gates_pass = {g.name: g for g in evaluate_regression_gates(base, curr_pass)}
+        self.assertIn("Tier-3: Engine RSS Memory Regression", gates_pass)
+        self.assertIn("Tier-3: Cold-Start First-Keystroke Regression", gates_pass)
+        self.assertTrue(gates_pass["Tier-3: Engine RSS Memory Regression"].passed)
+        self.assertEqual(gates_pass["Tier-3: Engine RSS Memory Regression"].level, "tier3_perf")
+        self.assertTrue(gates_pass["Tier-3: Cold-Start First-Keystroke Regression"].passed)
+        self.assertEqual(gates_pass["Tier-3: Cold-Start First-Keystroke Regression"].level, "tier3_perf")
+
+        comp_pass = build_comparison(base, curr_pass, baseline_label="base.json")
+        self.assertFalse(comp_pass["review_required"])
+        md_pass = "\n".join(render_comparison_markdown(comp_pass))
+        self.assertIn("| Tier-3: Engine RSS Memory Regression | `rise <= +10.0%` | 500.00->545.00 MB (+9.0%) | **PASS** |", md_pass)
+        self.assertIn(
+            "| Tier-3: Cold-Start First-Keystroke Regression | `rise <= max(+10.0%, +1.0 ms)` | 20.00->21.80 ms (+1.80 ms, +9.0%) | **PASS** |",
+            md_pass,
+        )
+
+        curr_boundary = {"interaction": {"engine_rss_mb": 550.0, "first_keystroke_ms": 22.0}}
+        gates_boundary = {g.name: g for g in evaluate_regression_gates(base, curr_boundary)}
+        self.assertTrue(gates_boundary["Tier-3: Engine RSS Memory Regression"].passed)
+        self.assertTrue(gates_boundary["Tier-3: Cold-Start First-Keystroke Regression"].passed)
+
+        # 2. Cold-start noise floor (+1.0 ms): 5.0 -> 5.8 ms (+16%, +0.8 ms) PASSES; 5.0 -> 6.5 ms (+30%, +1.5 ms) FAILS
+        base_fast = {"interaction": {"engine_rss_mb": 400.0, "first_keystroke_ms": 5.0}}
+        curr_jitter = {"interaction": {"engine_rss_mb": 400.0, "first_keystroke_ms": 5.8}}
+        gates_jitter = {g.name: g for g in evaluate_regression_gates(base_fast, curr_jitter)}
+        self.assertTrue(gates_jitter["Tier-3: Cold-Start First-Keystroke Regression"].passed)
+
+        curr_small_regress = {"interaction": {"engine_rss_mb": 400.0, "first_keystroke_ms": 6.5}}
+        gates_small_regress = {g.name: g for g in evaluate_regression_gates(base_fast, curr_small_regress)}
+        self.assertFalse(gates_small_regress["Tier-3: Cold-Start First-Keystroke Regression"].passed)
+        self.assertIn("REGRESSION:", gates_small_regress["Tier-3: Cold-Start First-Keystroke Regression"].actual)
+
+        # 3. FAIL case: both RSS (+12%) and Cold-Start (+15%) regress -> review_required & Markdown rows
+        curr_fail = {"interaction": {"engine_rss_mb": 560.0, "first_keystroke_ms": 23.0}}
+        gates_fail = {g.name: g for g in evaluate_regression_gates(base, curr_fail)}
+        self.assertFalse(gates_fail["Tier-3: Engine RSS Memory Regression"].passed)
+        self.assertIn("REGRESSION: 500.00->560.00 MB (+12.0%)", gates_fail["Tier-3: Engine RSS Memory Regression"].actual)
+        self.assertFalse(gates_fail["Tier-3: Cold-Start First-Keystroke Regression"].passed)
+        self.assertIn("REGRESSION: 20.00->23.00 ms (+3.00 ms, +15.0%)", gates_fail["Tier-3: Cold-Start First-Keystroke Regression"].actual)
+
+        comp_fail = build_comparison(base, curr_fail, baseline_label="base.json")
+        self.assertTrue(comp_fail["review_required"])
+        md_fail = build_scorecard_markdown(
+            hard_gates=[],
+            tracked_targets=[],
+            system_order=["MixedInput (Full)"],
+            static_results={},
+            skipped_baselines={},
+            streaming_results={},
+            fluency_no_fuzzy=None,
+            fluency_full=None,
+            all_no_fuzzy=None,
+            all_full=None,
+            all_cases=[],
+            session_summary=None,
+            formatting_summary=None,
+            noise_mode="filtered",
+            comparison=comp_fail,
+            interaction_summary={
+                "total_cases": 1,
+                "total_keystrokes": 4,
+                "cold_handshake_ms": 10.0,
+                "first_keystroke_ms": 23.0,
+                "engine_rss_mb": 560.0,
+            },
+        )
+        self.assertIn("| Engine RSS (MB) | 560.00 MB |", md_fail)
+        self.assertIn("| Tier-3: Engine RSS Memory Regression | `rise <= +10.0%` |", md_fail)
+        self.assertIn("| Tier-3: Cold-Start First-Keystroke Regression | `rise <= max(+10.0%, +1.0 ms)` |", md_fail)
+        self.assertIn("**REVIEW REQUIRED**", md_fail)
+
+        # 4. Missing / None / non-positive interaction metrics gracefully omit gates & Engine RSS row
+        base_missing = {"interaction": {"engine_rss_mb": None, "first_keystroke_ms": 0.0}}
+        self.assertEqual(evaluate_regression_gates(base_missing, curr_fail), [])
+        self.assertEqual(evaluate_regression_gates({}, curr_fail), [])
+
+        md_no_rss = build_scorecard_markdown(
+            hard_gates=[],
+            tracked_targets=[],
+            system_order=["MixedInput (Full)"],
+            static_results={},
+            skipped_baselines={},
+            streaming_results={},
+            fluency_no_fuzzy=None,
+            fluency_full=None,
+            all_no_fuzzy=None,
+            all_full=None,
+            all_cases=[],
+            session_summary=None,
+            formatting_summary=None,
+            noise_mode="filtered",
+            interaction_summary={
+                "total_cases": 1,
+                "total_keystrokes": 4,
+                "cold_handshake_ms": 10.0,
+                "first_keystroke_ms": 8.0,
+                "engine_rss_mb": None,
+            },
+        )
+        self.assertIn("Real Mach XPC Interaction Benchmark", md_no_rss)
+        self.assertNotIn("Engine RSS (MB)", md_no_rss)
 
 
 if __name__ == "__main__":
