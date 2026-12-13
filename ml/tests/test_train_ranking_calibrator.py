@@ -80,7 +80,7 @@ class TrainRankingCalibratorTests(unittest.TestCase):
             trc.DEFAULT_EXTRA_WEIGHTS[k] for k in trc.EXTRA_FEATURE_NAMES
         ]
 
-    def test_v1_and_v2_calibrator_roundtrip(self) -> None:
+    def test_strict_v2_calibrator_roundtrip_and_rejects_v1(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             p1 = Path(tmp) / "v1.json"
             p1.write_text(
@@ -94,18 +94,26 @@ class TrainRankingCalibratorTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            theta, tpl = trc.load_calibrator_theta(p1)
-            self.assertEqual(len(theta), 16)
-            self.assertAlmostEqual(theta[13], 0.20)
-            self.assertAlmostEqual(theta[14], 0.70)
-            self.assertAlmostEqual(theta[15], 1.0)
+            with self.assertRaises(ValueError):
+                trc.load_calibrator_theta(p1)
 
+            tpl = {
+                "feature_names": trc.BASE_FEATURE_NAMES,
+                "weights": [0.65, 0.75, 0.0, 0.60, 0.0, -0.12, 0.02, -0.80],
+                "cn_hijack_margin": -1.0,
+                "model": "test-model",
+            }
+            theta = list(self.base_theta)
             theta[8] = 1.25
             out_obj = trc.theta_to_calibrator_json(theta, tpl, metadata={"mode": "joint"})
             p2 = Path(tmp) / "v2.json"
             p2.write_text(json.dumps(out_obj), encoding="utf-8")
             theta2, _ = trc.load_calibrator_theta(p2)
+            self.assertEqual(len(theta2), 16)
             self.assertAlmostEqual(theta2[8], 1.25, places=6)
+            self.assertAlmostEqual(theta2[13], 0.20, places=6)
+            self.assertAlmostEqual(theta2[14], 0.70, places=6)
+            self.assertAlmostEqual(theta2[15], 1.0, places=6)
 
     def test_analytical_gradient_matches_finite_differences(self) -> None:
         theta = list(self.base_theta)

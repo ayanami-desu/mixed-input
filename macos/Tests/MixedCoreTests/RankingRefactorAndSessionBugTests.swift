@@ -216,15 +216,16 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
             typoPenalty: 0.0
         )
 
+        let calibrator = CalibratorConfig(weights: weights)
         // Without empty-context unigram calibration, <bos>-only Gemma-3 starter bias prefers "直到".
         XCTAssertGreaterThan(
-            zhidaoUntil.totalScore(weights: weights, mode: .rescored, emptyContextUnigramActive: false),
-            zhidao.totalScore(weights: weights, mode: .rescored, emptyContextUnigramActive: false)
+            zhidaoUntil.totalScore(calibrator: calibrator, mode: .rescored, emptyContextUnigramActive: false),
+            zhidao.totalScore(calibrator: calibrator, mode: .rescored, emptyContextUnigramActive: false)
         )
         // With empty-context unigram calibration, MmapLexicon frequency prior cleanly prefers "知道".
         XCTAssertGreaterThan(
-            zhidao.totalScore(weights: weights, mode: .rescored, emptyContextUnigramActive: true),
-            zhidaoUntil.totalScore(weights: weights, mode: .rescored, emptyContextUnigramActive: true)
+            zhidao.totalScore(calibrator: calibrator, mode: .rescored, emptyContextUnigramActive: true),
+            zhidaoUntil.totalScore(calibrator: calibrator, mode: .rescored, emptyContextUnigramActive: true)
         )
     }
 
@@ -740,8 +741,8 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
         }
     }
 
-    func testCalibratorConfigBackwardCompatAndExtraWeightsScoring() throws {
-        // 1. Legacy v1 calibrator JSON without `extra_weights` decodes cleanly with zero-drift defaults.
+    func testCalibratorConfigStrictV2DecodingAndExtraWeightsScoring() throws {
+        // 1. Legacy v1 calibrator JSON without `extra_weights` must fail decoding.
         let v1JSON = """
         {
           "feature_names": ["p1_score","p2_unnorm_lp","lex_score","has_en","n_switches","n_spaces","char_len","cn_ratio"],
@@ -749,27 +750,35 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
           "cn_hijack_margin": -1.0
         }
         """
-        let v1 = try JSONDecoder().decode(CalibratorConfig.self, from: Data(v1JSON.utf8))
-        XCTAssertEqual(v1.weights.count, 8)
-        XCTAssertEqual(v1.cnHijackMargin, -1.0, accuracy: 1e-9)
-        XCTAssertEqual(v1.langPriorEnWeight, 0.0, accuracy: 1e-9)
-        XCTAssertEqual(v1.emptyCtxRescorerScale, 0.20, accuracy: 1e-9)
-        XCTAssertEqual(v1.emptyCtxLexPriorWeight, 0.70, accuracy: 1e-9)
-        XCTAssertEqual(v1.appPriorScale, 1.0, accuracy: 1e-9)
+        XCTAssertThrowsError(try JSONDecoder().decode(CalibratorConfig.self, from: Data(v1JSON.utf8)))
 
-        // 2. Corrupt weights array length must fail decoding so strictAssets rejects broken files.
-        let badJSON = #"{"weights":[0.5, 0.5],"cn_hijack_margin":-1.0}"#
+        // 2. Partial `extra_weights` missing required keys must also fail decoding.
+        let partialJSON = """
+        {
+          "weights": [0.65, 0.75, 0.0, 0.60, 0.0, -0.12, 0.02, -0.80],
+          "cn_hijack_margin": -1.0,
+          "extra_weights": { "lang_prior_en": 0.5 }
+        }
+        """
+        XCTAssertThrowsError(try JSONDecoder().decode(CalibratorConfig.self, from: Data(partialJSON.utf8)))
+
+        // 3. Corrupt weights array length must fail decoding so strictAssets rejects broken files.
+        let badJSON = #"{"weights":[0.5, 0.5],"cn_hijack_margin":-1.0,"extra_weights":{"lang_prior_en":0,"lang_prior_non_cn":0,"verified_lex":0,"known_clean_en":0,"cjk_ctx_en":0,"empty_ctx_rescorer_scale":0.2,"empty_ctx_lex_prior_weight":0.7,"app_prior_scale":1.0}}"#
         XCTAssertThrowsError(try JSONDecoder().decode(CalibratorConfig.self, from: Data(badJSON.utf8)))
 
-        // 3. v2 calibrator JSON with `extra_weights` modulates EN vs CN via languagePrior & cjkCtxEn.
+        // 4. Full v2 calibrator JSON decodes cleanly and modulates EN vs CN via languagePrior & cjkCtxEn.
         let v2JSON = """
         {
           "weights": [0.65, 0.75, 0.0, 0.60, 0.0, -0.12, 0.02, -0.80],
           "cn_hijack_margin": -1.0,
           "extra_weights": {
             "lang_prior_en": 1.6,
+            "lang_prior_non_cn": 0.0,
             "verified_lex": 0.4,
+            "known_clean_en": 0.0,
             "cjk_ctx_en": -0.5,
+            "empty_ctx_rescorer_scale": 0.2,
+            "empty_ctx_lex_prior_weight": 0.7,
             "app_prior_scale": 0.8
           }
         }
@@ -794,13 +803,6 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
             hotwordBoost: 0.0, workspaceBoost: 0.0, typoPenalty: 0.0,
             languagePrior: 0.90, isVerifiedLex: true, isKnownCleanEn: true, precedingEndsWithCJK: false
         )
-        // Legacy weights produce identical score regardless of languagePrior/cjkCtx.
-        XCTAssertEqual(
-            enLowPrior.totalScore(calibrator: v1, mode: .rescored),
-            enHighPrior.totalScore(calibrator: v1, mode: .rescored),
-            accuracy: 1e-9
-        )
-        // v2 extra_weights strongly prefer EN under high languagePrior + non-CJK context over low prior + CJK context.
         let sLow = enLowPrior.totalScore(calibrator: v2, mode: .rescored)
         let sHigh = enHighPrior.totalScore(calibrator: v2, mode: .rescored)
         XCTAssertGreaterThan(sHigh - sLow, 1.7)

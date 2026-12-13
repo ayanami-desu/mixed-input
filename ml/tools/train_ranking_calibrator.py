@@ -75,11 +75,13 @@ def load_calibrator_theta(path: Path) -> tuple[list[float], dict[str, Any]]:
     weights = [float(x) for x in raw["weights"]]
     if len(weights) != 8:
         raise ValueError(f"Expected 8 base weights in {path}, got {len(weights)}")
-    extra = raw.get("extra_weights") or {}
-    theta = weights + [
-        float(extra.get(name, DEFAULT_EXTRA_WEIGHTS[name]))
-        for name in EXTRA_FEATURE_NAMES
-    ]
+    extra = raw.get("extra_weights")
+    if not isinstance(extra, dict):
+        raise ValueError(f"Missing required v2 'extra_weights' block in {path}")
+    missing = [name for name in EXTRA_FEATURE_NAMES if name not in extra]
+    if missing:
+        raise ValueError(f"Missing required extra_weights keys in {path}: {missing}")
+    theta = weights + [float(extra[name]) for name in EXTRA_FEATURE_NAMES]
     return theta, raw
 
 

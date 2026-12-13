@@ -1,11 +1,11 @@
 import Foundation
 
-/// Named, versioned ranking calibrator weights loaded from `calibrator.json`.
-/// Backward-compatible with legacy 8-weight `calibrator.json` files: absent optional fields
-/// default to current production behavior so existing bundles decode identically.
+/// Named, strict v2 ranking calibrator configuration loaded from `calibrator.json`.
+/// Requires all 8 base weights, `cn_hijack_margin`, and the full `extra_weights` block;
+/// legacy v1 files missing `extra_weights` or any required key fail decoding explicitly.
 public struct CalibratorConfig: Codable, Sendable, Equatable {
-    public static let defaultWeights: [Double] = [0.767, 0.223, 0.035, 1.098, 0.111, 0.080, 0.030, -0.775]
-    public static let defaultCnHijackMargin: Double = -2.0
+    public static let defaultWeights: [Double] = [0.65, 0.75, 0.0, 0.536826, 0.03231, 0.061152, 0.05, -0.747426]
+    public static let defaultCnHijackMargin: Double = -1.0
     public static let defaultEmptyCtxRescorerScale: Double = 0.20
     public static let defaultEmptyCtxLexPriorWeight: Double = 0.70
     public static let defaultAppPriorScale: Double = 1.0
@@ -53,6 +53,17 @@ public struct CalibratorConfig: Codable, Sendable, Equatable {
         self.appPriorScale = appPriorScale
     }
 
+    private struct ExtraWeightsPayload: Codable {
+        let lang_prior_en: Double
+        let lang_prior_non_cn: Double
+        let verified_lex: Double
+        let known_clean_en: Double
+        let cjk_ctx_en: Double
+        let empty_ctx_rescorer_scale: Double
+        let empty_ctx_lex_prior_weight: Double
+        let app_prior_scale: Double
+    }
+
     private enum CodingKeys: String, CodingKey {
         case weights
         case cn_hijack_margin
@@ -71,31 +82,31 @@ public struct CalibratorConfig: Codable, Sendable, Equatable {
         }
         self.weights = w
         self.cnHijackMargin = try c.decode(Double.self, forKey: .cn_hijack_margin)
-        let extra = try c.decodeIfPresent([String: Double].self, forKey: .extra_weights) ?? [:]
-        self.langPriorEnWeight = extra["lang_prior_en"] ?? 0.0
-        self.langPriorNonCnWeight = extra["lang_prior_non_cn"] ?? 0.0
-        self.verifiedLexWeight = extra["verified_lex"] ?? 0.0
-        self.knownCleanEnWeight = extra["known_clean_en"] ?? 0.0
-        self.cjkCtxEnWeight = extra["cjk_ctx_en"] ?? 0.0
-        self.emptyCtxRescorerScale = extra["empty_ctx_rescorer_scale"] ?? Self.defaultEmptyCtxRescorerScale
-        self.emptyCtxLexPriorWeight = extra["empty_ctx_lex_prior_weight"] ?? Self.defaultEmptyCtxLexPriorWeight
-        self.appPriorScale = extra["app_prior_scale"] ?? Self.defaultAppPriorScale
+        let extra = try c.decode(ExtraWeightsPayload.self, forKey: .extra_weights)
+        self.langPriorEnWeight = extra.lang_prior_en
+        self.langPriorNonCnWeight = extra.lang_prior_non_cn
+        self.verifiedLexWeight = extra.verified_lex
+        self.knownCleanEnWeight = extra.known_clean_en
+        self.cjkCtxEnWeight = extra.cjk_ctx_en
+        self.emptyCtxRescorerScale = extra.empty_ctx_rescorer_scale
+        self.emptyCtxLexPriorWeight = extra.empty_ctx_lex_prior_weight
+        self.appPriorScale = extra.app_prior_scale
     }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(weights, forKey: .weights)
         try c.encode(cnHijackMargin, forKey: .cn_hijack_margin)
-        let extra: [String: Double] = [
-            "lang_prior_en": langPriorEnWeight,
-            "lang_prior_non_cn": langPriorNonCnWeight,
-            "verified_lex": verifiedLexWeight,
-            "known_clean_en": knownCleanEnWeight,
-            "cjk_ctx_en": cjkCtxEnWeight,
-            "empty_ctx_rescorer_scale": emptyCtxRescorerScale,
-            "empty_ctx_lex_prior_weight": emptyCtxLexPriorWeight,
-            "app_prior_scale": appPriorScale,
-        ]
+        let extra = ExtraWeightsPayload(
+            lang_prior_en: langPriorEnWeight,
+            lang_prior_non_cn: langPriorNonCnWeight,
+            verified_lex: verifiedLexWeight,
+            known_clean_en: knownCleanEnWeight,
+            cjk_ctx_en: cjkCtxEnWeight,
+            empty_ctx_rescorer_scale: emptyCtxRescorerScale,
+            empty_ctx_lex_prior_weight: emptyCtxLexPriorWeight,
+            app_prior_scale: appPriorScale
+        )
         try c.encode(extra, forKey: .extra_weights)
     }
 }
@@ -348,19 +359,6 @@ public struct CandidateFeatures: Sendable, Equatable {
         }
     }
 
-    /// Compute calibrated linear combination using legacy 8-weight array.
-    public func calibratedBaseScore(
-        weights w: [Double],
-        mode: CalibratedScoreMode,
-        emptyContextUnigramActive: Bool = false
-    ) -> Double {
-        calibratedBaseScore(
-            calibrator: CalibratorConfig(weights: w),
-            mode: mode,
-            emptyContextUnigramActive: emptyContextUnigramActive
-        )
-    }
-
     /// Compute additive personalization, hotword, and typo delta excluding `appPriorDelta`.
     public func fixedPersonalizationDelta() -> Double {
         let marginDelta = (userMargin != 0.0) ? (userMargin * 5.2) : 0.0
@@ -388,21 +386,6 @@ public struct CandidateFeatures: Sendable, Equatable {
         calibratedBaseScore(calibrator: calibrator, mode: mode, emptyContextUnigramActive: emptyContextUnigramActive)
             + personalizationAndPriorDelta(appPriorScale: calibrator.appPriorScale)
             + safetyPenalty
-    }
-
-    /// Compute final observable candidate score using legacy 8-weight array.
-    public func totalScore(
-        weights: [Double],
-        mode: CalibratedScoreMode,
-        emptyContextUnigramActive: Bool = false,
-        safetyPenalty: Double = 0.0
-    ) -> Double {
-        totalScore(
-            calibrator: CalibratorConfig(weights: weights),
-            mode: mode,
-            emptyContextUnigramActive: emptyContextUnigramActive,
-            safetyPenalty: safetyPenalty
-        )
     }
 }
 

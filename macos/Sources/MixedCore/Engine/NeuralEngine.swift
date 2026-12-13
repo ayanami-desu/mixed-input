@@ -67,8 +67,6 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
     let phraseTrie: ReversedPhraseTrie
 
     let calibrator: CalibratorConfig
-    var calWeights: [Double] { calibrator.weights }
-    var cnHijackMargin: Double { calibrator.cnHijackMargin }
     let parallelFallbackQueue = DispatchQueue(label: "io.mixedinput.neural.fallback", qos: .userInteractive)
 
     #if canImport(CoreML)
