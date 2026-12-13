@@ -6,7 +6,7 @@ extension NeuralEngine {
     }
 
     public func decode(rawCode: String, context: TypingContext, limit: Int = 15, includePrefixes: Bool) -> [Candidate] {
-        decodeCore(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes, timings: nil, trace: nil, isCancelled: nil)
+        decodeCore(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes, timings: nil, trace: nil, featureRecords: nil, isCancelled: nil)
     }
 
     public func decodeWithTimings(
@@ -17,7 +17,7 @@ extension NeuralEngine {
         isCancelled: (@Sendable () -> Bool)? = nil
     ) -> (candidates: [Candidate], timings: DecodeStageTimings) {
         var timings = DecodeStageTimings()
-        let cands = decodeCore(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes, timings: &timings, trace: nil, isCancelled: isCancelled)
+        let cands = decodeCore(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes, timings: &timings, trace: nil, featureRecords: nil, isCancelled: isCancelled)
         return (cands, timings)
     }
 
@@ -40,9 +40,51 @@ extension NeuralEngine {
             includePrefixes: includePrefixes,
             timings: &timings,
             trace: &trace,
+            featureRecords: nil,
             isCancelled: nil
         )
         return (cands, timings, trace)
+    }
+
+    public func decodeWithFeatures(
+        rawCode: String,
+        context: TypingContext,
+        limit: Int = 15,
+        includePrefixes: Bool = false,
+        captureTrace: Bool = false
+    ) -> (candidates: [Candidate], timings: DecodeStageTimings, trace: DecodeTrace?, features: [CandidateFeatureRecord]) {
+        var timings = DecodeStageTimings()
+        var records: [CandidateFeatureRecord] = []
+        if captureTrace {
+            var trace = DecodeTrace(
+                rawCode: rawCode,
+                precedingContext: context.precedingText,
+                rescorerBudget: rescorer?.batchSize ?? 8
+            )
+            let cands = decodeCore(
+                rawCode: rawCode,
+                context: context,
+                limit: limit,
+                includePrefixes: includePrefixes,
+                timings: &timings,
+                trace: &trace,
+                featureRecords: &records,
+                isCancelled: nil
+            )
+            return (cands, timings, trace, records)
+        } else {
+            let cands = decodeCore(
+                rawCode: rawCode,
+                context: context,
+                limit: limit,
+                includePrefixes: includePrefixes,
+                timings: &timings,
+                trace: nil,
+                featureRecords: &records,
+                isCancelled: nil
+            )
+            return (cands, timings, nil, records)
+        }
     }
 
     private func decodeCore(
@@ -52,6 +94,7 @@ extension NeuralEngine {
         includePrefixes: Bool,
         timings: UnsafeMutablePointer<DecodeStageTimings>?,
         trace: UnsafeMutablePointer<DecodeTrace>?,
+        featureRecords: UnsafeMutablePointer<[CandidateFeatureRecord]>?,
         isCancelled: (@Sendable () -> Bool)?
     ) -> [Candidate] {
         #if canImport(CoreML)
@@ -207,15 +250,30 @@ extension NeuralEngine {
             rawLower: rawLower,
             context: context,
             memSnap: memSnap,
-            calWeights: calWeights,
-            cnHijackMargin: cnHijackMargin,
+            calibrator: calibrator,
             rescorerBudget: rescorerBudget,
             hasUnknownEn: cachedHasUnknownEn,
             userContextMargin: { [self] code, text, segs in
                 userContextMargin(rawCode: code, candidateText: text, segments: segs, context: context, snapshot: memSnap)
-            }
+            },
+            featureRecords: featureRecords
         )
         SafetyPolicy.sortRankedEntries(&scored)
+
+        if let featureRecords, !featureRecords.pointee.isEmpty {
+            for i in featureRecords.pointee.indices {
+                let raw = featureRecords.pointee[i].text
+                if raw.contains(where: { $0.isASCII && $0.isLetter }) {
+                    featureRecords.pointee[i].resolvedText = CanonicalCasingResolver.resolve(
+                        text: raw,
+                        rawCode: rawCode,
+                        lexicon: fallback.lexicon,
+                        mmapLexicon: fallback.mmapLexicon,
+                        userMemory: memSnap
+                    )
+                }
+            }
+        }
 
         if let trace {
             trace.pointee.record(stage: "postRanked", candidates: scored.prefix(20).map {

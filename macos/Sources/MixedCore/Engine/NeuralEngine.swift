@@ -66,8 +66,9 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
     let bigramLP: [UInt32: Float]
     let phraseTrie: ReversedPhraseTrie
 
-    let calWeights: [Double]
-    let cnHijackMargin: Double
+    let calibrator: CalibratorConfig
+    var calWeights: [Double] { calibrator.weights }
+    var cnHijackMargin: Double { calibrator.cnHijackMargin }
     let parallelFallbackQueue = DispatchQueue(label: "io.mixedinput.neural.fallback", qos: .userInteractive)
 
     #if canImport(CoreML)
@@ -84,13 +85,14 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
         fallback: LexiconEngine,
         userMemory: UserMemory,
         enableSubEditBeam: Bool = true,
-        strictAssets: Bool = false
+        strictAssets: Bool = false,
+        calibratorOverrideURL: URL? = nil
     ) {
         #if canImport(CoreML)
         let decoderURL = modelDirectory.appendingPathComponent("decoder.mlmodelc")
         let vocabURL = modelDirectory.appendingPathComponent("decoder_vocab.json")
         let lexURL = modelDirectory.appendingPathComponent("decoder_lexicon.bin")
-        let calURL = modelDirectory.appendingPathComponent("calibrator.json")
+        let calURL = calibratorOverrideURL ?? modelDirectory.appendingPathComponent("calibrator.json")
 
         let manifestStatus = ModelAssetManifest.loadAndVerify(in: modelDirectory)
         ModelAssetManifest.logIfDegraded(manifestStatus, directory: modelDirectory)
@@ -170,8 +172,8 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
         }
 
         let (lexLoaded, defBg, bgDict, phDict) = Self.loadLexiconBinary(url: lexURL)
-        let calFile = (try? Data(contentsOf: calURL)).flatMap { try? JSONDecoder().decode(CalibratorFile.self, from: $0) }
-        let calLoaded = (calFile?.weights.count == 8)
+        let calConfig = (try? Data(contentsOf: calURL)).flatMap { try? JSONDecoder().decode(CalibratorConfig.self, from: $0) }
+        let calLoaded = (calConfig != nil)
         let rescorerModelURL = modelDirectory.appendingPathComponent("rescorer.mlmodelc")
         let rescorerTokenizerURL = modelDirectory.appendingPathComponent("rescorer_tokenizer.json")
         let loadedRescorer = NeuralRescorer(modelURL: rescorerModelURL, tokenizerURL: rescorerTokenizerURL)
@@ -206,12 +208,10 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
         self.bigramLP = bgDict
         self.phraseTrie = ReversedPhraseTrie(phrases: phDict)
 
-        if let calFile, calLoaded {
-            self.calWeights = calFile.weights
-            self.cnHijackMargin = calFile.cn_hijack_margin
+        if let calConfig {
+            self.calibrator = calConfig
         } else {
-            self.calWeights = [0.767, 0.223, 0.035, 1.098, 0.111, 0.080, 0.030, -0.775]
-            self.cnHijackMargin = -2.0
+            self.calibrator = CalibratorConfig()
         }
 
         self.rescorer = loadedRescorer
@@ -251,8 +251,7 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
         self.defaultBgLP = base.defaultBgLP
         self.bigramLP = base.bigramLP
         self.phraseTrie = base.phraseTrie
-        self.calWeights = base.calWeights
-        self.cnHijackMargin = base.cnHijackMargin
+        self.calibrator = base.calibrator
         self.decoderModel = base.decoderModel
         self.encIDsArray = encArr
         self.shiftIDsArray = shArr

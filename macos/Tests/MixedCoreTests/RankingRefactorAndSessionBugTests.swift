@@ -739,4 +739,70 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
             XCTFail("Expected manifest mismatch after mutating .mlmodelc directory contents")
         }
     }
+
+    func testCalibratorConfigBackwardCompatAndExtraWeightsScoring() throws {
+        // 1. Legacy v1 calibrator JSON without `extra_weights` decodes cleanly with zero-drift defaults.
+        let v1JSON = """
+        {
+          "feature_names": ["p1_score","p2_unnorm_lp","lex_score","has_en","n_switches","n_spaces","char_len","cn_ratio"],
+          "weights": [0.65, 0.75, 0.0, 0.60, 0.0, -0.12, 0.02, -0.80],
+          "cn_hijack_margin": -1.0
+        }
+        """
+        let v1 = try JSONDecoder().decode(CalibratorConfig.self, from: Data(v1JSON.utf8))
+        XCTAssertEqual(v1.weights.count, 8)
+        XCTAssertEqual(v1.cnHijackMargin, -1.0, accuracy: 1e-9)
+        XCTAssertEqual(v1.langPriorEnWeight, 0.0, accuracy: 1e-9)
+        XCTAssertEqual(v1.emptyCtxRescorerScale, 0.20, accuracy: 1e-9)
+        XCTAssertEqual(v1.emptyCtxLexPriorWeight, 0.70, accuracy: 1e-9)
+        XCTAssertEqual(v1.appPriorScale, 1.0, accuracy: 1e-9)
+
+        // 2. Corrupt weights array length must fail decoding so strictAssets rejects broken files.
+        let badJSON = #"{"weights":[0.5, 0.5],"cn_hijack_margin":-1.0}"#
+        XCTAssertThrowsError(try JSONDecoder().decode(CalibratorConfig.self, from: Data(badJSON.utf8)))
+
+        // 3. v2 calibrator JSON with `extra_weights` modulates EN vs CN via languagePrior & cjkCtxEn.
+        let v2JSON = """
+        {
+          "weights": [0.65, 0.75, 0.0, 0.60, 0.0, -0.12, 0.02, -0.80],
+          "cn_hijack_margin": -1.0,
+          "extra_weights": {
+            "lang_prior_en": 1.6,
+            "verified_lex": 0.4,
+            "cjk_ctx_en": -0.5,
+            "app_prior_scale": 0.8
+          }
+        }
+        """
+        let v2 = try JSONDecoder().decode(CalibratorConfig.self, from: Data(v2JSON.utf8))
+        XCTAssertEqual(v2.langPriorEnWeight, 1.6, accuracy: 1e-9)
+        XCTAssertEqual(v2.verifiedLexWeight, 0.4, accuracy: 1e-9)
+        XCTAssertEqual(v2.cjkCtxEnWeight, -0.5, accuracy: 1e-9)
+        XCTAssertEqual(v2.appPriorScale, 0.8, accuracy: 1e-9)
+
+        let enLowPrior = CandidateFeatures(
+            decoderScore: -3.0, rescorerScore: -5.0, lexScore: 0.0,
+            hasEn: true, nSwitches: 0, nSpaces: 0, textLength: 4, cnRatio: 0.0,
+            userMargin: 0.0, topicCache: 0.0, userFreqBoost: 0.0, appPriorDelta: 1.0,
+            hotwordBoost: 0.0, workspaceBoost: 0.0, typoPenalty: 0.0,
+            languagePrior: 0.10, isVerifiedLex: true, isKnownCleanEn: true, precedingEndsWithCJK: true
+        )
+        let enHighPrior = CandidateFeatures(
+            decoderScore: -3.0, rescorerScore: -5.0, lexScore: 0.0,
+            hasEn: true, nSwitches: 0, nSpaces: 0, textLength: 4, cnRatio: 0.0,
+            userMargin: 0.0, topicCache: 0.0, userFreqBoost: 0.0, appPriorDelta: 1.0,
+            hotwordBoost: 0.0, workspaceBoost: 0.0, typoPenalty: 0.0,
+            languagePrior: 0.90, isVerifiedLex: true, isKnownCleanEn: true, precedingEndsWithCJK: false
+        )
+        // Legacy weights produce identical score regardless of languagePrior/cjkCtx.
+        XCTAssertEqual(
+            enLowPrior.totalScore(calibrator: v1, mode: .rescored),
+            enHighPrior.totalScore(calibrator: v1, mode: .rescored),
+            accuracy: 1e-9
+        )
+        // v2 extra_weights strongly prefer EN under high languagePrior + non-CJK context over low prior + CJK context.
+        let sLow = enLowPrior.totalScore(calibrator: v2, mode: .rescored)
+        let sHigh = enHighPrior.totalScore(calibrator: v2, mode: .rescored)
+        XCTAssertGreaterThan(sHigh - sLow, 1.7)
+    }
 }

@@ -48,6 +48,17 @@ private struct TraceReportSummary: Codable {
     let error_cases: [TraceCaseReport]
 }
 
+private struct FeatureDumpCase: Codable {
+    let id: String
+    let category: String
+    let raw_code: String
+    let expected: String
+    let app_prior: String
+    let preceding_ends_with_cjk: Bool
+    let is_pure_cn_target: Bool
+    let candidates: [CandidateFeatureRecord]
+}
+
 private struct StaticModeSummary: Codable {
     let mode: String
     let total: Int
@@ -265,6 +276,8 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
     let neuralStageCollector = NeuralStageTimingsCollector()
     let decodeLimit = max(14, opts.topK)
     let enableTrace = (!opts.sealed && opts.traceJSONPath != nil)
+    let enableFeatureDump = (!opts.sealed && opts.dumpFeaturesPath != nil)
+    var featureDumpLines: [String] = []
     var traceOutcomeCounts: [String: Int] = [:]
     var traceStageRecallExact: [String: Int] = [:]
     var traceStageRecallCI: [String: Int] = [:]
@@ -321,8 +334,20 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
         let cands: [Candidate]
         let stageTimings: DecodeStageTimings
         var caseTrace: DecodeTrace? = nil
+        var caseFeatures: [CandidateFeatureRecord]? = nil
         if let neuralEngine = activeEngine as? NeuralEngine {
-            if enableTrace {
+            if enableFeatureDump {
+                let res = neuralEngine.decodeWithFeatures(
+                    rawCode: testCase.raw_code,
+                    context: ctx,
+                    limit: decodeLimit,
+                    captureTrace: enableTrace
+                )
+                cands = res.candidates
+                stageTimings = res.timings
+                caseTrace = res.trace
+                caseFeatures = res.features
+            } else if enableTrace {
                 let res = neuralEngine.decodeWithTrace(rawCode: testCase.raw_code, context: ctx, limit: decodeLimit)
                 cands = res.candidates
                 stageTimings = res.timings
@@ -439,6 +464,23 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
         extCat.totalExtraActions += actionCost.extraActions
         if actionCost.catastrophicError { extCat.catastrophicErrors += 1 }
         extByCategory[category] = extCat
+
+        if enableFeatureDump, let feats = caseFeatures, !feats.isEmpty {
+            let dumpRec = FeatureDumpCase(
+                id: testCase.id,
+                category: category,
+                raw_code: testCase.raw_code,
+                expected: testCase.expected,
+                app_prior: testCase.app_prior ?? "balanced",
+                preceding_ends_with_cjk: preceding.last.map(MixedTextFormatter.isCJK) ?? false,
+                is_pure_cn_target: isPureChineseTarget,
+                candidates: feats
+            )
+            let encoded = try jsonEncoder.encode(dumpRec)
+            if let lineStr = String(data: encoded, encoding: .utf8) {
+                featureDumpLines.append(lineStr)
+            }
+        }
 
         if !opts.sealed {
             let record = BenchPredictionOutput(
@@ -560,6 +602,16 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
             error_cases: traceErrorCases
         )
         try writeJSONSummary(traceReport, to: tracePath)
+    }
+
+    if enableFeatureDump, let dumpPath = opts.dumpFeaturesPath {
+        let url = URL(fileURLWithPath: dumpPath)
+        let parent = url.deletingLastPathComponent()
+        if !parent.path.isEmpty {
+            try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        }
+        try (featureDumpLines.joined(separator: "\n") + "\n").write(toFile: dumpPath, atomically: true, encoding: .utf8)
+        fputs("[MixedBenchCLI] Dumped \(featureDumpLines.count) query feature records to \(dumpPath)\n", stderr)
     }
 
     if let summaryPath = opts.summaryJSONPath {

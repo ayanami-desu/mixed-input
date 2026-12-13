@@ -8,11 +8,6 @@ extension NeuralEngine {
         let soft_neighbors: [String: [String]]
     }
 
-    struct CalibratorFile: Decodable {
-        let weights: [Double]
-        let cn_hijack_margin: Double
-    }
-
     /// Fixed-capacity inline ring of the last up to 7 CJK Unicode scalar values (zero heap allocation on BeamHyp copy).
     struct TailScalars {
         var count: UInt8 = 0

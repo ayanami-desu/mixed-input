@@ -1,5 +1,139 @@
 import Foundation
 
+/// Named, versioned ranking calibrator weights loaded from `calibrator.json`.
+/// Backward-compatible with legacy 8-weight `calibrator.json` files: absent optional fields
+/// default to current production behavior so existing bundles decode identically.
+public struct CalibratorConfig: Codable, Sendable, Equatable {
+    public static let defaultWeights: [Double] = [0.767, 0.223, 0.035, 1.098, 0.111, 0.080, 0.030, -0.775]
+    public static let defaultCnHijackMargin: Double = -2.0
+    public static let defaultEmptyCtxRescorerScale: Double = 0.20
+    public static let defaultEmptyCtxLexPriorWeight: Double = 0.70
+    public static let defaultAppPriorScale: Double = 1.0
+
+    public let weights: [Double]
+    public let cnHijackMargin: Double
+    /// Weight on `(languagePrior - 0.5) * (hasEn ? 1.0 : 0.0)`.
+    public let langPriorEnWeight: Double
+    /// Weight on `(languagePrior - 0.5) * (1.0 - cnRatio)`.
+    public let langPriorNonCnWeight: Double
+    /// Weight on `isVerifiedLex ? 1.0 : 0.0`.
+    public let verifiedLexWeight: Double
+    /// Weight on `isKnownCleanEn ? 1.0 : 0.0`.
+    public let knownCleanEnWeight: Double
+    /// Weight on `(precedingEndsWithCJK && hasEn) ? 1.0 : 0.0`.
+    public let cjkCtxEnWeight: Double
+    /// Scale applied to Gemma-3 rescorer LP during empty-context 4-key CN unigram blend.
+    public let emptyCtxRescorerScale: Double
+    /// Weight applied to MmapLexicon unigram prior during empty-context 4-key CN blend.
+    public let emptyCtxLexPriorWeight: Double
+    /// Scale applied to `appPriorDelta`.
+    public let appPriorScale: Double
+
+    public init(
+        weights: [Double] = CalibratorConfig.defaultWeights,
+        cnHijackMargin: Double = CalibratorConfig.defaultCnHijackMargin,
+        langPriorEnWeight: Double = 0.0,
+        langPriorNonCnWeight: Double = 0.0,
+        verifiedLexWeight: Double = 0.0,
+        knownCleanEnWeight: Double = 0.0,
+        cjkCtxEnWeight: Double = 0.0,
+        emptyCtxRescorerScale: Double = CalibratorConfig.defaultEmptyCtxRescorerScale,
+        emptyCtxLexPriorWeight: Double = CalibratorConfig.defaultEmptyCtxLexPriorWeight,
+        appPriorScale: Double = CalibratorConfig.defaultAppPriorScale
+    ) {
+        self.weights = weights
+        self.cnHijackMargin = cnHijackMargin
+        self.langPriorEnWeight = langPriorEnWeight
+        self.langPriorNonCnWeight = langPriorNonCnWeight
+        self.verifiedLexWeight = verifiedLexWeight
+        self.knownCleanEnWeight = knownCleanEnWeight
+        self.cjkCtxEnWeight = cjkCtxEnWeight
+        self.emptyCtxRescorerScale = emptyCtxRescorerScale
+        self.emptyCtxLexPriorWeight = emptyCtxLexPriorWeight
+        self.appPriorScale = appPriorScale
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case weights
+        case cn_hijack_margin
+        case extra_weights
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let w = try c.decode([Double].self, forKey: .weights)
+        guard w.count == 8 else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .weights,
+                in: c,
+                debugDescription: "Expected exactly 8 base calibrator weights, got \(w.count)"
+            )
+        }
+        self.weights = w
+        self.cnHijackMargin = try c.decode(Double.self, forKey: .cn_hijack_margin)
+        let extra = try c.decodeIfPresent([String: Double].self, forKey: .extra_weights) ?? [:]
+        self.langPriorEnWeight = extra["lang_prior_en"] ?? 0.0
+        self.langPriorNonCnWeight = extra["lang_prior_non_cn"] ?? 0.0
+        self.verifiedLexWeight = extra["verified_lex"] ?? 0.0
+        self.knownCleanEnWeight = extra["known_clean_en"] ?? 0.0
+        self.cjkCtxEnWeight = extra["cjk_ctx_en"] ?? 0.0
+        self.emptyCtxRescorerScale = extra["empty_ctx_rescorer_scale"] ?? Self.defaultEmptyCtxRescorerScale
+        self.emptyCtxLexPriorWeight = extra["empty_ctx_lex_prior_weight"] ?? Self.defaultEmptyCtxLexPriorWeight
+        self.appPriorScale = extra["app_prior_scale"] ?? Self.defaultAppPriorScale
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(weights, forKey: .weights)
+        try c.encode(cnHijackMargin, forKey: .cn_hijack_margin)
+        let extra: [String: Double] = [
+            "lang_prior_en": langPriorEnWeight,
+            "lang_prior_non_cn": langPriorNonCnWeight,
+            "verified_lex": verifiedLexWeight,
+            "known_clean_en": knownCleanEnWeight,
+            "cjk_ctx_en": cjkCtxEnWeight,
+            "empty_ctx_rescorer_scale": emptyCtxRescorerScale,
+            "empty_ctx_lex_prior_weight": emptyCtxLexPriorWeight,
+            "app_prior_scale": appPriorScale,
+        ]
+        try c.encode(extra, forKey: .extra_weights)
+    }
+}
+
+/// Serializable per-candidate feature snapshot exported on demand for offline ranker calibration
+/// (zero overhead on production decode path).
+public struct CandidateFeatureRecord: Codable, Sendable, Equatable {
+    public let text: String
+    public var resolvedText: String
+    public let tier: Int
+    public let origIdx: Int
+    public let forgotten: Bool
+    public let incompleteTail: Bool
+    public let scoreMode: String
+    public let emptyCtxUnigramActive: Bool
+    public let p1Score: Double
+    public let p2Score: Double
+    public let lexScore: Double
+    public let lexiconPrior: Double?
+    public let hasEn: Bool
+    public let nSwitches: Int
+    public let nSpaces: Int
+    public let charLen: Int
+    public let cnRatio: Double
+    public let languagePrior: Double
+    public let isVerifiedLex: Bool
+    public let isKnownCleanEn: Bool
+    public let precedingEndsWithCJK: Bool
+    public let appPriorDelta: Double
+    public let fixedPersonalizationDelta: Double
+    public let safetyPenalty: Double
+    public let unverifiedSplicePenaltyActive: Bool
+    public let cjkShortEnNeutralizeActive: Bool
+    public let cjkShortEnLenDelta: Int
+    public let stage1EnMargin: Double?
+    public let currentFinalScore: Double
+}
+
 /// Explicit, observable ranking feature vector extracted for each candidate before final sorting.
 public struct CandidateFeatures: Sendable, Equatable {
     public enum CalibratedScoreMode: Sendable, Equatable {
@@ -26,6 +160,9 @@ public struct CandidateFeatures: Sendable, Equatable {
     public let workspaceBoost: Double
     public let typoPenalty: Double
     public let languagePrior: Double
+    public let isVerifiedLex: Bool
+    public let isKnownCleanEn: Bool
+    public let precedingEndsWithCJK: Bool
 
     public init(
         decoderScore: Double,
@@ -44,7 +181,10 @@ public struct CandidateFeatures: Sendable, Equatable {
         hotwordBoost: Double,
         workspaceBoost: Double,
         typoPenalty: Double,
-        languagePrior: Double = 0.5
+        languagePrior: Double = 0.5,
+        isVerifiedLex: Bool = false,
+        isKnownCleanEn: Bool = false,
+        precedingEndsWithCJK: Bool = false
     ) {
         self.decoderScore = decoderScore
         self.rescorerScore = rescorerScore
@@ -63,6 +203,9 @@ public struct CandidateFeatures: Sendable, Equatable {
         self.workspaceBoost = workspaceBoost
         self.typoPenalty = typoPenalty
         self.languagePrior = languagePrior
+        self.isVerifiedLex = isVerifiedLex
+        self.isKnownCleanEn = isKnownCleanEn
+        self.precedingEndsWithCJK = precedingEndsWithCJK
     }
 
     /// Extract observable ranking features from a merged FSA candidate and contextual signals.
@@ -74,6 +217,7 @@ public struct CandidateFeatures: Sendable, Equatable {
         rawCode: String,
         context: TypingContext,
         isKnownCleanEn: Bool,
+        isVerifiedLex: Bool = false,
         isUserHotword: Bool,
         isExactUserHotword: Bool,
         isWorkspaceSafe: Bool,
@@ -153,22 +297,31 @@ public struct CandidateFeatures: Sendable, Equatable {
             hotwordBoost: hotwordBoost,
             workspaceBoost: workspaceBoost,
             typoPenalty: typoPenalty,
-            languagePrior: languagePrior
+            languagePrior: languagePrior,
+            isVerifiedLex: isVerifiedLex,
+            isKnownCleanEn: isKnownCleanEn,
+            precedingEndsWithCJK: precedingEndsWithCJK
         )
     }
 
-    /// Compute calibrated linear combination of Stage-1, Stage-2, structural, and (when empty-context
-    /// 4-key Chinese unigram calibration applies) MmapLexicon corpus unigram features.
+    /// Compute calibrated linear combination of Stage-1, Stage-2, structural, and observable extra features.
     public func calibratedBaseScore(
-        weights w: [Double],
+        calibrator: CalibratorConfig,
         mode: CalibratedScoreMode,
         emptyContextUnigramActive: Bool = false
     ) -> Double {
+        let w = calibrator.weights
+        let langCentered = languagePrior - 0.5
         let structural = w[3] * (hasEn ? 1.0 : 0.0)
             + w[4] * Double(nSwitches)
             + w[5] * Double(nSpaces)
             + w[6] * Double(textLength)
             + w[7] * cnRatio
+            + calibrator.langPriorEnWeight * (hasEn ? langCentered : 0.0)
+            + calibrator.langPriorNonCnWeight * ((1.0 - cnRatio) * langCentered)
+            + calibrator.verifiedLexWeight * (isVerifiedLex ? 1.0 : 0.0)
+            + calibrator.knownCleanEnWeight * (isKnownCleanEn ? 1.0 : 0.0)
+            + calibrator.cjkCtxEnWeight * ((precedingEndsWithCJK && hasEn) ? 1.0 : 0.0)
 
         switch mode {
         case .rescored:
@@ -177,9 +330,9 @@ public struct CandidateFeatures: Sendable, Equatable {
                 // With empty preceding context (<bos> only), Gemma-3 measures sentence-starter likelihood
                 // rather than standalone word frequency. Blend down <bos> weight and anchor to MmapLexicon prior.
                 return w[0] * decoderScore
-                    + (0.20 * w[1]) * resLP
+                    + (calibrator.emptyCtxRescorerScale * w[1]) * resLP
                     + w[2] * lexScore
-                    + 0.70 * lexPrior
+                    + calibrator.emptyCtxLexPriorWeight * lexPrior
                     + structural
             }
             return w[0] * decoderScore
@@ -195,29 +348,61 @@ public struct CandidateFeatures: Sendable, Equatable {
         }
     }
 
-    /// Compute additive personalization, app-prior, hotword, and typo delta.
-    public func personalizationAndPriorDelta() -> Double {
+    /// Compute calibrated linear combination using legacy 8-weight array.
+    public func calibratedBaseScore(
+        weights w: [Double],
+        mode: CalibratedScoreMode,
+        emptyContextUnigramActive: Bool = false
+    ) -> Double {
+        calibratedBaseScore(
+            calibrator: CalibratorConfig(weights: w),
+            mode: mode,
+            emptyContextUnigramActive: emptyContextUnigramActive
+        )
+    }
+
+    /// Compute additive personalization, hotword, and typo delta excluding `appPriorDelta`.
+    public func fixedPersonalizationDelta() -> Double {
         let marginDelta = (userMargin != 0.0) ? (userMargin * 5.2) : 0.0
         let topicDelta = (topicCache > 0.0) ? (topicCache * 6.5) : 0.0
         return marginDelta
             + topicDelta
             + userFreqBoost
-            + appPriorDelta
             + hotwordBoost
             + workspaceBoost
             - typoPenalty
     }
 
-    /// Compute final observable candidate score including calibrated base, personalization, and safety penalty.
+    /// Compute additive personalization, app-prior, hotword, and typo delta.
+    public func personalizationAndPriorDelta(appPriorScale: Double = 1.0) -> Double {
+        fixedPersonalizationDelta() + appPriorDelta * appPriorScale
+    }
+
+    /// Compute final observable candidate score using `CalibratorConfig`.
+    public func totalScore(
+        calibrator: CalibratorConfig,
+        mode: CalibratedScoreMode,
+        emptyContextUnigramActive: Bool = false,
+        safetyPenalty: Double = 0.0
+    ) -> Double {
+        calibratedBaseScore(calibrator: calibrator, mode: mode, emptyContextUnigramActive: emptyContextUnigramActive)
+            + personalizationAndPriorDelta(appPriorScale: calibrator.appPriorScale)
+            + safetyPenalty
+    }
+
+    /// Compute final observable candidate score using legacy 8-weight array.
     public func totalScore(
         weights: [Double],
         mode: CalibratedScoreMode,
         emptyContextUnigramActive: Bool = false,
         safetyPenalty: Double = 0.0
     ) -> Double {
-        calibratedBaseScore(weights: weights, mode: mode, emptyContextUnigramActive: emptyContextUnigramActive)
-            + personalizationAndPriorDelta()
-            + safetyPenalty
+        totalScore(
+            calibrator: CalibratorConfig(weights: weights),
+            mode: mode,
+            emptyContextUnigramActive: emptyContextUnigramActive,
+            safetyPenalty: safetyPenalty
+        )
     }
 }
 
@@ -234,12 +419,14 @@ enum CandidateRanker {
         rawLower: String,
         context: TypingContext,
         memSnap: UserMemorySnapshot,
-        calWeights: [Double],
-        cnHijackMargin: Double,
+        calibrator: CalibratorConfig,
         rescorerBudget: Int,
         hasUnknownEn: (String) -> Bool,
-        userContextMargin: (_ rawCode: String, _ text: String, _ segments: [DecodedSegment]) -> Double
+        userContextMargin: (_ rawCode: String, _ text: String, _ segments: [DecodedSegment]) -> Double,
+        featureRecords: UnsafeMutablePointer<[CandidateFeatureRecord]>? = nil
     ) -> [RankedCandidateEntry] {
+        let calWeights = calibrator.weights
+        let cnHijackMargin = calibrator.cnHijackMargin
         let userBoosts = memSnap.userFreqBoosts(for: rawLower)
         let hasForgotten = memSnap.hasForgotten
         let hasActiveTopics = memSnap.hasActiveTopics
@@ -351,6 +538,7 @@ enum CandidateRanker {
                 rawCode: rawCode,
                 context: context,
                 isKnownCleanEn: isKnownCleanEn,
+                isVerifiedLex: isVerifiedLex,
                 isUserHotword: isUserHotword,
                 isExactUserHotword: isExactUserHotword,
                 isWorkspaceSafe: isWorkspaceSafe,
@@ -396,9 +584,13 @@ enum CandidateRanker {
             if forgotten { safetyPenalty += SafetyPolicy.forgottenPenalty }
 
             let emptyContextUnigramActive = emptyContext && rawCode.count == 4 && !fc.hasEn && isVerifiedLex
+            var unverifiedSplicePenaltyActive = false
             if (isUnverifiedHybrid || isUnverifiedMultiWordEnSplice) && effectiveTopicCache <= 0.0 && effectiveMarginScore <= 0.0 && spliceLmLag >= 1.35 {
                 safetyPenalty -= calWeights[3]
+                unverifiedSplicePenaltyActive = true
             }
+            var cjkShortEnNeutralizeActive = false
+            var cjkShortEnLenDelta = 0
             if isRescored,
                fc.hasEn,
                fc.cnRatio == 0.0,
@@ -416,12 +608,14 @@ enum CandidateRanker {
             {
                 let enNeuralJoint = calWeights[0] * fc.decoderScore + calWeights[1] * rScore
                 if enNeuralJoint < bestPureCnNeuralScore {
-                    let lenBias = calWeights[6] * Double(max(0, fc.text.count - bestPureCnCharLen))
+                    cjkShortEnNeutralizeActive = true
+                    cjkShortEnLenDelta = max(0, fc.text.count - bestPureCnCharLen)
+                    let lenBias = calWeights[6] * Double(cjkShortEnLenDelta)
                     safetyPenalty -= max(0.0, calWeights[3] - calWeights[7] + lenBias)
                 }
             }
             let score = features.totalScore(
-                weights: calWeights,
+                calibrator: calibrator,
                 mode: scoreMode,
                 emptyContextUnigramActive: emptyContextUnigramActive,
                 safetyPenalty: safetyPenalty
@@ -462,8 +656,65 @@ enum CandidateRanker {
                 isRescorerRejectedHybrid: isRescorerRejectedHybrid
             )
             scored.append(RankedCandidateEntry(cand: cand, tier: tier, finalScore: score, forgotten: forgotten, incompleteTail: isIncomplete, origIdx: idx))
+            if let featureRecords {
+                let modeName: String
+                let effectiveP2: Double
+                switch scoreMode {
+                case .rescored:
+                    modeName = "rescored"
+                    effectiveP2 = rescorerScores?[idx] ?? 0.0
+                case .unrescoredWithRescorer(let rMin):
+                    modeName = "unrescored"
+                    effectiveP2 = rMin - 4.0
+                case .earlyExitHead:
+                    modeName = "early_exit"
+                    effectiveP2 = 0.0
+                case .decoderOnly:
+                    modeName = "decoder_only"
+                    effectiveP2 = 0.0
+                }
+                let s1Margin: Double? = {
+                    guard mergeResult.bestCnDecoder > -1e8 else { return nil }
+                    if let real = mergeResult.stage1DecoderScoreByText[fc.text] {
+                        return real - mergeResult.bestCnDecoder
+                    }
+                    return min(mergeResult.decoderEnMargin, fc.decoderScore - mergeResult.bestCnDecoder)
+                }()
+                featureRecords.pointee.append(CandidateFeatureRecord(
+                    text: fc.text,
+                    resolvedText: fc.text,
+                    tier: tier,
+                    origIdx: idx,
+                    forgotten: forgotten,
+                    incompleteTail: isIncomplete,
+                    scoreMode: modeName,
+                    emptyCtxUnigramActive: emptyContextUnigramActive && features.lexiconPrior != nil,
+                    p1Score: features.decoderScore,
+                    p2Score: effectiveP2,
+                    lexScore: features.lexScore,
+                    lexiconPrior: features.lexiconPrior,
+                    hasEn: features.hasEn,
+                    nSwitches: features.nSwitches,
+                    nSpaces: features.nSpaces,
+                    charLen: features.textLength,
+                    cnRatio: features.cnRatio,
+                    languagePrior: features.languagePrior,
+                    isVerifiedLex: features.isVerifiedLex,
+                    isKnownCleanEn: features.isKnownCleanEn,
+                    precedingEndsWithCJK: features.precedingEndsWithCJK,
+                    appPriorDelta: features.appPriorDelta,
+                    fixedPersonalizationDelta: features.fixedPersonalizationDelta(),
+                    safetyPenalty: safetyPenalty,
+                    unverifiedSplicePenaltyActive: unverifiedSplicePenaltyActive,
+                    cjkShortEnNeutralizeActive: cjkShortEnNeutralizeActive,
+                    cjkShortEnLenDelta: cjkShortEnLenDelta,
+                    stage1EnMargin: s1Margin,
+                    currentFinalScore: score
+                ))
+            }
         }
 
+        let preTailCount = scored.count
         if !deferredEdits.isEmpty {
             scored.append(contentsOf: SafetyPolicy.arbitrateDeferredEdits(
                 deferredEdits,
@@ -485,6 +736,44 @@ enum CandidateRanker {
             memSnap: memSnap,
             userContextMargin: userContextMargin
         )
+        if let featureRecords, scored.count > preTailCount {
+            for entry in scored[preTailCount...] {
+                let text = entry.cand.text
+                let hasEn = text.contains(where: { $0.isASCII && $0.isLetter })
+                let cjkCount = text.filter(MixedTextFormatter.isCJK).count
+                featureRecords.pointee.append(CandidateFeatureRecord(
+                    text: text,
+                    resolvedText: text,
+                    tier: entry.tier,
+                    origIdx: entry.origIdx,
+                    forgotten: entry.forgotten,
+                    incompleteTail: entry.incompleteTail,
+                    scoreMode: entry.cand.source == .neuralRescorer ? "deferred_edit" : "tail",
+                    emptyCtxUnigramActive: false,
+                    p1Score: 0.0,
+                    p2Score: 0.0,
+                    lexScore: 0.0,
+                    lexiconPrior: nil,
+                    hasEn: hasEn,
+                    nSwitches: 0,
+                    nSpaces: text.filter { $0 == " " }.count,
+                    charLen: text.count,
+                    cnRatio: Double(cjkCount) / Double(max(1, text.count)),
+                    languagePrior: mergeResult.languageIntent.englishProbability,
+                    isVerifiedLex: mergeResult.verifiedLexiconFullSpan.contains(text),
+                    isKnownCleanEn: hasEn && !hasUnknownEn(text),
+                    precedingEndsWithCJK: precedingEndsWithCJK,
+                    appPriorDelta: 0.0,
+                    fixedPersonalizationDelta: 0.0,
+                    safetyPenalty: 0.0,
+                    unverifiedSplicePenaltyActive: false,
+                    cjkShortEnNeutralizeActive: false,
+                    cjkShortEnLenDelta: 0,
+                    stage1EnMargin: nil,
+                    currentFinalScore: entry.finalScore
+                ))
+            }
+        }
         return scored
     }
 }
