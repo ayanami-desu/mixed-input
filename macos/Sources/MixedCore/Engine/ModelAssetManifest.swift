@@ -42,10 +42,6 @@ public struct ModelAssetManifest: Codable, Sendable, Equatable {
         case rescorerVersion
         case featureSchemaVersion
         case checksums
-        case vocabHash
-        case lexiconHash
-        case calibratorHash
-        case tokenizerHash
     }
 
     public init(from decoder: Decoder) throws {
@@ -61,18 +57,6 @@ public struct ModelAssetManifest: Codable, Sendable, Equatable {
             for (k, v) in map {
                 normalized[k] = v.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             }
-        }
-        if let v = try c.decodeIfPresent(String.self, forKey: .vocabHash) {
-            normalized["decoder_vocab.json"] = v.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        }
-        if let v = try c.decodeIfPresent(String.self, forKey: .lexiconHash) {
-            normalized["decoder_lexicon.bin"] = v.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        }
-        if let v = try c.decodeIfPresent(String.self, forKey: .calibratorHash) {
-            normalized["calibrator.json"] = v.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        }
-        if let v = try c.decodeIfPresent(String.self, forKey: .tokenizerHash) {
-            normalized["rescorer_tokenizer.json"] = v.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         }
         self.checksums = normalized
     }
@@ -99,19 +83,20 @@ public struct ModelAssetManifest: Codable, Sendable, Equatable {
     /// Each regular file's relative path and raw contents are hashed in sorted lexicographical order.
     public static func sha256Hex(ofDirectory dirURL: URL) -> String? {
         let fm = FileManager.default
+        let resolvedDirURL = dirURL.resolvingSymlinksInPath().standardizedFileURL
         guard let enumerator = fm.enumerator(
-            at: dirURL,
+            at: resolvedDirURL,
             includingPropertiesForKeys: [.isRegularFileKey],
             options: [.skipsHiddenFiles]
         ) else {
             return nil
         }
         var relFiles: [(rel: String, url: URL)] = []
-        let basePath = dirURL.standardizedFileURL.path
+        let basePath = resolvedDirURL.path
         for case let fileURL as URL in enumerator {
             guard let vals = try? fileURL.resourceValues(forKeys: [.isRegularFileKey]),
                   vals.isRegularFile == true else { continue }
-            let full = fileURL.standardizedFileURL.path
+            let full = fileURL.resolvingSymlinksInPath().standardizedFileURL.path
             let rel = full.hasPrefix(basePath + "/") ? String(full.dropFirst(basePath.count + 1)) : fileURL.lastPathComponent
             relFiles.append((rel, fileURL))
         }

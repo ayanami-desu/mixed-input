@@ -8,9 +8,7 @@ import CoreML
 /// Conforms to `InputEngine` as a drop-in neural decoder, reusing `NeuralRescorer`
 /// for Stage 2 rescoring and `UserMemory` / `LexiconEngine` for 1-shot user adaptation and >64-char fallback.
 public final class NeuralEngine: InputEngine, @unchecked Sendable {
-    static let maxCtx = 40
     static let maxKeys = 64
-    static let encLen = 105
     static let padID: Int32 = 0
     static let sepID: Int32 = 3
     static let unkID: Int32 = 4
@@ -46,6 +44,14 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
         rescorer?.loadedBucketNames ?? []
     }
 
+    public var decoderBuckets: [String] {
+        #if canImport(CoreML)
+        loadedDecoderBuckets.map { "\($0.name)(\($0.maxCtx)+1+\($0.maxKeys))" }
+        #else
+        return []
+        #endif
+    }
+
     public var cacheVersion: EngineCacheVersion? {
         EngineCacheVersion(
             engineIdentity: UInt(bitPattern: ObjectIdentifier(self)),
@@ -70,11 +76,78 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
     let parallelFallbackQueue = DispatchQueue(label: "io.mixedinput.neural.fallback", qos: .userInteractive)
 
     #if canImport(CoreML)
-    let decoderModel: MLModel
-    let encIDsArray: MLMultiArray
-    let shiftIDsArray: MLMultiArray
-    let padBiasArray: MLMultiArray
-    let inputProvider: MLDictionaryFeatureProvider
+    final class DecoderBucket {
+        var name: String
+        let model: MLModel
+        let encLen: Int
+        let maxCtx: Int
+        let maxKeys: Int
+        let encIDsArray: MLMultiArray
+        let shiftIDsArray: MLMultiArray
+        let padBiasArray: MLMultiArray
+        let inputProvider: MLDictionaryFeatureProvider
+
+        init?(name: String, model: MLModel) {
+            let inDesc = model.modelDescription.inputDescriptionsByName
+            let outDesc = model.modelDescription.outputDescriptionsByName
+            guard let encShape = inDesc["enc_ids"]?.multiArrayConstraint?.shape,
+                  encShape.count >= 2,
+                  let modeShape = outDesc["mode_logp"]?.multiArrayConstraint?.shape,
+                  modeShape.count >= 2 else {
+                return nil
+            }
+            let detectedEncLen = encShape[1].intValue
+            let detectedMaxKeys = modeShape[1].intValue
+            let detectedMaxCtx = detectedEncLen - 1 - detectedMaxKeys
+            guard detectedEncLen >= 8, detectedMaxKeys >= 1, detectedMaxCtx >= 0 else {
+                return nil
+            }
+            guard let encArr = try? MLMultiArray(shape: [1, NSNumber(value: detectedEncLen)], dataType: .int32),
+                  let shArr = try? MLMultiArray(shape: [1, NSNumber(value: detectedEncLen)], dataType: .int32),
+                  let pbArr = try? MLMultiArray(shape: [1, 1, 1, NSNumber(value: detectedEncLen)], dataType: .float32),
+                  let provider = try? MLDictionaryFeatureProvider(dictionary: [
+                      "enc_ids": MLFeatureValue(multiArray: encArr),
+                      "shift_ids": MLFeatureValue(multiArray: shArr),
+                      "pad_bias": MLFeatureValue(multiArray: pbArr),
+                  ]) else {
+                return nil
+            }
+            self.name = name
+            self.model = model
+            self.encLen = detectedEncLen
+            self.maxCtx = detectedMaxCtx
+            self.maxKeys = detectedMaxKeys
+            self.encIDsArray = encArr
+            self.shiftIDsArray = shArr
+            self.padBiasArray = pbArr
+            self.inputProvider = provider
+        }
+
+        init?(sharing base: DecoderBucket) {
+            guard let encArr = try? MLMultiArray(shape: [1, NSNumber(value: base.encLen)], dataType: .int32),
+                  let shArr = try? MLMultiArray(shape: [1, NSNumber(value: base.encLen)], dataType: .int32),
+                  let pbArr = try? MLMultiArray(shape: [1, 1, 1, NSNumber(value: base.encLen)], dataType: .float32),
+                  let provider = try? MLDictionaryFeatureProvider(dictionary: [
+                      "enc_ids": MLFeatureValue(multiArray: encArr),
+                      "shift_ids": MLFeatureValue(multiArray: shArr),
+                      "pad_bias": MLFeatureValue(multiArray: pbArr),
+                  ]) else {
+                return nil
+            }
+            self.name = base.name
+            self.model = base.model
+            self.encLen = base.encLen
+            self.maxCtx = base.maxCtx
+            self.maxKeys = base.maxKeys
+            self.encIDsArray = encArr
+            self.shiftIDsArray = shArr
+            self.padBiasArray = pbArr
+            self.inputProvider = provider
+        }
+    }
+
+    /// Loaded power-of-2 aligned decoder shape buckets (`f_32`, `f_64`, `f_128`) sorted ascending by `(maxKeys, encLen)`.
+    let loadedDecoderBuckets: [DecoderBucket]
     let predictLock = NSLock()
     #endif
 
@@ -106,19 +179,42 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
 
         let cfg = MLModelConfiguration()
         cfg.computeUnits = .cpuAndNeuralEngine
-        guard let loadedDecoder = try? MLModel(contentsOf: decoderURL, configuration: cfg) else {
+        guard let defaultDecoder = try? MLModel(contentsOf: decoderURL, configuration: cfg),
+              let defaultBucket = DecoderBucket(name: "default", model: defaultDecoder) else {
             return nil
         }
 
-        guard let encArr = try? MLMultiArray(shape: [1, NSNumber(value: Self.encLen)], dataType: .int32),
-              let shArr = try? MLMultiArray(shape: [1, NSNumber(value: Self.encLen)], dataType: .int32),
-              let pbArr = try? MLMultiArray(shape: [1, 1, 1, NSNumber(value: Self.encLen)], dataType: .float32),
-              let provider = try? MLDictionaryFeatureProvider(dictionary: [
-                  "enc_ids": MLFeatureValue(multiArray: encArr),
-                  "shift_ids": MLFeatureValue(multiArray: shArr),
-                  "pad_bias": MLFeatureValue(multiArray: pbArr),
-              ]) else {
+        var buckets: [DecoderBucket] = []
+        let requiredBuckets: [(name: String, encLen: Int)] = [
+            ("f_32", 32),
+            ("f_64", 64),
+            ("f_128", 128),
+        ]
+        var seenEncLens = Set<Int>()
+        for item in requiredBuckets {
+            if item.encLen == defaultBucket.encLen {
+                if seenEncLens.insert(defaultBucket.encLen).inserted {
+                    defaultBucket.name = item.name
+                    buckets.append(defaultBucket)
+                }
+                continue
+            }
+            let fnCfg = MLModelConfiguration()
+            fnCfg.computeUnits = .cpuAndNeuralEngine
+            fnCfg.functionName = item.name
+            guard let fnModel = try? MLModel(contentsOf: decoderURL, configuration: fnCfg),
+                  let bucket = DecoderBucket(name: item.name, model: fnModel),
+                  seenEncLens.insert(bucket.encLen).inserted else {
+                return nil
+            }
+            buckets.append(bucket)
+        }
+        guard buckets.count == requiredBuckets.count else {
             return nil
+        }
+        buckets.sort {
+            if $0.maxKeys != $1.maxKeys { return $0.maxKeys < $1.maxKeys }
+            return $0.encLen < $1.encLen
         }
 
         var charMap: [Character: Int32] = [:]
@@ -188,11 +284,7 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
         self.loadedCalibratorFromFile = calLoaded
         self.loadedLexiconBinary = lexLoaded
         self.assetManifestStatus = manifestStatus
-        self.decoderModel = loadedDecoder
-        self.encIDsArray = encArr
-        self.shiftIDsArray = shArr
-        self.padBiasArray = pbArr
-        self.inputProvider = provider
+        self.loadedDecoderBuckets = buckets
 
         self.idToTok = vocabFile.id_to_tok
         self.idToFirstScalar = firstScalars
@@ -222,16 +314,15 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
 
     #if canImport(CoreML)
     private init?(sharing base: NeuralEngine, fallback: LexiconEngine, userMemory: UserMemory, enableSubEditBeam: Bool) {
-        guard let encArr = try? MLMultiArray(shape: [1, NSNumber(value: Self.encLen)], dataType: .int32),
-              let shArr = try? MLMultiArray(shape: [1, NSNumber(value: Self.encLen)], dataType: .int32),
-              let pbArr = try? MLMultiArray(shape: [1, 1, 1, NSNumber(value: Self.encLen)], dataType: .float32),
-              let provider = try? MLDictionaryFeatureProvider(dictionary: [
-                  "enc_ids": MLFeatureValue(multiArray: encArr),
-                  "shift_ids": MLFeatureValue(multiArray: shArr),
-                  "pad_bias": MLFeatureValue(multiArray: pbArr),
-              ]) else {
-            return nil
+        var sharedBuckets: [DecoderBucket] = []
+        sharedBuckets.reserveCapacity(base.loadedDecoderBuckets.count)
+        for baseBucket in base.loadedDecoderBuckets {
+            guard let cloned = DecoderBucket(sharing: baseBucket) else {
+                return nil
+            }
+            sharedBuckets.append(cloned)
         }
+        guard !sharedBuckets.isEmpty else { return nil }
         self.fallback = fallback
         self.userMemory = userMemory
         self.rescorer = base.rescorer
@@ -250,11 +341,7 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
         self.bigramLP = base.bigramLP
         self.phraseTrie = base.phraseTrie
         self.calibrator = base.calibrator
-        self.decoderModel = base.decoderModel
-        self.encIDsArray = encArr
-        self.shiftIDsArray = shArr
-        self.padBiasArray = pbArr
-        self.inputProvider = provider
+        self.loadedDecoderBuckets = sharedBuckets
     }
     #endif
 

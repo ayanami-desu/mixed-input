@@ -6,7 +6,119 @@ import CoreML
 // MARK: - Neural Decoder ANE Forward + Bigram-Coupled Beam Search
 
 extension NeuralEngine {
+    /// Route strictly by key count into the smallest loaded bucket whose `maxKeys >= keyCount`
+    /// (`<=5 -> f_32`, `<=32 -> f_64`, `<=64 -> f_128`).
+    @inline(__always)
+    static func selectDecoderBucketIndex(forKeyCount keyCount: Int, bucketMaxKeys: [Int]) -> Int {
+        for (idx, cap) in bucketMaxKeys.enumerated() where keyCount <= cap {
+            return idx
+        }
+        return max(0, bucketMaxKeys.count - 1)
+    }
+
     #if canImport(CoreML)
+    @inline(__always)
+    func selectDecoderBucket(forKeyCount keyCount: Int) -> DecoderBucket {
+        for bucket in loadedDecoderBuckets where keyCount <= bucket.maxKeys {
+            return bucket
+        }
+        return loadedDecoderBuckets[loadedDecoderBuckets.count - 1]
+    }
+
+    /// Copy active `[0..<rows, 0..<cols]` slice from a 3D CoreML `[1, K, C]` MLMultiArray into a dense
+    /// `[Float32]` buffer respecting `arr.strides` (handles ANE 64-byte row padding safely).
+    static func copyActiveFloat32Tensor(
+        _ arr: MLMultiArray,
+        rows: Int,
+        cols: Int
+    ) -> [Float32]? {
+        let strides = arr.strides
+        guard strides.count >= 3, rows >= 0, cols > 0 else { return nil }
+        if rows == 0 { return [] }
+        let s1 = strides[1].intValue
+        let s2 = strides[2].intValue
+        let capacity = (rows - 1) * s1 + (cols - 1) * s2 + 1
+        guard capacity > 0 else { return nil }
+
+        switch arr.dataType {
+        case .float32:
+            let ptr = arr.dataPointer.bindMemory(to: Float32.self, capacity: capacity)
+            if s2 == 1 && s1 == cols {
+                return Array(UnsafeBufferPointer(start: ptr, count: rows * cols))
+            }
+            var out = Array(repeating: Float32(0), count: rows * cols)
+            out.withUnsafeMutableBufferPointer { dst in
+                guard let dstBase = dst.baseAddress else { return }
+                if s2 == 1 {
+                    for t in 0..<rows {
+                        dstBase.advanced(by: t * cols).update(from: ptr.advanced(by: t * s1), count: cols)
+                    }
+                } else {
+                    for t in 0..<rows {
+                        let srcRow = t * s1
+                        let dstRow = t * cols
+                        for c in 0..<cols {
+                            dstBase[dstRow + c] = ptr[srcRow + c * s2]
+                        }
+                    }
+                }
+            }
+            return out
+        case .float16:
+            let ptr = arr.dataPointer.bindMemory(to: Float16.self, capacity: capacity)
+            var out = Array(repeating: Float32(0), count: rows * cols)
+            for t in 0..<rows {
+                let srcRow = t * s1
+                let dstRow = t * cols
+                for c in 0..<cols {
+                    out[dstRow + c] = Float32(ptr[srcRow + c * s2])
+                }
+            }
+            return out
+        default:
+            return nil
+        }
+    }
+
+    /// Copy active `[0..<rows, 0..<cols]` slice from a 3D CoreML `[1, K, C]` Float16 MLMultiArray into a dense
+    /// `[Float16]` buffer respecting `arr.strides` (handles ANE 64-byte row padding safely).
+    static func copyActiveFloat16Tensor(
+        _ arr: MLMultiArray,
+        rows: Int,
+        cols: Int
+    ) -> [Float16]? {
+        let strides = arr.strides
+        guard arr.dataType == .float16, strides.count >= 3, rows >= 0, cols > 0 else { return nil }
+        if rows == 0 { return [] }
+        let s1 = strides[1].intValue
+        let s2 = strides[2].intValue
+        let capacity = (rows - 1) * s1 + (cols - 1) * s2 + 1
+        guard capacity > 0 else { return nil }
+
+        let ptr = arr.dataPointer.bindMemory(to: Float16.self, capacity: capacity)
+        if s2 == 1 && s1 == cols {
+            return Array(UnsafeBufferPointer(start: ptr, count: rows * cols))
+        }
+        var out = Array(repeating: Float16(0), count: rows * cols)
+        out.withUnsafeMutableBufferPointer { dst in
+            guard let dstBase = dst.baseAddress else { return }
+            if s2 == 1 {
+                for t in 0..<rows {
+                    dstBase.advanced(by: t * cols).update(from: ptr.advanced(by: t * s1), count: cols)
+                }
+            } else {
+                for t in 0..<rows {
+                    let srcRow = t * s1
+                    let dstRow = t * cols
+                    for c in 0..<cols {
+                        dstBase[dstRow + c] = ptr[srcRow + c * s2]
+                    }
+                }
+            }
+        }
+        return out
+    }
+
     func runDecoderAndFSA(
         rawCode: String,
         context: String,
@@ -16,16 +128,20 @@ extension NeuralEngine {
         let tAne0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
         let rawChars = Array(rawCode.prefix(Self.maxKeys))
         let L = rawChars.count
-        let ctxChars = Array(context.suffix(Self.maxCtx))
-        let ctxPad = Self.maxCtx - ctxChars.count
+        let bucket = selectDecoderBucket(forKeyCount: L)
+        let maxCtx = bucket.maxCtx
+        let maxKeys = bucket.maxKeys
+        let encLen = bucket.encLen
+        let ctxChars = Array(context.suffix(maxCtx))
+        let ctxPad = maxCtx - ctxChars.count
 
         predictLock.lock()
 
-        let encPtr = encIDsArray.dataPointer.bindMemory(to: Int32.self, capacity: Self.encLen)
-        let shPtr = shiftIDsArray.dataPointer.bindMemory(to: Int32.self, capacity: Self.encLen)
-        let pbPtr = padBiasArray.dataPointer.bindMemory(to: Float32.self, capacity: Self.encLen)
+        let encPtr = bucket.encIDsArray.dataPointer.bindMemory(to: Int32.self, capacity: encLen)
+        let shPtr = bucket.shiftIDsArray.dataPointer.bindMemory(to: Int32.self, capacity: encLen)
+        let pbPtr = bucket.padBiasArray.dataPointer.bindMemory(to: Float32.self, capacity: encLen)
 
-        for i in 0..<Self.maxCtx {
+        for i in 0..<maxCtx {
             if i < ctxPad {
                 encPtr[i] = Self.padID
                 pbPtr[i] = -10000.0
@@ -36,14 +152,14 @@ extension NeuralEngine {
             }
             shPtr[i] = 0
         }
-        encPtr[Self.maxCtx] = Self.sepID
-        shPtr[Self.maxCtx] = 0
-        pbPtr[Self.maxCtx] = 0.0
+        encPtr[maxCtx] = Self.sepID
+        shPtr[maxCtx] = 0
+        pbPtr[maxCtx] = 0.0
 
         var lowerBytes = [UInt8]()
         lowerBytes.reserveCapacity(L)
-        for i in 0..<Self.maxKeys {
-            let slot = Self.maxCtx + 1 + i
+        for i in 0..<maxKeys {
+            let slot = maxCtx + 1 + i
             if i < L {
                 let ch = rawChars[i]
                 let isUpper = ch.isASCII && ch.isUppercase
@@ -60,32 +176,28 @@ extension NeuralEngine {
         }
 
         let copied: (modeBuf: [Float32], spaceBuf: [Float32], cnIsFP16: Bool, cnFP16Buf: [Float16], cnFP32Buf: [Float32])? = autoreleasepool {
-            guard let out = try? decoderModel.prediction(from: inputProvider),
+            guard let out = try? bucket.model.prediction(from: bucket.inputProvider),
                   let modeArr = out.featureValue(for: "mode_logp")?.multiArrayValue,
                   let spaceArr = out.featureValue(for: "space_logp")?.multiArrayValue,
-                  let cnArr = out.featureValue(for: "cn_delta")?.multiArrayValue else {
+                  let cnArr = out.featureValue(for: "cn_delta")?.multiArrayValue,
+                  let modeBuf = Self.copyActiveFloat32Tensor(modeArr, rows: L, cols: 6),
+                  let spaceBuf = Self.copyActiveFloat32Tensor(spaceArr, rows: L, cols: 2) else {
                 return nil
             }
 
-            // Copy only active [L, ...] slices and immediately release CoreML E5 IOSurface buffers
-            let modePtr = modeArr.dataPointer.bindMemory(to: Float32.self, capacity: Self.maxKeys * 6)
-            let spacePtr = spaceArr.dataPointer.bindMemory(to: Float32.self, capacity: Self.maxKeys * 2)
-            let modeBuf = Array(UnsafeBufferPointer(start: modePtr, count: L * 6))
-            let spaceBuf = Array(UnsafeBufferPointer(start: spacePtr, count: L * 2))
-
+            // Copy only active [L, ...] slices respecting CoreML strides and immediately release IOSurface buffers
             let cnIsFP16 = (cnArr.dataType == .float16)
-            let cnFP16Buf: [Float16]
-            let cnFP32Buf: [Float32]
             if cnIsFP16 {
-                let ptr = cnArr.dataPointer.bindMemory(to: Float16.self, capacity: Self.maxKeys * vocabSize)
-                cnFP16Buf = Array(UnsafeBufferPointer(start: ptr, count: L * vocabSize))
-                cnFP32Buf = []
+                guard let cnFP16Buf = Self.copyActiveFloat16Tensor(cnArr, rows: L, cols: vocabSize) else {
+                    return nil
+                }
+                return (modeBuf, spaceBuf, true, cnFP16Buf, [])
             } else {
-                let ptr = cnArr.dataPointer.bindMemory(to: Float32.self, capacity: Self.maxKeys * vocabSize)
-                cnFP16Buf = []
-                cnFP32Buf = Array(UnsafeBufferPointer(start: ptr, count: L * vocabSize))
+                guard let cnFP32Buf = Self.copyActiveFloat32Tensor(cnArr, rows: L, cols: vocabSize) else {
+                    return nil
+                }
+                return (modeBuf, spaceBuf, false, [], cnFP32Buf)
             }
-            return (modeBuf, spaceBuf, cnIsFP16, cnFP16Buf, cnFP32Buf)
         }
         predictLock.unlock()
         if let timings {
@@ -855,7 +967,32 @@ extension NeuralEngine {
     }
 
     func warmup() {
+        // Warm primary short-key bucket + FSA path
         _ = runDecoderAndFSA(rawCode: "nihk", context: "", beamSize: 4)
+        guard loadedDecoderBuckets.count > 1 else { return }
+        let warmedEncLen = selectDecoderBucket(forKeyCount: 4).encLen
+        predictLock.lock()
+        for bucket in loadedDecoderBuckets where bucket.encLen != warmedEncLen {
+            let encPtr = bucket.encIDsArray.dataPointer.bindMemory(to: Int32.self, capacity: bucket.encLen)
+            let shPtr = bucket.shiftIDsArray.dataPointer.bindMemory(to: Int32.self, capacity: bucket.encLen)
+            let pbPtr = bucket.padBiasArray.dataPointer.bindMemory(to: Float32.self, capacity: bucket.encLen)
+            for i in 0..<bucket.encLen {
+                encPtr[i] = Self.padID
+                shPtr[i] = 0
+                pbPtr[i] = -10000.0
+            }
+            encPtr[bucket.maxCtx] = Self.sepID
+            pbPtr[bucket.maxCtx] = 0.0
+            let warmKeys = min(4, bucket.maxKeys)
+            for i in 0..<warmKeys {
+                encPtr[bucket.maxCtx + 1 + i] = Self.unkID
+                pbPtr[bucket.maxCtx + 1 + i] = 0.0
+            }
+            autoreleasepool {
+                _ = try? bucket.model.prediction(from: bucket.inputProvider)
+            }
+        }
+        predictLock.unlock()
     }
     #endif
 }

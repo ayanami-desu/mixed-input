@@ -1,5 +1,8 @@
 import Foundation
 import XCTest
+#if canImport(CoreML)
+import CoreML
+#endif
 @testable import MixedCore
 
 /// Property-based and invariant regression tests for the decoding and ranking engine.
@@ -438,5 +441,128 @@ final class DecoderPropertyTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(odd3[i].consumedCodeLength, odd3[i + 1].consumedCodeLength)
         }
         XCTAssertTrue(odd3.contains(where: { $0.text == "拟" && $0.consumedCodeLength == 2 }), "3-key odd code 'niy' must expose leading single-char homophone '拟'")
+    }
+
+    // MARK: - Prop 18: Inline Hyphen Token Hygiene & Topic-Cache Subtoken Parity
+
+    func testProp18_HyphenatedEnglishNoDuplicateLetterFuzzyAndSubtokenTopicCacheParity() throws {
+        let scheme = try PropertyTestHelpers.loadXiaoheScheme()
+        let lexicon = LexiconStore()
+        lexicon.addEnglishEntry(key: "oracle", canonical: "oracle", weight: 500_000)
+        lexicon.addEnglishEntry(key: "mixed", canonical: "mixed", weight: 400_000)
+        lexicon.addEnglishEntry(key: "input", canonical: "input", weight: 400_000)
+        lexicon.addEnglishEntry(key: "cloud", canonical: "cloud", weight: 400_000)
+
+        let engine = LexiconEngine(scheme: scheme, lexicon: lexicon)
+
+        // 1. Exact word + trailing/inline hyphen must NOT produce duplicated-letter fuzzy garbage like `oracle e-` or `mixed d-input`.
+        let oracleHyphen = engine.decode(rawCode: "oracle-", context: TypingContext(), limit: 15, includePrefixes: false)
+        XCTAssertEqual(oracleHyphen.first?.text, "oracle-")
+        XCTAssertFalse(oracleHyphen.contains(where: { $0.text == "oracle e-" }), "Must not emit duplicated-letter fuzzy garbage 'oracle e-': \(oracleHyphen.map(\.text))")
+        XCTAssertFalse(oracleHyphen.contains(where: { $0.text == "oracle -" }), "Must not insert space before inline hyphen: \(oracleHyphen.map(\.text))")
+
+        let mixedInput = engine.decode(rawCode: "mixed-input", context: TypingContext(), limit: 15, includePrefixes: false)
+        XCTAssertEqual(mixedInput.first?.text, "mixed-input")
+        XCTAssertFalse(mixedInput.contains(where: { $0.text == "mixed d-input" }), "Must not emit 'mixed d-input': \(mixedInput.map(\.text))")
+
+        // 2. Genuine deletion typo (`oracl-` missing `e`) must still be rescued to `oracle-`.
+        let typoHyphen = engine.decode(rawCode: "oracl-", context: TypingContext(), limit: 15, includePrefixes: false)
+        XCTAssertTrue(typoHyphen.contains(where: { $0.text == "oracle-" }), "Genuine deletion typo 'oracl-' should still recover 'oracle-': \(typoHyphen.map(\.text))")
+
+        // 3. Topic-cache query keys for hyphenated English segments (`oracle-`, `oracle-cloud`) must extract
+        //    the `oracle` subtoken so a previously committed `oracle` boosts `oracle-` instead of only split variants.
+        let mem = UserMemory(sqliteURL: nil)
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        mem.recordSelectionWithFeedback(
+            rawCode: "oracle",
+            chosenText: "oracle",
+            skippedTopTexts: [],
+            precedingText: "",
+            appPrior: .balanced,
+            now: now
+        )
+        let snap = mem.snapshot()
+        let gluedSegs = NeuralEngine.buildSegments(text: "oracle-", rawCode: "oracle-")
+        let bonus = snap.cacheBonus(forCandidateText: "oracle-", segments: gluedSegs, now: now)
+        XCTAssertGreaterThan(bonus, 0.0, "Hyphenated candidate 'oracle-' must receive topic-cache credit for subtoken 'oracle'")
+    }
+
+    // MARK: - Prop 19: Stage-1 Aligned Bucket Routing & ANE Strided Tensor Copy
+
+    func testProp19_DecoderBucketRoutingAndStridedTensorCopy() throws {
+        // 1. Strict key-count routing for 3-bucket layout [5, 32, 64]
+        let caps = [5, 32, 64]
+        for k in 1...5 {
+            XCTAssertEqual(NeuralEngine.selectDecoderBucketIndex(forKeyCount: k, bucketMaxKeys: caps), 0)
+        }
+        for k in 6...32 {
+            XCTAssertEqual(NeuralEngine.selectDecoderBucketIndex(forKeyCount: k, bucketMaxKeys: caps), 1)
+        }
+        for k in 33...64 {
+            XCTAssertEqual(NeuralEngine.selectDecoderBucketIndex(forKeyCount: k, bucketMaxKeys: caps), 2)
+        }
+
+        // 2. Strided CoreML tensor copy (simulates ANE 64-byte row padding with sentinel garbage in padding slots)
+        #if canImport(CoreML)
+        do {
+            // Float32 [1, 5, 6] with padded row stride 32 (instead of contiguous 6)
+            let rows = 5
+            let cols = 6
+            let paddedStride1 = 32
+            var backing = Array(repeating: Float32(-999.0), count: rows * paddedStride1)
+            var expected: [Float32] = []
+            for t in 0..<4 {
+                for c in 0..<cols {
+                    let v = Float32(t * 10 + c) + 0.25
+                    backing[t * paddedStride1 + c] = v
+                    expected.append(v)
+                }
+            }
+            let copied: [Float32]? = try backing.withUnsafeMutableBytes { raw in
+                let arr = try MLMultiArray(
+                    dataPointer: raw.baseAddress!,
+                    shape: [1, NSNumber(value: rows), NSNumber(value: cols)],
+                    dataType: .float32,
+                    strides: [NSNumber(value: rows * paddedStride1), NSNumber(value: paddedStride1), 1],
+                    deallocator: nil
+                )
+                return NeuralEngine.copyActiveFloat32Tensor(arr, rows: 4, cols: cols)
+            }
+            XCTAssertEqual(copied, expected, "Strided Float32 copy must skip ANE row padding cleanly")
+        }
+
+        do {
+            // Float16 [1, 5, 16] with padded row stride 64
+            let rows = 5
+            let cols = 16
+            let paddedStride1 = 64
+            var backing = Array(repeating: Float16(-777.0), count: rows * paddedStride1)
+            var expected16: [Float16] = []
+            var expected32: [Float32] = []
+            for t in 0..<3 {
+                for c in 0..<cols {
+                    let v = Float16(Double(t) * -1.5 - Double(c) * 0.125)
+                    backing[t * paddedStride1 + c] = v
+                    expected16.append(v)
+                    expected32.append(Float32(v))
+                }
+            }
+            let (copied16, copied32): ([Float16]?, [Float32]?) = try backing.withUnsafeMutableBytes { raw in
+                let arr = try MLMultiArray(
+                    dataPointer: raw.baseAddress!,
+                    shape: [1, NSNumber(value: rows), NSNumber(value: cols)],
+                    dataType: .float16,
+                    strides: [NSNumber(value: rows * paddedStride1), NSNumber(value: paddedStride1), 1],
+                    deallocator: nil
+                )
+                return (
+                    NeuralEngine.copyActiveFloat16Tensor(arr, rows: 3, cols: cols),
+                    NeuralEngine.copyActiveFloat32Tensor(arr, rows: 3, cols: cols)
+                )
+            }
+            XCTAssertEqual(copied16, expected16, "Strided Float16 copy must skip ANE row padding cleanly")
+            XCTAssertEqual(copied32, expected32, "Float16->Float32 strided fallback copy must match exact values")
+        }
+        #endif
     }
 }

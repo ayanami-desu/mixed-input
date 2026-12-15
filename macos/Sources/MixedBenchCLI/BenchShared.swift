@@ -348,7 +348,7 @@ struct BenchEngineConfig {
             exit(1)
         }
         fputs(
-            "[MixedBenchCLI] Loaded NeuralEngine from \(modelsDirPath) (calibratorFromFile=\(neural.loadedCalibratorFromFile), lexBin=\(neural.loadedLexiconBinary), rescorerBuckets=\(neural.rescorerBuckets), lexFuzzy=\(enableFuzzyTyping), neuralFuzzy=\(enableNeuralFuzzy))\n",
+            "[MixedBenchCLI] Loaded NeuralEngine from \(modelsDirPath) (calibratorFromFile=\(neural.loadedCalibratorFromFile), lexBin=\(neural.loadedLexiconBinary), decoderBuckets=\(neural.decoderBuckets), rescorerBuckets=\(neural.rescorerBuckets), lexFuzzy=\(enableFuzzyTyping), neuralFuzzy=\(enableNeuralFuzzy))\n",
             stderr
         )
         return (neural, base, neural)

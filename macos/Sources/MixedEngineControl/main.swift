@@ -1,5 +1,6 @@
 import Foundation
 import MixedCore
+import os
 
 private func stderrPrint(_ message: String) {
     FileHandle.standardError.write(Data((message + "\n").utf8))
@@ -60,9 +61,8 @@ private func runReloadCommand(args: [String]) -> Int32 {
 
     #if os(macOS)
     let requestID = UUID().uuidString
-    let lock = NSLock()
+    let receivedStatusLock = OSAllocatedUnfairLock<EngineStatusResponse?>(initialState: nil)
     let semaphore = DispatchSemaphore(value: 0)
-    var receivedStatus: EngineStatusResponse?
 
     let center = DistributedNotificationCenter.default()
     let observer = center.addObserver(
@@ -76,12 +76,11 @@ private func runReloadCommand(args: [String]) -> Int32 {
               reply.requestID == requestID else {
             return
         }
-        lock.lock()
-        let shouldSignal = (receivedStatus == nil)
-        if shouldSignal {
-            receivedStatus = reply.status
+        let shouldSignal = receivedStatusLock.withLock { current -> Bool in
+            guard current == nil else { return false }
+            current = reply.status
+            return true
         }
-        lock.unlock()
         if shouldSignal {
             semaphore.signal()
         }
@@ -105,7 +104,7 @@ private func runReloadCommand(args: [String]) -> Int32 {
         RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
     }
 
-    let status = lock.withLock { receivedStatus }
+    let status = receivedStatusLock.withLock { $0 }
     guard let status else {
         stderrPrint("ERROR: timed out after \(String(format: "%.1f", timeoutSeconds))s waiting for MixedInputEngine reload confirmation (requestID=\(requestID)).")
         stderrPrint("HINT: Ensure the running MixedInputEngine.xpc supports synchronous reload replies (run `bash scripts/hot_update_engine.sh` once to update the XPC binary).")
@@ -226,7 +225,7 @@ private func runVerifyBundleCommand(args: [String]) -> Int32 {
     if emitJSON {
         print(encodeStatusJSON(status))
     } else {
-        print("verified engineKind=neural isReady=true rescorerBuckets=\(engine.rescorerBuckets.joined(separator: ",")) calibratorFromFile=\(engine.loadedCalibratorFromFile)")
+        print("verified engineKind=neural isReady=true decoderBuckets=\(engine.decoderBuckets.joined(separator: ",")) rescorerBuckets=\(engine.rescorerBuckets.joined(separator: ",")) calibratorFromFile=\(engine.loadedCalibratorFromFile)")
     }
     return 0
 }

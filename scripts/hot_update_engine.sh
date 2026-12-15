@@ -174,12 +174,14 @@ resolve_control_bin() {
   local release_bin="${REPO_ROOT}/macos/.build/release/mixed-engine-control"
   local src_main="${REPO_ROOT}/macos/Sources/MixedEngineControl/main.swift"
   local src_xpc="${REPO_ROOT}/macos/Sources/MixedCore/XPC/EngineXPCProtocol.swift"
+  local src_neural="${REPO_ROOT}/macos/Sources/MixedCore/Engine/NeuralEngine.swift"
+  local src_beam="${REPO_ROOT}/macos/Sources/MixedCore/Engine/NeuralEngine+BeamDecoder.swift"
 
-  if [ -x "${release_bin}" ] && [ "${release_bin}" -nt "${src_main}" ] && [ "${release_bin}" -nt "${src_xpc}" ]; then
+  if [ -x "${release_bin}" ] && [ "${release_bin}" -nt "${src_main}" ] && [ "${release_bin}" -nt "${src_xpc}" ] && [ "${release_bin}" -nt "${src_neural}" ] && [ "${release_bin}" -nt "${src_beam}" ]; then
     echo "${release_bin}"
     return 0
   fi
-  if [ -x "${debug_bin}" ] && [ "${debug_bin}" -nt "${src_main}" ] && [ "${debug_bin}" -nt "${src_xpc}" ]; then
+  if [ -x "${debug_bin}" ] && [ "${debug_bin}" -nt "${src_main}" ] && [ "${debug_bin}" -nt "${src_xpc}" ] && [ "${debug_bin}" -nt "${src_neural}" ] && [ "${debug_bin}" -nt "${src_beam}" ]; then
     echo "${debug_bin}"
     return 0
   fi
@@ -262,21 +264,29 @@ if [ "${MODE}" = "models" ]; then
     rm -rf "${VERSIONED_DIR}"
     mv "${TMP_STAGE_DIR}" "${VERSIONED_DIR}"
 
-    # 2. Record previous bundle target; cleanly migrate legacy plain directory only on staging swap.
+    # 1b. Pre-compile & warm ALL ANE buckets (f_32/f_64/f_128 + rescorer) on the staged directory
+    # BEFORE touching the live symlink, so first-time E5 compilation (3-13s) never blows RELOAD_TIMEOUT!
+    echo "=== [Pre-Warm] 在切换 symlink 前预编译并校验新版本全部 ANE 分桶 ==="
+    if ! "${CONTROL_BIN}" verify-bundle --models-dir "${VERSIONED_DIR}" --scheme "${XIAOHE_SCHEME}"; then
+      echo "ERROR: 新版本模型包预热校验失败，未修改线上 ${MODELS_NEURAL_DIR}。" >&2
+      rm -rf "${VERSIONED_DIR}"
+      exit 1
+    fi
+
+    # 2. Record previous bundle target (models/neural is a versioned symlink).
     if [ -L "${MODELS_NEURAL_DIR}" ]; then
       PREV_LINK_TARGET="$(readlink "${MODELS_NEURAL_DIR}")"
-    elif [ -d "${MODELS_NEURAL_DIR}" ]; then
-      MIGRATED_NAME="neural-legacy-$(date +%Y%m%d%H%M%S)-$$"
-      echo "=== [Migrate] 将旧版实体目录 models/neural 迁移为版本目录 ${MIGRATED_NAME} ==="
-      mv "${MODELS_NEURAL_DIR}" "${MODELS_ROOT}/${MIGRATED_NAME}"
-      ln -s "${MIGRATED_NAME}" "${MODELS_NEURAL_DIR}"
-      PREV_LINK_TARGET="${MIGRATED_NAME}"
+    elif [ -e "${MODELS_NEURAL_DIR}" ]; then
+      echo "ERROR: ${MODELS_NEURAL_DIR} 不是版本符号链接，请先清理或替换为符号链接。" >&2
+      rm -rf "${VERSIONED_DIR}"
+      exit 1
     fi
 
     # 3. Atomically flip models/neural symlink to the new versioned bundle.
     echo "=== [Atomic Swap] 原子切换 ${MODELS_NEURAL_DIR} -> ${ACTIVE_VERSIONED_NAME} ==="
     atomic_switch_symlink "${ACTIVE_VERSIONED_NAME}" "${MODELS_NEURAL_DIR}"
     DID_SWAP_SYMLINK="1"
+    PREWARMED_STAGING="1"
   else
     # Preserve existing --models-only behavior (no forced directory migration),
     # but strictly preflight-verify manifest + synchronously verify neural reload!
@@ -285,10 +295,13 @@ if [ "${MODE}" = "models" ]; then
       exit 1
     fi
     verify_manifest_dir "${MODELS_NEURAL_DIR}"
+    PREWARMED_STAGING="0"
   fi
 
   # 4. Synchronous reload verification with automatic rollback on failure.
-  if ! verify_and_reload_neural "${CONTROL_BIN}"; then
+  if [ "${PREWARMED_STAGING}" = "1" ] && ! is_live_engine_running; then
+    echo "=== [Offline Verify] MixedInputEngine 当前未运行，staging 阶段已完成全部 ANE 分桶预热与校验 ==="
+  elif ! verify_and_reload_neural "${CONTROL_BIN}"; then
     echo "ERROR: 模型热重载校验失败（engineKind != neural 或 isReady != true）。" >&2
     if [ "${DID_SWAP_SYMLINK}" = "1" ] && [ -n "${PREV_LINK_TARGET}" ]; then
       echo "=== [Auto-Rollback] 正在原子回滚 ${MODELS_NEURAL_DIR} -> ${PREV_LINK_TARGET} ===" >&2
