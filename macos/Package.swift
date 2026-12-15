@@ -1,4 +1,4 @@
-// swift-tools-version: 5.10
+// swift-tools-version: 6.2
 import PackageDescription
 
 var coreDeps: [Target.Dependency] = []
@@ -44,7 +44,7 @@ packageTargets.append(contentsOf: [
 let package = Package(
     name: "MixedInput",
     platforms: [
-        .macOS(.v14)
+        .macOS(.v26)
     ],
     products: [
         .library(name: "MixedCore", targets: ["MixedCore"]),

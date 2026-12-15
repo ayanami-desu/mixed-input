@@ -62,9 +62,10 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
             object: nil,
             queue: .main
         ) { [weak self] note in
+            let rawTab = note.userInfo?["tab"] as? String
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if let rawTab = note.userInfo?["tab"] as? String,
+                if let rawTab,
                    let tab = ManagerTab(rawValue: rawTab) {
                     self.store.selectedTab = tab
                 }

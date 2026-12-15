@@ -100,8 +100,9 @@ final class SharedRuntime: @unchecked Sendable {
     }
 
     func requestAccessibilityPermission() {
-        let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
-        let options = [key: true] as CFDictionary
+        // Equivalent to kAXTrustedCheckOptionPrompt ("AXTrustedCheckOptionPrompt");
+        // avoids Swift 6 concurrency error on the imported C mutable global.
+        let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
     }
 

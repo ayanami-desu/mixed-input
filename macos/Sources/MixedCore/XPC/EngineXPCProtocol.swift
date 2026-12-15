@@ -36,13 +36,13 @@ public struct EngineStatusResponse: Sendable, Codable, Equatable {
 /// Payloads are JSON-encoded `Data` so Swift value types stay strictly typed without ObjC
 /// `NSSecureCoding` boilerplate while adding <0.05 ms serialization overhead.
 @objc public protocol MixedInputEngineXPCProtocol {
-    func ping(reply: @escaping (Data) -> Void)
-    func handleKeyEvent(requestData: Data, reply: @escaping (Data) -> Void)
-    func awaitCandidates(requestData: Data, reply: @escaping (Data) -> Void)
-    func handleSessionCommand(requestData: Data, reply: @escaping (Data) -> Void)
+    func ping(reply: @escaping @Sendable (Data) -> Void)
+    func handleKeyEvent(requestData: Data, reply: @escaping @Sendable (Data) -> Void)
+    func awaitCandidates(requestData: Data, reply: @escaping @Sendable (Data) -> Void)
+    func handleSessionCommand(requestData: Data, reply: @escaping @Sendable (Data) -> Void)
     func notifySessionLifecycle(requestData: Data)
     func updateSettings(settingsData: Data)
-    func reloadEngine(reply: @escaping (Data) -> Void)
+    func reloadEngine(reply: @escaping @Sendable (Data) -> Void)
 }
 
 #if os(macOS)
@@ -156,7 +156,7 @@ public final class EngineXPCClient: @unchecked Sendable {
         return box.wait(timeout: timeout)
     }
 
-    public func reloadEngineAsync(completion: ((EngineStatusResponse?) -> Void)? = nil) {
+    public func reloadEngineAsync(completion: (@Sendable (EngineStatusResponse?) -> Void)? = nil) {
         backgroundQueue.async { [weak self] in
             guard let self else {
                 completion?(nil)
@@ -345,7 +345,7 @@ public final class EngineXPCClient: @unchecked Sendable {
 
     private func sendEncodable<T: Encodable>(
         _ payload: T,
-        send: @escaping (MixedInputEngineXPCProtocol, Data) -> Void
+        send: @escaping @Sendable (MixedInputEngineXPCProtocol, Data) -> Void
     ) {
         guard let data = try? JSONEncoder().encode(payload) else { return }
         backgroundQueue.async { [weak self] in

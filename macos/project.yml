@@ -2,8 +2,8 @@ name: MixedInput
 options:
   bundleIdPrefix: io.mixedinput
   deploymentTarget:
-    macOS: "14.0"
-  xcodeVersion: "16.0"
+    macOS: "26.0"
+  xcodeVersion: "26.0"
 
 targets:
   MixedCore:
@@ -14,7 +14,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.mixedinput.MixedCore
-        SWIFT_VERSION: "5.10"
+        SWIFT_VERSION: "6.0"
         OTHER_LDFLAGS: ["-lsqlite3"]
         # Statically link the core into the IMK app and XPC engine so neither needs an embedded framework.
         MACH_O_TYPE: staticlib
@@ -32,13 +32,15 @@ targets:
         buildPhase: resources
       - path: ../config/user_hotwords.example.yaml
         buildPhase: resources
+      - path: ../config/emoji_map.tsv
+        buildPhase: resources
     dependencies:
       - target: MixedCore
         embed: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.mixedinput.inputmethod.MixedInputEngine
-        SWIFT_VERSION: "5.10"
+        SWIFT_VERSION: "6.0"
         ARCHS: arm64
         INFOPLIST_FILE: Sources/MixedInputEngine/Info.plist
         LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/../Frameworks"]
@@ -92,7 +94,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.mixedinput.inputmethod.MixedInput
-        SWIFT_VERSION: "5.10"
+        SWIFT_VERSION: "6.0"
         ARCHS: arm64
         INFOPLIST_FILE: Sources/MixedInputApp/Info.plist
         LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/../Frameworks"]
@@ -118,7 +120,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.mixedinput.inputmethod.MixedInputManager
-        SWIFT_VERSION: "5.10"
+        SWIFT_VERSION: "6.0"
         ARCHS: arm64
         INFOPLIST_FILE: Sources/MixedInputManager/Info.plist
         LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/../Frameworks"]

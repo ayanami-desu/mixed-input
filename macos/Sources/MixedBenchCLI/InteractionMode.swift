@@ -1,7 +1,8 @@
 import Foundation
 import MixedCore
+import os
 #if canImport(CoreML)
-import CoreML
+@preconcurrency import CoreML
 #endif
 
 // MARK: - Mode 6: Interaction (Real Mach XPC + InputSessionHost + Live NeuralEngine)
@@ -85,7 +86,7 @@ private struct InteractionSummary: Codable {
 }
 
 #if os(macOS)
-private final class BenchXPCServiceHandler: NSObject, MixedInputEngineXPCProtocol {
+private final class BenchXPCServiceHandler: NSObject, MixedInputEngineXPCProtocol, @unchecked Sendable {
     let host: InputSessionHost
     let engineKind: String
     private let statsLock = NSLock()
@@ -96,7 +97,7 @@ private final class BenchXPCServiceHandler: NSObject, MixedInputEngineXPCProtoco
         self.engineKind = engineKind
     }
 
-    func ping(reply: @escaping (Data) -> Void) {
+    func ping(reply: @escaping @Sendable (Data) -> Void) {
         let status = EngineStatusResponse(
             pid: getpid(),
             protocolVersion: MixedInputEngineXPC.protocolVersion,
@@ -106,7 +107,7 @@ private final class BenchXPCServiceHandler: NSObject, MixedInputEngineXPCProtoco
         reply((try? JSONEncoder().encode(status)) ?? Data())
     }
 
-    func handleKeyEvent(requestData: Data, reply: @escaping (Data) -> Void) {
+    func handleKeyEvent(requestData: Data, reply: @escaping @Sendable (Data) -> Void) {
         guard let req = try? JSONDecoder().decode(ShellKeyEvent.self, from: requestData) else {
             reply(Data())
             return
@@ -119,7 +120,7 @@ private final class BenchXPCServiceHandler: NSObject, MixedInputEngineXPCProtoco
         reply(data)
     }
 
-    func awaitCandidates(requestData: Data, reply: @escaping (Data) -> Void) {
+    func awaitCandidates(requestData: Data, reply: @escaping @Sendable (Data) -> Void) {
         guard let req = try? JSONDecoder().decode(AwaitCandidatesRequest.self, from: requestData) else {
             reply(Data())
             return
@@ -133,7 +134,7 @@ private final class BenchXPCServiceHandler: NSObject, MixedInputEngineXPCProtoco
         }
     }
 
-    func handleSessionCommand(requestData: Data, reply: @escaping (Data) -> Void) {
+    func handleSessionCommand(requestData: Data, reply: @escaping @Sendable (Data) -> Void) {
         guard let req = try? JSONDecoder().decode(SessionCommandRequest.self, from: requestData) else {
             reply(Data())
             return
@@ -152,7 +153,7 @@ private final class BenchXPCServiceHandler: NSObject, MixedInputEngineXPCProtoco
         host.updateSettings(settings)
     }
 
-    func reloadEngine(reply: @escaping (Data) -> Void) {
+    func reloadEngine(reply: @escaping @Sendable (Data) -> Void) {
         ping(reply: reply)
     }
 }
@@ -206,38 +207,45 @@ private final class InteractionStressHarness: @unchecked Sendable {
             if FileManager.default.fileExists(atPath: decoderURL.path) {
                 let cfg = MLModelConfiguration()
                 cfg.computeUnits = .cpuAndNeuralEngine
-                let encLen = 105
-                let maxCtx = 40
-                if let loaded = try? MLModel(contentsOf: decoderURL, configuration: cfg),
-                   let encArr = try? MLMultiArray(shape: [1, NSNumber(value: encLen)], dataType: .int32),
-                   let shArr = try? MLMultiArray(shape: [1, NSNumber(value: encLen)], dataType: .int32),
-                   let pbArr = try? MLMultiArray(shape: [1, 1, 1, NSNumber(value: encLen)], dataType: .float32),
-                   let provider = try? MLDictionaryFeatureProvider(dictionary: [
-                       "enc_ids": MLFeatureValue(multiArray: encArr),
-                       "shift_ids": MLFeatureValue(multiArray: shArr),
-                       "pad_bias": MLFeatureValue(multiArray: pbArr),
-                   ]) {
-                    let encPtr = encArr.dataPointer.bindMemory(to: Int32.self, capacity: encLen)
-                    let shPtr = shArr.dataPointer.bindMemory(to: Int32.self, capacity: encLen)
-                    let pbPtr = pbArr.dataPointer.bindMemory(to: Float32.self, capacity: encLen)
-                    for i in 0..<encLen {
-                        encPtr[i] = 0
-                        shPtr[i] = 0
-                        pbPtr[i] = -10000.0
-                    }
-                    // Active separator + 16 token slots with valid UNK token ID (4)
-                    encPtr[maxCtx] = 3
-                    pbPtr[maxCtx] = 0.0
-                    for i in 0..<16 {
-                        encPtr[maxCtx + 1 + i] = 4
-                        pbPtr[maxCtx + 1 + i] = 0.0
-                    }
-                    let warmupOK: Bool = autoreleasepool {
-                        (try? loaded.prediction(from: provider)) != nil
-                    }
-                    if warmupOK {
-                        aneModel = loaded
-                        aneProvider = provider
+                if let loaded = try? MLModel(contentsOf: decoderURL, configuration: cfg) {
+                    let inDesc = loaded.modelDescription.inputDescriptionsByName
+                    let outDesc = loaded.modelDescription.outputDescriptionsByName
+                    let encShape = inDesc["enc_ids"]?.multiArrayConstraint?.shape
+                    let modeShape = outDesc["mode_logp"]?.multiArrayConstraint?.shape
+                    let encLen = (encShape?.count ?? 0) >= 2 ? encShape![1].intValue : 128
+                    let maxKeys = (modeShape?.count ?? 0) >= 2 ? modeShape![1].intValue : 64
+                    let maxCtx = max(0, encLen - 1 - maxKeys)
+                    if let encArr = try? MLMultiArray(shape: [1, NSNumber(value: encLen)], dataType: .int32),
+                       let shArr = try? MLMultiArray(shape: [1, NSNumber(value: encLen)], dataType: .int32),
+                       let pbArr = try? MLMultiArray(shape: [1, 1, 1, NSNumber(value: encLen)], dataType: .float32),
+                       let provider = try? MLDictionaryFeatureProvider(dictionary: [
+                           "enc_ids": MLFeatureValue(multiArray: encArr),
+                           "shift_ids": MLFeatureValue(multiArray: shArr),
+                           "pad_bias": MLFeatureValue(multiArray: pbArr),
+                       ]) {
+                        let encPtr = encArr.dataPointer.bindMemory(to: Int32.self, capacity: encLen)
+                        let shPtr = shArr.dataPointer.bindMemory(to: Int32.self, capacity: encLen)
+                        let pbPtr = pbArr.dataPointer.bindMemory(to: Float32.self, capacity: encLen)
+                        for i in 0..<encLen {
+                            encPtr[i] = 0
+                            shPtr[i] = 0
+                            pbPtr[i] = -10000.0
+                        }
+                        // Active separator + up to 16 token slots with valid UNK token ID (4)
+                        encPtr[maxCtx] = 3
+                        pbPtr[maxCtx] = 0.0
+                        let activeN = min(16, maxKeys)
+                        for i in 0..<activeN {
+                            encPtr[maxCtx + 1 + i] = 4
+                            pbPtr[maxCtx + 1 + i] = 0.0
+                        }
+                        let warmupOK: Bool = autoreleasepool {
+                            (try? loaded.prediction(from: provider)) != nil
+                        }
+                        if warmupOK {
+                            aneModel = loaded
+                            aneProvider = provider
+                        }
                     }
                 }
             }
@@ -274,6 +282,8 @@ private final class InteractionStressHarness: @unchecked Sendable {
 
         #if canImport(CoreML)
         if let model = aneModel, let provider = aneProvider {
+            nonisolated(unsafe) let threadModel = model
+            nonisolated(unsafe) let threadProvider = provider
             harness.group.enter()
             let aneThread = Thread { [weak harness] in
                 guard let harness else { return }
@@ -281,7 +291,7 @@ private final class InteractionStressHarness: @unchecked Sendable {
                 var localIters: UInt64 = 0
                 while !harness.shouldStop {
                     autoreleasepool {
-                        if (try? model.prediction(from: provider)) != nil {
+                        if (try? threadModel.prediction(from: threadProvider)) != nil {
                             localIters &+= 1
                         }
                     }
@@ -624,14 +634,15 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
 
     // Burst contention probe: 2 concurrent XPC clients firing 8 keystrokes each without inter-key delay
     let burstGroup = DispatchGroup()
-    let burstLock = NSLock()
-    var burstMsSamples: [Double] = []
-    var burstLockWaitUsSamples: [Double] = []
+    let burstStats = OSAllocatedUnfairLock<(ms: [Double], lockWaitUs: [Double])>(initialState: ([], []))
     let burstPhrase = Array("woyspythonxpddma")
+    let burstEndpoint = listener.endpoint
+    let burstGapMs = opts.gapMs
+    let burstHasPriorKeystrokes = totalKeystrokes > 0
     for worker in 0..<2 {
         burstGroup.enter()
         DispatchQueue.global(qos: .userInteractive).async {
-            let burstClient = EngineXPCClient(endpoint: listener.endpoint, requestTimeoutSeconds: 0.5, coldStartTimeoutSeconds: 2.5)
+            let burstClient = EngineXPCClient(endpoint: burstEndpoint, requestTimeoutSeconds: 0.5, coldStartTimeoutSeconds: 2.5)
             let bSid = "burst-\(worker)"
             let bGen: UInt64 = 1
             for (i, ch) in burstPhrase.prefix(8).enumerated() {
@@ -648,17 +659,17 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
                     context: i == 0 ? TypingContext() : nil,
                     collectTimings: true
                 )
-                if opts.gapMs > 0 && totalKeystrokes > 0 {
-                Thread.sleep(forTimeInterval: Double(opts.gapMs) / 1000.0)
-            }
+                if burstGapMs > 0 && burstHasPriorKeystrokes {
+                    Thread.sleep(forTimeInterval: Double(burstGapMs) / 1000.0)
+                }
 
-            let t0 = DispatchTime.now().uptimeNanoseconds
+                let t0 = DispatchTime.now().uptimeNanoseconds
                 let resp = burstClient.handleKeyEvent(ev)
                 let ms = Double(DispatchTime.now().uptimeNanoseconds &- t0) / 1_000_000.0
-                burstLock.withLock {
-                    burstMsSamples.append(ms)
+                burstStats.withLock { stats in
+                    stats.ms.append(ms)
                     if let lw = resp?.engineTimings?.lockWaitUs {
-                        burstLockWaitUsSamples.append(lw)
+                        stats.lockWaitUs.append(lw)
                     }
                 }
             }
@@ -666,6 +677,7 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
         }
     }
     burstGroup.wait()
+    let (burstMsSamples, burstLockWaitUsSamples) = burstStats.withLock { $0 }
     stressHarness?.stop()
 
     let sortedE2E = e2eMsSamples.sorted()

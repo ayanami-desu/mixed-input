@@ -41,17 +41,17 @@ private let latencyCriticalActivity: NSObjectProtocol = {
     )
 }()
 
-final class EngineXPCServiceHandler: NSObject, MixedInputEngineXPCProtocol {
+final class EngineXPCServiceHandler: NSObject, MixedInputEngineXPCProtocol, @unchecked Sendable {
     private let runtime = EngineRuntime.shared
 
-    func ping(reply: @escaping (Data) -> Void) {
+    func ping(reply: @escaping @Sendable (Data) -> Void) {
         ensureInteractiveProcessPriority()
         let status = runtime.status()
         let data = (try? JSONEncoder().encode(status)) ?? Data()
         reply(data)
     }
 
-    func handleKeyEvent(requestData: Data, reply: @escaping (Data) -> Void) {
+    func handleKeyEvent(requestData: Data, reply: @escaping @Sendable (Data) -> Void) {
         // Re-assert foreground task policy after xpc_main() initialization and run inline on the
         // NSXPCConnection delivery thread to preserve the client's Mach IPC importance voucher.
         ensureInteractiveProcessPriority()
@@ -64,7 +64,7 @@ final class EngineXPCServiceHandler: NSObject, MixedInputEngineXPCProtocol {
         reply(data)
     }
 
-    func awaitCandidates(requestData: Data, reply: @escaping (Data) -> Void) {
+    func awaitCandidates(requestData: Data, reply: @escaping @Sendable (Data) -> Void) {
         ensureInteractiveProcessPriority()
         guard let req = try? JSONDecoder().decode(AwaitCandidatesRequest.self, from: requestData) else {
             reply(Data())
@@ -76,7 +76,7 @@ final class EngineXPCServiceHandler: NSObject, MixedInputEngineXPCProtocol {
         }
     }
 
-    func handleSessionCommand(requestData: Data, reply: @escaping (Data) -> Void) {
+    func handleSessionCommand(requestData: Data, reply: @escaping @Sendable (Data) -> Void) {
         ensureInteractiveProcessPriority()
         guard let req = try? JSONDecoder().decode(SessionCommandRequest.self, from: requestData) else {
             reply(Data())
@@ -98,9 +98,10 @@ final class EngineXPCServiceHandler: NSObject, MixedInputEngineXPCProtocol {
         runtime.updateSettings(settings)
     }
 
-    func reloadEngine(reply: @escaping (Data) -> Void) {
+    func reloadEngine(reply: @escaping @Sendable (Data) -> Void) {
+        let runtime = self.runtime
         DispatchQueue.global(qos: .userInitiated).async {
-            let status = self.runtime.reloadEngineSync()
+            let status = runtime.reloadEngineSync()
             let data = (try? JSONEncoder().encode(status)) ?? Data()
             reply(data)
         }

@@ -2,6 +2,13 @@ import AppKit
 import InputMethodKit
 import MixedCore
 
+private final class WeakControllerBox: @unchecked Sendable {
+    weak var value: MixedInputController?
+    init(_ controller: MixedInputController) {
+        self.value = controller
+    }
+}
+
 /// Ultra-thin macOS `IMKInputController` shell.
 /// Forwards keystrokes, lifecycle events, and candidate clicks to the out-of-process
 /// `MixedInputEngine.xpc` (`InputSessionHost`) and applies its declarative UI/text updates.
@@ -26,12 +33,13 @@ final class MixedInputController: IMKInputController {
 
     override init!(server: IMKServer!, delegate: Any!, client inputClient: Any!) {
         super.init(server: server, delegate: delegate, client: inputClient)
+        let weakBox = WeakControllerBox(self)
         interruptionObserver = NotificationCenter.default.addObserver(
             forName: .mixedInputEngineInterrupted,
             object: nil,
             queue: .main
-        ) { [weak self] _ in
-            self?.handleEngineInterruptedNotification()
+        ) { _ in
+            weakBox.value?.handleEngineInterruptedNotification()
         }
     }
 
@@ -85,8 +93,9 @@ final class MixedInputController: IMKInputController {
             return false
         }
 
+        let controllerBox = WeakControllerBox(self)
         runOnMainActor {
-            Self.activeController = self
+            Self.activeController = controllerBox.value
         }
         activeClientObject = textClient as AnyObject
         pendingCandidateSequence = 0
@@ -178,28 +187,29 @@ final class MixedInputController: IMKInputController {
                 generation: reqID.generation,
                 sequence: reqID.sequence
             )
+            let weakBox = WeakControllerBox(self)
             Self.awaitCandidatesQueue.async {
                 let asyncResp = SharedRuntime.shared.engineClient.awaitCandidates(awaitReq)
-                Task { @MainActor [weak self] in
-                    guard let self else {
+                Task { @MainActor in
+                    guard let controller = weakBox.value else {
                         InteractionSignposts.end(InteractionSignposts.Name.candidatePaintLatency, paintSp, detail: "deallocated")
                         return
                     }
                     guard let asyncResp,
-                          self === Self.activeController,
-                          self.cachedIsComposing,
-                          asyncResp.generation == self.sessionGeneration,
-                          asyncResp.sequence == self.pendingCandidateSequence,
+                          controller === Self.activeController,
+                          controller.cachedIsComposing,
+                          asyncResp.generation == controller.sessionGeneration,
+                          asyncResp.sequence == controller.pendingCandidateSequence,
                           !asyncResp.droppedStale else {
                         InteractionSignposts.end(InteractionSignposts.Name.candidatePaintLatency, paintSp, detail: "stale_ignored")
                         return
                     }
-                    self.pendingCandidateSequence = 0
+                    controller.pendingCandidateSequence = 0
                     if let panelUpdate = asyncResp.candidatePanel {
                         let uiSp = InteractionSignposts.begin("RenderCandidateWindow", generation: asyncResp.generation, sequence: asyncResp.sequence)
                         if panelUpdate.visible && !panelUpdate.candidates.isEmpty {
-                            if let activeClient = (self.client() as? IMKTextInput) ?? (self.activeClientObject as? IMKTextInput) {
-                                self.renderCandidateWindow(
+                            if let activeClient: any IMKTextInput = controller.client() ?? (controller.activeClientObject as? IMKTextInput) {
+                                controller.renderCandidateWindow(
                                     panelUpdate,
                                     panelVersion: asyncResp.panelVersion,
                                     for: activeClient,
@@ -261,8 +271,9 @@ final class MixedInputController: IMKInputController {
         cachedIsComposing = false
         sessionCursorRect = nil
         activeClientObject = sender as AnyObject?
+        let controllerBox = WeakControllerBox(self)
         runOnMainActor {
-            Self.activeController = self
+            Self.activeController = controllerBox.value
         }
         SharedRuntime.shared.contextProvider.clearSessionBuffer()
         SharedRuntime.shared.engineClient.notifySessionLifecycle(
@@ -280,8 +291,9 @@ final class MixedInputController: IMKInputController {
         SharedRuntime.shared.engineClient.notifySessionLifecycle(
             SessionLifecycleNotification(sessionID: sessionID, kind: .deactivate, generation: gen)
         )
+        let controllerBox = WeakControllerBox(self)
         runOnMainActor {
-            if Self.activeController === self {
+            if let controller = controllerBox.value, Self.activeController === controller {
                 Self.activeController = nil
             }
             CandidateWindowController.shared.hide()
@@ -339,14 +351,16 @@ final class MixedInputController: IMKInputController {
 
         if let panelUpdate = response.candidatePanel {
             let panelVersion = response.panelVersion
-            runOnMainActor { [weak self] in
-                guard let self else { return }
+            let controllerBox = WeakControllerBox(self)
+            nonisolated(unsafe) let unsafeClient = client
+            runOnMainActor {
+                guard let controller = controllerBox.value else { return }
                 let uiSp = InteractionSignposts.begin("RenderCandidateWindow", generation: generation, sequence: sequence)
                 if panelUpdate.visible && !panelUpdate.candidates.isEmpty {
-                    self.renderCandidateWindow(
+                    controller.renderCandidateWindow(
                         panelUpdate,
                         panelVersion: panelVersion,
-                        for: client,
+                        for: unsafeClient,
                         allowClientRectQuery: true
                     )
                 } else {
@@ -414,7 +428,7 @@ final class MixedInputController: IMKInputController {
             onSelect: { [weak self, weak weakClientObj] clickedIndex in
                 guard let self,
                       self === Self.activeController,
-                      let textClient = (self.client() as? IMKTextInput) ?? (weakClientObj as? IMKTextInput) ?? (self.activeClientObject as? IMKTextInput) else {
+                      let textClient: any IMKTextInput = self.client() ?? (weakClientObj as? IMKTextInput) ?? (self.activeClientObject as? IMKTextInput) else {
                     return
                 }
                 let renderedVersion = CandidateWindowController.shared.currentPanelVersion
@@ -427,7 +441,7 @@ final class MixedInputController: IMKInputController {
             onToggleExpand: { [weak self, weak weakClientObj] in
                 guard let self,
                       self === Self.activeController,
-                      let textClient = (self.client() as? IMKTextInput) ?? (weakClientObj as? IMKTextInput) ?? (self.activeClientObject as? IMKTextInput) else {
+                      let textClient: any IMKTextInput = self.client() ?? (weakClientObj as? IMKTextInput) ?? (self.activeClientObject as? IMKTextInput) else {
                     return
                 }
                 self.sendCommand(.toggleExpanded(pageSize: CandidateWindowController.pageSize), client: textClient)
@@ -496,7 +510,7 @@ final class MixedInputController: IMKInputController {
         }
     }
 
-    private func runOnMainActor(_ work: @escaping @MainActor () -> Void) {
+    private func runOnMainActor(_ work: @escaping @MainActor @Sendable () -> Void) {
         if Thread.isMainThread {
             MainActor.assumeIsolated(work)
         } else {
@@ -540,6 +554,11 @@ final class MixedInputController: IMKInputController {
         fuzzyItem.state = settings.enableFuzzyTyping ? .on : .off
         fuzzyItem.target = self
         menu.addItem(fuzzyItem)
+
+        let emojiItem = NSMenuItem(title: "Emoji 表情联想", action: #selector(toggleEmojiSuggestions(_:)), keyEquivalent: "")
+        emojiItem.state = settings.enableEmojiSuggestions ? .on : .off
+        emojiItem.target = self
+        menu.addItem(emojiItem)
 
         menu.addItem(.separator())
 
@@ -589,6 +608,11 @@ final class MixedInputController: IMKInputController {
 
     @objc private func toggleFuzzyTyping(_ sender: Any?) {
         SharedRuntime.shared.settings.enableFuzzyTyping.toggle()
+        SharedRuntime.shared.syncEngineSettings()
+    }
+
+    @objc private func toggleEmojiSuggestions(_ sender: Any?) {
+        SharedRuntime.shared.settings.enableEmojiSuggestions.toggle()
         SharedRuntime.shared.syncEngineSettings()
     }
 

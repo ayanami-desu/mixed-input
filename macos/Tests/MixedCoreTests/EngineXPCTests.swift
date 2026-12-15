@@ -394,7 +394,7 @@ final class EngineXPCTests: XCTestCase {
 
     #if os(macOS)
     func testRealMachXPCTimeoutRecoveryPreventsGhostCompositionOnFirstAndMidKeystroke() throws {
-        final class FaultInjectingHandler: NSObject, MixedInputEngineXPCProtocol {
+        final class FaultInjectingHandler: NSObject, MixedInputEngineXPCProtocol, @unchecked Sendable {
             let host: InputSessionHost
             private let lock = NSLock()
             var delayMsForNextKey: Int = 0
@@ -404,12 +404,12 @@ final class EngineXPCTests: XCTestCase {
                 self.host = host
             }
 
-            func ping(reply: @escaping (Data) -> Void) {
+            func ping(reply: @escaping @Sendable (Data) -> Void) {
                 let status = EngineStatusResponse(pid: getpid(), protocolVersion: MixedInputEngineXPC.protocolVersion, engineKind: "lexicon", isReady: true)
                 reply((try? JSONEncoder().encode(status)) ?? Data())
             }
 
-            func handleKeyEvent(requestData: Data, reply: @escaping (Data) -> Void) {
+            func handleKeyEvent(requestData: Data, reply: @escaping @Sendable (Data) -> Void) {
                 guard let req = try? JSONDecoder().decode(ShellKeyEvent.self, from: requestData) else {
                     reply(Data())
                     return
@@ -431,7 +431,7 @@ final class EngineXPCTests: XCTestCase {
                 reply((try? JSONEncoder().encode(resp)) ?? Data())
             }
 
-            func awaitCandidates(requestData: Data, reply: @escaping (Data) -> Void) {
+            func awaitCandidates(requestData: Data, reply: @escaping @Sendable (Data) -> Void) {
                 guard let req = try? JSONDecoder().decode(AwaitCandidatesRequest.self, from: requestData) else {
                     reply(Data())
                     return
@@ -441,7 +441,7 @@ final class EngineXPCTests: XCTestCase {
                 }
             }
 
-            func handleSessionCommand(requestData: Data, reply: @escaping (Data) -> Void) {
+            func handleSessionCommand(requestData: Data, reply: @escaping @Sendable (Data) -> Void) {
                 guard let req = try? JSONDecoder().decode(SessionCommandRequest.self, from: requestData) else {
                     reply(Data())
                     return
@@ -460,7 +460,7 @@ final class EngineXPCTests: XCTestCase {
                 host.updateSettings(settings)
             }
 
-            func reloadEngine(reply: @escaping (Data) -> Void) { ping(reply: reply) }
+            func reloadEngine(reply: @escaping @Sendable (Data) -> Void) { ping(reply: reply) }
         }
 
         final class Delegate: NSObject, NSXPCListenerDelegate {
@@ -534,7 +534,7 @@ final class EngineXPCTests: XCTestCase {
     func testMidCompositionEngineSigkillRecoveryPreventsGhostPreeditAndRestoresFreshSession() throws {
         // Real Mach XPC handler representing one engine process generation (instance #1 before SIGKILL,
         // instance #2 after launchd respawn).
-        final class CrashableEngineHandler: NSObject, MixedInputEngineXPCProtocol {
+        final class CrashableEngineHandler: NSObject, MixedInputEngineXPCProtocol, @unchecked Sendable {
             let pidValue: Int32
             let host: InputSessionHost
             private let lock = NSLock()
@@ -561,7 +561,7 @@ final class EngineXPCTests: XCTestCase {
                 releaseStalledKeySem.signal()
             }
 
-            func ping(reply: @escaping (Data) -> Void) {
+            func ping(reply: @escaping @Sendable (Data) -> Void) {
                 let status = EngineStatusResponse(
                     pid: pidValue,
                     protocolVersion: MixedInputEngineXPC.protocolVersion,
@@ -571,7 +571,7 @@ final class EngineXPCTests: XCTestCase {
                 reply((try? JSONEncoder().encode(status)) ?? Data())
             }
 
-            func handleKeyEvent(requestData: Data, reply: @escaping (Data) -> Void) {
+            func handleKeyEvent(requestData: Data, reply: @escaping @Sendable (Data) -> Void) {
                 guard let req = try? JSONDecoder().decode(ShellKeyEvent.self, from: requestData) else {
                     reply(Data())
                     return
@@ -591,7 +591,7 @@ final class EngineXPCTests: XCTestCase {
                 reply((try? JSONEncoder().encode(resp)) ?? Data())
             }
 
-            func awaitCandidates(requestData: Data, reply: @escaping (Data) -> Void) {
+            func awaitCandidates(requestData: Data, reply: @escaping @Sendable (Data) -> Void) {
                 guard let req = try? JSONDecoder().decode(AwaitCandidatesRequest.self, from: requestData) else {
                     reply(Data())
                     return
@@ -601,7 +601,7 @@ final class EngineXPCTests: XCTestCase {
                 }
             }
 
-            func handleSessionCommand(requestData: Data, reply: @escaping (Data) -> Void) {
+            func handleSessionCommand(requestData: Data, reply: @escaping @Sendable (Data) -> Void) {
                 guard let req = try? JSONDecoder().decode(SessionCommandRequest.self, from: requestData) else {
                     reply(Data())
                     return
@@ -622,7 +622,7 @@ final class EngineXPCTests: XCTestCase {
                 settingsUpdatedSem.signal()
             }
 
-            func reloadEngine(reply: @escaping (Data) -> Void) {
+            func reloadEngine(reply: @escaping @Sendable (Data) -> Void) {
                 ping(reply: reply)
             }
         }
@@ -975,7 +975,7 @@ final class EngineXPCTests: XCTestCase {
                 }
             }
 
-            func ping(reply: @escaping (Data) -> Void) {
+            func ping(reply: @escaping @Sendable (Data) -> Void) {
                 let status: EngineStatusResponse = stateLock.withLock {
                     EngineStatusResponse(
                         pid: getpid(),
@@ -987,7 +987,7 @@ final class EngineXPCTests: XCTestCase {
                 reply((try? JSONEncoder().encode(status)) ?? Data())
             }
 
-            func handleKeyEvent(requestData: Data, reply: @escaping (Data) -> Void) {
+            func handleKeyEvent(requestData: Data, reply: @escaping @Sendable (Data) -> Void) {
                 guard let req = try? JSONDecoder().decode(ShellKeyEvent.self, from: requestData) else {
                     reply(Data())
                     return
@@ -996,7 +996,7 @@ final class EngineXPCTests: XCTestCase {
                 reply((try? JSONEncoder().encode(resp)) ?? Data())
             }
 
-            func awaitCandidates(requestData: Data, reply: @escaping (Data) -> Void) {
+            func awaitCandidates(requestData: Data, reply: @escaping @Sendable (Data) -> Void) {
                 guard let req = try? JSONDecoder().decode(AwaitCandidatesRequest.self, from: requestData) else {
                     reply(Data())
                     return
@@ -1006,7 +1006,7 @@ final class EngineXPCTests: XCTestCase {
                 }
             }
 
-            func handleSessionCommand(requestData: Data, reply: @escaping (Data) -> Void) {
+            func handleSessionCommand(requestData: Data, reply: @escaping @Sendable (Data) -> Void) {
                 guard let req = try? JSONDecoder().decode(SessionCommandRequest.self, from: requestData) else {
                     reply(Data())
                     return
@@ -1025,7 +1025,7 @@ final class EngineXPCTests: XCTestCase {
                 host.updateSettings(settings)
             }
 
-            func reloadEngine(reply: @escaping (Data) -> Void) {
+            func reloadEngine(reply: @escaping @Sendable (Data) -> Void) {
                 DispatchQueue.global(qos: .userInitiated).async {
                     let status = self.reloadEngineSync()
                     reply((try? JSONEncoder().encode(status)) ?? Data())
