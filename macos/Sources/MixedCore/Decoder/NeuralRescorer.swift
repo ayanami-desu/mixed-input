@@ -38,18 +38,15 @@ public struct RescorerCallStats: Sendable, Equatable {
     }
 }
 
-/// Synchronous Apple Neural Engine (`CPU_AND_NE`) neural language model rescorer for Top-K rescoring.
+/// Synchronous Apple Neural Engine (`CPU_AND_NE`) Packed-Trie language model rescorer for Top-K rescoring.
 ///
-/// Auto-detects the compiled CoreML model's execution mode:
-/// - **Packed-Trie mode** (Gemma-3-270M): `input_ids [1, L]`, `position_ids [L]`, `attn_mask [1, 1, L, L]`,
-///   `score_pos [K]`, `target_ids [K]` -> `tok_logp [K]`. Shares the context prefix & common candidate sub-prefixes
-///   in a single ANE forward pass. Automatically loads CoreML Multi-Function shape buckets (e.g. `f_32_24`,
-///   `f_48_32`, `f_80_48`) sharing one weight file on macOS 15+ and routes each query to the smallest fitting bucket.
-/// - **Batched causal mode** (MiniMind2): `input_ids [B, L]`, `cand_mask [B, L-1]` -> `scores [B]`.
+/// Uses CoreML Multi-Function shape buckets (`f_48_32`, `f_64_40`, `f_80_48`, `f_96_64`) sharing one weight file
+/// (Hunyuan-0.5B 16L): `input_ids [1, L]`, `position_ids [L]`, `attn_mask [1, 1, L, L]`, `score_pos [K]`,
+/// `target_ids [K]` -> `tok_logp [K]`. Shares the context prefix & common candidate sub-prefixes in a single ANE pass
+/// and routes each query to the smallest fitting bucket.
 public final class NeuralRescorer: @unchecked Sendable {
     public let batchSize: Int
     public let seqLen: Int
-    public let isPackedTrie: Bool
     public let loadedBucketNames: [String]
     public let tokenizer: ByteLevelBPETokenizer
 
@@ -63,7 +60,7 @@ public final class NeuralRescorer: @unchecked Sendable {
 
     #if canImport(CoreML)
     private final class PackedTrieBucket {
-        let name: String
+        var name: String
         let model: MLModel
         let seqLen: Int
         let maxEdges: Int
@@ -124,13 +121,8 @@ public final class NeuralRescorer: @unchecked Sendable {
         }
     }
 
-    /// Packed-Trie buckets sorted ascending by `(seqLen, maxEdges)`. Empty in legacy batched mode.
+    /// Packed-Trie buckets sorted ascending by `(seqLen, maxEdges)`.
     private let trieBuckets: [PackedTrieBucket]
-    /// Legacy batched mode fields (nil in Packed-Trie mode).
-    private let legacyModel: MLModel?
-    private let legacyIdsArray: MLMultiArray?
-    private let legacyMaskArray: MLMultiArray?
-    private let legacyProvider: MLDictionaryFeatureProvider?
     private let predictLock = NSLock()
     private let statsLock = NSLock()
     private var _callGeneration: UInt64 = 0
@@ -354,7 +346,7 @@ public final class NeuralRescorer: @unchecked Sendable {
             return nil
         }
 
-        // First load default function to inspect model type (Packed-Trie vs legacy Batched)
+        // Load default function to validate Packed-Trie contract and reuse its allocated bucket without double-loading.
         let defaultConfig = MLModelConfiguration()
         defaultConfig.computeUnits = .cpuAndNeuralEngine
         guard let defaultModel = try? MLModel(contentsOf: modelURL, configuration: defaultConfig) else {
@@ -362,106 +354,64 @@ public final class NeuralRescorer: @unchecked Sendable {
         }
 
         let inputsDesc = defaultModel.modelDescription.inputDescriptionsByName
-        let shape = inputsDesc["input_ids"]?.multiArrayConstraint?.shape
-        let hasPackedTrie = (inputsDesc["score_pos"] != nil && inputsDesc["target_ids"] != nil)
+        guard inputsDesc["score_pos"] != nil,
+              inputsDesc["target_ids"] != nil,
+              let defaultBucket = PackedTrieBucket(name: "default", model: defaultModel) else {
+            return nil
+        }
 
-        if hasPackedTrie {
-            var loadedBuckets: [PackedTrieBucket] = []
-
-            // On macOS 15+, load CoreML Multi-Function shape buckets sharing one weight file.
-            // Reuse `defaultModel` whenever its shape matches a bucket to avoid double-loading the default ANE plan.
-            let defaultBucket = PackedTrieBucket(name: "default", model: defaultModel)
-            let defaultShapeKey = defaultBucket.map { ($0.seqLen << 16) | $0.maxEdges } ?? -1
-            if #available(macOS 15.0, *) {
-                let candidateFns: [(name: String, l: Int, k: Int)] = [
-                    ("f_32_24", 32, 24),
-                    ("f_48_32", 48, 32),
-                    ("f_64_40", 64, 40),
-                    ("f_80_48", 80, 48),
-                    ("f_96_64", 96, 64),
-                    ("f_112_64", 112, 64),
-                ]
-                var seenShapes = Set<Int>()
-                for item in candidateFns {
-                    let shapeKey = (item.l << 16) | item.k
-                    if shapeKey == defaultShapeKey, let db = defaultBucket {
-                        if seenShapes.insert(shapeKey).inserted {
-                            loadedBuckets.append(db)
-                        }
-                        continue
-                    }
-                    let fnCfg = MLModelConfiguration()
-                    fnCfg.computeUnits = .cpuAndNeuralEngine
-                    fnCfg.functionName = item.name
-                    if let fnModel = try? MLModel(contentsOf: modelURL, configuration: fnCfg),
-                       let bucket = PackedTrieBucket(name: item.name, model: fnModel) {
-                        let actualKey = (bucket.seqLen << 16) | bucket.maxEdges
-                        if seenShapes.insert(actualKey).inserted {
-                            loadedBuckets.append(bucket)
-                        }
-                    }
+        var loadedBuckets: [PackedTrieBucket] = []
+        let defaultShapeKey = (defaultBucket.seqLen << 16) | defaultBucket.maxEdges
+        let requiredBuckets: [(name: String, l: Int, k: Int)] = [
+            ("f_48_32", 48, 32),
+            ("f_64_40", 64, 40),
+            ("f_80_48", 80, 48),
+            ("f_96_64", 96, 64),
+        ]
+        var seenShapes = Set<Int>()
+        for item in requiredBuckets {
+            let shapeKey = (item.l << 16) | item.k
+            if shapeKey == defaultShapeKey {
+                if seenShapes.insert(shapeKey).inserted {
+                    defaultBucket.name = item.name
+                    loadedBuckets.append(defaultBucket)
                 }
+                continue
             }
-
-            if loadedBuckets.isEmpty {
-                guard let single = defaultBucket else {
-                    return nil
-                }
-                loadedBuckets = [single]
-            } else {
-                loadedBuckets.sort {
-                    if $0.seqLen != $1.seqLen { return $0.seqLen < $1.seqLen }
-                    return $0.maxEdges < $1.maxEdges
-                }
-            }
-
-            self.trieBuckets = loadedBuckets
-            self.legacyModel = nil
-            self.legacyIdsArray = nil
-            self.legacyMaskArray = nil
-            self.legacyProvider = nil
-            self.tokenizer = tok
-            self.emptyPrefixIDs = [tok.bosTokenID]
-            self.batchSize = 8
-            self.seqLen = loadedBuckets.last!.seqLen
-            self.isPackedTrie = true
-            self.loadedBucketNames = loadedBuckets.map { "\($0.name)(\($0.seqLen):\($0.maxEdges))" }
-            warmup()
-        } else {
-            let detectedB = (shape?.count ?? 0) >= 2 ? shape![0].intValue : 5
-            let detectedL = (shape?.count ?? 0) >= 2 ? shape![1].intValue : 32
-            guard detectedB > 0, detectedL >= 4 else { return nil }
-
-            guard let idsArr = try? MLMultiArray(shape: [NSNumber(value: detectedB), NSNumber(value: detectedL)], dataType: .int32),
-                  let maskArr = try? MLMultiArray(shape: [NSNumber(value: detectedB), NSNumber(value: detectedL - 1)], dataType: .float32),
-                  let provider = try? MLDictionaryFeatureProvider(dictionary: [
-                      "input_ids": MLFeatureValue(multiArray: idsArr),
-                      "cand_mask": MLFeatureValue(multiArray: maskArr),
-                  ]) else {
+            let fnCfg = MLModelConfiguration()
+            fnCfg.computeUnits = .cpuAndNeuralEngine
+            fnCfg.functionName = item.name
+            guard let fnModel = try? MLModel(contentsOf: modelURL, configuration: fnCfg),
+                  let bucket = PackedTrieBucket(name: item.name, model: fnModel) else {
                 return nil
             }
-
-            self.trieBuckets = []
-            self.legacyModel = defaultModel
-            self.legacyIdsArray = idsArr
-            self.legacyMaskArray = maskArr
-            self.legacyProvider = provider
-            self.tokenizer = tok
-            self.emptyPrefixIDs = [tok.bosTokenID]
-            self.batchSize = detectedB
-            self.seqLen = detectedL
-            self.isPackedTrie = false
-            self.loadedBucketNames = ["batched(\(detectedB)x\(detectedL))"]
-            warmup()
+            let actualKey = (bucket.seqLen << 16) | bucket.maxEdges
+            if seenShapes.insert(actualKey).inserted {
+                loadedBuckets.append(bucket)
+            }
         }
+        guard loadedBuckets.count == requiredBuckets.count else {
+            return nil
+        }
+        loadedBuckets.sort {
+            if $0.seqLen != $1.seqLen { return $0.seqLen < $1.seqLen }
+            return $0.maxEdges < $1.maxEdges
+        }
+
+        self.trieBuckets = loadedBuckets
+        self.tokenizer = tok
+        self.emptyPrefixIDs = [tok.bosTokenID]
+        self.batchSize = 8
+        self.seqLen = loadedBuckets.last!.seqLen
+        self.loadedBucketNames = loadedBuckets.map { "\($0.name)(\($0.seqLen):\($0.maxEdges))" }
+        warmup()
         #else
         return nil
         #endif
     }
 
     /// Score up to `batchSize` candidates given preceding text context.
-    /// Returns unnormalized conditional `sum_t log P(tok_t | context, tok_<t)` (in Packed-Trie mode)
-    /// or joint `log P("\n" + context + candidate)` (in legacy batched mode).
+    /// Returns unnormalized conditional `sum_t log P(tok_t | context, tok_<t)`.
     public func scoreCandidates(context: String, candidates: [String]) -> [Double]? {
         var unused: RescorerCallStats? = nil
         return scoreCandidates(context: context, candidates: candidates, stats: &unused)
@@ -477,10 +427,7 @@ public final class NeuralRescorer: @unchecked Sendable {
             stats = nil
             return []
         }
-        if isPackedTrie {
-            return scoreCandidatesPackedTrie(context: context, candidates: candidates, stats: &stats)
-        }
-        return scoreCandidatesBatched(context: context, candidates: candidates, stats: &stats)
+        return scoreCandidatesPackedTrie(context: context, candidates: candidates, stats: &stats)
         #else
         stats = nil
         return nil
@@ -515,16 +462,16 @@ public final class NeuralRescorer: @unchecked Sendable {
             return s
         }
     }
-    private func cachedPrefixTokenIDs(for context: String, maxCtxToks: Int) -> [Int32] {
-        guard !context.isEmpty else { return emptyPrefixIDs }
+    private func cachedContextTokenIDs(for contextSlice: String) -> [Int32] {
+        guard !contextSlice.isEmpty else { return [] }
         prefixCacheLock.lock()
         // Fast path: check MRU tail first (almost always hits during sequential typing/backspacing).
-        if let last = prefixCache.last, last.context == context {
+        if let last = prefixCache.last, last.context == contextSlice {
             let hit = last.prefixIDs
             prefixCacheLock.unlock()
             return hit
         }
-        if let idx = prefixCache.firstIndex(where: { $0.context == context }) {
+        if let idx = prefixCache.firstIndex(where: { $0.context == contextSlice }) {
             let entry = prefixCache.remove(at: idx)
             prefixCache.append(entry)
             prefixCacheLock.unlock()
@@ -532,23 +479,17 @@ public final class NeuralRescorer: @unchecked Sendable {
         }
         prefixCacheLock.unlock()
 
-        var ctxIDs = tokenizer.encode(context)
-        if ctxIDs.count > maxCtxToks {
-            ctxIDs = Array(ctxIDs.suffix(maxCtxToks))
-        }
-        var prefixIDs: [Int32] = [tokenizer.bosTokenID]
-        prefixIDs.reserveCapacity(ctxIDs.count + 1)
-        prefixIDs.append(contentsOf: ctxIDs)
+        let ctxIDs = tokenizer.encode(contextSlice)
 
         prefixCacheLock.lock()
-        if let idx = prefixCache.firstIndex(where: { $0.context == context }) {
+        if let idx = prefixCache.firstIndex(where: { $0.context == contextSlice }) {
             prefixCache.remove(at: idx)
         } else if prefixCache.count >= Self.maxPrefixCacheEntries {
             prefixCache.removeFirst()
         }
-        prefixCache.append((context: context, prefixIDs: prefixIDs))
+        prefixCache.append((context: contextSlice, prefixIDs: ctxIDs))
         prefixCacheLock.unlock()
-        return prefixIDs
+        return ctxIDs
     }
 
     private func scoreCandidatesPackedTrie(
@@ -562,21 +503,91 @@ public final class NeuralRescorer: @unchecked Sendable {
         let count = min(candidates.count, batchSize)
         let pad = tokenizer.padTokenID
 
-        // Match training tokenization: prefix = [BOS] + encode(context)[-maxCtxToks:], cand = encode(cand)
+        // Exact Packed-Trie BPE Boundary Healing:
+        // When `context + candidate` merges across the boundary (e.g. "到"+"了" -> "到了", "一定"+"会" -> "一定会"),
+        // naive `encode(context) + encode(candidate)` produces an unnatural split with near-zero LLM probability.
+        // Instead, tokenize `ctxSlice + candidate` jointly, back up the trie root to the longest common prefix (LCP)
+        // of `ctxSlice` and all candidates, and compute exact conditional log-prob in ONE single ANE pass:
+        //   log P(cand | ctx) = [log P(ctx + cand | LCP)] - [log P(ctx | LCP)].
+        // When no boundary merge occurs, `ctxTail` is empty and execution is bit-identical to naive prefix sharing.
         let maxCtxToks = min(32, maxBucket.seqLen / 2)
-        let prefixIDs = cachedPrefixTokenIDs(for: context, maxCtxToks: maxCtxToks)
-        let P = prefixIDs.count
-
+        let prefixIDs: [Int32]
         var candTokLists: [[Int32]] = []
-        candTokLists.reserveCapacity(count)
-        let maxCandToks = max(1, min(maxBucket.maxEdges, maxBucket.seqLen - P))
-        for i in 0..<count {
-            var cids = tokenizer.encode(candidates[i])
-            if cids.count > maxCandToks {
-                cids = Array(cids.prefix(maxCandToks))
+        let hasCtxTail: Bool
+
+        if context.isEmpty {
+            prefixIDs = emptyPrefixIDs
+            let maxCandToks = max(1, min(maxBucket.maxEdges, maxBucket.seqLen - prefixIDs.count))
+            candTokLists.reserveCapacity(count)
+            for i in 0..<count {
+                var cids = tokenizer.encode(candidates[i])
+                if cids.count > maxCandToks {
+                    cids = Array(cids.prefix(maxCandToks))
+                }
+                candTokLists.append(cids)
             }
-            candTokLists.append(cids)
+            hasCtxTail = false
+        } else {
+            let ctxSlice = context.count > 48 ? String(context.suffix(48)) : context
+            let rawCtxIDs = cachedContextTokenIDs(for: ctxSlice)
+            let dropCount = max(0, rawCtxIDs.count - maxCtxToks)
+            let keptCtxIDs = dropCount > 0 ? Array(rawCtxIDs.dropFirst(dropCount)) : rawCtxIDs
+
+            var keptFullLists: [[Int32]] = []
+            keptFullLists.reserveCapacity(count)
+            var lcpLen = keptCtxIDs.count
+
+            for i in 0..<count {
+                let fullRaw = tokenizer.encode(ctxSlice + candidates[i])
+                let keptFull: [Int32]
+                if dropCount == 0 {
+                    keptFull = fullRaw
+                } else if fullRaw.count >= dropCount && fullRaw.prefix(dropCount).elementsEqual(rawCtxIDs.prefix(dropCount)) {
+                    keptFull = Array(fullRaw.dropFirst(dropCount))
+                } else {
+                    var fallback = keptCtxIDs
+                    fallback.append(contentsOf: tokenizer.encode(candidates[i]))
+                    keptFull = fallback
+                }
+                var k = 0
+                let lim = min(lcpLen, keptFull.count)
+                while k < lim && keptCtxIDs[k] == keptFull[k] {
+                    k += 1
+                }
+                lcpLen = k
+                keptFullLists.append(keptFull)
+            }
+
+            var pref: [Int32] = [tokenizer.bosTokenID]
+            pref.reserveCapacity(lcpLen + 1)
+            if lcpLen > 0 {
+                pref.append(contentsOf: keptCtxIDs[0..<lcpLen])
+            }
+            prefixIDs = pref
+
+            let ctxTail = lcpLen < keptCtxIDs.count ? Array(keptCtxIDs[lcpLen...]) : []
+            hasCtxTail = !ctxTail.isEmpty
+            let maxCandToks = max(1, min(maxBucket.maxEdges, maxBucket.seqLen - prefixIDs.count))
+            candTokLists.reserveCapacity(count + (hasCtxTail ? 1 : 0))
+            for i in 0..<count {
+                let full = keptFullLists[i]
+                var suffix = lcpLen < full.count ? Array(full[lcpLen...]) : []
+                if suffix.count > maxCandToks {
+                    suffix = Array(suffix.prefix(maxCandToks))
+                }
+                candTokLists.append(suffix)
+            }
+            if hasCtxTail {
+                var tail = ctxTail
+                if tail.count > maxCandToks {
+                    tail = Array(tail.prefix(maxCandToks))
+                }
+                candTokLists.append(tail)
+            }
         }
+
+        let P = prefixIDs.count
+        let totalItems = candTokLists.count
 
         // Single-pass Packed-Trie construction outside predictLock:
         // gives exact (usedNodes, usedEdges) for optimal bucket selection AND linear MLMultiArray write plan.
@@ -586,15 +597,15 @@ public final class NeuralRescorer: @unchecked Sendable {
             maxSeqLen: maxBucket.seqLen,
             maxEdges: maxBucket.maxEdges
         )
-        var scores = Array(repeating: -100.0, count: count)
+        var rawScores = Array(repeating: -100.0, count: totalItems)
         guard !plans.isEmpty else {
             stats = nil
-            return scores
+            return Array(rawScores.prefix(count))
         }
 
         // Choose smallest bucket that fits all candidates in 1 pass; otherwise fall back to largest bucket (chunked).
         let bucket: PackedTrieBucket
-        if trieBuckets.count == 1 || plans.count > 1 {
+        if plans.count > 1 {
             bucket = maxBucket
         } else {
             let plan = plans[0]
@@ -711,11 +722,21 @@ public final class NeuralRescorer: @unchecked Sendable {
                     for e in item.edges {
                         sum += edgeLPs[e]
                     }
-                    scores[item.candIdx] = sum
+                    rawScores[item.candIdx] = sum
                 }
                 return true
             }
             if !ok { return nil }
+        }
+
+        var scores = Array(rawScores.prefix(count))
+        if hasCtxTail {
+            let ctxTailScore = rawScores[count]
+            if ctxTailScore > -99.0 {
+                for i in 0..<count where scores[i] > -99.0 {
+                    scores[i] -= ctxTailScore
+                }
+            }
         }
 
         stats = recordCallStats(
@@ -731,115 +752,20 @@ public final class NeuralRescorer: @unchecked Sendable {
         return scores
     }
 
-    private func scoreCandidatesBatched(
-        context: String,
-        candidates: [String],
-        stats: inout RescorerCallStats?
-    ) -> [Double]? {
-        guard let legacyModel, let legacyIdsArray, let legacyMaskArray, let legacyProvider else { return nil }
-        let count = min(candidates.count, batchSize)
-
-        let maxCandChars = candidates.prefix(count).map(\.count).max() ?? 1
-        let ctxCap = seqLen >= 60 ? 32 : 16
-        let maxCtxChars = max(0, min(ctxCap, seqLen - maxCandChars - 4))
-        let trimmedCtx = (maxCtxChars > 0 && !context.isEmpty) ? String(context.suffix(maxCtxChars)) : ""
-        let prefixText = trimmedCtx.isEmpty ? "\n" : ("\n" + trimmedCtx)
-
-        let bos = tokenizer.bosTokenID
-        let pad = tokenizer.eosTokenID
-        var encodedRows: [[Int32]] = []
-        encodedRows.reserveCapacity(count)
-        for row in 0..<count {
-            var seq = [bos]
-            seq.append(contentsOf: tokenizer.encode(prefixText + candidates[row]))
-            if seq.count > seqLen {
-                seq = Array(seq.suffix(seqLen))
-                seq[0] = bos
-            }
-            encodedRows.append(seq)
-        }
-
-        predictLock.lock()
-        defer { predictLock.unlock() }
-
-        let idsPtr = legacyIdsArray.dataPointer.bindMemory(to: Int32.self, capacity: batchSize * seqLen)
-        let maskPtr = legacyMaskArray.dataPointer.bindMemory(to: Float32.self, capacity: batchSize * (seqLen - 1))
-
-        for row in 0..<batchSize {
-            let rowIDOffset = row * seqLen
-            let rowMaskOffset = row * (seqLen - 1)
-            if row < count {
-                let full = encodedRows[row]
-                let validTransitions = max(0, full.count - 1)
-                for col in 0..<seqLen {
-                    idsPtr[rowIDOffset + col] = (col < full.count) ? full[col] : pad
-                }
-                for col in 0..<(seqLen - 1) {
-                    maskPtr[rowMaskOffset + col] = (col < validTransitions) ? 1.0 : 0.0
-                }
-            } else {
-                idsPtr[rowIDOffset] = bos
-                for col in 1..<seqLen {
-                    idsPtr[rowIDOffset + col] = pad
-                }
-                for col in 0..<(seqLen - 1) {
-                    maskPtr[rowMaskOffset + col] = 0.0
-                }
-            }
-        }
-
-        let result: [Double]? = autoreleasepool {
-            guard let outProvider = try? legacyModel.prediction(from: legacyProvider),
-                  let scoreArray = outProvider.featureValue(for: "scores")?.multiArrayValue else {
-                return nil
-            }
-
-            var scores: [Double] = []
-            scores.reserveCapacity(count)
-            for row in 0..<count {
-                let val = scoreArray[row].doubleValue
-                if !val.isFinite {
-                    return nil
-                }
-                scores.append(val)
-            }
-            return scores
-        }
-        if result != nil {
-            stats = recordCallStats(
-                bucketName: "batched",
-                bucketSeqLen: seqLen,
-                bucketMaxEdges: batchSize,
-                prefixTokens: 0,
-                usedNodes: 0,
-                usedEdges: 0,
-                chunkCount: 1,
-                candidateCount: count
-            )
-        } else {
-            stats = nil
-        }
-        return result
-    }
-
     private func warmup() {
-        if isPackedTrie {
-            // Warm up every Multi-Function bucket once at startup so first real keystroke hits hot ANE plans
-            for bucket in trieBuckets {
-                let idsPtr = bucket.idsArray.dataPointer.bindMemory(to: Int32.self, capacity: bucket.seqLen)
-                let posPtr = bucket.posArray.dataPointer.bindMemory(to: Int32.self, capacity: bucket.seqLen)
-                let sPosPtr = bucket.scorePosArray.dataPointer.bindMemory(to: Int32.self, capacity: bucket.maxEdges)
-                let tgtPtr = bucket.targetIdsArray.dataPointer.bindMemory(to: Int32.self, capacity: bucket.maxEdges)
-                idsPtr[0] = tokenizer.bosTokenID
-                posPtr[0] = 0
-                sPosPtr[0] = 0
-                tgtPtr[0] = tokenizer.bosTokenID
-                autoreleasepool {
-                    _ = try? bucket.model.prediction(from: bucket.inputProvider)
-                }
+        // Warm up every Multi-Function bucket once at startup so first real keystroke hits hot ANE plans.
+        for bucket in trieBuckets {
+            let idsPtr = bucket.idsArray.dataPointer.bindMemory(to: Int32.self, capacity: bucket.seqLen)
+            let posPtr = bucket.posArray.dataPointer.bindMemory(to: Int32.self, capacity: bucket.seqLen)
+            let sPosPtr = bucket.scorePosArray.dataPointer.bindMemory(to: Int32.self, capacity: bucket.maxEdges)
+            let tgtPtr = bucket.targetIdsArray.dataPointer.bindMemory(to: Int32.self, capacity: bucket.maxEdges)
+            idsPtr[0] = tokenizer.bosTokenID
+            posPtr[0] = 0
+            sPosPtr[0] = 0
+            tgtPtr[0] = tokenizer.bosTokenID
+            autoreleasepool {
+                _ = try? bucket.model.prediction(from: bucket.inputProvider)
             }
-        } else {
-            _ = scoreCandidates(context: "", candidates: ["测试", "测是"])
         }
     }
     #endif

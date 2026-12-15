@@ -22,7 +22,7 @@ public struct CalibratorConfig: Codable, Sendable, Equatable {
     public let knownCleanEnWeight: Double
     /// Weight on `(precedingEndsWithCJK && hasEn) ? 1.0 : 0.0`.
     public let cjkCtxEnWeight: Double
-    /// Scale applied to Gemma-3 rescorer LP during empty-context 4-key CN unigram blend.
+    /// Scale applied to Stage-2 rescorer LP during empty-context 4-key CN unigram blend.
     public let emptyCtxRescorerScale: Double
     /// Weight applied to MmapLexicon unigram prior during empty-context 4-key CN blend.
     public let emptyCtxLexPriorWeight: Double
@@ -338,7 +338,7 @@ public struct CandidateFeatures: Sendable, Equatable {
         case .rescored:
             let resLP = rescorerScore ?? 0.0
             if emptyContextUnigramActive, let lexPrior = lexiconPrior {
-                // With empty preceding context (<bos> only), Gemma-3 measures sentence-starter likelihood
+                // With empty preceding context (<bos> only), Stage-2 rescorer measures sentence-starter likelihood
                 // rather than standalone word frequency. Blend down <bos> weight and anchor to MmapLexicon prior.
                 return w[0] * decoderScore
                     + (calibrator.emptyCtxRescorerScale * w[1]) * resLP

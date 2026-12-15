@@ -217,7 +217,7 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
         )
 
         let calibrator = CalibratorConfig(weights: weights)
-        // Without empty-context unigram calibration, <bos>-only Gemma-3 starter bias prefers "直到".
+        // Without empty-context unigram calibration, <bos>-only Stage-2 rescorer starter bias prefers "直到".
         XCTAssertGreaterThan(
             zhidaoUntil.totalScore(calibrator: calibrator, mode: .rescored, emptyContextUnigramActive: false),
             zhidao.totalScore(calibrator: calibrator, mode: .rescored, emptyContextUnigramActive: false)
@@ -339,7 +339,7 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
         let manifest = ModelAssetManifest(
             schemaVersion: 1,
             decoderVersion: "decoder-v1",
-            rescorerVersion: "gemma3-v1",
+            rescorerVersion: "hunyuan-16l-v1",
             featureSchemaVersion: 2,
             checksums: checksums
         )
@@ -404,7 +404,7 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
         let validManifest = ModelAssetManifest(
             schemaVersion: 1,
             decoderVersion: "stage1-live",
-            rescorerVersion: "gemma3-live",
+            rescorerVersion: "hunyuan-16l-live",
             featureSchemaVersion: 2,
             checksums: checksums
         )
@@ -422,7 +422,7 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
         let badManifest = ModelAssetManifest(
             schemaVersion: 1,
             decoderVersion: "stage1-live",
-            rescorerVersion: "gemma3-live",
+            rescorerVersion: "hunyuan-16l-live",
             featureSchemaVersion: 2,
             checksums: badChecksums
         )

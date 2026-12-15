@@ -1,19 +1,14 @@
 import Foundation
 
-/// Pure-Swift, zero-dependency BPE tokenizer loaded directly from a HuggingFace `tokenizer.json`.
-///
-/// Auto-detects both:
-/// - **SentencePiece-BPE** (e.g. Gemma-3: `" "` -> `"▁"` normalization, `<0xNN>` byte fallback)
-/// - **GPT-2 ByteLevel BPE** (e.g. MiniMind2: byte-to-unicode table + regex pre-tokenization)
+/// Pure-Swift, zero-dependency ByteLevel BPE tokenizer loaded directly from a HuggingFace
+/// Hunyuan-0.5B `tokenizer.json` (`Sequence` of `Split(Isolated)` pre-tokenizer stages + GPT-2 byte table).
 ///
 /// Uses an integer-ID doubly-linked list + binary min-heap (`O(N log N)`, zero String allocations
 /// inside the BPE merge loop) for bit-exact encoding.
 public final class ByteLevelBPETokenizer: @unchecked Sendable {
     public let bosTokenID: Int32
-    public let eosTokenID: Int32
     public let padTokenID: Int32
     public let vocabSize: Int
-    public let isSentencePieceBPE: Bool
 
     private struct MergeEntry {
         let rank: Int
@@ -21,9 +16,8 @@ public final class ByteLevelBPETokenizer: @unchecked Sendable {
     }
 
     private let byteToTokenID: [Int32]
-    private let scalarToTokenID: [UInt32: Int32]
     private let pairMerge: [UInt64: MergeEntry]
-    private let preTokenRegex: NSRegularExpression
+    private let splitStages: [NSRegularExpression]
     private let cacheLock = NSLock()
     private var pieceCache: [String: [Int32]] = [:]
     private var fullStringCache: [String: [Int32]] = [:]
@@ -51,7 +45,18 @@ public final class ByteLevelBPETokenizer: @unchecked Sendable {
                 }
             }
         }
+        struct PreTokenizerSpec: Decodable {
+            struct PatternSpec: Decodable {
+                let Regex: String?
+            }
+            let type: String?
+            let pattern: PatternSpec?
+            let behavior: String?
+            let invert: Bool?
+            let pretokenizers: [PreTokenizerSpec]?
+        }
         let added_tokens: [AddedToken]?
+        let pre_tokenizer: PreTokenizerSpec?
         let model: Model
     }
 
@@ -62,53 +67,27 @@ public final class ByteLevelBPETokenizer: @unchecked Sendable {
         }
 
         var vocabMap = parsed.model.vocab
-        let isSP = (vocabMap["<0x00>"] != nil)
-        var bos: Int32 = isSP ? (vocabMap["<bos>"] ?? 2) : 1
-        var eos: Int32 = isSP ? (vocabMap["<eos>"] ?? 1) : 2
-        var pad: Int32 = isSP ? (vocabMap["<pad>"] ?? 0) : eos
+        var bos: Int32?
+        var pad: Int32?
         if let added = parsed.added_tokens {
             for tok in added {
                 vocabMap[tok.content] = tok.id
-                if isSP {
-                    if tok.content == "<bos>" {
-                        bos = tok.id
-                    } else if tok.content == "<eos>" {
-                        eos = tok.id
-                    } else if tok.content == "<pad>" {
-                        pad = tok.id
-                    }
-                } else {
-                    if tok.content == "<|im_start|>" || tok.content == "<s>" {
-                        bos = tok.id
-                    } else if tok.content == "<|im_end|>" || tok.content == "</s>" {
-                        eos = tok.id
-                    }
+                if tok.content == "<｜hy_begin▁of▁sentence｜>" {
+                    bos = tok.id
+                } else if tok.content == "<｜hy_▁pad▁｜>" {
+                    pad = tok.id
                 }
             }
         }
+        guard let bosID = bos, let padID = pad else {
+            return nil
+        }
 
         var byteIDs = Array(repeating: Int32(-1), count: 256)
-        var scalarMap: [UInt32: Int32] = [:]
-        if isSP {
-            for b in 0..<256 {
-                let key = String(format: "<0x%02X>", b)
-                if let id = vocabMap[key] {
-                    byteIDs[b] = id
-                }
-            }
-            scalarMap.reserveCapacity(min(vocabMap.count, 32768))
-            for (piece, id) in vocabMap {
-                var it = piece.unicodeScalars.makeIterator()
-                if let first = it.next(), it.next() == nil {
-                    scalarMap[first.value] = id
-                }
-            }
-        } else {
-            let byteToChar = Self.buildGPT2ByteToUnicodeTable()
-            for b in 0..<256 {
-                if let id = vocabMap[String(byteToChar[b])] {
-                    byteIDs[b] = id
-                }
+        let byteToChar = Self.buildGPT2ByteToUnicodeTable()
+        for b in 0..<256 {
+            if let id = vocabMap[String(byteToChar[b])] {
+                byteIDs[b] = id
             }
         }
 
@@ -135,21 +114,29 @@ public final class ByteLevelBPETokenizer: @unchecked Sendable {
             }
         }
 
-        // Standard GPT-2 ByteLevel pre-tokenization pattern.
-        let pattern = #"'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else {
+        // Parse required HF Sequence of Split(Isolated) pre-tokenizer regex stages (Hunyuan-0.5B).
+        var parsedStages: [NSRegularExpression] = []
+        if let pt = parsed.pre_tokenizer, pt.type == "Sequence", let sub = pt.pretokenizers {
+            for stage in sub {
+                if stage.type == "Split",
+                   (stage.behavior ?? "Isolated") == "Isolated",
+                   !(stage.invert ?? false),
+                   let rxPat = stage.pattern?.Regex,
+                   let compiled = try? NSRegularExpression(pattern: rxPat, options: []) {
+                    parsedStages.append(compiled)
+                }
+            }
+        }
+        guard !parsedStages.isEmpty else {
             return nil
         }
 
         self.vocabSize = vocabMap.count
-        self.bosTokenID = bos
-        self.eosTokenID = eos
-        self.padTokenID = pad
-        self.isSentencePieceBPE = isSP
+        self.bosTokenID = bosID
+        self.padTokenID = padID
         self.byteToTokenID = byteIDs
-        self.scalarToTokenID = scalarMap
         self.pairMerge = merges
-        self.preTokenRegex = regex
+        self.splitStages = parsedStages
     }
 
     @inline(__always)
@@ -163,48 +150,49 @@ public final class ByteLevelBPETokenizer: @unchecked Sendable {
         if let hit = cachedFull(for: text) {
             return hit
         }
-        let result: [Int32]
-        if isSentencePieceBPE {
-            result = encodeSentencePieceBPE(text)
-        } else {
-            let nsText = text as NSString
-            let matches = preTokenRegex.matches(in: text, options: [], range: NSRange(location: 0, length: nsText.length))
-            var out: [Int32] = []
-            out.reserveCapacity(matches.count * 2)
 
-            for m in matches {
-                let chunk = nsText.substring(with: m.range)
-                if let cached = cachedIDs(for: chunk) {
-                    out.append(contentsOf: cached)
+        var pieces: [String] = [text]
+        for stageRegex in splitStages {
+            var nextPieces: [String] = []
+            nextPieces.reserveCapacity(pieces.count * 2)
+            for piece in pieces {
+                let nsPiece = piece as NSString
+                let fullLen = nsPiece.length
+                guard fullLen > 0 else { continue }
+                let matches = stageRegex.matches(in: piece, options: [], range: NSRange(location: 0, length: fullLen))
+                if matches.isEmpty {
+                    nextPieces.append(piece)
                     continue
                 }
-                let ids = encodePreToken(chunk)
-                storeCachedIDs(ids, for: chunk)
-                out.append(contentsOf: ids)
+                var cursor = 0
+                for m in matches {
+                    if m.range.location > cursor {
+                        nextPieces.append(nsPiece.substring(with: NSRange(location: cursor, length: m.range.location - cursor)))
+                    }
+                    if m.range.length > 0 {
+                        nextPieces.append(nsPiece.substring(with: m.range))
+                    }
+                    cursor = m.range.location + m.range.length
+                }
+                if cursor < fullLen {
+                    nextPieces.append(nsPiece.substring(with: NSRange(location: cursor, length: fullLen - cursor)))
+                }
             }
-            result = out
+            pieces = nextPieces
+        }
+        var result: [Int32] = []
+        result.reserveCapacity(pieces.count * 2)
+        for chunk in pieces {
+            if let cached = cachedIDs(for: chunk) {
+                result.append(contentsOf: cached)
+                continue
+            }
+            let ids = encodePreToken(chunk)
+            storeCachedIDs(ids, for: chunk)
+            result.append(contentsOf: ids)
         }
         storeCachedFull(result, for: text)
         return result
-    }
-
-    private func encodeSentencePieceBPE(_ text: String) -> [Int32] {
-        let normalized = text.replacingOccurrences(of: " ", with: "\u{2581}")
-        var vals: [Int32] = []
-        vals.reserveCapacity(normalized.unicodeScalars.count)
-        for scalar in normalized.unicodeScalars {
-            if let id = scalarToTokenID[scalar.value] {
-                vals.append(id)
-            } else {
-                for byte in String(scalar).utf8 {
-                    let bid = byteToTokenID[Int(byte)]
-                    if bid >= 0 {
-                        vals.append(bid)
-                    }
-                }
-            }
-        }
-        return applyBPEMerges(vals)
     }
 
     private func cachedFull(for key: String) -> [Int32]? {

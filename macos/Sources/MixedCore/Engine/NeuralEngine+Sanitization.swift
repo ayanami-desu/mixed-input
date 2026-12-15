@@ -89,7 +89,7 @@ extension NeuralEngine {
     /// Filter malformed mixed-case English beams, resolve canonical English casing, apply Pangu spacing
     /// normalization and deduplicate Pangu-equivalent hypotheses (merging highest scores and OR-merging
     /// safety/hotword flags before Stage 2), and cap remaining context-dependent case variants at 2 so
-    /// Gemma-3 can still arbitrate common words (`Metal`/`metal`, `reject`/`Reject`).
+    /// Stage-2 rescorer can still arbitrate common words (`Metal`/`metal`, `reject`/`Reject`).
     func sanitizeAndDeduplicateFsaCandidates(
         _ cands: [FsaCandidate],
         rawCode: String,
