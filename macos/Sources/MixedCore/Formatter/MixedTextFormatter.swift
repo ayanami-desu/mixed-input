@@ -100,7 +100,19 @@ public struct MixedTextFormatter: Sendable {
                 let prev = chars[idx - 1]
                 let prev2: Character? = (idx >= 2) ? chars[idx - 2] : nil
                 let next2: Character? = (idx + 1 < chars.count) ? chars[idx + 1] : nil
-                if needsPanguSpace(prev2: prev2, left: prev, right: ch, next2: next2) {
+                let isLeadingListMarkerBeforeCJK: Bool
+                if Self.isCJK(ch) {
+                    if idx == 1 && prev == "-" {
+                        isLeadingListMarkerBeforeCJK = true
+                    } else if idx >= 2 && prev == "." {
+                        isLeadingListMarkerBeforeCJK = chars[0..<(idx - 1)].allSatisfy { $0.isASCII && $0.isNumber }
+                    } else {
+                        isLeadingListMarkerBeforeCJK = false
+                    }
+                } else {
+                    isLeadingListMarkerBeforeCJK = false
+                }
+                if isLeadingListMarkerBeforeCJK || needsPanguSpace(prev2: prev2, left: prev, right: ch, next2: next2) {
                     out.append(" ")
                 }
             }

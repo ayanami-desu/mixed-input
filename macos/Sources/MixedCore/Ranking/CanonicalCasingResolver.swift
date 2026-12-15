@@ -41,10 +41,15 @@ public struct CanonicalCasingResolver: Sendable {
             return text
         }
 
+        let rawHasUpper = rawCode.contains(where: { $0.isASCII && $0.isUppercase })
+        let rawLower = rawCode.lowercased()
+
         // Priority 2 (whole-candidate user memory override): if the user explicitly selected a specific casing
-        // for this exact `rawCode`, preserve their memorized surface form verbatim.
+        // for this exact `rawCode`, preserve their memorized surface form verbatim — UNLESS the user holds Shift
+        // (Priority 1), in which case we still apply per-token explicit Shift slices on top of `bestMemText`.
+        var workingText = text
+        var hasWholeMemoryOverride = false
         if let userMemory {
-            let rawLower = rawCode.lowercased()
             let boosts = userMemory.userFreqBoosts(for: rawLower)
             if !boosts.isEmpty {
                 let textLower = text.lowercased()
@@ -57,22 +62,25 @@ public struct CanonicalCasingResolver: Sendable {
                     }
                 }
                 if let bestMemText {
-                    return bestMemText
+                    if !rawHasUpper {
+                        return bestMemText
+                    }
+                    workingText = bestMemText
+                    hasWholeMemoryOverride = true
                 }
             }
         }
 
-        let rawHasUpper = rawCode.contains(where: { $0.isASCII && $0.isUppercase })
-        let rawLower = rawCode.lowercased()
         let overlaySnap = lexicon?.englishOverlaySnapshot()
-        let hasCJK = text.contains(where: MixedTextFormatter.isCJK)
-        let pieces = tokenize(text)
+        let hasCJK = workingText.contains(where: MixedTextFormatter.isCJK)
+        let pieces = tokenize(workingText)
         let asciiTokenCount = pieces.reduce(0) { $0 + ($1.isAsciiToken ? 1 : 0) }
         let isStandaloneSingleEn = !hasCJK && asciiTokenCount == 1
 
         var out = ""
-        out.reserveCapacity(text.utf8.count)
-        var changed = false
+        out.reserveCapacity(workingText.utf8.count)
+        var changed = (workingText != text)
+        var rawSearchCursor = rawLower.startIndex
 
         for (idx, piece) in pieces.enumerated() {
             guard piece.isAsciiToken else {
@@ -83,11 +91,22 @@ public struct CanonicalCasingResolver: Sendable {
             let tok = piece.text
             let low = tok.lowercased()
 
-            // Priority 1: Explicit user Shift input on this token span
-            if rawHasUpper, let explicitSlice = findExplicitUppercaseSlice(tokenLower: low, rawCode: rawCode, rawLower: rawLower) {
-                if explicitSlice != tok { changed = true }
-                out.append(explicitSlice)
-                continue
+            // Priority 1: Explicit user Shift input on this occurrence's raw span (advances cursor for repeated words).
+            if rawHasUpper {
+                if let explicitSlice = consumeExplicitUppercaseSlice(
+                    tokenLower: low,
+                    rawCode: rawCode,
+                    rawLower: rawLower,
+                    searchCursor: &rawSearchCursor
+                ) {
+                    if explicitSlice != tok { changed = true }
+                    out.append(explicitSlice)
+                    continue
+                }
+                if hasWholeMemoryOverride {
+                    out.append(tok)
+                    continue
+                }
             }
 
             let resolved = resolveToken(
@@ -235,8 +254,17 @@ public struct CanonicalCasingResolver: Sendable {
         return found
     }
 
-    private static func findExplicitUppercaseSlice(tokenLower: String, rawCode: String, rawLower: String) -> String? {
-        guard let range = rawLower.range(of: tokenLower) else { return nil }
+    private static func consumeExplicitUppercaseSlice(
+        tokenLower: String,
+        rawCode: String,
+        rawLower: String,
+        searchCursor: inout String.Index
+    ) -> String? {
+        guard !tokenLower.isEmpty, searchCursor < rawLower.endIndex,
+              let range = rawLower.range(of: tokenLower, range: searchCursor..<rawLower.endIndex) else {
+            return nil
+        }
+        searchCursor = range.upperBound
         let startOffset = rawLower.distance(from: rawLower.startIndex, to: range.lowerBound)
         let len = tokenLower.count
         guard startOffset + len <= rawCode.count else { return nil }

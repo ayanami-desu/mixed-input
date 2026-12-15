@@ -179,7 +179,7 @@ extension UserMemory {
 
     private static func extractEnglishSubtokens(from raw: String) -> [String] {
         var subtokens: [String] = []
-        for part in raw.split(whereSeparator: { $0 == "_" || $0 == "-" || $0 == "." }) {
+        for part in raw.split(whereSeparator: { $0 == "_" || $0 == "-" || $0 == "." || $0 == ":" }) {
             let chars = Array(part)
             guard chars.count >= 2 else { continue }
             var start = 0
@@ -209,7 +209,11 @@ extension UserMemory {
         }
         for seg in segments where seg.isEnglish || seg.text.count >= 2 {
             addKey(seg.text)
-            if !seg.isEnglish && seg.text.count > 2 {
+            if seg.isEnglish {
+                for sub in extractEnglishSubtokens(from: seg.text) {
+                    addKey(sub)
+                }
+            } else if seg.text.count > 2 {
                 for token in extractTopicTokens(from: seg.text) {
                     addKey(token.key)
                 }

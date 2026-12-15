@@ -158,6 +158,20 @@ final class FormattingAndHotwordsTests: XCTestCase {
         XCTAssertEqual(formatter.formatForCommit(candidateText: "接口", precedingText: "USB-C", pendingEnglishAutoSpace: false), " 接口")
     }
 
+    func testLeadingMarkdownListMarkersBeforeCJKSpacing() {
+        let formatter = MixedTextFormatter()
+        XCTAssertEqual(formatter.applyPanguSpacing("-预览有有效期"), "- 预览有有效期")
+        XCTAssertEqual(formatter.applyPanguSpacing("- 预览有有效期"), "- 预览有有效期")
+        XCTAssertEqual(formatter.applyPanguSpacing("5.现代模式"), "5. 现代模式")
+        XCTAssertEqual(formatter.applyPanguSpacing("12.配置项"), "12. 配置项")
+        XCTAssertEqual(formatter.applyPanguSpacing("5. 现代模式"), "5. 现代模式")
+        // Non-list compounds and connectors must stay untouched
+        XCTAssertEqual(formatter.applyPanguSpacing("oracle-"), "oracle-")
+        XCTAssertEqual(formatter.applyPanguSpacing("oracle-cloud"), "oracle-cloud")
+        XCTAssertEqual(formatter.applyPanguSpacing("foo.中文"), "foo.中文")
+        XCTAssertEqual(formatter.applyPanguSpacing("v2.0版本"), "v2.0 版本")
+    }
+
     func testPairedQuotesAndBracketsCloseSymmetricallyWithoutDesync() {
         let formatter = MixedTextFormatter()
         var quoteState = PairedQuoteState()
@@ -372,7 +386,7 @@ final class FormattingAndHotwordsTests: XCTestCase {
         }
 
         // 1. Valid-syllable QWERTY adjacent-key mistype (`tm` -> `tn` in `今天天气真好` = `jbtmtmqivfhc`, `tn` is valid Xiaohe `tan`)
-        //    must recover cleanly to `今天天气真好` at Top-1 via isolated 1-edit sub-beam + Gemma-3 arbitration.
+        //    must recover cleanly to `今天天气真好` at Top-1 via isolated 1-edit sub-beam + Stage-2 rescorer arbitration.
         let validTypo = neural.decode(rawCode: "jbtntmqivfhc", context: TypingContext(), limit: 5)
         XCTAssertEqual(validTypo.first?.text, "今天天气真好", "Valid-syllable adjacent-key mistype should recover at #1, got \(validTypo.map(\.text))")
 

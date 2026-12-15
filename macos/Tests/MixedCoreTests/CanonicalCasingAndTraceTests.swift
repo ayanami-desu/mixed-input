@@ -32,7 +32,7 @@ final class CanonicalCasingAndTraceTests: XCTestCase {
         mem.recordSelection(rawCode: "api", selectedText: "api")
         let memSnap = mem.snapshot()
 
-        // Priority 1: Explicit user Shift input always wins over dictionary/hotword canonicals
+        // Priority 1: Explicit user Shift input always wins over dictionary/hotword canonicals AND UserMemory
         XCTAssertEqual(
             CanonicalCasingResolver.resolve(text: "PyTorch", rawCode: "PYTORCH", lexicon: lex, mmapLexicon: mmap),
             "PYTORCH"
@@ -40,6 +40,19 @@ final class CanonicalCasingAndTraceTests: XCTestCase {
         XCTAssertEqual(
             CanonicalCasingResolver.resolve(text: "在 github.com 查看", rawCode: "zdGitHub.comiakj", lexicon: lex, mmapLexicon: mmap),
             "在 GitHub.com 查看"
+        )
+        XCTAssertEqual(
+            CanonicalCasingResolver.resolve(text: "api", rawCode: "API", lexicon: lex, mmapLexicon: mmap, userMemory: memSnap),
+            "API"
+        )
+        // Repeated English tokens with distinct Shift casing must resolve per occurrence without bleeding
+        XCTAssertEqual(
+            CanonicalCasingResolver.resolve(text: "test 和 test", rawCode: "testheTest", lexicon: lex, mmapLexicon: mmap),
+            "test 和 Test"
+        )
+        XCTAssertEqual(
+            CanonicalCasingResolver.resolve(text: "test 和 test", rawCode: "Testhetest", lexicon: lex, mmapLexicon: mmap),
+            "Test 和 test"
         )
 
         // Priority 2: Explicit UserMemory preference overrides dictionary canonical

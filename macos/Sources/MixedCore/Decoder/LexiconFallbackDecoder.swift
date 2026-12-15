@@ -377,6 +377,17 @@ public final class LexiconFallbackDecoder: @unchecked Sendable {
                             // Guard: short (<=4-char) non-proper-noun English fuzzy matches (e.g. `bagit` -> `bait`)
                             // must not swallow valid CN+EN splits like `ba + git`.
                             if hit.entry.text.count <= 4 && !hit.entry.isProperNoun { continue }
+                            // Guard: never accept a shorter-span fuzzy deletion match whose target already appears
+                            // verbatim starting at `pos` (e.g. `oracl` -> `oracle` inside `oracle-`, which would
+                            // leave a stray `e` and produce garbage like `oracle e-` or `mixed d-input`).
+                            let hitLower = hit.entry.text.lowercased()
+                            if hitLower.count > elen, pos + hitLower.count <= L {
+                                let startIdx = lowerStr.index(lowerStr.startIndex, offsetBy: pos)
+                                let endIdx = lowerStr.index(startIdx, offsetBy: hitLower.count)
+                                if lowerStr[startIdx..<endIdx] == hitLower {
+                                    continue
+                                }
+                            }
                             let lenBonus = Double(elen) * 1.05
                             edges.append((
                                 elen,
