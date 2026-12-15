@@ -132,6 +132,34 @@ public struct CandidateGridMetrics: Sendable, Equatable {
         columnX(forColumn: col) + cellHorizontalInset + numberSlotWidth + numberTextGap
     }
 
+    /// Available `NSTextField` width inside column `col` after subtracting `interColumnGap`,
+    /// both horizontal cell insets, the leading number slot, and the number-to-text gap.
+    public func textFieldWidth(forColumn col: Int, interColumnGap: Double = 4) -> Double {
+        let pillW = cellWidth(forColumn: col, interColumnGap: interColumnGap)
+        return max(0, pillW - (cellHorizontalInset * 2 + numberSlotWidth + numberTextGap))
+    }
+
+    /// Minimum total column width (including `interColumnGap`) required so an `NSTextField`
+    /// — whose `NSTextFieldCell` reserves 2pt of internal line-fragment padding on each side (4pt total) —
+    /// never tail-truncates a candidate whose `NSString` width is `textWidth`.
+    public static func requiredColumnWidth(
+        textWidth: Double,
+        cellHorizontalInset: Double = 5,
+        numberSlotWidth: Double = 8,
+        numberTextGap: Double = 2,
+        interColumnGap: Double = 2,
+        labelHorizontalPadding: Double = 4,
+        safetyMargin: Double = 2
+    ) -> Double {
+        ceil(textWidth)
+            + cellHorizontalInset * 2
+            + numberSlotWidth
+            + numberTextGap
+            + labelHorizontalPadding
+            + safetyMargin
+            + interColumnGap
+    }
+
     /// X origin of the top-right accessory strip (page indicator + expand/collapse chevron).
     public func rightAccessoryOriginX() -> Double {
         horizontalPadding + columnWidths.reduce(0, +)

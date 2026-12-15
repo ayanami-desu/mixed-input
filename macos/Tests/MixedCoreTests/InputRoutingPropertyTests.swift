@@ -453,6 +453,42 @@ final class InputRoutingPropertyTests: XCTestCase {
                 .joined(separator: "\n")
             XCTAssertFalse(codeLines.contains("secondaryLabelColor"), "CandidateWindowController must avoid VibrantLight opaque-gray secondaryLabelColor in UI code")
             XCTAssertTrue(src.contains("metrics.columnX(forColumn:"), "Row 0 and grid rows must share identical CandidateGridMetrics column X origins")
+            XCTAssertTrue(src.contains("CandidateGridMetrics.requiredColumnWidth("), "Expanded grid must compute column widths via CandidateGridMetrics.requiredColumnWidth so NSTextField padding never truncates candidates")
+        }
+
+        // 9c. Regression guard: expanded grid columns must reserve NSTextFieldCell's 4pt internal horizontal padding
+        //     so 2-char CJK words (e.g. fu'ui -> 服务/复视/副食) never tail-truncate to "服..." / "复...".
+        let twoCharTextWidths = Array(repeating: 30.0, count: sevenPage)
+        let requiredWidths = twoCharTextWidths.map {
+            CandidateGridMetrics.requiredColumnWidth(
+                textWidth: $0,
+                cellHorizontalInset: 5,
+                numberSlotWidth: 8,
+                numberTextGap: 2,
+                interColumnGap: 2,
+                labelHorizontalPadding: 4,
+                safetyMargin: 2
+            )
+        }
+        let nonTruncatingGrid = CandidateGridMetrics.computeAdaptiveColumns(
+            totalCandidates: 140,
+            columns: sevenPage,
+            columnNaturalWidths: requiredWidths,
+            horizontalPadding: 6,
+            rightAccessoryWidth: 48,
+            minColumnWidth: 40,
+            rowHeight: 28,
+            maxVisibleGridRows: 4,
+            cellHorizontalInset: 5,
+            numberSlotWidth: 8,
+            numberTextGap: 2
+        )
+        for col in 0..<sevenPage {
+            XCTAssertGreaterThanOrEqual(
+                nonTruncatingGrid.textFieldWidth(forColumn: col, interColumnGap: 2),
+                30.0 + 4.0,
+                "Column \(col) NSTextField width must exceed 2-char CJK string width (30pt) + NSTextFieldCell padding (4pt)"
+            )
         }
     }
 

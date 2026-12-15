@@ -182,7 +182,7 @@ private final class CandidateCellView: NSView {
 @MainActor
 final class CandidateWindowController {
     static let shared = CandidateWindowController()
-    static let pageSize = 7
+    nonisolated static let pageSize = 7
     static let maxVisibleGridRows = 4
 
     /// Dynamic secondary text color that always stays true semi-transparent black in Light/VibrantLight
@@ -218,14 +218,10 @@ final class CandidateWindowController {
     private static let cellMeasureAttrs: [NSAttributedString.Key: Any] = [
         .font: NSFont.systemFont(ofSize: 15, weight: .regular),
     ]
-    private static let gridMeasureAttrs: [NSAttributedString.Key: Any] = [
-        .font: NSFont.systemFont(ofSize: 15, weight: .medium),
-    ]
     private static let indicatorMeasureAttrs: [NSAttributedString.Key: Any] = [
         .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular),
     ]
     private var regularTextWidthCache: [String: CGFloat] = [:]
-    private var mediumTextWidthCache: [String: CGFloat] = [:]
 
     // Expanded grid live references
     private var expandedTopBar: FlippedDocumentView?
@@ -246,6 +242,9 @@ final class CandidateWindowController {
     private static let cellHorizontalInset: CGFloat = 5
     private static let numberSlotWidth: CGFloat = 8
     private static let numberTextGap: CGFloat = 2
+    /// `NSTextFieldCell` reserves 2pt of internal line-fragment padding on both left and right edges (4pt total).
+    private static let labelHorizontalPadding: CGFloat = 4
+    private static let labelSafetyMargin: CGFloat = 2
     private static let interColumnGap: CGFloat = 2
     private static let minExpandedColumnWidth: CGFloat = 40
     private static let maxExpandedColumnWidth: CGFloat = 168
@@ -418,16 +417,6 @@ final class CandidateWindowController {
             regularTextWidthCache.removeAll(keepingCapacity: true)
         }
         regularTextWidthCache[text] = w
-        return w
-    }
-
-    private func measuredMediumTextWidth(_ text: String) -> CGFloat {
-        if let hit = mediumTextWidthCache[text] { return hit }
-        let w = ceil((text as NSString).size(withAttributes: Self.gridMeasureAttrs).width)
-        if mediumTextWidthCache.count >= 2048 {
-            mediumTextWidthCache.removeAll(keepingCapacity: true)
-        }
-        mediumTextWidthCache[text] = w
         return w
     }
 
@@ -656,7 +645,11 @@ final class CandidateWindowController {
         let pageEnd = min(pageStart + cols, candidates.count)
         let visibleCount = pageEnd - pageStart
         let cellY = floor((Self.topRowHeight - Self.cellPillHeight) / 2)
-        let cellChromeWidth = Self.cellHorizontalInset * 2 + Self.numberSlotWidth + Self.numberTextGap + 4
+        let cellChromeWidth = Self.cellHorizontalInset * 2
+            + Self.numberSlotWidth
+            + Self.numberTextGap
+            + Self.labelHorizontalPadding
+            + Self.labelSafetyMargin
 
         collapsedCells.removeAll(keepingCapacity: true)
         var cursorX = Self.horizontalPadding
@@ -699,7 +692,9 @@ final class CandidateWindowController {
             if lbl.stringValue != pageText {
                 lbl.stringValue = pageText
             }
-            let lblW = ceil((pageText as NSString).size(withAttributes: Self.indicatorMeasureAttrs).width) + 2
+            let lblW = ceil((pageText as NSString).size(withAttributes: Self.indicatorMeasureAttrs).width)
+                + Self.labelHorizontalPadding
+                + Self.labelSafetyMargin
             let lblH: CGFloat = 14
             cursorX += Self.interColumnGap + 2
             lbl.frame = NSRect(x: cursorX, y: floor((Self.topRowHeight - lblH) / 2), width: lblW, height: lblH)
@@ -784,20 +779,26 @@ final class CandidateWindowController {
         let indicatorFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         let maxIndicatorWidth = ("\(totalRows)/\(totalRows)" as NSString)
             .size(withAttributes: [.font: indicatorFont]).width
-        let rightAccessoryWidth = Double(max(ceil(maxIndicatorWidth) + 22, 42))
+        let rightAccessoryWidth = Double(max(ceil(maxIndicatorWidth) + Self.labelHorizontalPadding + 20, 44))
 
         // 2. Measure per-column natural widths across ALL rows (Row 0 AND Rows 1..N).
-        let cellChromeWidth = Self.cellHorizontalInset * 2
-            + Self.numberSlotWidth
-            + Self.numberTextGap
-            + Self.interColumnGap
-            + 2
+        //    Account for `NSTextFieldCell`'s 4pt internal horizontal padding + safety slack so candidates
+        //    below `maxExpandedColumnWidth` never tail-truncate to "...".
         var columnNaturalWidths = Array(repeating: 0.0, count: cols)
         for (idx, candidateText) in candidates.enumerated() {
             let col = idx % cols
-            let textW = measuredMediumTextWidth(candidateText)
-            let desired = min(textW + cellChromeWidth, Self.maxExpandedColumnWidth)
-            columnNaturalWidths[col] = max(columnNaturalWidths[col], Double(desired))
+            let textW = Double(measuredRegularTextWidth(candidateText))
+            let required = CandidateGridMetrics.requiredColumnWidth(
+                textWidth: textW,
+                cellHorizontalInset: Double(Self.cellHorizontalInset),
+                numberSlotWidth: Double(Self.numberSlotWidth),
+                numberTextGap: Double(Self.numberTextGap),
+                interColumnGap: Double(Self.interColumnGap),
+                labelHorizontalPadding: Double(Self.labelHorizontalPadding),
+                safetyMargin: Double(Self.labelSafetyMargin)
+            )
+            let desired = min(required, Double(Self.maxExpandedColumnWidth))
+            columnNaturalWidths[col] = max(columnNaturalWidths[col], desired)
         }
 
         let metrics = CandidateGridMetrics.computeAdaptiveColumns(
