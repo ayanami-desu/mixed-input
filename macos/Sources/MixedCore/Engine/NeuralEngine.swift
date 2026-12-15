@@ -69,8 +69,7 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
     let vocabSize: Int
 
     let defaultBgLP: Double
-    let bigramLP: [UInt32: Float]
-    let phraseTrie: ReversedPhraseTrie
+    let decoderLexicon: MmapDecoderLexicon?
 
     let calibrator: CalibratorConfig
     let parallelFallbackQueue = DispatchQueue(label: "io.mixedinput.neural.fallback", qos: .userInteractive)
@@ -255,7 +254,9 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
             softByKey[key] = entries
         }
 
-        let (lexLoaded, defBg, bgDict, phDict) = Self.loadLexiconBinary(url: lexURL)
+        let mappedLex = MmapDecoderLexicon.load(from: lexURL)
+        let lexLoaded = (mappedLex != nil)
+        let defBg = mappedLex?.defaultBgLP ?? -8.5
         let calConfig = (try? Data(contentsOf: calURL)).flatMap { try? JSONDecoder().decode(CalibratorConfig.self, from: $0) }
         let calLoaded = (calConfig != nil)
         let loadedRescorer: NeuralRescorer? = loadRescorer
@@ -285,8 +286,7 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
         self.vocabSize = vocabFile.id_to_tok.count
 
         self.defaultBgLP = defBg
-        self.bigramLP = bgDict
-        self.phraseTrie = ReversedPhraseTrie(phrases: phDict)
+        self.decoderLexicon = mappedLex
 
         if let calConfig {
             self.calibrator = calConfig
@@ -328,8 +328,7 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
         self.softNeighborsByKey = base.softNeighborsByKey
         self.vocabSize = base.vocabSize
         self.defaultBgLP = base.defaultBgLP
-        self.bigramLP = base.bigramLP
-        self.phraseTrie = base.phraseTrie
+        self.decoderLexicon = base.decoderLexicon
         self.calibrator = base.calibrator
         self.loadedDecoderBuckets = sharedBuckets
     }
@@ -413,56 +412,5 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
 
     public func observeTopicText(_ text: String) {
         fallback.observeTopicText(text)
-    }
-
-    // MARK: - Binary Lexicon Loader
-
-    static func loadLexiconBinary(url: URL) -> (Bool, Double, [UInt32: Float], [String: Float]) {
-        guard let data = try? Data(contentsOf: url), data.count >= 12 else {
-            return (false, -8.5, [:], [:])
-        }
-        return data.withUnsafeBytes { raw -> (Bool, Double, [UInt32: Float], [String: Float]) in
-            // Prebuilt decoder_lexicon.bin on disk uses the "G15L" binary format magic header.
-            guard let base = raw.baseAddress,
-                  raw[0] == UInt8(ascii: "G"), raw[1] == UInt8(ascii: "1"),
-                  raw[2] == UInt8(ascii: "5"), raw[3] == UInt8(ascii: "L") else {
-                return (false, -8.5, [:], [:])
-            }
-            var off = 4
-            let defBg = Double(raw.loadUnaligned(fromByteOffset: off, as: Float32.self))
-            off += 4
-            let nBg = Int(raw.loadUnaligned(fromByteOffset: off, as: UInt32.self))
-            off += 4
-
-            var bgMap: [UInt32: Float] = [:]
-            bgMap.reserveCapacity(nBg)
-            for _ in 0..<nBg {
-                guard off + 8 <= raw.count else { break }
-                let k = raw.loadUnaligned(fromByteOffset: off, as: UInt32.self)
-                let v = raw.loadUnaligned(fromByteOffset: off + 4, as: Float32.self)
-                bgMap[k] = v
-                off += 8
-            }
-
-            var phMap: [String: Float] = [:]
-            if off + 4 <= raw.count {
-                let nPh = Int(raw.loadUnaligned(fromByteOffset: off, as: UInt32.self))
-                off += 4
-                phMap.reserveCapacity(nPh)
-                for _ in 0..<nPh {
-                    guard off + 2 <= raw.count else { break }
-                    let blen = Int(raw.loadUnaligned(fromByteOffset: off, as: UInt16.self))
-                    off += 2
-                    guard off + blen + 4 <= raw.count else { break }
-                    let slice = UnsafeBufferPointer(start: base.advanced(by: off).assumingMemoryBound(to: UInt8.self), count: blen)
-                    let word = String(decoding: slice, as: UTF8.self)
-                    off += blen
-                    let val = raw.loadUnaligned(fromByteOffset: off, as: Float32.self)
-                    off += 4
-                    phMap[word] = val
-                }
-            }
-            return (true, defBg, bgMap, phMap)
-        }
     }
 }

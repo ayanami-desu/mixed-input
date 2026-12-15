@@ -4,7 +4,7 @@ import MixedCore
 private func printUsage() {
     fputs(
         "Usage: mixed-bench [--mode <static|streaming|session|formatting|paragraph|interaction>] --lexicon-bin <lexicon.bin> --scheme <xiaohe.json> --dataset <benchmark.jsonl> "
-            + "[--models-dir <models/neural>] [--calibrator <calibrator.json>] [--top-k <int>] [--stream-limit <int>] [--no-fuzzy] [--no-lexicon-fuzzy] [--no-neural-fuzzy] [--strict-assets] "
+            + "[--models-dir <models/neural>] [--no-rescorer] [--calibrator <calibrator.json>] [--top-k <int>] [--stream-limit <int>] [--no-fuzzy] [--no-lexicon-fuzzy] [--no-neural-fuzzy] [--strict-assets] "
             + "[--hotwords <hotwords.yaml>] [--workspace-noise <identifiers.txt>] [--noise-mode <filtered|naive>] "
             + "[--gap-ms <int>] [--stress] [--stress-threads <int>] [--verbose-fp] [--sealed] [--output <predictions.jsonl>] [--summary-json <summary.json>] [--trace-json <trace.json>] [--dump-features <features.jsonl>]\n",
         stderr
@@ -51,6 +51,7 @@ func run() throws {
         schemePath: schemePath,
         datasetPath: datasetPath,
         modelsDirPath: argValue("--models-dir"),
+        disableRescorer: args.contains("--no-rescorer"),
         calibratorPath: argValue("--calibrator"),
         topK: argValue("--top-k").flatMap(Int.init) ?? 5,
         streamLimit: argValue("--stream-limit").flatMap(Int.init) ?? 210,

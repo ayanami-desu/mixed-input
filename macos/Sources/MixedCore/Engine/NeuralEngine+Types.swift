@@ -49,56 +49,6 @@ extension NeuralEngine {
         }
     }
 
-    /// Reversed Unicode-scalar Trie for O(1–2) zero-allocation suffix phrase bonus matching (lengths 2..7).
-    final class ReversedPhraseTrie: @unchecked Sendable {
-        struct Node {
-            var children: [UInt32: Int] = [:]
-            var bonus: Float = .nan
-        }
-        private var nodes: [Node]
-
-        init(phrases: [String: Float]) {
-            var arr: [Node] = [Node()]
-            arr.reserveCapacity(max(16, phrases.count * 2))
-            for (word, val) in phrases {
-                let scalars = word.unicodeScalars.map(\.value)
-                guard scalars.count >= 2 && scalars.count <= 7 else { continue }
-                var cur = 0
-                for sc in scalars.reversed() {
-                    if let nxt = arr[cur].children[sc] {
-                        cur = nxt
-                    } else {
-                        let nxt = arr.count
-                        arr.append(Node())
-                        arr[cur].children[sc] = nxt
-                        cur = nxt
-                    }
-                }
-                arr[cur].bonus = val
-            }
-            self.nodes = arr
-        }
-
-        @inline(__always)
-        func longestSuffixBonus(_ tail: TailScalars) -> Double {
-            let n = Int(tail.count)
-            guard n >= 2 else { return 0.0 }
-            var cur = 0
-            var best: Double = 0.0
-            for off in 0..<n {
-                guard let nxt = nodes[cur].children[tail.reversedAt(off)] else { break }
-                cur = nxt
-                if off >= 1 {
-                    let b = nodes[cur].bonus
-                    if !b.isNaN {
-                        best = Double(b)
-                    }
-                }
-            }
-            return best
-        }
-    }
-
     struct SoftNeighborEntry {
         let nbKey: UInt16
         let geoPenalty: Double

@@ -431,7 +431,7 @@ extension NeuralEngine {
                             let sc = idToFirstScalar[tid]
                             if sc != 0 { newTail.append(sc) }
                             let bgS = eb.lastCjkID > 0 ? bigramLift(eb.lastCjkID, tid) : 0.0
-                            let phS = phraseTrie.longestSuffixBonus(newTail)
+                            let phS = decoderLexicon?.longestSuffixBonus(newTail) ?? 0.0
                             let stepLex = lexBgWeight * bgS + lexPhWeight * phS
                             nextEditBeams.append(BeamHyp(
                                 score: emitBase + deltaLP + stepLex,
@@ -551,7 +551,7 @@ extension NeuralEngine {
                                 let sc = idToFirstScalar[item.tid]
                                 if sc != 0 { newTail.append(sc) }
                                 let bgS = b.lastCjkID > 0 ? bigramLift(b.lastCjkID, item.tid) : 0.0
-                                let phS = phraseTrie.longestSuffixBonus(newTail)
+                                let phS = decoderLexicon?.longestSuffixBonus(newTail) ?? 0.0
                                 let stepLex = lexBgWeight * bgS + lexPhWeight * phS
                                 let editStep = 0.85 * item.deltaLP + 0.30 * item.geoPenalty + stepLex - 1.2
                                 nextEditBeams.append(BeamHyp(
@@ -581,7 +581,7 @@ extension NeuralEngine {
                             newTail.append(sc)
                         }
                         let bgS = b.lastCjkID > 0 ? bigramLift(b.lastCjkID, tid) : 0.0
-                        let phS = phraseTrie.longestSuffixBonus(newTail)
+                        let phS = decoderLexicon?.longestSuffixBonus(newTail) ?? 0.0
                         let stepLex = lexBgWeight * bgS + lexPhWeight * phS
                         nextBeams.append(BeamHyp(
                             score: emitBase + deltaLP + stepLex,
@@ -638,7 +638,7 @@ extension NeuralEngine {
                                     var newTail = b.tailCjk
                                     newTail.append(sc)
                                     let bgS = bigramLift(b.lastCjkID, tid)
-                                    let phS = phraseTrie.longestSuffixBonus(newTail)
+                                    let phS = decoderLexicon?.longestSuffixBonus(newTail) ?? 0.0
                                     let hasLexSupport = (phS > 0.0 || bgS >= 0.6)
                                     if !hasLexSupport && rank >= 2 { continue }
                                     let stepLex = lexBgWeight * bgS + lexPhWeight * phS
@@ -962,7 +962,7 @@ extension NeuralEngine {
     @inline(__always)
     private func bigramLift(_ prevID: Int, _ currID: Int) -> Double {
         let key = (UInt32(prevID) << 16) | UInt32(currID)
-        guard let lp = bigramLP[key] else { return 0.0 }
+        guard let lp = decoderLexicon?.bigramLogProb(for: key) else { return 0.0 }
         return max(0.0, Double(lp) - defaultBgLP)
     }
 

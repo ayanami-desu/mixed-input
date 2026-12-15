@@ -63,6 +63,7 @@ struct BenchCLIOptions {
     let schemePath: String?
     let datasetPath: String
     let modelsDirPath: String?
+    let disableRescorer: Bool
     let calibratorPath: String?
     let topK: Int
     let streamLimit: Int
@@ -229,6 +230,7 @@ struct BenchEngineConfig {
     let workspaceCollidingTokens: Set<String>
     let noiseMode: String
     let modelsDirPath: String?
+    let disableRescorer: Bool
     let calibratorPath: String?
     let enableFuzzyTyping: Bool
     let enableNeuralFuzzy: Bool
@@ -270,6 +272,7 @@ struct BenchEngineConfig {
             workspaceCollidingTokens: collidingTokens,
             noiseMode: opts.noiseMode,
             modelsDirPath: opts.modelsDirPath,
+            disableRescorer: opts.disableRescorer,
             calibratorPath: opts.calibratorPath,
             enableFuzzyTyping: opts.enableFuzzyTyping,
             enableNeuralFuzzy: opts.enableNeuralFuzzy,
@@ -342,7 +345,8 @@ struct BenchEngineConfig {
             userMemory: userMemory,
             enableSubEditBeam: enableNeuralFuzzy,
             strictAssets: strictAssets,
-            calibratorOverrideURL: calibratorPath.map { URL(fileURLWithPath: $0) }
+            calibratorOverrideURL: calibratorPath.map { URL(fileURLWithPath: $0) },
+            loadRescorer: !disableRescorer
         ) else {
             fputs("Error: failed to load NeuralEngine from \(modelsDirPath) (strictAssets=\(strictAssets))\n", stderr)
             exit(1)
