@@ -38,12 +38,203 @@ public struct RescorerCallStats: Sendable, Equatable {
     }
 }
 
-/// Synchronous Apple Neural Engine (`CPU_AND_NE`) Packed-Trie language model rescorer for Top-K rescoring.
+/// Zero-copy mmap reader for external per-row symmetric INT8 + FP16-scale token embeddings (`rescorer_embed.bin`, `MXEMB01`).
+final class MmapEmbeddingTable: @unchecked Sendable {
+    private static let magic: [UInt8] = Array("MXEMB01\0".utf8)
+    private static let supportedVersion: UInt32 = 1
+    private static let supportedDType: UInt32 = 1 // symmetric per-row int8 + fp16 scale
+
+    let vocabSize: Int
+    let hiddenDim: Int
+    private let data: Data
+    private let scalesOffset: Int
+    private let weightsOffset: Int
+
+    init?(url: URL) {
+        guard let mapped = try? Data(contentsOf: url, options: .mappedIfSafe),
+              mapped.count >= 64 else {
+            return nil
+        }
+        let parsed: (vocabSize: Int, hiddenDim: Int, scalesOffset: Int, weightsOffset: Int)? = mapped.withUnsafeBytes { raw in
+            for i in 0..<8 {
+                if raw[i] != Self.magic[i] { return nil }
+            }
+            let version = raw.loadUnaligned(fromByteOffset: 8, as: UInt32.self)
+            let vocab = Int(raw.loadUnaligned(fromByteOffset: 12, as: UInt32.self))
+            let dim = Int(raw.loadUnaligned(fromByteOffset: 16, as: UInt32.self))
+            let dtype = raw.loadUnaligned(fromByteOffset: 20, as: UInt32.self)
+            let sOff = Int(raw.loadUnaligned(fromByteOffset: 24, as: UInt64.self))
+            let wOff = Int(raw.loadUnaligned(fromByteOffset: 32, as: UInt64.self))
+            guard version == Self.supportedVersion,
+                  dtype == Self.supportedDType,
+                  vocab > 0, dim > 0,
+                  sOff >= 64,
+                  sOff + vocab * 2 <= mapped.count,
+                  wOff >= sOff + vocab * 2,
+                  wOff + vocab * dim <= mapped.count else {
+                return nil
+            }
+            return (vocab, dim, sOff, wOff)
+        }
+        guard let parsed else { return nil }
+        self.vocabSize = parsed.vocabSize
+        self.hiddenDim = parsed.hiddenDim
+        self.data = mapped
+        self.scalesOffset = parsed.scalesOffset
+        self.weightsOffset = parsed.weightsOffset
+    }
+
+    @inline(__always)
+    func fillInputEmbeddings(
+        tokenIDs: UnsafePointer<Int32>,
+        usedNodes: Int,
+        clearUpTo: Int,
+        into array: MLMultiArray
+    ) {
+        let strides = array.strides
+        guard strides.count >= 3 else { return }
+        let s1 = strides[1].intValue
+        let s2 = strides[2].intValue
+        let dim = hiddenDim
+        let capacity = max(usedNodes, clearUpTo) * s1
+        guard capacity > 0 else { return }
+
+        let dstPtr = array.dataPointer.bindMemory(to: Float16.self, capacity: capacity)
+        data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            let scalesPtr = base.advanced(by: scalesOffset).assumingMemoryBound(to: Float16.self)
+            let weightsPtr = base.advanced(by: weightsOffset).assumingMemoryBound(to: Int8.self)
+
+            for slot in 0..<usedNodes {
+                let rawID = Int(tokenIDs[slot])
+                let tid = (rawID >= 0 && rawID < vocabSize) ? rawID : 0
+                let scale = Float(scalesPtr[tid])
+                let wRow = weightsPtr.advanced(by: tid * dim)
+                let dstRow = dstPtr.advanced(by: slot * s1)
+                if s2 == 1 {
+                    var d = 0
+                    let limit = dim & ~3
+                    while d < limit {
+                        dstRow[d] = Float16(Float(wRow[d]) * scale)
+                        dstRow[d &+ 1] = Float16(Float(wRow[d &+ 1]) * scale)
+                        dstRow[d &+ 2] = Float16(Float(wRow[d &+ 2]) * scale)
+                        dstRow[d &+ 3] = Float16(Float(wRow[d &+ 3]) * scale)
+                        d &+= 4
+                    }
+                    while d < dim {
+                        dstRow[d] = Float16(Float(wRow[d]) * scale)
+                        d &+= 1
+                    }
+                } else {
+                    for d in 0..<dim {
+                        dstRow[d * s2] = Float16(Float(wRow[d]) * scale)
+                    }
+                }
+            }
+
+            if usedNodes < clearUpTo {
+                let zero = Float16(0.0)
+                for slot in usedNodes..<clearUpTo {
+                    let dstRow = dstPtr.advanced(by: slot * s1)
+                    if s2 == 1 {
+                        dstRow.initialize(repeating: zero, count: dim)
+                    } else {
+                        for d in 0..<dim {
+                            dstRow[d * s2] = zero
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @inline(__always)
+    func computeTargetLogits(
+        hSelArray: MLMultiArray,
+        targetIDs: UnsafePointer<Int32>,
+        usedEdges: Int,
+        outLogits: UnsafeMutablePointer<Double>
+    ) -> Bool {
+        let strides = hSelArray.strides
+        guard strides.count >= 2 else { return false }
+        let s0 = strides[0].intValue
+        let s1 = strides[1].intValue
+        let dim = hiddenDim
+        let capacity = max(1, usedEdges) * s0
+        guard capacity > 0 else { return false }
+
+        return data.withUnsafeBytes { raw -> Bool in
+            guard let base = raw.baseAddress else { return false }
+            let scalesPtr = base.advanced(by: scalesOffset).assumingMemoryBound(to: Float16.self)
+            let weightsPtr = base.advanced(by: weightsOffset).assumingMemoryBound(to: Int8.self)
+
+            if hSelArray.dataType == .float16 {
+                let hPtr = hSelArray.dataPointer.bindMemory(to: Float16.self, capacity: capacity)
+                for e in 0..<usedEdges {
+                    let rawID = Int(targetIDs[e])
+                    let tid = (rawID >= 0 && rawID < vocabSize) ? rawID : 0
+                    let scale = Float(scalesPtr[tid])
+                    let wRow = weightsPtr.advanced(by: tid * dim)
+                    let hRow = hPtr.advanced(by: e * s0)
+                    var acc0: Float = 0
+                    var acc1: Float = 0
+                    var acc2: Float = 0
+                    var acc3: Float = 0
+                    if s1 == 1 {
+                        var d = 0
+                        let limit = dim & ~3
+                        while d < limit {
+                            acc0 += Float(hRow[d]) * Float(wRow[d])
+                            acc1 += Float(hRow[d &+ 1]) * Float(wRow[d &+ 1])
+                            acc2 += Float(hRow[d &+ 2]) * Float(wRow[d &+ 2])
+                            acc3 += Float(hRow[d &+ 3]) * Float(wRow[d &+ 3])
+                            d &+= 4
+                        }
+                        while d < dim {
+                            acc0 += Float(hRow[d]) * Float(wRow[d])
+                            d &+= 1
+                        }
+                    } else {
+                        for d in 0..<dim {
+                            acc0 += Float(hRow[d * s1]) * Float(wRow[d])
+                        }
+                    }
+                    let val = Double((acc0 + acc1 + acc2 + acc3) * scale)
+                    if !val.isFinite { return false }
+                    outLogits[e] = val
+                }
+                return true
+            } else if hSelArray.dataType == .float32 {
+                let hPtr = hSelArray.dataPointer.bindMemory(to: Float32.self, capacity: capacity)
+                for e in 0..<usedEdges {
+                    let rawID = Int(targetIDs[e])
+                    let tid = (rawID >= 0 && rawID < vocabSize) ? rawID : 0
+                    let scale = Float(scalesPtr[tid])
+                    let wRow = weightsPtr.advanced(by: tid * dim)
+                    let hRow = hPtr.advanced(by: e * s0)
+                    var acc: Float = 0
+                    for d in 0..<dim {
+                        acc += hRow[d * s1] * Float(wRow[d])
+                    }
+                    let val = Double(acc * scale)
+                    if !val.isFinite { return false }
+                    outLogits[e] = val
+                }
+                return true
+            }
+            return false
+        }
+    }
+}
+
+/// Synchronous pure Apple Neural Engine (`CPU_AND_NE`) Packed-Trie language model rescorer for Top-K rescoring.
 ///
-/// Uses CoreML Multi-Function shape buckets (`f_48_32`, `f_64_40`, `f_80_48`, `f_96_64`) sharing one weight file
-/// (Hunyuan-0.5B 16L): `input_ids [1, L]`, `position_ids [L]`, `attn_mask [1, 1, L, L]`, `score_pos [K]`,
-/// `target_ids [K]` -> `tok_logp [K]`. Shares the context prefix & common candidate sub-prefixes in a single ANE pass
-/// and routes each query to the smallest fitting bucket.
+/// Uses a single pure-ANE Packed-Trie model (`rescorer.mlmodelc`, e.g. `f_64_48`) paired with a zero-copy
+/// mmap embedding table (`rescorer_embed.bin`):
+/// `inputs_embeds [1, L, D]`, `position_ids [L]`, `attn_mask [1, 1, L, L]`, `score_pos [K]`
+/// -> `h_sel [K, D]`, `total_lse [K]`.
+/// Keeping token embeddings outside CoreML eliminates CPU BNNS graph splits and 236 MB × 2 per-bucket
+/// E5 cache duplication while preserving exact single-pass Packed-Trie scoring + automatic chunking for rare long inputs.
 public final class NeuralRescorer: @unchecked Sendable {
     public let batchSize: Int
     public let seqLen: Int
@@ -64,33 +255,42 @@ public final class NeuralRescorer: @unchecked Sendable {
         let model: MLModel
         let seqLen: Int
         let maxEdges: Int
-        let idsArray: MLMultiArray
+        let hiddenDim: Int
+        let embedsArray: MLMultiArray
         let posArray: MLMultiArray
         let attnMaskArray: MLMultiArray
         let scorePosArray: MLMultiArray
-        let targetIdsArray: MLMultiArray
         let inputProvider: MLDictionaryFeatureProvider
+        var nodeTokenIDs: [Int32]
+        var targetTokenIDs: [Int32]
+        var edgeLogitsScratch: [Double]
         var prevUsedNodes: Int
 
-        init?(name: String, model: MLModel) {
+        init?(name: String, model: MLModel, expectedDim: Int) {
             let inputsDesc = model.modelDescription.inputDescriptionsByName
-            let shape = inputsDesc["input_ids"]?.multiArrayConstraint?.shape
-            let kShape = inputsDesc["score_pos"]?.multiArrayConstraint?.shape
-            let detectedL = (shape?.count ?? 0) >= 2 ? shape![1].intValue : 112
-            let detectedK = (kShape?.count ?? 0) >= 1 ? kShape![0].intValue : 64
-            guard detectedL >= 16, detectedK >= 8 else { return nil }
+            let outputsDesc = model.modelDescription.outputDescriptionsByName
+            guard let embShape = inputsDesc["inputs_embeds"]?.multiArrayConstraint?.shape,
+                  embShape.count >= 3,
+                  let kShape = inputsDesc["score_pos"]?.multiArrayConstraint?.shape,
+                  kShape.count >= 1,
+                  outputsDesc["h_sel"] != nil,
+                  outputsDesc["total_lse"] != nil else {
+                return nil
+            }
+            let detectedL = embShape[1].intValue
+            let detectedD = embShape[2].intValue
+            let detectedK = kShape[0].intValue
+            guard detectedL >= 16, detectedK >= 8, detectedD == expectedDim else { return nil }
 
-            guard let idsArr = try? MLMultiArray(shape: [1, NSNumber(value: detectedL)], dataType: .int32),
+            guard let embArr = try? MLMultiArray(shape: [1, NSNumber(value: detectedL), NSNumber(value: detectedD)], dataType: .float16),
                   let posArr = try? MLMultiArray(shape: [NSNumber(value: detectedL)], dataType: .int32),
                   let attnArr = try? MLMultiArray(shape: [1, 1, NSNumber(value: detectedL), NSNumber(value: detectedL)], dataType: .float16),
                   let sPosArr = try? MLMultiArray(shape: [NSNumber(value: detectedK)], dataType: .int32),
-                  let tgtArr = try? MLMultiArray(shape: [NSNumber(value: detectedK)], dataType: .int32),
                   let provider = try? MLDictionaryFeatureProvider(dictionary: [
-                      "input_ids": MLFeatureValue(multiArray: idsArr),
+                      "inputs_embeds": MLFeatureValue(multiArray: embArr),
                       "position_ids": MLFeatureValue(multiArray: posArr),
                       "attn_mask": MLFeatureValue(multiArray: attnArr),
                       "score_pos": MLFeatureValue(multiArray: sPosArr),
-                      "target_ids": MLFeatureValue(multiArray: tgtArr),
                   ]) else {
                 return nil
             }
@@ -111,17 +311,21 @@ public final class NeuralRescorer: @unchecked Sendable {
             self.model = model
             self.seqLen = detectedL
             self.maxEdges = detectedK
-            self.idsArray = idsArr
+            self.hiddenDim = detectedD
+            self.embedsArray = embArr
             self.posArray = posArr
             self.attnMaskArray = attnArr
             self.scorePosArray = sPosArr
-            self.targetIdsArray = tgtArr
             self.inputProvider = provider
+            self.nodeTokenIDs = Array(repeating: 0, count: detectedL)
+            self.targetTokenIDs = Array(repeating: 0, count: detectedK)
+            self.edgeLogitsScratch = Array(repeating: 0.0, count: detectedK)
             self.prevUsedNodes = 0
         }
     }
 
-    /// Packed-Trie buckets sorted ascending by `(seqLen, maxEdges)`.
+    private let embedTable: MmapEmbeddingTable
+    /// Loaded Packed-Trie bucket(s) sorted ascending by `(seqLen, maxEdges)` (single bucket by default).
     private let trieBuckets: [PackedTrieBucket]
     private let predictLock = NSLock()
     private let statsLock = NSLock()
@@ -338,72 +542,33 @@ public final class NeuralRescorer: @unchecked Sendable {
         return plans
     }
 
-    public init?(modelURL: URL, tokenizerURL: URL) {
+    public init?(modelURL: URL, tokenizerURL: URL, embedURL: URL? = nil) {
         #if canImport(CoreML)
+        let resolvedEmbedURL = embedURL ?? modelURL.deletingLastPathComponent().appendingPathComponent("rescorer_embed.bin")
         guard FileManager.default.fileExists(atPath: modelURL.path),
               FileManager.default.fileExists(atPath: tokenizerURL.path),
-              let tok = ByteLevelBPETokenizer(url: tokenizerURL) else {
+              FileManager.default.fileExists(atPath: resolvedEmbedURL.path),
+              let tok = ByteLevelBPETokenizer(url: tokenizerURL),
+              let embTable = MmapEmbeddingTable(url: resolvedEmbedURL) else {
             return nil
         }
 
-        // Load default function to validate Packed-Trie contract and reuse its allocated bucket without double-loading.
+        // Load the single pure-ANE rescorer model (one E5 compile, zero BNNS embedding duplication).
         let defaultConfig = MLModelConfiguration()
         defaultConfig.computeUnits = .cpuAndNeuralEngine
-        guard let defaultModel = try? MLModel(contentsOf: modelURL, configuration: defaultConfig) else {
+        guard let defaultModel = try? MLModel(contentsOf: modelURL, configuration: defaultConfig),
+              let singleBucket = PackedTrieBucket(name: "default", model: defaultModel, expectedDim: embTable.hiddenDim) else {
             return nil
         }
+        singleBucket.name = "f_\(singleBucket.seqLen)_\(singleBucket.maxEdges)"
 
-        let inputsDesc = defaultModel.modelDescription.inputDescriptionsByName
-        guard inputsDesc["score_pos"] != nil,
-              inputsDesc["target_ids"] != nil,
-              let defaultBucket = PackedTrieBucket(name: "default", model: defaultModel) else {
-            return nil
-        }
-
-        var loadedBuckets: [PackedTrieBucket] = []
-        let defaultShapeKey = (defaultBucket.seqLen << 16) | defaultBucket.maxEdges
-        let requiredBuckets: [(name: String, l: Int, k: Int)] = [
-            ("f_48_32", 48, 32),
-            ("f_64_40", 64, 40),
-            ("f_80_48", 80, 48),
-            ("f_96_64", 96, 64),
-        ]
-        var seenShapes = Set<Int>()
-        for item in requiredBuckets {
-            let shapeKey = (item.l << 16) | item.k
-            if shapeKey == defaultShapeKey {
-                if seenShapes.insert(shapeKey).inserted {
-                    defaultBucket.name = item.name
-                    loadedBuckets.append(defaultBucket)
-                }
-                continue
-            }
-            let fnCfg = MLModelConfiguration()
-            fnCfg.computeUnits = .cpuAndNeuralEngine
-            fnCfg.functionName = item.name
-            guard let fnModel = try? MLModel(contentsOf: modelURL, configuration: fnCfg),
-                  let bucket = PackedTrieBucket(name: item.name, model: fnModel) else {
-                return nil
-            }
-            let actualKey = (bucket.seqLen << 16) | bucket.maxEdges
-            if seenShapes.insert(actualKey).inserted {
-                loadedBuckets.append(bucket)
-            }
-        }
-        guard loadedBuckets.count == requiredBuckets.count else {
-            return nil
-        }
-        loadedBuckets.sort {
-            if $0.seqLen != $1.seqLen { return $0.seqLen < $1.seqLen }
-            return $0.maxEdges < $1.maxEdges
-        }
-
-        self.trieBuckets = loadedBuckets
+        self.embedTable = embTable
+        self.trieBuckets = [singleBucket]
         self.tokenizer = tok
         self.emptyPrefixIDs = [tok.bosTokenID]
         self.batchSize = 8
-        self.seqLen = loadedBuckets.last!.seqLen
-        self.loadedBucketNames = loadedBuckets.map { "\($0.name)(\($0.seqLen):\($0.maxEdges))" }
+        self.seqLen = singleBucket.seqLen
+        self.loadedBucketNames = ["\(singleBucket.name)(\(singleBucket.seqLen):\(singleBucket.maxEdges))"]
         warmup()
         #else
         return nil
@@ -501,7 +666,6 @@ public final class NeuralRescorer: @unchecked Sendable {
             return nil
         }
         let count = min(candidates.count, batchSize)
-        let pad = tokenizer.padTokenID
 
         // Exact Packed-Trie BPE Boundary Healing:
         // When `context + candidate` merges across the boundary (e.g. "到"+"了" -> "到了", "一定"+"会" -> "一定会"),
@@ -618,11 +782,9 @@ public final class NeuralRescorer: @unchecked Sendable {
         predictLock.lock()
         defer { predictLock.unlock() }
 
-        let idsPtr = bucket.idsArray.dataPointer.bindMemory(to: Int32.self, capacity: bSeqLen)
         let posPtr = bucket.posArray.dataPointer.bindMemory(to: Int32.self, capacity: bSeqLen)
         let maskPtr = bucket.attnMaskArray.dataPointer.bindMemory(to: Float16.self, capacity: bSeqLen * bSeqLen)
         let sPosPtr = bucket.scorePosArray.dataPointer.bindMemory(to: Int32.self, capacity: bMaxEdges)
-        let tgtPtr = bucket.targetIdsArray.dataPointer.bindMemory(to: Int32.self, capacity: bMaxEdges)
         let negInf = Float16(-10000.0)
         let zero16 = Float16(0.0)
 
@@ -633,7 +795,7 @@ public final class NeuralRescorer: @unchecked Sendable {
 
             // Reset prefix slots 0..<P (only clear columns up to dirtyLimit; cols >= dirtyLimit are already negInf)
             for i in 0..<P {
-                idsPtr[i] = prefixIDs[i]
+                bucket.nodeTokenIDs[i] = prefixIDs[i]
                 posPtr[i] = Int32(i)
                 let rowOff = i * bSeqLen
                 for j in 0...i { maskPtr[rowOff + j] = zero16 }
@@ -646,7 +808,7 @@ public final class NeuralRescorer: @unchecked Sendable {
             for idx in 0..<plan.addedNodes.count {
                 let node = plan.addedNodes[idx]
                 let newSlot = P + idx
-                idsPtr[newSlot] = node.tokenID
+                bucket.nodeTokenIDs[newSlot] = node.tokenID
                 posPtr[newSlot] = node.depth
                 let srcOff = node.parentSlot * bSeqLen
                 let dstOff = newSlot * bSeqLen
@@ -663,58 +825,83 @@ public final class NeuralRescorer: @unchecked Sendable {
             for e in 0..<usedEdges {
                 let edge = plan.edges[e]
                 sPosPtr[e] = edge.scorePos
-                tgtPtr[e] = edge.targetID
+                bucket.targetTokenIDs[e] = edge.targetID
             }
 
             // Clean only previously-dirty padding rows `usedNodes..<prevUsedNodes`
             let prevUsed = bucket.prevUsedNodes
             if usedNodes < prevUsed {
                 for slot in usedNodes..<prevUsed {
-                    idsPtr[slot] = pad
                     posPtr[slot] = 0
                     let rowOff = slot * bSeqLen
                     maskPtr[rowOff] = zero16
                     for col in 1..<prevUsed { maskPtr[rowOff + col] = negInf }
                 }
             }
-            // Ensure ids/pos for remaining pad slots are clean (cheap O(L) linear writes)
             for slot in max(usedNodes, prevUsed)..<bSeqLen {
-                idsPtr[slot] = pad
                 posPtr[slot] = 0
+            }
+
+            // Zero-copy mmap embedding lookup directly into inputs_embeds [1, L, D]
+            bucket.nodeTokenIDs.withUnsafeBufferPointer { idsBuf in
+                if let base = idsBuf.baseAddress {
+                    embedTable.fillInputEmbeddings(
+                        tokenIDs: base,
+                        usedNodes: usedNodes,
+                        clearUpTo: prevUsed,
+                        into: bucket.embedsArray
+                    )
+                }
             }
             bucket.prevUsedNodes = usedNodes
 
             // Pad remaining edge slots
             for e in usedEdges..<bMaxEdges {
                 sPosPtr[e] = 0
-                tgtPtr[e] = 0
+                bucket.targetTokenIDs[e] = 0
             }
 
             let ok: Bool = autoreleasepool {
                 guard let outProvider = try? bucket.model.prediction(from: bucket.inputProvider),
-                      let lpArray = outProvider.featureValue(for: "tok_logp")?.multiArrayValue else {
+                      let hSelArray = outProvider.featureValue(for: "h_sel")?.multiArrayValue,
+                      let lseArray = outProvider.featureValue(for: "total_lse")?.multiArrayValue else {
                     return false
                 }
-                var edgeLPs = Array(repeating: 0.0, count: usedEdges)
-                if lpArray.dataType == .float16 {
-                    let ptr = lpArray.dataPointer.bindMemory(to: Float16.self, capacity: bMaxEdges)
-                    for e in 0..<usedEdges {
-                        let v = Double(ptr[e])
-                        if !v.isFinite { return false }
-                        edgeLPs[e] = v
+                let logitsOK = bucket.targetTokenIDs.withUnsafeBufferPointer { tgtBuf -> Bool in
+                    guard let tgtBase = tgtBuf.baseAddress else { return false }
+                    return bucket.edgeLogitsScratch.withUnsafeMutableBufferPointer { outBuf -> Bool in
+                        guard let outBase = outBuf.baseAddress else { return false }
+                        return embedTable.computeTargetLogits(
+                            hSelArray: hSelArray,
+                            targetIDs: tgtBase,
+                            usedEdges: usedEdges,
+                            outLogits: outBase
+                        )
                     }
-                } else if lpArray.dataType == .float32 {
-                    let ptr = lpArray.dataPointer.bindMemory(to: Float32.self, capacity: bMaxEdges)
+                }
+                guard logitsOK else { return false }
+
+                let lseStride = lseArray.strides.first?.intValue ?? 1
+                var edgeLPs = Array(repeating: 0.0, count: usedEdges)
+                if lseArray.dataType == .float16 {
+                    let ptr = lseArray.dataPointer.bindMemory(to: Float16.self, capacity: max(1, usedEdges * lseStride))
                     for e in 0..<usedEdges {
-                        let v = Double(ptr[e])
-                        if !v.isFinite { return false }
-                        edgeLPs[e] = v
+                        let lse = Double(ptr[e * lseStride])
+                        if !lse.isFinite { return false }
+                        edgeLPs[e] = bucket.edgeLogitsScratch[e] - lse
+                    }
+                } else if lseArray.dataType == .float32 {
+                    let ptr = lseArray.dataPointer.bindMemory(to: Float32.self, capacity: max(1, usedEdges * lseStride))
+                    for e in 0..<usedEdges {
+                        let lse = Double(ptr[e * lseStride])
+                        if !lse.isFinite { return false }
+                        edgeLPs[e] = bucket.edgeLogitsScratch[e] - lse
                     }
                 } else {
                     for e in 0..<usedEdges {
-                        let v = lpArray[e].doubleValue
-                        if !v.isFinite { return false }
-                        edgeLPs[e] = v
+                        let lse = lseArray[e].doubleValue
+                        if !lse.isFinite { return false }
+                        edgeLPs[e] = bucket.edgeLogitsScratch[e] - lse
                     }
                 }
                 for item in plan.candEdges {
@@ -753,16 +940,25 @@ public final class NeuralRescorer: @unchecked Sendable {
     }
 
     private func warmup() {
-        // Warm up every Multi-Function bucket once at startup so first real keystroke hits hot ANE plans.
+        // Warm up the ANE plan once at startup and zero-initialize all padding rows of `embedsArray`
+        // so uninitialized IOSurface/malloc bytes can never introduce NaN/Inf into FP16 attention.
         for bucket in trieBuckets {
-            let idsPtr = bucket.idsArray.dataPointer.bindMemory(to: Int32.self, capacity: bucket.seqLen)
             let posPtr = bucket.posArray.dataPointer.bindMemory(to: Int32.self, capacity: bucket.seqLen)
             let sPosPtr = bucket.scorePosArray.dataPointer.bindMemory(to: Int32.self, capacity: bucket.maxEdges)
-            let tgtPtr = bucket.targetIdsArray.dataPointer.bindMemory(to: Int32.self, capacity: bucket.maxEdges)
-            idsPtr[0] = tokenizer.bosTokenID
-            posPtr[0] = 0
-            sPosPtr[0] = 0
-            tgtPtr[0] = tokenizer.bosTokenID
+            for i in 0..<bucket.seqLen { posPtr[i] = 0 }
+            for e in 0..<bucket.maxEdges { sPosPtr[e] = 0 }
+            bucket.nodeTokenIDs[0] = tokenizer.bosTokenID
+            bucket.nodeTokenIDs.withUnsafeBufferPointer { idsBuf in
+                if let base = idsBuf.baseAddress {
+                    embedTable.fillInputEmbeddings(
+                        tokenIDs: base,
+                        usedNodes: 1,
+                        clearUpTo: bucket.seqLen,
+                        into: bucket.embedsArray
+                    )
+                }
+            }
+            bucket.prevUsedNodes = 1
             autoreleasepool {
                 _ = try? bucket.model.prediction(from: bucket.inputProvider)
             }

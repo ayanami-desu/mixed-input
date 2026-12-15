@@ -10,6 +10,10 @@ HOTWORDS_DST="${APP_SUPPORT}/hotwords.yaml"
 IME_INSTALL_DIR="${HOME}/Library/Input Methods"
 RIME_ICE_DIR="${REPO_ROOT}/ml/build/rime-ice"
 RIME_WANXIANG_DIR="${REPO_ROOT}/ml/build/rime-wanxiang"
+DERIVED_DATA="${REPO_ROOT}/macos/.build/DerivedData"
+WX_ZIP=""
+
+trap 'rm -rf "${DERIVED_DATA}" "${WX_ZIP}"' EXIT
 
 echo "=== [1/6] 检查前置依赖 ==="
 for cmd in git python3 xcodebuild xcodegen curl unzip; do
@@ -47,10 +51,6 @@ if [ -f "${REPO_ROOT}/ml/build/en_expanded_vocab.tsv" ]; then
   GENERAL_EN_ARGS=(--general-en-dict "${REPO_ROOT}/ml/build/en_expanded_vocab.tsv")
 fi
 
-if [ -f "${APP_SUPPORT}/lexicon.sqlite" ] && [ ! -f "${APP_SUPPORT}/user.sqlite" ]; then
-  echo "检测到旧版 lexicon.sqlite，将保留其中的 user_freq / user_context_margin 供首次启动自动迁移至 user.sqlite。"
-fi
-
 PYTHONPATH="${REPO_ROOT}/ml/src" python3 -m mixed_ml.lexicon_compiler \
   --binary-output "${APP_SUPPORT}/lexicon.bin" \
   --scheme "${REPO_ROOT}/config/shuangpin/xiaohe.json" \
@@ -72,14 +72,21 @@ echo "=== [3/6] 生成 Xcode 工程 (XcodeGen) ==="
 cd "${REPO_ROOT}/macos"
 xcodegen generate
 
-echo "=== [4/6] 编译 Release 版 MixedInputApp (外壳 + XPC 独立引擎) ==="
-DERIVED_DATA="${REPO_ROOT}/macos/.build/DerivedData"
+SIGN_IDENTITY="${MIXEDINPUT_CODESIGN_IDENTITY:-}"
+if [ -z "${SIGN_IDENTITY}" ]; then
+  SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(MixedInput Dev\)".*/\1/p' | head -1 || true)"
+fi
+if [ -z "${SIGN_IDENTITY}" ]; then
+  SIGN_IDENTITY="-"
+fi
+
+echo "=== [4/6] 编译 Release 版 MixedInputApp (外壳 + XPC 独立引擎, 签名: ${SIGN_IDENTITY}) ==="
 xcodebuild \
   -project MixedInput.xcodeproj \
   -scheme MixedInputApp \
   -configuration Release \
   -derivedDataPath "${DERIVED_DATA}" \
-  CODE_SIGN_IDENTITY="-" \
+  CODE_SIGN_IDENTITY="${SIGN_IDENTITY}" \
   CODE_SIGN_STYLE=Manual \
   DEVELOPMENT_TEAM="" \
   build
@@ -89,12 +96,21 @@ if [ ! -d "${BUILT_APP}" ]; then
   echo "未找到构建产物: ${BUILT_APP}"
   exit 1
 fi
+if [ -d "${BUILT_APP}/Contents/XPCServices/MixedInputEngine.xpc" ]; then
+  codesign --force --sign "${SIGN_IDENTITY}" "${BUILT_APP}/Contents/XPCServices/MixedInputEngine.xpc"
+fi
+if [ -d "${BUILT_APP}/Contents/Helpers/MixedInputManager.app" ]; then
+  codesign --force --sign "${SIGN_IDENTITY}" "${BUILT_APP}/Contents/Helpers/MixedInputManager.app"
+fi
+codesign --force --sign "${SIGN_IDENTITY}" "${BUILT_APP}"
+codesign --verify --deep --strict "${BUILT_APP}"
 
 echo "=== [5/6] 就地安装至 ${IME_INSTALL_DIR}/MixedInput.app ==="
 # In-place ditto avoids momentarily deleting the bundle, which would cause HIToolbox
 # to purge MixedInput from AppleEnabledInputSources; clear stale Contents subdirs first.
 rm -rf "${IME_INSTALL_DIR}/MixedInput.app/Contents/_CodeSignature" \
        "${IME_INSTALL_DIR}/MixedInput.app/Contents/Helpers" \
+       "${IME_INSTALL_DIR}/MixedInput.app/Contents/XPCServices" \
        "${IME_INSTALL_DIR}/MixedInput.app/Contents/Resources"
 ditto "${BUILT_APP}" "${IME_INSTALL_DIR}/MixedInput.app"
 LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
@@ -127,7 +143,7 @@ echo "1. 打开【系统设置 → 键盘 → 输入法】添加 MixedInput；�
 echo "2. 仍不可见时注销并重新登录 macOS（或重启）作为兜底。"
 echo "3. 如需深度前文上下文，请点击输入法菜单栏中的【开启辅助功能权限】。"
 echo "4. 只读二进制词库: ${APP_SUPPORT}/lexicon.bin"
-echo "5. 个人记忆库: ${APP_SUPPORT}/user.sqlite（首次启动自动迁移旧 lexicon.sqlite）"
+echo "5. 个人记忆库: ${APP_SUPPORT}/user.sqlite"
 echo "6. 用户热词路径: ${HOTWORDS_DST}"
 echo "7. 端侧两阶段神经流式模型目录: ${APP_SUPPORT}/models/neural"
-echo "   (decoder.mlmodelc, rescorer.mlmodelc, decoder_lexicon.bin, decoder_vocab.json, calibrator.json, rescorer_tokenizer.json)"
+echo "   (decoder.mlmodelc, rescorer.mlmodelc, rescorer_embed.bin, decoder_lexicon.bin, decoder_vocab.json, calibrator.json, rescorer_tokenizer.json)"

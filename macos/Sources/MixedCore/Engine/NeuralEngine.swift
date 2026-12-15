@@ -157,7 +157,8 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
         userMemory: UserMemory,
         enableSubEditBeam: Bool = true,
         strictAssets: Bool = false,
-        calibratorOverrideURL: URL? = nil
+        calibratorOverrideURL: URL? = nil,
+        loadRescorer: Bool = true
     ) {
         #if canImport(CoreML)
         let decoderURL = modelDirectory.appendingPathComponent("decoder.mlmodelc")
@@ -171,51 +172,40 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
             return nil
         }
 
+        let rescorerModelURL = modelDirectory.appendingPathComponent("rescorer.mlmodelc")
+        let rescorerEmbedURL = modelDirectory.appendingPathComponent("rescorer_embed.bin")
+        let rescorerTokenizerURL = modelDirectory.appendingPathComponent("rescorer_tokenizer.json")
+        if strictAssets {
+            // Fast pre-flight asset validation BEFORE loading CoreML models so incomplete directories fail
+            // immediately without compiling `.mlmodelc` buckets or polluting CoreML E5 bundle caches.
+            guard FileManager.default.fileExists(atPath: lexURL.path),
+                  FileManager.default.fileExists(atPath: calURL.path),
+                  (try? Data(contentsOf: calURL)).flatMap({ try? JSONDecoder().decode(CalibratorConfig.self, from: $0) }) != nil,
+                  (!loadRescorer || (
+                      FileManager.default.fileExists(atPath: rescorerModelURL.path)
+                      && FileManager.default.fileExists(atPath: rescorerEmbedURL.path)
+                      && FileManager.default.fileExists(atPath: rescorerTokenizerURL.path)
+                  )) else {
+                return nil
+            }
+        }
+
         guard FileManager.default.fileExists(atPath: decoderURL.path),
               let vocabData = try? Data(contentsOf: vocabURL),
               let vocabFile = try? JSONDecoder().decode(VocabFile.self, from: vocabData) else {
             return nil
         }
 
+        // Single-bucket Stage-1 decoder: load only the default full-capacity function (`f_128`, 63+1+64),
+        // cutting cold compile & E5 cache by 3x at ~0.1 ms latency delta.
         let cfg = MLModelConfiguration()
         cfg.computeUnits = .cpuAndNeuralEngine
         guard let defaultDecoder = try? MLModel(contentsOf: decoderURL, configuration: cfg),
               let defaultBucket = DecoderBucket(name: "default", model: defaultDecoder) else {
             return nil
         }
-
-        var buckets: [DecoderBucket] = []
-        let requiredBuckets: [(name: String, encLen: Int)] = [
-            ("f_32", 32),
-            ("f_64", 64),
-            ("f_128", 128),
-        ]
-        var seenEncLens = Set<Int>()
-        for item in requiredBuckets {
-            if item.encLen == defaultBucket.encLen {
-                if seenEncLens.insert(defaultBucket.encLen).inserted {
-                    defaultBucket.name = item.name
-                    buckets.append(defaultBucket)
-                }
-                continue
-            }
-            let fnCfg = MLModelConfiguration()
-            fnCfg.computeUnits = .cpuAndNeuralEngine
-            fnCfg.functionName = item.name
-            guard let fnModel = try? MLModel(contentsOf: decoderURL, configuration: fnCfg),
-                  let bucket = DecoderBucket(name: item.name, model: fnModel),
-                  seenEncLens.insert(bucket.encLen).inserted else {
-                return nil
-            }
-            buckets.append(bucket)
-        }
-        guard buckets.count == requiredBuckets.count else {
-            return nil
-        }
-        buckets.sort {
-            if $0.maxKeys != $1.maxKeys { return $0.maxKeys < $1.maxKeys }
-            return $0.encLen < $1.encLen
-        }
+        defaultBucket.name = "f_\(defaultBucket.encLen)"
+        let buckets: [DecoderBucket] = [defaultBucket]
 
         var charMap: [Character: Int32] = [:]
         charMap.reserveCapacity(vocabFile.id_to_tok.count)
@@ -268,12 +258,12 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
         let (lexLoaded, defBg, bgDict, phDict) = Self.loadLexiconBinary(url: lexURL)
         let calConfig = (try? Data(contentsOf: calURL)).flatMap { try? JSONDecoder().decode(CalibratorConfig.self, from: $0) }
         let calLoaded = (calConfig != nil)
-        let rescorerModelURL = modelDirectory.appendingPathComponent("rescorer.mlmodelc")
-        let rescorerTokenizerURL = modelDirectory.appendingPathComponent("rescorer_tokenizer.json")
-        let loadedRescorer = NeuralRescorer(modelURL: rescorerModelURL, tokenizerURL: rescorerTokenizerURL)
+        let loadedRescorer: NeuralRescorer? = loadRescorer
+            ? NeuralRescorer(modelURL: rescorerModelURL, tokenizerURL: rescorerTokenizerURL, embedURL: rescorerEmbedURL)
+            : nil
 
         if strictAssets {
-            guard lexLoaded, calLoaded, loadedRescorer != nil else {
+            guard lexLoaded, calLoaded, (!loadRescorer || loadedRescorer != nil) else {
                 return nil
             }
         }
@@ -313,7 +303,7 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
     }
 
     #if canImport(CoreML)
-    private init?(sharing base: NeuralEngine, fallback: LexiconEngine, userMemory: UserMemory, enableSubEditBeam: Bool) {
+    private init?(sharing base: NeuralEngine, fallback: LexiconEngine, userMemory: UserMemory, enableSubEditBeam: Bool, rescorerOverride: NeuralRescorer?) {
         var sharedBuckets: [DecoderBucket] = []
         sharedBuckets.reserveCapacity(base.loadedDecoderBuckets.count)
         for baseBucket in base.loadedDecoderBuckets {
@@ -325,7 +315,7 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
         guard !sharedBuckets.isEmpty else { return nil }
         self.fallback = fallback
         self.userMemory = userMemory
-        self.rescorer = base.rescorer
+        self.rescorer = rescorerOverride
         self.enableSubEditBeam = enableSubEditBeam
         self.loadedCalibratorFromFile = base.loadedCalibratorFromFile
         self.loadedLexiconBinary = base.loadedLexiconBinary
@@ -352,7 +342,23 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
             sharing: self,
             fallback: fallback,
             userMemory: userMemory,
-            enableSubEditBeam: enableSubEditBeam ?? self.enableSubEditBeam
+            enableSubEditBeam: enableSubEditBeam ?? self.enableSubEditBeam,
+            rescorerOverride: self.rescorer
+        ) ?? self
+        #else
+        return self
+        #endif
+    }
+
+    /// Atomically attach a newly compiled Stage-2 rescorer onto an already-live Stage-1 `NeuralEngine`.
+    public func attaching(rescorer: NeuralRescorer?) -> NeuralEngine {
+        #if canImport(CoreML)
+        return NeuralEngine(
+            sharing: self,
+            fallback: self.fallback,
+            userMemory: self.userMemory,
+            enableSubEditBeam: self.enableSubEditBeam,
+            rescorerOverride: rescorer
         ) ?? self
         #else
         return self

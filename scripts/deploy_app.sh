@@ -11,7 +11,19 @@ BUILT_APP="${DERIVED_DATA}/Build/Products/Release/MixedInputApp.app"
 INSTALLED_APP="${HOME}/Library/Input Methods/MixedInput.app"
 LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
-echo "=== [1/5] 生成工程并编译 Release (ad-hoc 签名) ==="
+trap 'rm -rf "${DERIVED_DATA}"' EXIT
+
+# A stable local signing identity ("MixedInput Dev") keeps TCC/Accessibility grants valid across rebuilds;
+# falls back to ad-hoc ("-") if not yet created via `bash scripts/setup_dev_cert.sh`.
+SIGN_IDENTITY="${MIXEDINPUT_CODESIGN_IDENTITY:-}"
+if [ -z "${SIGN_IDENTITY}" ]; then
+  SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(MixedInput Dev\)".*/\1/p' | head -1 || true)"
+fi
+if [ -z "${SIGN_IDENTITY}" ]; then
+  SIGN_IDENTITY="-"
+fi
+
+echo "=== [1/5] 生成工程并编译 Release (签名: ${SIGN_IDENTITY}) ==="
 cd "${REPO_ROOT}/macos"
 xcodegen generate
 xcodebuild \
@@ -19,7 +31,7 @@ xcodebuild \
   -scheme MixedInputApp \
   -configuration Release \
   -derivedDataPath "${DERIVED_DATA}" \
-  CODE_SIGN_IDENTITY="-" \
+  CODE_SIGN_IDENTITY="${SIGN_IDENTITY}" \
   CODE_SIGN_STYLE=Manual \
   DEVELOPMENT_TEAM="" \
   build
@@ -30,13 +42,13 @@ if [ ! -d "${XPC_IN_BUILD}" ]; then
   echo "ERROR: Missing embedded XPC service at ${XPC_IN_BUILD}" >&2
   exit 1
 fi
-codesign --force --sign - "${XPC_IN_BUILD}"
+codesign --force --sign "${SIGN_IDENTITY}" "${XPC_IN_BUILD}"
 
 HELPER_IN_BUILD="${BUILT_APP}/Contents/Helpers/MixedInputManager.app"
 if [ -d "${HELPER_IN_BUILD}" ]; then
-  codesign --force --sign - "${HELPER_IN_BUILD}"
+  codesign --force --sign "${SIGN_IDENTITY}" "${HELPER_IN_BUILD}"
 fi
-codesign --force --sign - "${BUILT_APP}"
+codesign --force --sign "${SIGN_IDENTITY}" "${BUILT_APP}"
 codesign --verify --deep --strict "${BUILT_APP}"
 
 echo "=== [3/5] 就地安装至 ${INSTALLED_APP} ==="

@@ -119,6 +119,7 @@ def collect_fingerprint(
         for name in (
             "decoder.mlmodelc",
             "rescorer.mlmodelc",
+            "rescorer_embed.bin",
             "decoder_vocab.json",
             "decoder_lexicon.bin",
             "calibrator.json",

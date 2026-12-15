@@ -176,12 +176,13 @@ resolve_control_bin() {
   local src_xpc="${REPO_ROOT}/macos/Sources/MixedCore/XPC/EngineXPCProtocol.swift"
   local src_neural="${REPO_ROOT}/macos/Sources/MixedCore/Engine/NeuralEngine.swift"
   local src_beam="${REPO_ROOT}/macos/Sources/MixedCore/Engine/NeuralEngine+BeamDecoder.swift"
+  local src_rescorer="${REPO_ROOT}/macos/Sources/MixedCore/Decoder/NeuralRescorer.swift"
 
-  if [ -x "${release_bin}" ] && [ "${release_bin}" -nt "${src_main}" ] && [ "${release_bin}" -nt "${src_xpc}" ] && [ "${release_bin}" -nt "${src_neural}" ] && [ "${release_bin}" -nt "${src_beam}" ]; then
+  if [ -x "${release_bin}" ] && [ "${release_bin}" -nt "${src_main}" ] && [ "${release_bin}" -nt "${src_xpc}" ] && [ "${release_bin}" -nt "${src_neural}" ] && [ "${release_bin}" -nt "${src_beam}" ] && [ "${release_bin}" -nt "${src_rescorer}" ]; then
     echo "${release_bin}"
     return 0
   fi
-  if [ -x "${debug_bin}" ] && [ "${debug_bin}" -nt "${src_main}" ] && [ "${debug_bin}" -nt "${src_xpc}" ] && [ "${debug_bin}" -nt "${src_neural}" ] && [ "${debug_bin}" -nt "${src_beam}" ]; then
+  if [ -x "${debug_bin}" ] && [ "${debug_bin}" -nt "${src_main}" ] && [ "${debug_bin}" -nt "${src_xpc}" ] && [ "${debug_bin}" -nt "${src_neural}" ] && [ "${debug_bin}" -nt "${src_beam}" ] && [ "${debug_bin}" -nt "${src_rescorer}" ]; then
     echo "${debug_bin}"
     return 0
   fi
@@ -222,6 +223,44 @@ verify_and_reload_neural() {
   else
     echo "=== [Offline Verify] MixedInputEngine 当前未运行，执行本地 NeuralEngine 完整加载校验 ==="
     "${control_bin}" verify-bundle --models-dir "${MODELS_NEURAL_DIR}" --scheme "${XIAOHE_SCHEME}"
+  fi
+}
+
+TMP_STAGE_DIR=""
+STAGE_XPC=""
+BACKUP_XPC=""
+DERIVED_DATA=""
+
+cleanup_temp_artifacts() {
+  rm -rf "${TMP_STAGE_DIR}" "${STAGE_XPC}" "${BACKUP_XPC}" "${DERIVED_DATA}"
+  rm -f "${MODELS_ROOT}"/.neural.link.$$.* 2>/dev/null || true
+}
+trap cleanup_temp_artifacts EXIT
+
+prune_old_versioned_models() {
+  local keep_a="$1"
+  local keep_b="$2"
+  [ -d "${MODELS_ROOT}" ] || return 0
+  local entry name removed=0
+  for entry in "${MODELS_ROOT}"/neural-*; do
+    [ -d "${entry}" ] || continue
+    [ -L "${entry}" ] && continue
+    name="$(basename "${entry}")"
+    if [ "${name}" = "${keep_a}" ] || [ "${name}" = "${keep_b}" ] || [ "${entry}" = "${keep_a}" ] || [ "${entry}" = "${keep_b}" ]; then
+      continue
+    fi
+    rm -rf "${entry}"
+    removed=$((removed + 1))
+  done
+  if [ "${removed}" -gt 0 ]; then
+    echo "=== [Cleanup] 已清理 ${removed} 个旧版本模型目录（保留当前 + 最近 1 个回滚版本） ==="
+  fi
+}
+
+cleanup_control_e5_cache() {
+  local ctrl_cache="${HOME}/Library/Caches/mixed-engine-control/com.apple.e5rt.e5bundlecache"
+  if [ -d "${ctrl_cache}" ]; then
+    rm -rf "${ctrl_cache}"
   fi
 }
 
@@ -268,10 +307,12 @@ if [ "${MODE}" = "models" ]; then
     # BEFORE touching the live symlink, so first-time E5 compilation (3-13s) never blows RELOAD_TIMEOUT!
     echo "=== [Pre-Warm] 在切换 symlink 前预编译并校验新版本全部 ANE 分桶 ==="
     if ! "${CONTROL_BIN}" verify-bundle --models-dir "${VERSIONED_DIR}" --scheme "${XIAOHE_SCHEME}"; then
+      cleanup_control_e5_cache
       echo "ERROR: 新版本模型包预热校验失败，未修改线上 ${MODELS_NEURAL_DIR}。" >&2
       rm -rf "${VERSIONED_DIR}"
       exit 1
     fi
+    cleanup_control_e5_cache
 
     # 2. Record previous bundle target (models/neural is a versioned symlink).
     if [ -L "${MODELS_NEURAL_DIR}" ]; then
@@ -319,10 +360,12 @@ if [ "${MODE}" = "models" ]; then
   fi
 
   if [ -n "${ACTIVE_VERSIONED_NAME}" ]; then
+    prune_old_versioned_models "${ACTIVE_VERSIONED_NAME}" "${PREV_LINK_TARGET}"
     echo "OK: 原子切换并同步热重载验证通过（bundle=${ACTIVE_VERSIONED_NAME}, MixedInputApp 与 MixedInputEngine 均未重启）。"
   else
     echo "OK: 同步热重载验证通过（engineKind=neural, isReady=true；MixedInputApp 与 MixedInputEngine 均未重启）。"
   fi
+  cleanup_control_e5_cache
   pgrep -fl "MixedInput(App|Engine)" || true
   exit 0
 fi
@@ -337,6 +380,16 @@ DERIVED_DATA="${REPO_ROOT}/macos/.build/DerivedDataXPC"
 BUILT_XPC="${DERIVED_DATA}/Build/Products/Release/MixedInputEngine.xpc"
 
 echo "=== [1/3] 仅编译独立引擎 MixedInputEngine.xpc (Release) ==="
+# A stable local signing identity ("MixedInput Dev") keeps TCC/Accessibility and code identity stable across rebuilds;
+# falls back to ad-hoc ("-") if not yet created via `bash scripts/setup_dev_cert.sh`.
+SIGN_IDENTITY="${MIXEDINPUT_CODESIGN_IDENTITY:-}"
+if [ -z "${SIGN_IDENTITY}" ]; then
+  SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(MixedInput Dev\)".*/\1/p' | head -1 || true)"
+fi
+if [ -z "${SIGN_IDENTITY}" ]; then
+  SIGN_IDENTITY="-"
+fi
+echo "Codesign identity: ${SIGN_IDENTITY}"
 cd "${REPO_ROOT}/macos"
 xcodegen generate
 xcodebuild \
@@ -344,12 +397,12 @@ xcodebuild \
   -scheme MixedInputEngine \
   -configuration Release \
   -derivedDataPath "${DERIVED_DATA}" \
-  CODE_SIGN_IDENTITY="-" \
+  CODE_SIGN_IDENTITY="${SIGN_IDENTITY}" \
   CODE_SIGN_STYLE=Manual \
   DEVELOPMENT_TEAM="" \
   build
 
-codesign --force --sign - "${BUILT_XPC}"
+codesign --force --sign "${SIGN_IDENTITY}" "${BUILT_XPC}"
 codesign --verify --deep --strict "${BUILT_XPC}"
 
 echo "=== [2/3] 原子替换 XPC 引擎包（不触碰 MixedInputApp 主进程） ==="

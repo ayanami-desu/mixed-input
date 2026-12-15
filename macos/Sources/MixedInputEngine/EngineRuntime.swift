@@ -136,11 +136,100 @@ final class EngineRuntime: @unchecked Sendable {
             }
         }
 
-        rebuildEngineLocked()
-        stateLock.withLock { isBootstrapped = true }
-        refreshWorkspaceAsync()
+        // Progressive non-blocking bootstrap:
+        // 1) Mount lightweight LexiconEngine immediately (<1 ms) so typing is never blocked even on a cold E5 compile.
+        // 2) Upgrade to Stage-1 Neural Decoder (~1-2 s cold / ~0.1 s warm), then Stage-2 Rescorer in place on lifecycleQueue.
+        let initialFallback = makeFallbackEngineLocked()
+        stateLock.withLock {
+            activeEngine = initialFallback
+            engineKind = "lexicon"
+            isBootstrapped = true
+        }
+        let fastMs = Double(DispatchTime.now().uptimeNanoseconds &- t0) / 1_000_000.0
+        logger.notice("MixedInputEngine fast-ready (pid=\(getpid()), engine=lexicon, ms=\(fastMs, format: .fixed(precision: 1)))")
 
-        let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds &- t0) / 1_000_000.0
+        // Signal bootstrapGroup now via caller defer? Actually performInitialBootstrap returns right after
+        // scheduling the neural upgrade on lifecycleQueue so waitUntilReady() returns immediately.
+        lifecycleQueue.async { [weak self] in
+            guard let self else { return }
+            self.upgradeToNeuralProgressiveLocked(bootStartNs: t0)
+            self.refreshWorkspaceAsync()
+        }
+    }
+
+    private func makeFallbackEngineLocked() -> LexiconEngine? {
+        guard let scheme, let lexicon, let userMemory else { return nil }
+        let snap = stateLock.withLock { settings }
+        let formatter = MixedTextFormatter(settings: snap.formattingSettings)
+        return LexiconEngine(
+            scheme: scheme,
+            lexicon: lexicon,
+            mmapLexicon: mmapLexicon,
+            userMemory: userMemory,
+            formatter: formatter,
+            enableFuzzyTyping: snap.enableFuzzyTyping
+        )
+    }
+
+    private func upgradeToNeuralProgressiveLocked(bootStartNs: UInt64) {
+        guard let userMemory, let fallbackEngine = makeFallbackEngineLocked() else { return }
+        let snap = stateLock.withLock { settings }
+        let neuralDir = SettingsStore.neuralModelsDirectoryURL
+        let prefs = UserDefaults(suiteName: "io.mixedinput.preferences")
+        let disableNeural = (prefs?.bool(forKey: "DisableNeuralEngine") ?? false)
+            || UserDefaults.standard.bool(forKey: "DisableNeuralEngine")
+        let hasNeuralDecoder = FileManager.default.fileExists(
+            atPath: neuralDir.appendingPathComponent("decoder.mlmodelc").path
+        )
+        guard !disableNeural, hasNeuralDecoder else {
+            let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds &- bootStartNs) / 1_000_000.0
+            logger.notice("MixedInputEngine bootstrapped (pid=\(getpid()), engine=lexicon, ms=\(elapsedMs, format: .fixed(precision: 1)))")
+            return
+        }
+
+        // Stage 1: Load single-bucket neural decoder first so neural decoding goes live immediately.
+        guard let stage1Engine = NeuralEngine(
+            modelDirectory: neuralDir,
+            fallback: fallbackEngine,
+            userMemory: userMemory,
+            enableSubEditBeam: snap.enableFuzzyTyping,
+            loadRescorer: false
+        ) else {
+            let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds &- bootStartNs) / 1_000_000.0
+            logger.notice("MixedInputEngine bootstrapped (pid=\(getpid()), engine=lexicon, ms=\(elapsedMs, format: .fixed(precision: 1)))")
+            return
+        }
+
+        stateLock.withLock {
+            activeEngine = stage1Engine
+            engineKind = "neural"
+        }
+        sessionHost.invalidateCache()
+        let stage1Ms = Double(DispatchTime.now().uptimeNanoseconds &- bootStartNs) / 1_000_000.0
+        logger.notice("MixedInputEngine Stage-1 neural ready (pid=\(getpid()), buckets=\(stage1Engine.decoderBuckets.joined(separator: ","), privacy: .public), ms=\(stage1Ms, format: .fixed(precision: 1)))")
+
+        // Stage 2: Load single-bucket pure-ANE rescorer and atomically attach it.
+        let rescorerModelURL = neuralDir.appendingPathComponent("rescorer.mlmodelc")
+        let rescorerEmbedURL = neuralDir.appendingPathComponent("rescorer_embed.bin")
+        let rescorerTokenizerURL = neuralDir.appendingPathComponent("rescorer_tokenizer.json")
+        if let rescorer = NeuralRescorer(
+            modelURL: rescorerModelURL,
+            tokenizerURL: rescorerTokenizerURL,
+            embedURL: rescorerEmbedURL
+        ) {
+            let fullNeural = stage1Engine.attaching(rescorer: rescorer)
+            stateLock.withLock {
+                activeEngine = fullNeural
+                engineKind = "neural"
+            }
+            sessionHost.invalidateCache()
+            let activeBucketCount = fullNeural.decoderBuckets.count + fullNeural.rescorerBuckets.count
+            pruneStaleE5BundleCachesAsync(activeBucketCount: activeBucketCount)
+        } else {
+            pruneStaleE5BundleCachesAsync(activeBucketCount: stage1Engine.decoderBuckets.count)
+        }
+
+        let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds &- bootStartNs) / 1_000_000.0
         let kind = stateLock.withLock { engineKind }
         logger.notice("MixedInputEngine bootstrapped (pid=\(getpid()), engine=\(kind, privacy: .public), ms=\(elapsedMs, format: .fixed(precision: 1)))")
     }
@@ -231,6 +320,64 @@ final class EngineRuntime: @unchecked Sendable {
         stateLock.withLock {
             activeEngine = builtEngine
             engineKind = kind
+        }
+        if let neural = builtEngine as? NeuralEngine {
+            let activeBucketCount = neural.decoderBuckets.count + neural.rescorerBuckets.count
+            pruneStaleE5BundleCachesAsync(activeBucketCount: activeBucketCount)
+        }
+    }
+
+    /// Reap superseded CoreML E5 bundle cache generations (e.g. after binary re-sign or model swap)
+    /// while strictly preserving the active generation (`activeBucketCount * 2` newest entries).
+    private func pruneStaleE5BundleCachesAsync(activeBucketCount: Int) {
+        let keepCount = max(4, activeBucketCount * 2)
+        workspaceQueue.async { [logger] in
+            let fm = FileManager.default
+            guard let bundleID = Bundle.main.bundleIdentifier, !bundleID.isEmpty,
+                  let cachesDir = fm.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+                return
+            }
+            let e5Root = cachesDir
+                .appendingPathComponent(bundleID, isDirectory: true)
+                .appendingPathComponent("com.apple.e5rt.e5bundlecache", isDirectory: true)
+            guard let osDirs = try? fm.contentsOfDirectory(
+                at: e5Root,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            ) else {
+                return
+            }
+            var removedCount = 0
+            for osDir in osDirs {
+                guard (try? osDir.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true,
+                      let entries = try? fm.contentsOfDirectory(
+                          at: osDir,
+                          includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey],
+                          options: [.skipsHiddenFiles]
+                      ) else {
+                    continue
+                }
+                let bundleDirs: [(url: URL, mtime: Date)] = entries.compactMap { url in
+                    guard let vals = try? url.resourceValues(forKeys: [.isDirectoryKey, .contentModificationDateKey]),
+                          vals.isDirectory == true,
+                          let mtime = vals.contentModificationDate else {
+                        return nil
+                    }
+                    return (url, mtime)
+                }
+                guard bundleDirs.count > keepCount else { continue }
+                let sorted = bundleDirs.sorted { $0.mtime > $1.mtime }
+                guard let newestMtime = sorted.first?.mtime else { continue }
+                let staleCutoff = newestMtime.addingTimeInterval(-120.0)
+                for stale in sorted.dropFirst(keepCount) where stale.mtime < staleCutoff {
+                    if (try? fm.removeItem(at: stale.url)) != nil {
+                        removedCount += 1
+                    }
+                }
+            }
+            if removedCount > 0 {
+                logger.notice("Pruned \(removedCount) stale E5 bundle cache directories (kept newest \(keepCount))")
+            }
         }
     }
 

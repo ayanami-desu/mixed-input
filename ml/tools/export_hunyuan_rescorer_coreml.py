@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """
-Export a (vocab-pruned) Hunyuan-0.5B (16L or 24L) Causal LM checkpoint to an Apple Neural Engine
-(CPU_AND_NE) CoreML Packed-Trie Rescorer (`rescorer.mlmodelc`) using LUT6 palettization or INT8.
+Export a (vocab-pruned) Hunyuan-0.5B (16L or 24L) Causal LM checkpoint to a pure Apple Neural Engine
+(CPU_AND_NE) CoreML Packed-Trie Rescorer (`rescorer.mlmodelc`) + zero-copy mmap embedding table
+(`rescorer_embed.bin`), using LUT6 palettization or INT8.
 
 Architecture details matched 1:1 with HuggingFace HunYuanDenseV1ForCausalLM:
-  - Tied input embedding & lm_head (`embed_tokens.weight`, no sqrt(dim) scaling)
+  - Tied input embedding & lm_head (`embed_tokens.weight`, no sqrt(dim) scaling) exported outside CoreML
+    as per-row symmetric INT8 + FP16 scales (`rescorer_embed.bin`, format MXEMB01) so CoreML never splits
+    the graph into CPU BNNS partitions or duplicates 236 MB FP16 embedding copies in E5 bundle cache.
   - 2 RMSNorms per layer (`input_layernorm`, `post_attention_layernorm`) + QK-Norm
     (`query_layernorm`, `key_layernorm`) applied AFTER RoPE (exact HunYuanDenseV1Attention order!)
   - NTK-aware RoPE (`base = rope_theta * (alpha ** (head_dim / (head_dim - 2)))`)
   - SwiGLU MLP (`down_proj(silu(gate_proj(h)) * up_proj(h))`)
   - Compact FP16 `LogZMLP` predicting `logsumexp(W_emb @ h)` so runtime avoids giant V-axis matmul
-  - 4-bucket Multi-Function weight-shared export (`f_48_32`, `f_64_40`, `f_80_48`, `f_96_64`)
+  - Single-bucket pure-ANE export by default (`64:48`), with optional Multi-Function export if >=2 buckets given
   - LUT6 (`palettize_weights`, nbits=6, native M1 Pro ANE!) or INT8 (`linear_quantize_weights`)
 """
 
@@ -23,6 +26,7 @@ import math
 import multiprocessing as mp
 import os
 import shutil
+import struct
 import subprocess
 import time
 from pathlib import Path
@@ -149,14 +153,18 @@ class LogZMLP(nn.Module):
 
 
 class HunyuanPackedTrieCoreML(nn.Module):
-    """Exact Hunyuan-0.5B Packed-Trie rescorer for CoreML ANE (`B=1, L=seq_len, K=cand_tokens`)."""
+    """Pure-ANE Hunyuan-0.5B Packed-Trie rescorer for CoreML (`B=1, L=seq_len, K=cand_tokens`).
+
+    Token embeddings are looked up externally via `rescorer_embed.bin` (zero-copy mmap INT8+FP16),
+    keeping the entire CoreML graph 100% on ANE with zero BNNS embedding duplication.
+    """
 
     def __init__(
         self,
         cfg: Dict,
         logz_head_sd: Dict[str, torch.Tensor],
         seq_len: int = 64,
-        cand_tokens: int = 40,
+        cand_tokens: int = 48,
     ):
         super().__init__()
         vocab_size = int(cfg["vocab_size"])
@@ -173,12 +181,10 @@ class HunyuanPackedTrieCoreML(nn.Module):
 
         self.seq_len = seq_len
         self.cand_tokens = cand_tokens
+        self.dim = dim
         self.head_dim = head_dim
         self.vocab_size = vocab_size
-        # Pad embedding rows to a multiple of 16 for clean CoreML per-channel INT8 gather alignment.
-        self.padded_vocab_size = ((vocab_size + 15) // 16) * 16
 
-        self.embed_tokens = nn.Embedding(self.padded_vocab_size, dim)
         self.layers = nn.ModuleList([
             HunyuanCoreMLBlock(
                 seq_len=seq_len,
@@ -202,9 +208,6 @@ class HunyuanPackedTrieCoreML(nn.Module):
         self.register_buffer("rope_sin", sin, persistent=False)
 
     def load_hf_state_dict(self, sd: Dict[str, torch.Tensor]) -> None:
-        # Fill any unused padding rows with a tiny non-zero constant so per-channel INT8 never divides 0/0.
-        self.embed_tokens.weight.data.fill_(1e-3)
-        self.embed_tokens.weight.data[: self.vocab_size].copy_(sd["model.embed_tokens.weight"].float())
         self.norm.weight.data.copy_(sd["model.norm.weight"].float())
         for i, layer in enumerate(self.layers):
             p = f"model.layers.{i}"
@@ -222,13 +225,12 @@ class HunyuanPackedTrieCoreML(nn.Module):
 
     def forward(
         self,
-        input_ids: torch.Tensor,
+        inputs_embeds: torch.Tensor,
         position_ids: torch.Tensor,
         attn_mask: torch.Tensor,
         score_pos: torch.Tensor,
-        target_ids: torch.Tensor,
-    ) -> torch.Tensor:
-        x = self.embed_tokens(input_ids)
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        x = inputs_embeds
         cos = torch.index_select(self.rope_cos, 0, position_ids).reshape(1, 1, self.seq_len, self.head_dim)
         sin = torch.index_select(self.rope_sin, 0, position_ids).reshape(1, 1, self.seq_len, self.head_dim)
 
@@ -237,10 +239,59 @@ class HunyuanPackedTrieCoreML(nn.Module):
 
         x = self.norm(x)
         h_sel = torch.index_select(x.squeeze(0), 0, score_pos)
-        tgt_emb = self.embed_tokens(target_ids)
-        tgt_logits = (h_sel * tgt_emb).sum(dim=-1)
         total_lse = self.logz_head(h_sel)
-        return tgt_logits - total_lse
+        return h_sel, total_lse
+
+
+EMBED_MAGIC = b"MXEMB01\x00"
+EMBED_VERSION = 1
+EMBED_DTYPE_INT8_SYM_FP16_SCALE = 1
+
+
+def export_embedding_binary(embed_weight: torch.Tensor, out_path: Path) -> Tuple[np.ndarray, np.ndarray]:
+    """Export `[V, D]` tied embedding table as 64-byte aligned symmetric per-row INT8 + FP16 scale."""
+    w_f32 = embed_weight.detach().float().cpu().numpy()
+    vocab_size, hidden_dim = w_f32.shape
+    max_abs = np.max(np.abs(w_f32), axis=1)
+    scales_f16 = np.where(max_abs > 0.0, max_abs / 127.0, 0.0).astype("<f2")
+    scales_f32 = scales_f16.astype(np.float32)[:, None]
+    safe_scales = np.where(scales_f32 > 0.0, scales_f32, 1.0)
+    q_i8 = np.where(
+        scales_f32 > 0.0,
+        np.clip(np.rint(w_f32 / safe_scales), -127, 127),
+        0.0,
+    ).astype(np.int8)
+
+    scales_offset = 64
+    scales_bytes = scales_f16.tobytes()
+    scales_pad = (64 - (len(scales_bytes) % 64)) % 64
+    weights_offset = scales_offset + len(scales_bytes) + scales_pad
+
+    header = struct.pack(
+        "<8sIIIIQQ24s",
+        EMBED_MAGIC,
+        EMBED_VERSION,
+        vocab_size,
+        hidden_dim,
+        EMBED_DTYPE_INT8_SYM_FP16_SCALE,
+        scales_offset,
+        weights_offset,
+        b"\x00" * 24,
+    )
+    assert len(header) == 64
+    with open(out_path, "wb") as f:
+        f.write(header)
+        f.write(scales_bytes)
+        if scales_pad:
+            f.write(b"\x00" * scales_pad)
+        f.write(q_i8.tobytes())
+    return q_i8, scales_f16
+
+
+def lookup_quantized_embeddings(q_i8: np.ndarray, scales_f16: np.ndarray, ids: np.ndarray) -> np.ndarray:
+    rows = q_i8[ids].astype(np.float32)
+    sc = scales_f16[ids].astype(np.float32)[..., None]
+    return rows * sc
 
 
 def load_safetensors_dir(ckpt_dir: Path) -> Dict[str, torch.Tensor]:
@@ -295,22 +346,30 @@ def convert_single_bucket(
 ) -> Tuple[ct.models.MLModel, torch.Tensor, Tuple[torch.Tensor, ...]]:
     bos_id = int(cfg.get("bos_token_id", 120000))
     pad_id = int(cfg.get("pad_token_id", 120002))
+    dim = int(cfg["hidden_size"])
     model = HunyuanPackedTrieCoreML(cfg, logz_head_sd=logz_sd, seq_len=L, cand_tokens=K).eval()
     model.load_hf_state_dict(sd)
     test_ids, test_pos, test_mask, score_pos, target_ids, seq_a = build_test_sample(L, K, bos_id, pad_id)
-    pt_out = model(test_ids, test_pos, test_mask, score_pos, target_ids)
 
-    traced = torch.jit.trace(model, (test_ids, test_pos, test_mask, score_pos, target_ids))
+    embed_w = sd["model.embed_tokens.weight"].float()
+    test_embeds = F.embedding(test_ids.long(), embed_w)
+    pt_h_sel, pt_lse = model(test_embeds, test_pos, test_mask, score_pos)
+    pt_tgt_emb = F.embedding(target_ids.long(), embed_w)
+    pt_out = (pt_h_sel * pt_tgt_emb).sum(dim=-1) - pt_lse
+
+    traced = torch.jit.trace(model, (test_embeds, test_pos, test_mask, score_pos))
     ml = ct.convert(
         traced,
         inputs=[
-            ct.TensorType(name="input_ids", shape=(1, L), dtype=np.int32),
+            ct.TensorType(name="inputs_embeds", shape=(1, L, dim), dtype=np.float16),
             ct.TensorType(name="position_ids", shape=(L,), dtype=np.int32),
             ct.TensorType(name="attn_mask", shape=(1, 1, L, L), dtype=np.float16),
             ct.TensorType(name="score_pos", shape=(K,), dtype=np.int32),
-            ct.TensorType(name="target_ids", shape=(K,), dtype=np.int32),
         ],
-        outputs=[ct.TensorType(name="tok_logp")],
+        outputs=[
+            ct.TensorType(name="h_sel", dtype=np.float16),
+            ct.TensorType(name="total_lse", dtype=np.float16),
+        ],
         compute_precision=ct.precision.FLOAT16,
         minimum_deployment_target=ct.target.macOS15,
         compute_units=ct.ComputeUnit.CPU_AND_NE,
@@ -324,8 +383,7 @@ def convert_single_bucket(
             op_name_cfgs[op.name] = None
 
     if quant == "lut6":
-        # Transformer linear layers -> native M1 Pro ANE LUT6 (6-bit k-means, seeded for Multi-Function dedup);
-        # Embedding gather table -> INT8 per-channel (8-bit precision, 10x faster export, zero ANE latency cost);
+        # Transformer linear layers -> native M1 Pro ANE LUT6 (6-bit k-means, seeded for deterministic dedup);
         # LogZMLP (final 4 linear ops) -> exact FP16.
         np.random.seed(42)
         op_cfg = cto.OpPalettizerConfig(
@@ -337,20 +395,9 @@ def convert_single_bucket(
         )
         opt_cfg = cto.OptimizationConfig(
             global_config=op_cfg,
-            op_type_configs={"gather": None},
             op_name_configs=op_name_cfgs if op_name_cfgs else None,
         )
         qml = cto.palettize_weights(ml, config=opt_cfg)
-        emb_int8_cfg = cto.OpLinearQuantizerConfig(
-            mode="linear_symmetric",
-            dtype="int8",
-            granularity="per_channel",
-            weight_threshold=65536,
-        )
-        qml = cto.linear_quantize_weights(
-            qml,
-            config=cto.OptimizationConfig(op_type_configs={"gather": emb_int8_cfg}),
-        )
     elif quant == "int8":
         op_cfg = cto.OpLinearQuantizerConfig(
             mode="linear_symmetric",
@@ -386,11 +433,11 @@ def _worker_export_bucket(args_tuple: Tuple[str, str, int, int, str, str]) -> Tu
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--ckpt", required=True, help="Hunyuan HF checkpoint directory")
-    ap.add_argument("--out-dir", required=True, help="Output directory for rescorer.mlmodelc & rescorer_tokenizer.json")
-    ap.add_argument("--buckets", type=str, default="48:32,64:40,80:48,96:64")
+    ap.add_argument("--out-dir", required=True, help="Output directory for rescorer.mlmodelc, rescorer_embed.bin & rescorer_tokenizer.json")
+    ap.add_argument("--buckets", type=str, default="64:48", help="Single bucket (e.g. 64:48) or comma-separated Multi-Function buckets")
     ap.add_argument("--quantize", choices=["lut6", "int8"], default="lut6")
     ap.add_argument("--logz-head", type=str, required=True, help="Path to distilled LogZMLP .pt state_dict")
-    ap.add_argument("--workers", type=int, default=4, help="Parallel bucket worker processes (default: 4)")
+    ap.add_argument("--workers", type=int, default=4, help="Parallel bucket worker processes when >=2 buckets")
     args = ap.parse_args()
 
     ckpt_dir = Path(args.ckpt)
@@ -407,48 +454,61 @@ def main() -> None:
     for part in args.buckets.split(","):
         l_s, k_s = part.strip().split(":")
         buckets.append((int(l_s), int(k_s)))
-    if len(buckets) < 2:
-        raise ValueError("Multi-Function export requires at least 2 buckets (default: 48:32,64:40,80:48,96:64)")
+    if not buckets:
+        raise ValueError("At least 1 bucket is required (e.g. 64:48)")
 
-    mode_str = f"{args.quantize.upper()}+LogZHead"
-    print(f"[Export] Hunyuan-{cfg['num_hidden_layers']}L {mode_str} (V={vocab_size}) buckets={buckets} workers={args.workers} -> {out_dir}", flush=True)
+    mode_str = f"{args.quantize.upper()}+PureANE+ExtEmbed+LogZHead"
+    print(f"[Export] Hunyuan-{cfg['num_hidden_layers']}L {mode_str} (V={vocab_size}) buckets={buckets} -> {out_dir}", flush=True)
+
+    sd = load_safetensors_dir(ckpt_dir)
+    embed_bin_path = out_dir / "rescorer_embed.bin"
+    q_i8, scales_f16 = export_embedding_binary(sd["model.embed_tokens.weight"], embed_bin_path)
+    embed_mb = embed_bin_path.stat().st_size / (1024 * 1024)
+    print(f"[Export] Wrote {embed_bin_path.name} ({embed_mb:.2f} MB, shape={q_i8.shape}, symmetric INT8+FP16 scale)", flush=True)
 
     pkg_path = out_dir / "rescorer.mlpackage"
     if pkg_path.exists():
         shutil.rmtree(pkg_path)
 
     tmp_pkgs: List[Tuple[str, int, int, Path, torch.Tensor, Tuple]] = []
-    if args.workers > 1:
-        jobs = [
-            (str(ckpt_dir), str(args.logz_head), L, K, args.quantize, str(out_dir / f"_tmp_f_{L}_{K}.mlpackage"))
-            for L, K in buckets
-        ]
-        ctx = mp.get_context("spawn")
-        with ProcessPoolExecutor(max_workers=min(args.workers, len(buckets)), mp_context=ctx) as ex:
-            results = list(ex.map(_worker_export_bucket, jobs))
-        for fn_name, L, K, save_str, pt_np in results:
-            test_bundle = build_test_sample(L, K, bos_id, pad_id)
-            tmp_pkgs.append((fn_name, L, K, Path(save_str), torch.from_numpy(pt_np), test_bundle))
+    if len(buckets) == 1:
+        L, K = buckets[0]
+        fn_name = f"f_{L}_{K}"
+        print(f"[Export] Converting single pure-ANE bucket {fn_name} (L={L}, K={K})...", flush=True)
+        qml, pt_out, test_bundle = convert_single_bucket(cfg, sd, L, K, logz_sd, args.quantize)
+        qml.save(str(pkg_path))
+        tmp_pkgs.append((fn_name, L, K, pkg_path, pt_out, test_bundle))
     else:
-        sd = load_safetensors_dir(ckpt_dir)
-        for L, K in buckets:
-            fn_name = f"f_{L}_{K}"
-            print(f"[Export] Converting bucket {fn_name} (L={L}, K={K})...", flush=True)
-            qml, pt_out, test_bundle = convert_single_bucket(cfg, sd, L, K, logz_sd, args.quantize)
-            b_pkg = out_dir / f"_tmp_{fn_name}.mlpackage"
-            if b_pkg.exists():
-                shutil.rmtree(b_pkg)
-            qml.save(str(b_pkg))
-            tmp_pkgs.append((fn_name, L, K, b_pkg, pt_out, test_bundle))
+        if args.workers > 1:
+            jobs = [
+                (str(ckpt_dir), str(args.logz_head), L, K, args.quantize, str(out_dir / f"_tmp_f_{L}_{K}.mlpackage"))
+                for L, K in buckets
+            ]
+            ctx = mp.get_context("spawn")
+            with ProcessPoolExecutor(max_workers=min(args.workers, len(buckets)), mp_context=ctx) as ex:
+                results = list(ex.map(_worker_export_bucket, jobs))
+            for fn_name, L, K, save_str, pt_np in results:
+                test_bundle = build_test_sample(L, K, bos_id, pad_id)
+                tmp_pkgs.append((fn_name, L, K, Path(save_str), torch.from_numpy(pt_np), test_bundle))
+        else:
+            for L, K in buckets:
+                fn_name = f"f_{L}_{K}"
+                print(f"[Export] Converting bucket {fn_name} (L={L}, K={K})...", flush=True)
+                qml, pt_out, test_bundle = convert_single_bucket(cfg, sd, L, K, logz_sd, args.quantize)
+                b_pkg = out_dir / f"_tmp_{fn_name}.mlpackage"
+                if b_pkg.exists():
+                    shutil.rmtree(b_pkg)
+                qml.save(str(b_pkg))
+                tmp_pkgs.append((fn_name, L, K, b_pkg, pt_out, test_bundle))
 
-    desc = ct.utils.MultiFunctionDescriptor()
-    for fn_name, L, K, b_pkg, _, _ in tmp_pkgs:
-        desc.add_function(str(b_pkg), src_function_name="main", target_function_name=fn_name)
-    desc.default_function_name = tmp_pkgs[-1][0]
-    print(f"[Export] Merging {len(buckets)} functions with shared weights (default={desc.default_function_name})...", flush=True)
-    ct.utils.save_multifunction(desc, str(pkg_path))
-    for _, _, _, b_pkg, _, _ in tmp_pkgs:
-        shutil.rmtree(b_pkg)
+        desc = ct.utils.MultiFunctionDescriptor()
+        for fn_name, L, K, b_pkg, _, _ in tmp_pkgs:
+            desc.add_function(str(b_pkg), src_function_name="main", target_function_name=fn_name)
+        desc.default_function_name = tmp_pkgs[-1][0]
+        print(f"[Export] Merging {len(buckets)} functions with shared weights (default={desc.default_function_name})...", flush=True)
+        ct.utils.save_multifunction(desc, str(pkg_path))
+        for _, _, _, b_pkg, _, _ in tmp_pkgs:
+            shutil.rmtree(b_pkg)
 
     mlmodelc_path = out_dir / "rescorer.mlmodelc"
     if mlmodelc_path.exists():
@@ -461,18 +521,29 @@ def main() -> None:
         shutil.copy2(tok_src, out_dir / "rescorer_tokenizer.json")
 
     size_mb = dir_size_mb(mlmodelc_path)
-    print(f"[Export] Compiled {mlmodelc_path} | Size = {size_mb:.2f} MB", flush=True)
+    print(f"[Export] Compiled {mlmodelc_path} | Size = {size_mb:.2f} MB (+ {embed_mb:.2f} MB rescorer_embed.bin)", flush=True)
 
+    is_multifunc = len(buckets) > 1
     for fn_name, L, K, _, pt_out, (test_ids, test_pos, test_mask, score_pos, target_ids, seq_a) in tmp_pkgs:
-        compiled = ct.models.CompiledMLModel(str(mlmodelc_path), compute_units=ct.ComputeUnit.CPU_AND_NE, function_name=fn_name)
+        t_compile0 = time.perf_counter()
+        if is_multifunc:
+            compiled = ct.models.CompiledMLModel(str(mlmodelc_path), compute_units=ct.ComputeUnit.CPU_AND_NE, function_name=fn_name)
+        else:
+            compiled = ct.models.CompiledMLModel(str(mlmodelc_path), compute_units=ct.ComputeUnit.CPU_AND_NE)
+        load_s = time.perf_counter() - t_compile0
+
+        embeds_np = lookup_quantized_embeddings(q_i8, scales_f16, test_ids.numpy()).astype(np.float16)
+        tgt_emb_np = lookup_quantized_embeddings(q_i8, scales_f16, target_ids.numpy()).astype(np.float32)
         sample = {
-            "input_ids": test_ids.numpy(),
+            "inputs_embeds": embeds_np,
             "position_ids": test_pos.numpy(),
             "attn_mask": test_mask.numpy().astype(np.float16),
             "score_pos": score_pos.numpy(),
-            "target_ids": target_ids.numpy(),
         }
-        cm_out = compiled.predict(sample)["tok_logp"]
+        out_dict = compiled.predict(sample)
+        h_sel = out_dict["h_sel"].astype(np.float32)
+        total_lse = out_dict["total_lse"].astype(np.float32)
+        cm_out = (h_sel * tgt_emb_np).sum(axis=-1) - total_lse
         cm_vals = cm_out[: len(seq_a) - 1]
         pt_vals = pt_out[: len(seq_a) - 1].numpy()
         diff = np.abs(cm_vals - pt_vals)
@@ -486,7 +557,7 @@ def main() -> None:
             ts.append((time.perf_counter() - t0) * 1000.0)
         arr = np.array(ts)
         print(
-            f"[Bench] {fn_name:8s} ({mode_str}, L={L:3d}, K={K:2d}) | "
+            f"[Bench] {fn_name:8s} ({mode_str}, L={L:3d}, K={K:2d}) | load={load_s:.2f}s | "
             f"mean_diff={diff.mean():.4f} max_diff={diff.max():.4f} | "
             f"P50={np.percentile(arr, 50):.2f} ms | P95={np.percentile(arr, 95):.2f} ms | Min={np.min(arr):.2f} ms",
             flush=True,

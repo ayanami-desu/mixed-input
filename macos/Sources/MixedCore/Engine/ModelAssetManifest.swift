@@ -13,6 +13,7 @@ public struct ModelAssetManifest: Codable, Sendable, Equatable {
         "decoder_vocab.json",
         "decoder_lexicon.bin",
         "calibrator.json",
+        "rescorer_embed.bin",
         "rescorer_tokenizer.json",
     ]
 
