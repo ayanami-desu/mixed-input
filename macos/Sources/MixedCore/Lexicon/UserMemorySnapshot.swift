@@ -61,15 +61,6 @@ public struct UserMemoryMarginEntry: Sendable, Equatable {
     }
 }
 
-public struct UserMemoryMigrationResult: Sendable, Equatable {
-    public let migratedFreqRows, migratedMarginRows: Int
-    public let skippedBecauseNotEmpty, legacyNotFound: Bool
-    public init(migratedFreqRows: Int, migratedMarginRows: Int, skippedBecauseNotEmpty: Bool = false, legacyNotFound: Bool = false) {
-        self.migratedFreqRows = migratedFreqRows; self.migratedMarginRows = migratedMarginRows
-        self.skippedBecauseNotEmpty = skippedBecauseNotEmpty; self.legacyNotFound = legacyNotFound
-    }
-}
-
 // MARK: - Immutable Read Snapshot
 
 /// Immutable point-in-time snapshot of all dynamic user memory (`user_freq`, `userPhraseMemory`,

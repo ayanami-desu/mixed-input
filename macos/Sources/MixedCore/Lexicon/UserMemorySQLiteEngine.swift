@@ -158,55 +158,11 @@ internal final class SQLitePersistenceEngine: @unchecked Sendable {
         }
     }
 
-    func migrateFromLegacySync(legacyURL: URL) -> UserMemoryMigrationResult {
-        queue.sync {
-            guard let db else { return UserMemoryMigrationResult(migratedFreqRows: 0, migratedMarginRows: 0) }
-            if tableHasRows(db: db, table: "user_freq") || tableHasRows(db: db, table: "user_context_margin") || tableHasRows(db: db, table: "user_forgotten") {
-                return UserMemoryMigrationResult(migratedFreqRows: 0, migratedMarginRows: 0, skippedBecauseNotEmpty: true)
-            }
-            var legacyDB: OpaquePointer?
-            guard sqlite3_open_v2(legacyURL.path, &legacyDB, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let legacyDB else {
-                if let legacyDB { sqlite3_close(legacyDB) }
-                return UserMemoryMigrationResult(migratedFreqRows: 0, migratedMarginRows: 0, legacyNotFound: true)
-            }
-            defer { sqlite3_close(legacyDB) }
-            sqlite3_exec(legacyDB, "PRAGMA busy_timeout = 2000;", nil, nil, nil)
-
-            var freqRows: [(String, String, UserFreqRecord)] = []
-            queryRows(db: legacyDB, sql: "SELECT raw_code, selected_text, count, last_used_ts FROM user_freq;") { stmt in
-                guard let c0 = sqlite3_column_text(stmt, 0), let c1 = sqlite3_column_text(stmt, 1) else { return }
-                let text = String(cString: c1)
-                freqRows.append((String(cString: c0).lowercased(), text, UserFreqRecord(count: Int(sqlite3_column_int64(stmt, 2)), lastUsedTs: sqlite3_column_int64(stmt, 3), category: UserMemoryCategory.classify(text))))
-            }
-            var marginRows: [(UserMemorySnapshot.MarginKey, UserMemorySnapshot.MarginRecord)] = []
-            queryRows(db: legacyDB, sql: "SELECT app_scope, prev_token, raw_code, text, margin, count, last_used_ts FROM user_context_margin;") { stmt in
-                guard let c0 = sqlite3_column_text(stmt, 0), let c1 = sqlite3_column_text(stmt, 1),
-                      let c2 = sqlite3_column_text(stmt, 2), let c3 = sqlite3_column_text(stmt, 3) else { return }
-                let key = UserMemorySnapshot.MarginKey(appScope: String(cString: c0), prevToken: String(cString: c1), rawCode: String(cString: c2).lowercased(), text: String(cString: c3))
-                marginRows.append((key, UserMemorySnapshot.MarginRecord(margin: sqlite3_column_double(stmt, 4), count: Int(sqlite3_column_int64(stmt, 5)), lastUsedTs: sqlite3_column_int64(stmt, 6))))
-            }
-            guard !freqRows.isEmpty || !marginRows.isEmpty else { return UserMemoryMigrationResult(migratedFreqRows: 0, migratedMarginRows: 0) }
-
-            sqlite3_exec(db, "BEGIN IMMEDIATE;", nil, nil, nil)
-            for (code, text, rec) in freqRows { exec(upsertUserFreqStmt, [.text(code), .text(text), .int64(Int64(rec.count)), .int64(rec.lastUsedTs), .int(rec.category.rawValue)]) }
-            for (key, rec) in marginRows { exec(upsertMarginStmt, [.text(key.appScope), .text(key.prevToken), .text(key.rawCode), .text(key.text), .double(rec.margin), .int64(Int64(rec.count)), .int64(rec.lastUsedTs)]) }
-            sqlite3_exec(db, "COMMIT;", nil, nil, nil)
-            return UserMemoryMigrationResult(migratedFreqRows: freqRows.count, migratedMarginRows: marginRows.count)
-        }
-    }
-
     private func queryRows(db: OpaquePointer, sql: String, body: (OpaquePointer) -> Void) {
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return }
         defer { sqlite3_finalize(stmt) }
         while sqlite3_step(stmt) == SQLITE_ROW { body(stmt) }
-    }
-
-    private func tableHasRows(db: OpaquePointer, table: String) -> Bool {
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT 1 FROM \(table) LIMIT 1;", -1, &stmt, nil) == SQLITE_OK else { return false }
-        defer { sqlite3_finalize(stmt) }
-        return sqlite3_step(stmt) == SQLITE_ROW
     }
 
     private func drainAndCommitOnQueue() {

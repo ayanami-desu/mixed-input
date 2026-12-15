@@ -506,21 +506,6 @@ public final class UserMemory: @unchecked Sendable {
         applyLoadedData(persistence.loadAllSync())
     }
 
-    /// Idempotently copy `user_freq` and `user_context_margin` from a legacy `lexicon.sqlite`
-    /// into `user.sqlite` when `user.sqlite` is empty/new.
-    @discardableResult
-    public func migrateFromLegacySQLite(legacyURL: URL) -> UserMemoryMigrationResult {
-        guard let persistence, FileManager.default.fileExists(atPath: legacyURL.path) else {
-            return UserMemoryMigrationResult(migratedFreqRows: 0, migratedMarginRows: 0, legacyNotFound: true)
-        }
-        persistence.flushSync()
-        let result = persistence.migrateFromLegacySync(legacyURL: legacyURL)
-        if result.migratedFreqRows > 0 || result.migratedMarginRows > 0 {
-            applyLoadedData(persistence.loadAllSync())
-        }
-        return result
-    }
-
     // MARK: - Private Mutation Helpers (Must hold `mutationLock`)
 
     private func applyLoadedData(_ loaded: SQLitePersistenceEngine.LoadedData) {

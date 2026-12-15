@@ -358,18 +358,20 @@ final class UserMemoryTests: XCTestCase {
         XCTAssertEqual(mem.snapshot().applyUserFreqBoosts(lEntries, rawCode: "l", limit: 5, isSingleInitialKey: true).first?.text, "了")
     }
 
-    func testStaleLegacySingleCharMarginsCappedOnRead() throws {
+    func testStaleSingleCharMarginsCappedOnRead() throws {
         let dir = try makeTempDir("stale-margins")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let legacyURL = dir.appendingPathComponent("lexicon.sqlite")
         let userURL = dir.appendingPathComponent("user.sqlite")
 
+        // Initialize schema via UserMemory, then seed oversized single-char unconditioned margins directly.
+        do {
+            let initMem = UserMemory(sqliteURL: userURL)
+            initMem.flushSync()
+        }
         var db: OpaquePointer?
-        XCTAssertEqual(sqlite3_open(legacyURL.path, &db), SQLITE_OK)
+        XCTAssertEqual(sqlite3_open(userURL.path, &db), SQLITE_OK)
         let nowTs = Int64(Date().timeIntervalSince1970)
         let sql = """
-        CREATE TABLE user_freq (raw_code TEXT NOT NULL, selected_text TEXT NOT NULL, count INTEGER NOT NULL, last_used_ts INTEGER NOT NULL, PRIMARY KEY (raw_code, selected_text));
-        CREATE TABLE user_context_margin (app_scope TEXT NOT NULL, prev_token TEXT NOT NULL, raw_code TEXT NOT NULL, text TEXT NOT NULL, margin REAL NOT NULL, count INTEGER NOT NULL, last_used_ts INTEGER NOT NULL, PRIMARY KEY (app_scope, prev_token, raw_code, text));
         INSERT INTO user_context_margin VALUES ('balanced', '', 'de', '的', 6.0, 23, \(nowTs));
         INSERT INTO user_context_margin VALUES ('global', '', 'de', '的', 2.4, 23, \(nowTs));
         INSERT INTO user_context_margin VALUES ('balanced', '', 'l', '了', 6.0, 10, \(nowTs));
@@ -378,7 +380,6 @@ final class UserMemoryTests: XCTestCase {
         sqlite3_close(db)
 
         let mem = UserMemory(sqliteURL: userURL)
-        mem.migrateFromLegacySQLite(legacyURL: legacyURL)
         let snap = mem.snapshot()
 
         XCTAssertLessThanOrEqual(snap.contextMarginBonus(rawCode: "de", text: "的", appPrior: .balanced), 0.35 + 1e-6)
@@ -480,41 +481,24 @@ final class UserMemoryTests: XCTestCase {
         XCTAssertEqual(mem.topicTokenCount(now: t0.addingTimeInterval(600.0)), 0)
     }
 
-    // MARK: - 8. Category-Indexed PersonalLexiconQuery (Zero UDFs) & Migration
+    // MARK: - 8. Category-Indexed PersonalLexiconQuery (Zero UDFs)
 
-    func testPersonalLexiconQueryParityAndIdempotentLegacyMigration() throws {
-        let dir = try makeTempDir("query-migrate")
+    func testPersonalLexiconQueryParity() throws {
+        let dir = try makeTempDir("query-parity")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let legacyURL = dir.appendingPathComponent("lexicon.sqlite")
         let userURL = dir.appendingPathComponent("user.sqlite")
 
-        // Create legacy lexicon.sqlite with user_freq + user_context_margin (without category column).
-        var legacyDB: OpaquePointer?
-        XCTAssertEqual(sqlite3_open(legacyURL.path, &legacyDB), SQLITE_OK)
-        let createLegacySQL = """
-        CREATE TABLE user_freq (
-            raw_code TEXT NOT NULL,
-            selected_text TEXT NOT NULL,
-            count INTEGER NOT NULL,
-            last_used_ts INTEGER NOT NULL,
-            PRIMARY KEY (raw_code, selected_text)
-        );
-        CREATE TABLE user_context_margin (
-            app_scope TEXT NOT NULL,
-            prev_token TEXT NOT NULL,
-            raw_code TEXT NOT NULL,
-            text TEXT NOT NULL,
-            margin REAL NOT NULL,
-            count INTEGER NOT NULL,
-            last_used_ts INTEGER NOT NULL,
-            PRIMARY KEY (app_scope, prev_token, raw_code, text)
-        );
-        """
-        XCTAssertEqual(sqlite3_exec(legacyDB, createLegacySQL, nil, nil, nil), SQLITE_OK)
+        // Initialize schema via UserMemory, then seed user_freq + user_context_margin directly.
+        do {
+            let initMem = UserMemory(sqliteURL: userURL)
+            initMem.flushSync()
+        }
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(userURL.path, &db), SQLITE_OK)
 
         let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
         var insStmt: OpaquePointer?
-        XCTAssertEqual(sqlite3_prepare_v2(legacyDB, "INSERT INTO user_freq VALUES (?, ?, ?, ?);", -1, &insStmt, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_prepare_v2(db, "INSERT INTO user_freq (raw_code, selected_text, count, last_used_ts, category) VALUES (?, ?, ?, ?, ?);", -1, &insStmt, nil), SQLITE_OK)
         var expectedRecords: [UserWordRecord] = []
         for i in 0..<65 {
             let mod = i % 5
@@ -532,7 +516,6 @@ final class UserMemoryTests: XCTestCase {
                 rawCode = "dm\(i)"; text = "降权\(i)"; count = -1
             default:
                 rawCode = "dz\(i)"; text = "字"; count = (i % 9) + 1
-                // Ensure unique primary key across loop
             }
             let uniqueText = (mod == 4) ? String(UnicodeScalar(0x4E00 + i)!) : text
             let ts = Int64(1_700_000_000 + i * 17)
@@ -544,29 +527,17 @@ final class UserMemoryTests: XCTestCase {
             _ = uniqueText.withCString { sqlite3_bind_text(insStmt, 2, $0, -1, transient) }
             sqlite3_bind_int64(insStmt, 3, Int64(count))
             sqlite3_bind_int64(insStmt, 4, ts)
+            sqlite3_bind_int(insStmt, 5, UserMemoryCategory.classify(uniqueText).rawValue)
             XCTAssertEqual(sqlite3_step(insStmt), SQLITE_DONE)
         }
         sqlite3_finalize(insStmt)
         XCTAssertEqual(
-            sqlite3_exec(legacyDB, "INSERT INTO user_context_margin VALUES ('balanced', '', 'uixm', '实现', 2.0, 2, 1700000100);", nil, nil, nil),
+            sqlite3_exec(db, "INSERT INTO user_context_margin VALUES ('balanced', '', 'uixm', '实现', 2.0, 2, 1700000100);", nil, nil, nil),
             SQLITE_OK
         )
-        sqlite3_close(legacyDB)
-
-        // Missing legacy file handled gracefully
-        let missingRes = UserMemory(sqliteURL: userURL).migrateFromLegacySQLite(legacyURL: dir.appendingPathComponent("missing.sqlite"))
-        XCTAssertTrue(missingRes.legacyNotFound)
+        sqlite3_close(db)
 
         let mem = UserMemory(sqliteURL: userURL)
-        let firstMig = mem.migrateFromLegacySQLite(legacyURL: legacyURL)
-        XCTAssertEqual(firstMig.migratedFreqRows, 65)
-        XCTAssertEqual(firstMig.migratedMarginRows, 1)
-        XCTAssertFalse(firstMig.skippedBecauseNotEmpty)
-
-        // Idempotent second call must skip because user.sqlite is no longer empty
-        let secondMig = mem.migrateFromLegacySQLite(legacyURL: legacyURL)
-        XCTAssertTrue(secondMig.skippedBecauseNotEmpty)
-        XCTAssertEqual(secondMig.migratedFreqRows, 0)
 
         // Verify snapshot vs SQL PersonalLexiconQuery parity across all filters, sorts, and queries
         let snap = mem.snapshot()
