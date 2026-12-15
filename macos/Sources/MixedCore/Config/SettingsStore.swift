@@ -11,6 +11,7 @@ public struct AppSettingsSnapshot: Sendable, Equatable, Codable {
     public var enableFuzzyTyping: Bool
     public var enablePunctuationTapFlip: Bool
     public var enableFrictionLogging: Bool
+    public var enableEmojiSuggestions: Bool
 
     public init(
         enablePanguSpacing: Bool = true,
@@ -18,7 +19,8 @@ public struct AppSettingsSnapshot: Sendable, Equatable, Codable {
         enableContextPunctuation: Bool = true,
         enableFuzzyTyping: Bool = true,
         enablePunctuationTapFlip: Bool = true,
-        enableFrictionLogging: Bool = false
+        enableFrictionLogging: Bool = false,
+        enableEmojiSuggestions: Bool = true
     ) {
         self.enablePanguSpacing = enablePanguSpacing
         self.enableSmartAutoSpace = enableSmartAutoSpace
@@ -26,6 +28,7 @@ public struct AppSettingsSnapshot: Sendable, Equatable, Codable {
         self.enableFuzzyTyping = enableFuzzyTyping
         self.enablePunctuationTapFlip = enablePunctuationTapFlip
         self.enableFrictionLogging = enableFrictionLogging
+        self.enableEmojiSuggestions = enableEmojiSuggestions
     }
 
     public var formattingSettings: FormattingSettings {
@@ -89,6 +92,7 @@ public final class SettingsStore: @unchecked Sendable {
         static let enableFuzzyTyping = "mixedinput.enableFuzzyTyping"
         static let enablePunctuationTapFlip = "mixedinput.enablePunctuationTapFlip"
         static let enableFrictionLogging = "mixedinput.enableFrictionLogging"
+        static let enableEmojiSuggestions = "mixedinput.enableEmojiSuggestions"
     }
 
     public convenience init(suiteName: String? = "io.mixedinput.preferences") {
@@ -104,6 +108,7 @@ public final class SettingsStore: @unchecked Sendable {
             Keys.enableFuzzyTyping: true,
             Keys.enablePunctuationTapFlip: true,
             Keys.enableFrictionLogging: false,
+            Keys.enableEmojiSuggestions: true,
         ])
         self.defaults = backingStore
         let initial = AppSettingsSnapshot(
@@ -112,7 +117,8 @@ public final class SettingsStore: @unchecked Sendable {
             enableContextPunctuation: backingStore.bool(forKey: Keys.enableContextPunctuation),
             enableFuzzyTyping: backingStore.bool(forKey: Keys.enableFuzzyTyping),
             enablePunctuationTapFlip: backingStore.bool(forKey: Keys.enablePunctuationTapFlip),
-            enableFrictionLogging: backingStore.bool(forKey: Keys.enableFrictionLogging)
+            enableFrictionLogging: backingStore.bool(forKey: Keys.enableFrictionLogging),
+            enableEmojiSuggestions: backingStore.bool(forKey: Keys.enableEmojiSuggestions)
         )
         #if canImport(os)
         self.stateLock = OSAllocatedUnfairLock(initialState: initial)
@@ -130,7 +136,7 @@ public final class SettingsStore: @unchecked Sendable {
         #endif
     }
 
-    private func update(_ key: String, value: Bool, mutate: (inout AppSettingsSnapshot) -> Void) {
+    private func update(_ key: String, value: Bool, mutate: @Sendable (inout AppSettingsSnapshot) -> Void) {
         defaults.set(value, forKey: key)
         #if canImport(os)
         stateLock.withLock { mutate(&$0) }
@@ -170,6 +176,12 @@ public final class SettingsStore: @unchecked Sendable {
         set { update(Keys.enableFrictionLogging, value: newValue) { $0.enableFrictionLogging = newValue } }
     }
 
+    /// Post-rank pure-emoji suggestions for Chinese and English words (default ON, never persisted to UserMemory).
+    public var enableEmojiSuggestions: Bool {
+        get { snapshot.enableEmojiSuggestions }
+        set { update(Keys.enableEmojiSuggestions, value: newValue) { $0.enableEmojiSuggestions = newValue } }
+    }
+
     public var formattingSettings: FormattingSettings {
         snapshot.formattingSettings
     }
@@ -177,10 +189,6 @@ public final class SettingsStore: @unchecked Sendable {
     public static var appSupportDirectory: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
             .appendingPathComponent("MixedInput", isDirectory: true)
-    }
-
-    public static var lexiconDatabaseURL: URL {
-        appSupportDirectory.appendingPathComponent("lexicon.sqlite")
     }
 
     public static var lexiconBinaryURL: URL {
@@ -206,5 +214,10 @@ public final class SettingsStore: @unchecked Sendable {
 
     public static var frictionLogURL: URL {
         appSupportDirectory.appendingPathComponent("friction_log.jsonl")
+    }
+
+    /// Optional user-override pure-emoji TSV table (`key\temoji1 emoji2 ...`).
+    public static var emojiMapURL: URL {
+        appSupportDirectory.appendingPathComponent("emoji_map.tsv")
     }
 }

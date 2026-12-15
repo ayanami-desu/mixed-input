@@ -186,7 +186,7 @@ extension InputSessionHost {
             let decSp = InteractionSignposts.begin("EngineDecode", generation: state.generation, sequence: event.sequence)
             state.pendingDecodeJob?.markSuperseded()
             state.pendingDecodeJob = nil
-            state.normalPanel.set(cached)
+            state.normalPanel.set(cached, decodedRawCode: decodeCode)
             state.latestDecodeSequence = event.sequence
             state.latestRenderedSequence = event.sequence
             builder.consumed = true
@@ -372,6 +372,7 @@ extension InputSessionHost {
             context: job.context,
             limit: 210,
             includePrefixes: true,
+            includeEmoji: true,
             isCancelled: { [weak self] in
                 if job.isSuperseded || (self?.isJobSuperseded(sessionID: job.sessionID, generation: job.generation, sequence: job.sequence) ?? true) {
                     cancelFlag.markCancelled()
@@ -413,7 +414,7 @@ extension InputSessionHost {
             }
 
             if !wasCancelled && state.pendingDecodeJob?.id == job.id && !job.isSuperseded {
-                state.normalPanel.set(decodedResult.candidates)
+                state.normalPanel.set(decodedResult.candidates, decodedRawCode: job.decodeCode)
                 state.latestRenderedSequence = job.sequence
                 state.pendingDecodeJob = nil
                 if job.collectTimings {
@@ -482,7 +483,7 @@ extension InputSessionHost {
                 let decSp = InteractionSignposts.begin("EngineDecode", generation: state.generation, sequence: sequence)
                 builder.cacheHit = true
                 builder.candidateCount = cached.count
-                state.normalPanel.set(cached)
+                state.normalPanel.set(cached, decodedRawCode: decodeCode)
                 state.latestDecodeSequence = sequence
                 state.latestRenderedSequence = sequence
                 builder.panelVersion = sequence
@@ -509,7 +510,8 @@ extension InputSessionHost {
                 decodeCode: decodeCode,
                 context: ctx,
                 limit: 210,
-                includePrefixes: true
+                includePrefixes: true,
+                includeEmoji: true
             )
             let decodeNs = DispatchTime.now().uptimeNanoseconds &- tDec0
             emitDecodeSignpostEnd(
@@ -540,7 +542,7 @@ extension InputSessionHost {
                 }
                 freshState.prefixDecodeCache[cacheKey] = decodedResult.candidates
             }
-            freshState.normalPanel.set(decodedResult.candidates)
+            freshState.normalPanel.set(decodedResult.candidates, decodedRawCode: decodeCode)
             freshState.latestDecodeSequence = sequence
             freshState.latestRenderedSequence = sequence
             builder.decodeNs = decodeNs
@@ -662,7 +664,7 @@ extension InputSessionHost {
             if let eng = lastKnownEngine,
                let cacheKey = makePrefixCacheKey(engine: eng, decodeCode: decodeCode, context: ctx),
                let cached = state.prefixDecodeCache[cacheKey] {
-                state.normalPanel.set(cached)
+                state.normalPanel.set(cached, decodedRawCode: decodeCode)
                 state.latestDecodeSequence = sequence
                 state.latestRenderedSequence = sequence
                 builder.panelVersion = sequence
@@ -681,7 +683,8 @@ extension InputSessionHost {
                 decodeCode: decodeCode,
                 context: ctx,
                 limit: 210,
-                includePrefixes: true
+                includePrefixes: true,
+                includeEmoji: true
             )
             let decodeNs = DispatchTime.now().uptimeNanoseconds &- tDec0
 
@@ -705,7 +708,7 @@ extension InputSessionHost {
                 }
                 freshState.prefixDecodeCache[cacheKey] = decodedResult.candidates
             }
-            freshState.normalPanel.set(decodedResult.candidates)
+            freshState.normalPanel.set(decodedResult.candidates, decodedRawCode: decodeCode)
             freshState.latestDecodeSequence = sequence
             freshState.latestRenderedSequence = sequence
             builder.panelVersion = sequence
@@ -780,8 +783,8 @@ extension InputSessionHost {
         }
         let decodeCode = state.session.activeDecodeCode
         guard !decodeCode.isEmpty else { return }
-        let currentCoversCode = (state.normalPanel.candidates.first?.consumedCodeLength ?? 0) >= decodeCode.count
-        guard !currentCoversCode else { return }
+        let currentMatchesCode = !state.normalPanel.candidates.isEmpty && state.normalPanel.decodedRawCode == decodeCode
+        guard !currentMatchesCode else { return }
 
         let (_, ctx) = buildDecodeInputsLocked(state: &state, fallbackContext: fallbackContext)
         // Only run pure-CPU fallback (never ANE or slow mock engine) on barrier timeout.
@@ -793,11 +796,11 @@ extension InputSessionHost {
                 includePrefixes: true
             )
             if !fallbackCands.isEmpty {
-                state.normalPanel.set(fallbackCands)
+                state.normalPanel.set(fallbackCands, decodedRawCode: decodeCode, isFallbackOnly: true)
                 return
             }
         }
-        state.normalPanel.set(Self.fallbackCandidates(rawCode: decodeCode))
+        state.normalPanel.set(Self.fallbackCandidates(rawCode: decodeCode), decodedRawCode: decodeCode, isFallbackOnly: true)
     }
 
     // MARK: - Per-Bucket Adaptive Sync-Wait Budget
@@ -854,11 +857,14 @@ extension InputSessionHost {
         context: TypingContext,
         limit: Int,
         includePrefixes: Bool,
+        includeEmoji: Bool = false,
         isCancelled: (@Sendable () -> Bool)? = nil
     ) -> (candidates: [Candidate], stageTimings: DecodeStageTimings) {
         guard let engine else {
             return (Self.fallbackCandidates(rawCode: decodeCode), DecodeStageTimings())
         }
+        let rawCandidates: [Candidate]
+        let stageTimings: DecodeStageTimings
         if let neural = engine as? NeuralEngine {
             let (cands, st) = neural.decodeWithTimings(
                 rawCode: decodeCode,
@@ -867,7 +873,8 @@ extension InputSessionHost {
                 includePrefixes: includePrefixes,
                 isCancelled: isCancelled
             )
-            return (cands, st)
+            rawCandidates = cands
+            stageTimings = st
         } else if let lex = engine as? LexiconEngine {
             let (cands, st) = lex.decodeWithTimings(
                 rawCode: decodeCode,
@@ -875,16 +882,31 @@ extension InputSessionHost {
                 limit: limit,
                 includePrefixes: includePrefixes
             )
-            return (cands, st)
+            rawCandidates = cands
+            stageTimings = st
         } else {
-            let cands = engine.decode(
+            rawCandidates = engine.decode(
                 rawCode: decodeCode,
                 context: context,
                 limit: limit,
                 includePrefixes: includePrefixes
             )
-            return (cands, DecodeStageTimings())
+            stageTimings = DecodeStageTimings()
         }
+
+        guard includeEmoji,
+              !rawCandidates.isEmpty,
+              lock.withLock({ settings.enableEmojiSuggestions }),
+              let emojiLexicon = emojiLexiconProvider(),
+              !emojiLexicon.isEmpty else {
+            return (rawCandidates, stageTimings)
+        }
+        let expanded = EmojiCandidateExpander.expand(
+            candidates: rawCandidates,
+            rawCode: decodeCode,
+            lexicon: emojiLexicon
+        )
+        return (expanded, stageTimings)
     }
 
     func buildAwaitCandidatesResponse(for request: AwaitCandidatesRequest) -> ShellActionResponse {

@@ -24,6 +24,7 @@ final class EngineRuntime: @unchecked Sendable {
     private var scheme: ShuangpinScheme?
     private var lexicon: LexiconStore?
     private var mmapLexicon: MmapLexicon?
+    private var emojiLexicon: EmojiLexicon?
     private var userMemory: UserMemory?
     private var workspaceService: WorkspaceHotwordService?
     private var hotwordsWatcher: HotwordsFileWatcher?
@@ -41,6 +42,9 @@ final class EngineRuntime: @unchecked Sendable {
             settings: initialSettings,
             engineProvider: { [weak self] in
                 self?.waitUntilReady(timeout: 2.0)
+            },
+            emojiLexiconProvider: { [weak self] in
+                self?.stateLock.withLock { self?.emojiLexicon }
             },
             workspaceCollidingProvider: { [weak self] in
                 self?.workspaceService?.currentSnapshot().collidingTokens ?? []
@@ -81,18 +85,16 @@ final class EngineRuntime: @unchecked Sendable {
         lexicon = lex
 
         let mem = UserMemory(sqliteURL: SettingsStore.userDatabaseURL)
-        let legacyDBURL = SettingsStore.lexiconDatabaseURL
-        if FileManager.default.fileExists(atPath: legacyDBURL.path) {
-            _ = mem.migrateFromLegacySQLite(legacyURL: legacyDBURL)
-        }
         userMemory = mem
 
         loadExternalModelsLocked()
         reloadHotwordsLocked()
+        reloadEmojiLexiconLocked()
 
         workspaceService = WorkspaceHotwordService(scheme: loadedScheme)
         hotwordsWatcher = HotwordsFileWatcher(url: SettingsStore.userHotwordsURL) { [weak self] in
-            self?.lifecycleQueue.async {
+            guard let self else { return }
+            self.lifecycleQueue.async { [weak self] in
                 self?.reloadHotwordsLocked()
                 self?.invalidateFallbackCache()
             }
@@ -103,7 +105,8 @@ final class EngineRuntime: @unchecked Sendable {
             object: nil,
             queue: nil
         ) { [weak self] _ in
-            self?.lifecycleQueue.async {
+            guard let self else { return }
+            self.lifecycleQueue.async { [weak self] in
                 self?.userMemory?.reloadFromDB()
                 self?.invalidateFallbackCache()
             }
@@ -114,8 +117,9 @@ final class EngineRuntime: @unchecked Sendable {
             object: nil,
             queue: nil
         ) { [weak self] note in
+            guard let self else { return }
             let requestID = (note.object as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            DispatchQueue.global(qos: .userInitiated).async {
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 guard let self else { return }
                 let status = self.reloadEngineSync()
                 guard let requestID, !requestID.isEmpty else { return }
@@ -163,6 +167,26 @@ final class EngineRuntime: @unchecked Sendable {
             lex.loadHotwords(hotwords)
         } else {
             lex.loadHotwords([])
+        }
+    }
+
+    private func reloadEmojiLexiconLocked() {
+        let userURL = SettingsStore.emojiMapURL
+        let loaded: EmojiLexicon?
+        if FileManager.default.fileExists(atPath: userURL.path),
+           let custom = try? EmojiLexicon.load(from: userURL) {
+            loaded = custom
+        } else if let bundled = Bundle.main.url(forResource: "emoji_map", withExtension: "tsv"),
+                  let standard = try? EmojiLexicon.load(from: bundled) {
+            loaded = standard
+        } else {
+            loaded = nil
+        }
+        stateLock.withLock {
+            emojiLexicon = loaded
+        }
+        if let loaded {
+            logger.notice("Loaded emoji lexicon (\(loaded.count) entries)")
         }
     }
 
@@ -284,7 +308,9 @@ final class EngineRuntime: @unchecked Sendable {
             userMemory?.reloadFromDB()
             loadExternalModelsLocked()
             reloadHotwordsLocked()
+            reloadEmojiLexiconLocked()
             rebuildEngineLocked()
+            sessionHost.invalidateCache()
             let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds &- t0) / 1_000_000.0
             let kind = stateLock.withLock { engineKind }
             logger.notice("Hot-reloaded engine in-place (pid=\(getpid()), engine=\(kind, privacy: .public), ms=\(elapsedMs, format: .fixed(precision: 1)))")

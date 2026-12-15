@@ -421,22 +421,22 @@ final class EchoFirstTests: XCTestCase {
         final class XPCMockHandler: NSObject, MixedInputEngineXPCProtocol {
             let host: InputSessionHost
             init(host: InputSessionHost) { self.host = host }
-            func ping(reply: @escaping (Data) -> Void) {
+            func ping(reply: @escaping @Sendable (Data) -> Void) {
                 let status = EngineStatusResponse(pid: getpid(), protocolVersion: MixedInputEngineXPC.protocolVersion, engineKind: "mock", isReady: true)
                 reply((try? JSONEncoder().encode(status)) ?? Data())
             }
-            func handleKeyEvent(requestData: Data, reply: @escaping (Data) -> Void) {
+            func handleKeyEvent(requestData: Data, reply: @escaping @Sendable (Data) -> Void) {
                 guard let req = try? JSONDecoder().decode(ShellKeyEvent.self, from: requestData) else { reply(Data()); return }
                 let resp = host.handleKeyEvent(req)
                 reply((try? JSONEncoder().encode(resp)) ?? Data())
             }
-            func awaitCandidates(requestData: Data, reply: @escaping (Data) -> Void) {
+            func awaitCandidates(requestData: Data, reply: @escaping @Sendable (Data) -> Void) {
                 guard let req = try? JSONDecoder().decode(AwaitCandidatesRequest.self, from: requestData) else { reply(Data()); return }
                 host.awaitCandidatesAsync(req) { resp in
                     reply((try? JSONEncoder().encode(resp)) ?? Data())
                 }
             }
-            func handleSessionCommand(requestData: Data, reply: @escaping (Data) -> Void) {
+            func handleSessionCommand(requestData: Data, reply: @escaping @Sendable (Data) -> Void) {
                 guard let req = try? JSONDecoder().decode(SessionCommandRequest.self, from: requestData) else { reply(Data()); return }
                 let resp = host.handleSessionCommand(req)
                 reply((try? JSONEncoder().encode(resp)) ?? Data())
@@ -446,7 +446,7 @@ final class EchoFirstTests: XCTestCase {
                 host.notifyLifecycle(notif)
             }
             func updateSettings(settingsData: Data) {}
-            func reloadEngine(reply: @escaping (Data) -> Void) { ping(reply: reply) }
+            func reloadEngine(reply: @escaping @Sendable (Data) -> Void) { ping(reply: reply) }
         }
 
         final class Delegate: NSObject, NSXPCListenerDelegate {
@@ -653,6 +653,95 @@ final class EchoFirstTests: XCTestCase {
         XCTAssertGreaterThan(timings.stage1AneNs, 0, "Stage-1 ANE should have executed before superseding keystroke")
         XCTAssertEqual(timings.rescorerNs, 0, "Stage-2 Rescorer must be skipped when superseded")
         XCTAssertNil(timings.rescorerStats)
+    }
+
+    func testBarrierTimeoutEqualLengthOverwriteNeverCommitsStaleCandidateOrPollutesMemory() {
+        final class SelectiveSlowEngine: InputEngine, @unchecked Sendable {
+            let lock = NSLock()
+            var recordedSelections: [(String, String)] = []
+            func decode(rawCode: String, context: TypingContext, limit: Int) -> [Candidate] {
+                decode(rawCode: rawCode, context: context, limit: limit, includePrefixes: false)
+            }
+            func decode(rawCode: String, context: TypingContext, limit: Int, includePrefixes: Bool) -> [Candidate] {
+                if rawCode == "nimf" {
+                    // Exceed panelBarrierTimeoutSeconds (120ms) so Space triggers barrier timeout fallback.
+                    Thread.sleep(forTimeInterval: 0.25)
+                    return [
+                        Candidate(
+                            text: "你们",
+                            rawCode: "nimf",
+                            score: 0.0,
+                            source: .lexicon,
+                            segments: [DecodedSegment(rawSlice: "nimf", text: "你们", isEnglish: false)],
+                            consumedCodeLength: 4
+                        )
+                    ]
+                }
+                if rawCode == "nihk" {
+                    return [
+                        Candidate(
+                            text: "你好",
+                            rawCode: "nihk",
+                            score: 0.0,
+                            source: .lexicon,
+                            segments: [DecodedSegment(rawSlice: "nihk", text: "你好", isEnglish: false)],
+                            consumedCodeLength: 4
+                        )
+                    ]
+                }
+                return [
+                    Candidate(
+                        text: rawCode,
+                        rawCode: rawCode,
+                        score: 0.0,
+                        source: .lexicon,
+                        segments: [DecodedSegment(rawSlice: rawCode, text: rawCode, isEnglish: true)],
+                        consumedCodeLength: rawCode.count
+                    )
+                ]
+            }
+            func recordSelection(rawCode: String, selectedText: String) {
+                lock.withLock { recordedSelections.append((rawCode, selectedText)) }
+            }
+            func recordSelectionWithFeedback(
+                rawCode: String,
+                chosenText: String,
+                skippedTopTexts: [String],
+                precedingText: String,
+                appPrior: AppLanguagePrior
+            ) {
+                lock.withLock { recordedSelections.append((rawCode, chosenText)) }
+            }
+        }
+
+        let engine = SelectiveSlowEngine()
+        let host = InputSessionHost(settings: AppSettingsSnapshot(), engineProvider: { engine })
+        let sid = "stale-equal-len-timeout"
+        var seq: UInt64 = 0
+        func send(keyCode: UInt16 = 0, chars: String = "") -> ShellActionResponse {
+            seq += 1
+            return host.handleKeyEvent(ShellKeyEvent(
+                sessionID: sid, generation: 1, sequence: seq, kind: .keyDown,
+                keyCode: keyCode, characters: chars, charactersIgnoringModifiers: chars.lowercased()
+            ))
+        }
+
+        // 1. Type `nihk` and await its decoded panel ("你好", consumedCodeLength=4).
+        for ch in ["n", "i", "h", "k"] { _ = send(chars: ch) }
+        let ready = host.awaitCandidates(AwaitCandidatesRequest(sessionID: sid, generation: 1, sequence: seq))
+        XCTAssertEqual(ready.candidatePanel?.candidates.first, "你好")
+
+        // 2. Backspace twice (`ni`) and overwrite with equal-length `mf` (`nimf`, length 4) whose decode stalls.
+        _ = send(keyCode: 51)
+        _ = send(keyCode: 51)
+        _ = send(chars: "m")
+        _ = send(chars: "f")
+
+        // 3. Press Space immediately: barrier times out while stale panel still had length-4 "你好".
+        // Must NOT commit stale "你好", must commit raw fallback "nimf", and must NOT pollute UserMemory!
+        let commitResp = send(keyCode: 49, chars: " ")
+        XCTAssertEqual(commitResp.commits.map(\.text), ["nimf"])
+        XCTAssertTrue(engine.lock.withLock { engine.recordedSelections.isEmpty }, "Timeout fallback commit must not record learning")
     }
 
     func testShellEchoFirstInvariantsInMixedInputControllerSource() throws {

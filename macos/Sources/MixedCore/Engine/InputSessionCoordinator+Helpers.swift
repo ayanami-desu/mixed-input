@@ -136,7 +136,8 @@ extension InputSessionHost {
         sequence: UInt64
     ) -> PostMutationSyncDecodeKind? {
         let formatter = currentFormatterLocked()
-        guard index < state.normalPanel.candidates.count else {
+        let panelMatchesActiveCode = state.normalPanel.decodedRawCode == state.session.activeDecodeCode
+        guard panelMatchesActiveCode, index < state.normalPanel.candidates.count else {
             let result = state.session.commitRawAll(formatter: formatter)
             finalizeCommitResultLocked(result, state: &state, fallbackContext: fallbackContext, recordLearning: false, builder: &builder)
             state.latestDecodeSequence = sequence
@@ -145,7 +146,10 @@ extension InputSessionHost {
             return nil
         }
         let chosen = state.normalPanel.candidates[index]
-        let skippedTopTexts = skippedSameSpanTexts(in: state.normalPanel, before: index, consumedCodeLength: chosen.consumedCodeLength)
+        let isFallbackPanel = state.normalPanel.isFallbackOnly
+        let skippedTopTexts = (chosen.isEmoji || isFallbackPanel)
+            ? []
+            : skippedSameSpanTexts(in: state.normalPanel, before: index, consumedCodeLength: chosen.consumedCodeLength)
         let consumedLen = max(1, min(chosen.consumedCodeLength, state.session.remainingRawCode.count))
         let stepRawCode = String(state.session.remainingRawCode.prefix(consumedLen)).lowercased()
         state.lastCommitTop5 = Array(state.normalPanel.candidates.prefix(5).map(\.text))
@@ -153,7 +157,7 @@ extension InputSessionHost {
 
         switch state.session.select(candidate: chosen, formatter: formatter) {
         case .partialLocked:
-            if !skippedTopTexts.isEmpty {
+            if !chosen.isEmoji && !isFallbackPanel && !skippedTopTexts.isEmpty {
                 state.pendingPartialSkippedFeedback[feedbackKey(rawCode: stepRawCode, text: chosen.text)] = skippedTopTexts
             }
             return .refreshCandidates(fallbackContext: fallbackContext)
@@ -162,7 +166,7 @@ extension InputSessionHost {
                 result,
                 state: &state,
                 fallbackContext: fallbackContext,
-                recordLearning: true,
+                recordLearning: !isFallbackPanel && !result.learnedSelections.isEmpty,
                 finalStepSkipped: skippedTopTexts,
                 finalStepRawCode: stepRawCode,
                 finalStepText: chosen.text,
@@ -184,21 +188,24 @@ extension InputSessionHost {
         sequence: UInt64 = 0
     ) -> String {
         let isViewingPrefixOnly = state.session.activeDecodeCode.count < state.session.remainingRawCode.count
-        var highlighted = isViewingPrefixOnly ? nil : state.normalPanel.activeCandidate
-        var fullSpanFallback = isViewingPrefixOnly
-            ? nil
-            : state.normalPanel.candidates.first(where: { !$0.isPartial && $0.consumedCodeLength >= state.session.remainingRawCode.count })
+        let panelMatchesRemaining = !isViewingPrefixOnly && state.normalPanel.decodedRawCode == state.session.remainingRawCode
+        let isFallbackPanel = panelMatchesRemaining && state.normalPanel.isFallbackOnly
+        var highlighted = panelMatchesRemaining ? state.normalPanel.activeCandidate : nil
+        var fullSpanFallback = panelMatchesRemaining
+            ? state.normalPanel.candidates.first(where: { !$0.isPartial && !$0.isEmoji && $0.consumedCodeLength >= state.session.remainingRawCode.count })
+            : nil
 
         if isViewingPrefixOnly, let fullDecoded = fullSpanOverride {
-            fullSpanFallback = fullDecoded.first(where: { !$0.isPartial && $0.consumedCodeLength >= state.session.remainingRawCode.count })
+            fullSpanFallback = fullDecoded.first(where: { !$0.isPartial && !$0.isEmoji && $0.consumedCodeLength >= state.session.remainingRawCode.count })
             highlighted = fullSpanFallback
         }
 
-        let usedHighlighted = !isViewingPrefixOnly
+        let usedHighlighted = panelMatchesRemaining
             && highlighted != nil
             && !(highlighted?.isPartial ?? true)
             && (highlighted?.consumedCodeLength ?? 0) >= state.session.remainingRawCode.count
-        let skippedTopTexts = (usedHighlighted && state.normalPanel.selectedIndex > 0)
+        let highlightedIsEmoji = usedHighlighted && (highlighted?.isEmoji ?? false)
+        let skippedTopTexts = (usedHighlighted && !highlightedIsEmoji && !isFallbackPanel && state.normalPanel.selectedIndex > 0)
             ? highlighted.map {
                 skippedSameSpanTexts(
                     in: state.normalPanel,
@@ -219,7 +226,7 @@ extension InputSessionHost {
             result,
             state: &state,
             fallbackContext: fallbackContext,
-            recordLearning: true,
+            recordLearning: !isFallbackPanel && !result.learnedSelections.isEmpty,
             finalStepSkipped: skippedTopTexts,
             finalStepRawCode: stepRawCode,
             finalStepText: stepText,
@@ -366,6 +373,8 @@ extension InputSessionHost {
         fallbackContext: TypingContext?
     ) -> Bool {
         guard state.session.isComposing, let chosen = state.normalPanel.activeCandidate else { return false }
+        // Emoji suggestions are never persisted to UserMemory or its forgotten table.
+        if chosen.isEmoji { return false }
         let consumedLen = min(max(chosen.consumedCodeLength, 1), state.session.remainingRawCode.count)
         let rawSlice = String(state.session.remainingRawCode.prefix(consumedLen))
         if settings.enableFrictionLogging {
@@ -406,7 +415,7 @@ extension InputSessionHost {
         guard index > 0 else { return [] }
         return Array(
             panel.candidates.prefix(index)
-                .filter { $0.consumedCodeLength == consumedCodeLength }
+                .filter { !$0.isEmoji && $0.consumedCodeLength == consumedCodeLength }
                 .prefix(2)
                 .map(\.text)
         )

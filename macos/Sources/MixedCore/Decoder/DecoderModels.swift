@@ -43,6 +43,7 @@ public enum CandidateSource: String, Sendable, Equatable, Codable {
     case lexicon
     case neuralDecoder
     case neuralRescorer
+    case emoji
 }
 
 public struct Candidate: Sendable, Equatable, Codable {
@@ -59,6 +60,10 @@ public struct Candidate: Sendable, Equatable, Codable {
 
     public var isPartial: Bool {
         consumedCodeLength < rawCode.count
+    }
+
+    public var isEmoji: Bool {
+        source == .emoji
     }
 
     public var hasUserHotword: Bool {

@@ -97,9 +97,9 @@ final class EchoAdaptiveBudgetTests: XCTestCase {
     }
 
     func testLengthBucketClassification() {
-        XCTAssertEqual(InputSessionHost.DecodeLengthBucket.bucket(forLength: 0), .len1to2)
-        XCTAssertEqual(InputSessionHost.DecodeLengthBucket.bucket(forLength: 1), .len1to2)
-        XCTAssertEqual(InputSessionHost.DecodeLengthBucket.bucket(forLength: 2), .len1to2)
+        XCTAssertEqual(InputSessionHost.DecodeLengthBucket.bucket(forLength: 0), .len1)
+        XCTAssertEqual(InputSessionHost.DecodeLengthBucket.bucket(forLength: 1), .len1)
+        XCTAssertEqual(InputSessionHost.DecodeLengthBucket.bucket(forLength: 2), .len2)
         XCTAssertEqual(InputSessionHost.DecodeLengthBucket.bucket(forLength: 3), .len3to4)
         XCTAssertEqual(InputSessionHost.DecodeLengthBucket.bucket(forLength: 4), .len3to4)
         XCTAssertEqual(InputSessionHost.DecodeLengthBucket.bucket(forLength: 5), .len5to8)
@@ -124,31 +124,49 @@ final class EchoAdaptiveBudgetTests: XCTestCase {
             accuracy: 1e-9
         )
 
-        // 1st sample (10ms) in bucket 1-2: initializes EWMA to 10ms, still below warmup count (2) -> retains 4ms budget
+        // 1st sample (10ms) in bucket 2: initializes EWMA to 10ms, still below warmup count (2) -> retains 4ms budget
         host.lock.withLock {
-            host.recordDecodeLatencyLocked(codeLength: 1, decodeNs: 10_000_000)
+            host.recordDecodeLatencyLocked(codeLength: 2, decodeNs: 10_000_000)
         }
-        let s1 = host.adaptiveDecodeBucketStats(for: .len1to2)
+        let s1 = host.adaptiveDecodeBucketStats(for: .len2)
         XCTAssertEqual(s1?.sampleCount, 1)
         XCTAssertEqual(s1?.ewmaDecodeMs ?? 0.0, 10.0, accuracy: 1e-6)
         XCTAssertEqual(
-            host.adaptiveSyncWaitBudgetSeconds(forCodeLength: 1),
+            host.adaptiveSyncWaitBudgetSeconds(forCodeLength: 2),
             InputSessionHost.fastSyncWaitBudgetSeconds,
             accuracy: 1e-9,
             "Warmup requires at least 2 samples before disabling sync-wait budget"
         )
 
-        // 2nd sample (6ms) in bucket 1-2: EWMA = 0.3 * 6.0 + 0.7 * 10.0 = 8.8ms (> 3.0ms) -> switches to 0.0
+        // Fast 1-key samples must stay isolated in `.len1` and never dilute `.len2` EWMA!
+        host.lock.withLock {
+            host.recordDecodeLatencyLocked(codeLength: 1, decodeNs: 200_000)
+            host.recordDecodeLatencyLocked(codeLength: 1, decodeNs: 200_000)
+        }
+        XCTAssertEqual(host.adaptiveDecodeBucketStats(for: .len1)?.sampleCount, 2)
+        XCTAssertEqual(host.adaptiveDecodeBucketStats(for: .len2)?.sampleCount, 1)
+        XCTAssertEqual(
+            host.adaptiveSyncWaitBudgetSeconds(forCodeLength: 1),
+            InputSessionHost.fastSyncWaitBudgetSeconds,
+            accuracy: 1e-9
+        )
+
+        // 2nd sample (6ms) in bucket 2: EWMA = 0.3 * 6.0 + 0.7 * 10.0 = 8.8ms (> 3.0ms) -> switches to 0.0 for len=2 only
         host.lock.withLock {
             host.recordDecodeLatencyLocked(codeLength: 2, decodeNs: 6_000_000)
         }
-        let s2 = host.adaptiveDecodeBucketStats(for: .len1to2)
+        let s2 = host.adaptiveDecodeBucketStats(for: .len2)
         XCTAssertEqual(s2?.sampleCount, 2)
         let expectedEWMA = InputSessionHost.adaptiveSyncWaitEWMAAlpha * 6.0
             + (1.0 - InputSessionHost.adaptiveSyncWaitEWMAAlpha) * 10.0
         XCTAssertEqual(s2?.ewmaDecodeMs ?? 0.0, expectedEWMA, accuracy: 1e-6)
-        XCTAssertEqual(host.adaptiveSyncWaitBudgetSeconds(forCodeLength: 1), 0.0, accuracy: 1e-9)
         XCTAssertEqual(host.adaptiveSyncWaitBudgetSeconds(forCodeLength: 2), 0.0, accuracy: 1e-9)
+        XCTAssertEqual(
+            host.adaptiveSyncWaitBudgetSeconds(forCodeLength: 1),
+            InputSessionHost.fastSyncWaitBudgetSeconds,
+            accuracy: 1e-9,
+            "Slow 2-key Stage-1 EWMA must not disable 1-key fast lexicon sync-wait budget"
+        )
 
         // Other buckets remain independent and retain 4ms budget
         XCTAssertNil(host.adaptiveDecodeBucketStats(for: .len3to4))
@@ -174,9 +192,10 @@ final class EchoAdaptiveBudgetTests: XCTestCase {
 
         // invalidateCache() resets adaptive bucket stats so a newly loaded engine starts fresh
         host.invalidateCache()
-        XCTAssertNil(host.adaptiveDecodeBucketStats(for: .len1to2))
+        XCTAssertNil(host.adaptiveDecodeBucketStats(for: .len1))
+        XCTAssertNil(host.adaptiveDecodeBucketStats(for: .len2))
         XCTAssertEqual(
-            host.adaptiveSyncWaitBudgetSeconds(forCodeLength: 1),
+            host.adaptiveSyncWaitBudgetSeconds(forCodeLength: 2),
             InputSessionHost.fastSyncWaitBudgetSeconds,
             accuracy: 1e-9
         )
@@ -185,36 +204,36 @@ final class EchoAdaptiveBudgetTests: XCTestCase {
     func testSlowBucketSwitchesToZeroSyncWaitAndEliminates4msStall() {
         let engine = ConfigurableDelayEngine(
             defaultDelayMs: 0,
-            delayByBucket: [.len1to2: 18],
+            delayByBucket: [.len1: 18],
             map: [
                 "n": [makeCandidate("你", rawCode: "n")],
-                "ni": [makeCandidate("拟", rawCode: "ni")],
+                "m": [makeCandidate("吗", rawCode: "m")],
                 "w": [makeCandidate("我", rawCode: "w")],
             ]
         )
         let host = InputSessionHost(settings: AppSettingsSnapshot(), engineProvider: { engine })
         let sid = "slow-bucket"
 
-        // Sample 1 ("n", len=1): warms up bucket 1-2
+        // Sample 1 ("n", len=1): warms up bucket 1
         let r1 = host.handleKeyEvent(keyEvent(sessionID: sid, generation: 1, sequence: 1, ch: "n"))
         XCTAssertTrue(r1.candidatesPending)
         let a1 = host.awaitCandidates(AwaitCandidatesRequest(sessionID: sid, generation: 1, sequence: 1))
         XCTAssertEqual(a1.candidatePanel?.candidates, ["你"])
 
-        // Sample 2 ("ni", len=2): finishes warmup -> EWMA > 3.0ms -> budget becomes 0.0
-        let r2 = host.handleKeyEvent(keyEvent(sessionID: sid, generation: 1, sequence: 2, ch: "i"))
+        // Sample 2 ("m", len=1 in gen 2): finishes warmup -> EWMA > 3.0ms -> budget becomes 0.0
+        let r2 = host.handleKeyEvent(keyEvent(sessionID: sid, generation: 2, sequence: 1, ch: "m"))
         XCTAssertTrue(r2.candidatesPending)
-        let a2 = host.awaitCandidates(AwaitCandidatesRequest(sessionID: sid, generation: 1, sequence: 2))
-        XCTAssertEqual(a2.candidatePanel?.candidates, ["拟"])
+        let a2 = host.awaitCandidates(AwaitCandidatesRequest(sessionID: sid, generation: 2, sequence: 1))
+        XCTAssertEqual(a2.candidatePanel?.candidates, ["吗"])
 
-        let stats = host.adaptiveDecodeBucketStats(for: .len1to2)
+        let stats = host.adaptiveDecodeBucketStats(for: .len1)
         XCTAssertEqual(stats?.sampleCount, 2)
         XCTAssertGreaterThan(stats?.ewmaDecodeMs ?? 0.0, InputSessionHost.adaptiveSyncWaitThresholdMs)
         XCTAssertEqual(host.adaptiveSyncWaitBudgetSeconds(forCodeLength: 1), 0.0, accuracy: 1e-9)
 
         // Sample 3 in a fresh generation ("w", len=1): must return immediately with zero 4ms sync wait!
         let t0 = DispatchTime.now().uptimeNanoseconds
-        let r3 = host.handleKeyEvent(keyEvent(sessionID: sid, generation: 2, sequence: 1, ch: "w"))
+        let r3 = host.handleKeyEvent(keyEvent(sessionID: sid, generation: 3, sequence: 1, ch: "w"))
         let echoMs = Double(DispatchTime.now().uptimeNanoseconds &- t0) / 1_000_000.0
 
         XCTAssertTrue(r3.consumed)
@@ -224,7 +243,7 @@ final class EchoAdaptiveBudgetTests: XCTestCase {
         XCTAssertEqual(r3.markedText?.text, "w")
         XCTAssertLessThan(echoMs, 3.0, "Adaptive 0ms sync-wait budget must avoid the 4ms blocking stall (got \(echoMs) ms)")
 
-        let a3 = host.awaitCandidates(AwaitCandidatesRequest(sessionID: sid, generation: 2, sequence: 1))
+        let a3 = host.awaitCandidates(AwaitCandidatesRequest(sessionID: sid, generation: 3, sequence: 1))
         XCTAssertFalse(a3.droppedStale)
         XCTAssertEqual(a3.candidatePanel?.candidates, ["我"])
     }
@@ -251,14 +270,22 @@ final class EchoAdaptiveBudgetTests: XCTestCase {
             XCTAssertEqual(resp.panelVersion, seq)
         }
 
-        let stats12 = host.adaptiveDecodeBucketStats(for: .len1to2)
+        let stats1 = host.adaptiveDecodeBucketStats(for: .len1)
+        let stats2 = host.adaptiveDecodeBucketStats(for: .len2)
         let stats34 = host.adaptiveDecodeBucketStats(for: .len3to4)
-        XCTAssertEqual(stats12?.sampleCount, 2)
+        XCTAssertEqual(stats1?.sampleCount, 1)
+        XCTAssertEqual(stats2?.sampleCount, 1)
         XCTAssertEqual(stats34?.sampleCount, 2)
-        XCTAssertLessThanOrEqual(stats12?.ewmaDecodeMs ?? 99.0, InputSessionHost.adaptiveSyncWaitThresholdMs)
+        XCTAssertLessThanOrEqual(stats1?.ewmaDecodeMs ?? 99.0, InputSessionHost.adaptiveSyncWaitThresholdMs)
+        XCTAssertLessThanOrEqual(stats2?.ewmaDecodeMs ?? 99.0, InputSessionHost.adaptiveSyncWaitThresholdMs)
         XCTAssertLessThanOrEqual(stats34?.ewmaDecodeMs ?? 99.0, InputSessionHost.adaptiveSyncWaitThresholdMs)
         XCTAssertEqual(
             host.adaptiveSyncWaitBudgetSeconds(forCodeLength: 1),
+            InputSessionHost.fastSyncWaitBudgetSeconds,
+            accuracy: 1e-9
+        )
+        XCTAssertEqual(
+            host.adaptiveSyncWaitBudgetSeconds(forCodeLength: 2),
             InputSessionHost.fastSyncWaitBudgetSeconds,
             accuracy: 1e-9
         )
@@ -272,12 +299,12 @@ final class EchoAdaptiveBudgetTests: XCTestCase {
     func testAdaptiveBudgetRecoversWhenBucketSpeedsUpAgain() {
         let engine = ConfigurableDelayEngine(
             defaultDelayMs: 0,
-            delayByBucket: [.len1to2: 12]
+            delayByBucket: [.len1: 12]
         )
         let host = InputSessionHost(settings: AppSettingsSnapshot(), engineProvider: { engine })
         let sid = "recover-bucket"
 
-        // Drive bucket 1-2 into 0ms sync-wait mode
+        // Drive bucket 1 into 0ms sync-wait mode
         for gen in UInt64(1)...2 {
             let r = host.handleKeyEvent(keyEvent(sessionID: sid, generation: gen, sequence: 1, ch: "a"))
             XCTAssertTrue(r.candidatesPending)
@@ -286,7 +313,7 @@ final class EchoAdaptiveBudgetTests: XCTestCase {
         XCTAssertEqual(host.adaptiveSyncWaitBudgetSeconds(forCodeLength: 1), 0.0, accuracy: 1e-9)
 
         // Speed engine back up to 0ms; async completions should decay EWMA below 3.0ms and restore 4ms sync budget
-        engine.setDelay(ms: 0, for: .len1to2)
+        engine.setDelay(ms: 0, for: .len1)
         for gen in UInt64(3)...12 {
             let r = host.handleKeyEvent(keyEvent(sessionID: sid, generation: gen, sequence: 1, ch: "b"))
             if r.candidatesPending {
@@ -295,7 +322,7 @@ final class EchoAdaptiveBudgetTests: XCTestCase {
         }
 
         XCTAssertLessThanOrEqual(
-            host.adaptiveDecodeBucketStats(for: .len1to2)?.ewmaDecodeMs ?? 99.0,
+            host.adaptiveDecodeBucketStats(for: .len1)?.ewmaDecodeMs ?? 99.0,
             InputSessionHost.adaptiveSyncWaitThresholdMs
         )
         XCTAssertEqual(
@@ -322,14 +349,17 @@ final class EchoAdaptiveBudgetTests: XCTestCase {
         )
         let host = InputSessionHost(settings: AppSettingsSnapshot(), engineProvider: { engine })
 
-        // Pre-warm both 1-2 and 3-4 buckets into 0ms adaptive sync-wait mode
+        // Pre-warm len1, len2, and 3-4 buckets into 0ms adaptive sync-wait mode
         host.lock.withLock {
             host.recordDecodeLatencyLocked(codeLength: 1, decodeNs: 20_000_000)
+            host.recordDecodeLatencyLocked(codeLength: 1, decodeNs: 20_000_000)
+            host.recordDecodeLatencyLocked(codeLength: 2, decodeNs: 20_000_000)
             host.recordDecodeLatencyLocked(codeLength: 2, decodeNs: 20_000_000)
             host.recordDecodeLatencyLocked(codeLength: 3, decodeNs: 20_000_000)
             host.recordDecodeLatencyLocked(codeLength: 4, decodeNs: 20_000_000)
         }
         XCTAssertEqual(host.adaptiveSyncWaitBudgetSeconds(forCodeLength: 1), 0.0, accuracy: 1e-9)
+        XCTAssertEqual(host.adaptiveSyncWaitBudgetSeconds(forCodeLength: 2), 0.0, accuracy: 1e-9)
         XCTAssertEqual(host.adaptiveSyncWaitBudgetSeconds(forCodeLength: 4), 0.0, accuracy: 1e-9)
 
         let sid = "invariants-zero-wait"

@@ -10,6 +10,10 @@ public struct CandidatePresentationState: Sendable, Equatable {
     public var candidates: [Candidate] = []
     public var selectedIndex: Int = 0
     public var isExpanded: Bool = false
+    /// Exact `activeDecodeCode` that produced `candidates` (prevents stale equal-length panel reuse on timeout).
+    public var decodedRawCode: String = ""
+    /// True when `candidates` came from a barrier-timeout CPU fallback and must never pollute `UserMemory`.
+    public var isFallbackOnly: Bool = false
 
     public init() {}
 
@@ -21,12 +25,21 @@ public struct CandidatePresentationState: Sendable, Equatable {
         candidates = []
         selectedIndex = 0
         isExpanded = false
+        decodedRawCode = ""
+        isFallbackOnly = false
     }
 
-    public mutating func set(_ newCandidates: [Candidate], selectedIndex: Int = 0) {
+    public mutating func set(
+        _ newCandidates: [Candidate],
+        decodedRawCode: String = "",
+        selectedIndex: Int = 0,
+        isFallbackOnly: Bool = false
+    ) {
         self.candidates = newCandidates
+        self.decodedRawCode = decodedRawCode
         self.selectedIndex = newCandidates.isEmpty ? 0 : min(max(0, selectedIndex), newCandidates.count - 1)
         self.isExpanded = false
+        self.isFallbackOnly = isFallbackOnly
     }
 
     public mutating func applyMove(to newIndex: Int, pageSize: Int) -> Bool {
@@ -277,7 +290,8 @@ public final class InputSessionHost: @unchecked Sendable {
     }
 
     public enum DecodeLengthBucket: String, CaseIterable, Hashable, Sendable {
-        case len1to2 = "1-2"
+        case len1 = "1"
+        case len2 = "2"
         case len3to4 = "3-4"
         case len5to8 = "5-8"
         case len9to16 = "9-16"
@@ -285,7 +299,8 @@ public final class InputSessionHost: @unchecked Sendable {
 
         public static func bucket(forLength length: Int) -> DecodeLengthBucket {
             switch length {
-            case ...2: return .len1to2
+            case ...1: return .len1
+            case 2: return .len2
             case 3...4: return .len3to4
             case 5...8: return .len5to8
             case 9...16: return .len9to16
@@ -324,6 +339,7 @@ public final class InputSessionHost: @unchecked Sendable {
     var settings: AppSettingsSnapshot
 
     let engineProvider: @Sendable () -> (any InputEngine)?
+    let emojiLexiconProvider: @Sendable () -> EmojiLexicon?
     let workspaceCollidingProvider: @Sendable () -> Set<String>
     let onCommittedWorkspaceText: @Sendable (String) -> Void
     let onRefreshWorkspace: @Sendable () -> Void
@@ -334,6 +350,7 @@ public final class InputSessionHost: @unchecked Sendable {
     public init(
         settings: AppSettingsSnapshot = AppSettingsSnapshot(),
         engineProvider: @escaping @Sendable () -> (any InputEngine)?,
+        emojiLexiconProvider: @escaping @Sendable () -> EmojiLexicon? = { nil },
         workspaceCollidingProvider: @escaping @Sendable () -> Set<String> = { [] },
         onCommittedWorkspaceText: @escaping @Sendable (String) -> Void = { _ in },
         onRefreshWorkspace: @escaping @Sendable () -> Void = {},
@@ -343,6 +360,7 @@ public final class InputSessionHost: @unchecked Sendable {
     ) {
         self.settings = settings
         self.engineProvider = engineProvider
+        self.emojiLexiconProvider = emojiLexiconProvider
         self.workspaceCollidingProvider = workspaceCollidingProvider
         self.onCommittedWorkspaceText = onCommittedWorkspaceText
         self.onRefreshWorkspace = onRefreshWorkspace
@@ -353,7 +371,13 @@ public final class InputSessionHost: @unchecked Sendable {
 
     public func updateSettings(_ newSettings: AppSettingsSnapshot) {
         lock.withLock {
+            let emojiSettingChanged = (settings.enableEmojiSuggestions != newSettings.enableEmojiSuggestions)
             settings = newSettings
+            if emojiSettingChanged {
+                for key in sessions.keys {
+                    sessions[key]?.prefixDecodeCache.removeAll(keepingCapacity: true)
+                }
+            }
         }
     }
 

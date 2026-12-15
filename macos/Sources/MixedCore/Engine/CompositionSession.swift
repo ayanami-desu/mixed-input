@@ -5,11 +5,13 @@ public struct LockedCompositionSegment: Sendable, Equatable {
     public let rawCode: String
     public let text: String
     public let isExplicitChoice: Bool
+    public let skipLearning: Bool
 
-    public init(rawCode: String, text: String, isExplicitChoice: Bool = true) {
+    public init(rawCode: String, text: String, isExplicitChoice: Bool = true, skipLearning: Bool = false) {
         self.rawCode = rawCode
         self.text = text
         self.isExplicitChoice = isExplicitChoice
+        self.skipLearning = skipLearning
     }
 }
 
@@ -176,7 +178,14 @@ public struct CompositionSession: Sendable, Equatable {
         let leftover = String(remainingRawCode.dropFirst(consume))
 
         let wasPartialSession = !lockedSegments.isEmpty || !leftover.isEmpty
-        lockedSegments.append(LockedCompositionSegment(rawCode: prefixCode, text: candidate.text, isExplicitChoice: true))
+        lockedSegments.append(
+            LockedCompositionSegment(
+                rawCode: prefixCode,
+                text: candidate.text,
+                isExplicitChoice: true,
+                skipLearning: candidate.isEmoji
+            )
+        )
         remainingRawCode = leftover
         cursorOffset = remainingRawCode.count
 
@@ -246,16 +255,20 @@ public struct CompositionSession: Sendable, Equatable {
             }
         }
 
-        // 1. Always record the full assembled phrase/selection (creates user phrase / boosts exact code).
-        addLearned(combinedCode, combinedText)
+        let hasNonLearnablePiece = pieces.contains(where: \.skipLearning)
 
-        // 2. If assembled via partial selection, also record every explicitly chosen piece
-        // (e.g. `zd` -> `在`, `uuru` -> `输入`, `ihcizu` -> `长词组`).
+        // 1. Record the full assembled phrase/selection unless it contains a non-learnable piece (e.g. emoji).
+        if !hasNonLearnablePiece {
+            addLearned(combinedCode, combinedText)
+        }
+
+        // 2. If assembled via partial selection, also record every explicitly chosen learnable piece
+        // (e.g. `zd` -> `在`, `uuru` -> `输入`, `ihcizu` -> `长词组`), skipping emoji segments.
         if wasIncremental {
-            for piece in pieces where piece.isExplicitChoice {
+            for piece in pieces where piece.isExplicitChoice && !piece.skipLearning {
                 addLearned(piece.rawCode, piece.text)
             }
-        } else {
+        } else if !hasNonLearnablePiece {
             // 3. For single-shot full commits, reinforce multi-character Chinese segments
             // without polluting single-char/single-initial user preferences.
             for seg in finalCandidateSegments where !seg.isEnglish && seg.text.count >= 2 {
