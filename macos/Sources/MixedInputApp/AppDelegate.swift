@@ -1,5 +1,4 @@
 import AppKit
-import ApplicationServices
 import InputMethodKit
 import MixedCore
 
@@ -97,16 +96,5 @@ final class SharedRuntime: @unchecked Sendable {
         config.environment = ["MIXEDINPUT_MANAGER_TAB": tab]
 
         NSWorkspace.shared.openApplication(at: helperURL, configuration: config) { _, _ in }
-    }
-
-    func requestAccessibilityPermission() {
-        // Equivalent to kAXTrustedCheckOptionPrompt ("AXTrustedCheckOptionPrompt");
-        // avoids Swift 6 concurrency error on the imported C mutable global.
-        let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
-        _ = AXIsProcessTrustedWithOptions(options)
-    }
-
-    var isAccessibilityGranted: Bool {
-        AXIsProcessTrusted()
     }
 }

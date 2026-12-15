@@ -581,13 +581,6 @@ final class MixedInputController: IMKInputController {
         frictionItem.target = self
         menu.addItem(frictionItem)
 
-        let axGranted = SharedRuntime.shared.isAccessibilityGranted
-        let axTitle = axGranted ? "辅助功能权限（已开启）" : "开启辅助功能权限"
-        let axItem = NSMenuItem(title: axTitle, action: #selector(requestAccessibility(_:)), keyEquivalent: "")
-        axItem.state = axGranted ? .on : .off
-        axItem.target = self
-        menu.addItem(axItem)
-
         return menu
     }
 
@@ -631,9 +624,5 @@ final class MixedInputController: IMKInputController {
     @objc private func toggleFrictionLogging(_ sender: Any?) {
         SharedRuntime.shared.settings.enableFrictionLogging.toggle()
         SharedRuntime.shared.syncEngineSettings()
-    }
-
-    @objc private func requestAccessibility(_ sender: Any?) {
-        SharedRuntime.shared.requestAccessibilityPermission()
     }
 }

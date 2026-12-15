@@ -44,7 +44,7 @@ targets:
         ARCHS: arm64
         INFOPLIST_FILE: Sources/MixedInputEngine/Info.plist
         LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/../Frameworks"]
-        OTHER_LDFLAGS: ["-framework", "CoreML", "-framework", "AppKit", "-framework", "ApplicationServices", "-framework", "Carbon"]
+        OTHER_LDFLAGS: ["-framework", "CoreML", "-framework", "AppKit", "-framework", "Carbon"]
       configs:
         Release:
           DEAD_CODE_STRIPPING: YES
@@ -98,7 +98,7 @@ targets:
         ARCHS: arm64
         INFOPLIST_FILE: Sources/MixedInputApp/Info.plist
         LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/../Frameworks"]
-        OTHER_LDFLAGS: ["-framework", "InputMethodKit", "-framework", "ApplicationServices"]
+        OTHER_LDFLAGS: ["-framework", "InputMethodKit"]
       configs:
         Release:
           DEAD_CODE_STRIPPING: YES
