@@ -179,7 +179,7 @@ def convert_chieng_mix(
                             "category": category,
                             "raw_code": raw,
                             "expected": seg,
-                            "preceding_text": prev_ctx,
+                            "context": prev_ctx,
                             "hotwords": [],
                         }
                         if is_oov:
@@ -228,7 +228,7 @@ def convert_chieng_mix(
                             "category": cn_cat,
                             "raw_code": raw_b,
                             "expected": seg,
-                            "preceding_text": prev_b,
+                            "context": prev_b,
                             "hotwords": [],
                         })
                         cn_stats.converted += 1
@@ -324,7 +324,7 @@ def convert_lfang1_corpus(
                         "category": category,
                         "raw_code": raw,
                         "expected": seg,
-                        "preceding_text": prev_ctx,
+                        "context": prev_ctx,
                         "hotwords": [],
                     })
                     cs_stats.converted += 1
@@ -369,7 +369,7 @@ def convert_lfang1_corpus(
                             "category": category,
                             "raw_code": raw,
                             "expected": seg,
-                            "preceding_text": prev_ctx,
+                            "context": prev_ctx,
                             "hotwords": [],
                         })
                         non_cs_stats.converted += 1

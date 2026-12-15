@@ -1099,6 +1099,107 @@ class TestEvalSuiteContract(unittest.TestCase):
         self.assertIn("Real Mach XPC Interaction Benchmark", md_no_rss)
         self.assertNotIn("Engine RSS (MB)", md_no_rss)
 
+    def test_local_replay_archives_aggregate_only_without_plaintext_case_outcomes(self) -> None:
+        sentinel_expected = "绝密私人句子_SENTINEL_EXPECTED_9182"
+        sentinel_predicted = "绝密私人预测_SENTINEL_PREDICTED_9182"
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            bench_bin = tmp / "mixed-bench"
+            bench_bin.write_text("", encoding="utf-8")
+            lexicon_bin = tmp / "lexicon.bin"
+            lexicon_bin.write_text("", encoding="utf-8")
+            scheme = tmp / "xiaohe.json"
+            scheme.write_text("{}", encoding="utf-8")
+            models_dir = tmp / "models" / "neural"
+            models_dir.mkdir(parents=True)
+
+            heldout_ds = tmp / "heldout.jsonl"
+            heldout_ds.write_text('{"id":"h1","raw_code":"nihk","expected":"你好"}\n', encoding="utf-8")
+            replay_ds = tmp / "personal_replay.jsonl"
+            replay_ds.write_text(
+                json.dumps({"id": "p1", "raw_code": "nihk", "expected": sentinel_expected}, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            sessions_ds = tmp / "sessions.jsonl"
+            sessions_ds.write_text('{"id":"s1","steps":[]}\n', encoding="utf-8")
+            formatting_ds = tmp / "formatting.jsonl"
+            formatting_ds.write_text('{"id":"f1","expected":"a"}\n', encoding="utf-8")
+
+            def fake_subproc(cmd, **_kwargs):
+                if "--help" in cmd:
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        stdout="--mode --lexicon-bin --scheme --dataset --models-dir --output --summary-json --no-fuzzy",
+                        stderr="",
+                    )
+                ds_arg = Path(cmd[cmd.index("--dataset") + 1]) if "--dataset" in cmd else None
+                if "--output" in cmd:
+                    out_p = Path(cmd[cmd.index("--output") + 1])
+                    if ds_arg == replay_ds:
+                        out_p.write_text(
+                            json.dumps(
+                                {
+                                    "id": "p1",
+                                    "predicted": sentinel_predicted,
+                                    "top_candidates": [sentinel_predicted],
+                                    "exact": False,
+                                    "latency_ms": 5.0,
+                                },
+                                ensure_ascii=False,
+                            ) + "\n",
+                            encoding="utf-8",
+                        )
+                    else:
+                        out_p.write_text(
+                            json.dumps({"id": "h1", "predicted": "你好", "top_candidates": ["你好"], "exact": True, "latency_ms": 5.0}, ensure_ascii=False) + "\n",
+                            encoding="utf-8",
+                        )
+                if "--summary-json" in cmd:
+                    sum_p = Path(cmd[cmd.index("--summary-json") + 1])
+                    mode = cmd[cmd.index("--mode") + 1]
+                    if mode == "streaming":
+                        payload = {"total_cases": 1, "total_keystrokes": 4, "preedit_fidelity": 1.0, "prefix_stability": 1.0, "candidate_monotonicity": 1.0, "keystroke_p50_us": 5000.0, "keystroke_p95_us": 6000.0, "keystroke_p99_us": 7000.0}
+                    elif mode == "session":
+                        payload = {"total": 1, "passed": 1, "pass_rate": 1.0, "categories": {}}
+                    elif mode == "formatting":
+                        payload = {"total": 1, "passed": 1, "pass_rate": 1.0, "categories": {}}
+                    else:
+                        payload = {"total": 1, "top1": 1 if ds_arg != replay_ds else 0, "top5": 1, "p50_ms": 5.0, "p95_ms": 6.0}
+                    sum_p.write_text(json.dumps(payload), encoding="utf-8")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            out_md = tmp / "out.md"
+            out_json = tmp / "out.json"
+            with mock.patch("mixed_ml.eval_suite.runners.subprocess.run", side_effect=fake_subproc), mock.patch(
+                "mixed_ml.eval_suite.models.DEFAULT_STATIC_DATASETS", [("benchmark_heldout", heldout_ds)]
+            ):
+                rc = main([
+                    "--profile", "quick",
+                    "--bench-bin", str(bench_bin),
+                    "--lexicon-bin", str(lexicon_bin),
+                    "--scheme", str(scheme),
+                    "--models-dir", str(models_dir),
+                    "--streaming-dataset", str(heldout_ds),
+                    "--fluency-dataset", str(tmp / "missing_fl.jsonl"),
+                    "--sessions-dataset", str(sessions_ds),
+                    "--formatting-dataset", str(formatting_ds),
+                    "--local-replay", str(replay_ds),
+                    "--no-archive",
+                    "--output", str(out_md),
+                    "--json-output", str(out_json),
+                ])
+            self.assertEqual(rc, 0)
+            json_raw = out_json.read_text(encoding="utf-8")
+            md_raw = out_md.read_text(encoding="utf-8")
+            payload = json.loads(json_raw)
+            self.assertIn("local_personal_replay (cold-start)", payload["static"])
+            self.assertNotIn("local_personal_replay (cold-start)", payload.get("case_outcomes") or {})
+            self.assertNotIn(sentinel_expected, json_raw)
+            self.assertNotIn(sentinel_predicted, json_raw)
+            self.assertNotIn(sentinel_expected, md_raw)
+            self.assertNotIn(sentinel_predicted, md_raw)
+
 
 if __name__ == "__main__":
     unittest.main()

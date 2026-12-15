@@ -33,6 +33,8 @@ from .runners import (
 )
 from .scorecard import build_json_payload, build_scorecard_markdown
 
+LOCAL_REPLAY_DATASET_NAME = "local_personal_replay (cold-start)"
+
 PROFILES: Tuple[str, ...] = ("quick", "dev", "milestone", "external")
 
 
@@ -208,7 +210,7 @@ def _resolve_static_datasets(
         if not args.local_replay.exists():
             print(f"Error: --local-replay dataset not found at {args.local_replay}", file=sys.stderr)
             raise SystemExit(2)
-        static_datasets.append(("local_personal_replay (cold-start)", args.local_replay))
+        static_datasets.append((LOCAL_REPLAY_DATASET_NAME, args.local_replay))
 
     return static_datasets, wild_dataset_name, wild_dataset_path, multisource_dataset_name
 
@@ -826,9 +828,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             engine_diagnostics = cand_summary["engine_diagnostics"]
             break
 
-    # Collect compact per-case outcomes ONLY for non-sealed Core/Dev static datasets (never sealed/lockbox)
+    # Collect compact per-case outcomes ONLY for non-sealed Core/Dev static datasets (never sealed/lockbox or personal replay)
     case_outcomes: Dict[str, Dict[str, Dict[str, Any]]] = {}
     for ds_name, ds_path in static_datasets:
+        if ds_name == LOCAL_REPLAY_DATASET_NAME:
+            continue
         full_m = static_results.get(ds_name, {}).get("MixedInput (Full)")
         if full_m is None or not full_m.predictions or not ds_path.exists():
             continue
