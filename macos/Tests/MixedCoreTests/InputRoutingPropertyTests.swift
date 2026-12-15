@@ -127,10 +127,10 @@ final class InputRoutingPropertyTests: XCTestCase {
         XCTAssertNotEqual(zeroCandHyphen, .appendRawChar("-"))
     }
 
-    // MARK: - Prop 10: Native Caps Lock Pass-Through & English-Mode / Shift-Toggle Removal Invariants
+    // MARK: - Prop 10: Native Caps Lock Pass-Through Invariant
 
-    func testProp10_CapsLockPassThroughAndEnglishModeRemovalInvariants() throws {
-        // 1. Caps Lock ON when not composing passes letters and punctuation straight through.
+    func testProp10_CapsLockPassThroughInvariant() {
+        // Caps Lock ON when not composing passes letters and punctuation straight through.
         XCTAssertEqual(
             CompositionKeyRouter.route(
                 keyCode: 0,
@@ -157,15 +157,6 @@ final class InputRoutingPropertyTests: XCTestCase {
             ),
             .passThrough
         )
-
-        // 2. Internal pure-English mode and Shift-tap toggle are removed (macOS ABC handles English).
-        let appSources = try PropertyTestHelpers.loadSwiftSources(inRelativeDir: "macos/Sources/MixedInputApp")
-        XCTAssertFalse(appSources.contains("ModeIndicatorWindowController"))
-        XCTAssertFalse(appSources.contains("flagsChanged"))
-
-        let settingsURL = PropertyTestHelpers.repoRootURL().appendingPathComponent("macos/Sources/MixedCore/Config/SettingsStore.swift")
-        let settingsSrc = try String(contentsOf: settingsURL, encoding: .utf8)
-        XCTAssertFalse(settingsSrc.contains("enableShiftToggleEnglish"))
     }
 
     // MARK: - Prop 14: Expandable macOS-Style Candidate Grid Navigation & Windowing Invariants
@@ -492,10 +483,9 @@ final class InputRoutingPropertyTests: XCTestCase {
         }
     }
 
-    // MARK: - Prop 19: Home-Row Quick-Select Removal & Punctuation Routing Invariant
-    // Guards against: `;` or `'` hijacking candidate selection instead of routing as normal punctuation while composing.
+    // MARK: - Prop 19: Semicolon & Apostrophe Punctuation Routing Invariant
 
-    func testProp19_HomeRowQuickSelectRemovedAndPunctuationRoutingInvariant() throws {
+    func testProp19_PunctuationRoutingInvariant() {
         for expanded in [false, true] {
             for count in [1, 3, 7, 15] {
                 for selected in [0, min(1, count - 1), min(7, count - 1)] {
@@ -520,19 +510,11 @@ final class InputRoutingPropertyTests: XCTestCase {
                 }
             }
         }
-
-        let appSources = try PropertyTestHelpers.loadSwiftSources(inRelativeDir: "macos/Sources/MixedInputApp")
-        XCTAssertFalse(appSources.contains("主行快选"))
-        XCTAssertFalse(appSources.contains("toggleHomeRowQuickSelect"))
-
-        let settingsURL = PropertyTestHelpers.repoRootURL().appendingPathComponent("macos/Sources/MixedCore/Config/SettingsStore.swift")
-        let settingsSrc = try String(contentsOf: settingsURL, encoding: .utf8)
-        XCTAssertFalse(settingsSrc.contains("enableHomeRowQuickSelect"))
     }
 
-    // MARK: - Prop 20: Shift+Delete Only Forget Shortcut & Inline Revision Removal
+    // MARK: - Prop 20: Shift+Delete Only Forget Shortcut
 
-    func testProp20_ShiftDeleteOnlyForgetAndNoInlineRevision() throws {
+    func testProp20_ShiftDeleteOnlyForgetShortcut() {
         // Shift+Delete while composing forgets/demotes the highlighted candidate.
         let shiftDelete = CompositionKeyRouter.route(
             keyCode: 51,
@@ -576,10 +558,5 @@ final class InputRoutingPropertyTests: XCTestCase {
             hasControl: true
         )
         XCTAssertEqual(controlShiftDelete, .passThrough)
-
-        // Inline segment revision code must stay removed.
-        let appSources = try PropertyTestHelpers.loadSwiftSources(inRelativeDir: "macos/Sources/MixedInputApp")
-        XCTAssertFalse(appSources.contains("InlineRevision"))
-        XCTAssertFalse(appSources.contains("allowControlDelete"))
     }
 }

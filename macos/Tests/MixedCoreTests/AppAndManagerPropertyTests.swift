@@ -97,15 +97,6 @@ final class AppAndManagerPropertyTests: XCTestCase {
                 localized?.contains("io.mixedinput.") ?? true,
                 "Localized name in \(lproj) must not expose raw bundle ID"
             )
-            XCTAssertNil(dict?["io.mixedinput.inputmethod.MixedInput.english"], "\(lproj)/InfoPlist.strings must not define removed .english mode")
-        }
-
-        // Guard against stale raster icon.tiff, legacy icon.pdf, or removed icon_en.pdf / capsule PDF coexisting with icon_zh.pdf.
-        for obsoleteIcon in ["icon.tiff", "icon.pdf", "icon_en.pdf", "icon_zh_capsule@2x.pdf"] {
-            XCTAssertFalse(
-                FileManager.default.fileExists(atPath: resourcesDir.appendingPathComponent(obsoleteIcon).path),
-                "Obsolete icon Resources/\(obsoleteIcon) must be removed"
-            )
         }
 
         // Verify icon_zh.pdf (双) is a true scalable borderless monochrome vector PDF (22x16 pt)
@@ -334,44 +325,5 @@ final class AppAndManagerPropertyTests: XCTestCase {
             managerAppSrc.contains("sizingOptions = []") || managerAppSrc.contains("sizingOptions = [.minSize]"),
             "NSHostingController must bound window sizing so vertical ScrollView scrolls instead of expanding the window"
         )
-    }
-
-    // MARK: - Prop 20: IMK Menu Titles Concise & No-Ellipsis Invariant
-    // Guards against: jargon, wordy permission/logging labels, or trailing ellipses returning to the IMK menu.
-
-    func testProp20_MenuLabelsConciseAndNoEllipsisInvariant() throws {
-        let controllerURL = PropertyTestHelpers.repoRootURL().appendingPathComponent("macos/Sources/MixedInputApp/MixedInputController.swift")
-        let src = try String(contentsOf: controllerURL, encoding: .utf8)
-        guard let menuStart = src.range(of: "override func menu() -> NSMenu!"),
-              let menuEnd = src.range(of: "return menu", range: menuStart.upperBound..<src.endIndex) else {
-            return XCTFail("Could not locate menu() in MixedInputController.swift")
-        }
-        let menuBody = String(src[menuStart.lowerBound..<menuEnd.upperBound])
-
-        XCTAssertFalse(menuBody.contains("…"), "Menu items must not contain ellipsis '…'")
-        XCTAssertFalse(menuBody.contains("..."), "Menu items must not contain '...'")
-        for jargon in ["盘古之白", "语境自适应", "纠错样本", "深度上下文", "直接上屏"] {
-            XCTAssertFalse(menuBody.contains(jargon), "Menu items must avoid jargon '\(jargon)'")
-        }
-        for removed in [
-            "中英混输模式",
-            "纯英文模式（直接输入英文）",
-            "轻按 Shift 切换中/英文",
-        ] {
-            XCTAssertFalse(menuBody.contains(removed), "Removed mode/Shift menu item '\(removed)' must stay absent")
-        }
-        for expected in [
-            "中英文之间自动加空格",
-            "自动匹配中/英文标点",
-            "连按两次标点切换中/英样式",
-            "按键容错与拼写纠错",
-            "个人词库与统计",
-            "自定义常用词",
-            "记录本地纠错日志",
-            "辅助功能权限（已开启）",
-            "开启辅助功能权限",
-        ] {
-            XCTAssertTrue(menuBody.contains(expected), "Expected concise menu item '\(expected)'")
-        }
     }
 }

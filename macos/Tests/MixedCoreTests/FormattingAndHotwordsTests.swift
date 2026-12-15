@@ -293,29 +293,13 @@ final class FormattingAndHotwordsTests: XCTestCase {
     }
 
     func testLiveNeuralEnginePromotesEnglishChineseAndMixedHotwords() throws {
-        let appSupport = SettingsStore.appSupportDirectory
-        let lexURL = appSupport.appendingPathComponent("lexicon.bin")
-        let modelsDir = appSupport.appendingPathComponent("models/neural", isDirectory: true)
-        guard FileManager.default.fileExists(atPath: lexURL.path),
-              FileManager.default.fileExists(atPath: modelsDir.appendingPathComponent("decoder.mlmodelc").path),
-              let mmap = MmapLexicon(url: lexURL) else {
-            throw XCTSkip("Live production lexicon/neural models not installed")
-        }
-
-        let scheme = try loadXiaoheScheme()
-        let lex = LexiconStore()
-        lex.setPhoneticMap(mmap.buildSingleCharPhoneticMap())
-        lex.loadHotwords([
+        guard let neural = LiveNeuralTestFixtures.shared.makeEngine(hotwords: [
             UserHotword(canonical: "KV-Cache", aliases: ["kvcache"], weight: 220),
             UserHotword(canonical: "Antigravity", aliases: ["antigravity", "agy"], weight: 220),
             UserHotword(canonical: "小鹤双拼", aliases: ["xhsp"], weight: 220),
             UserHotword(canonical: "Claude模型", aliases: [], weight: 220),
-        ])
-        let mem = UserMemory()
-        let fallback = LexiconEngine(scheme: scheme, lexicon: lex, mmapLexicon: mmap, userMemory: mem)
-        guard let neural = NeuralEngine(modelDirectory: modelsDir, fallback: fallback, userMemory: mem) else {
-            XCTFail("Failed to instantiate NeuralEngine with live models")
-            return
+        ]) else {
+            throw XCTSkip("Live production lexicon/neural models not installed")
         }
 
         // Pure English alias hotword
@@ -366,23 +350,8 @@ final class FormattingAndHotwordsTests: XCTestCase {
     }
 
     func testLiveNeuralEngineAdjacentKeyTypoRecoveryAndCleanGuard() throws {
-        let appSupport = SettingsStore.appSupportDirectory
-        let lexURL = appSupport.appendingPathComponent("lexicon.bin")
-        let modelsDir = appSupport.appendingPathComponent("models/neural", isDirectory: true)
-        guard FileManager.default.fileExists(atPath: lexURL.path),
-              FileManager.default.fileExists(atPath: modelsDir.appendingPathComponent("decoder.mlmodelc").path),
-              let mmap = MmapLexicon(url: lexURL) else {
+        guard let neural = LiveNeuralTestFixtures.shared.makeEngine() else {
             throw XCTSkip("Live production lexicon/neural models not installed")
-        }
-
-        let scheme = try loadXiaoheScheme()
-        let lex = LexiconStore()
-        lex.setPhoneticMap(mmap.buildSingleCharPhoneticMap())
-        let mem = UserMemory()
-        let fallback = LexiconEngine(scheme: scheme, lexicon: lex, mmapLexicon: mmap, userMemory: mem)
-        guard let neural = NeuralEngine(modelDirectory: modelsDir, fallback: fallback, userMemory: mem) else {
-            XCTFail("Failed to instantiate NeuralEngine with live models")
-            return
         }
 
         // 1. Valid-syllable QWERTY adjacent-key mistype (`tm` -> `tn` in `今天天气真好` = `jbtmtmqivfhc`, `tn` is valid Xiaohe `tan`)
@@ -410,38 +379,16 @@ final class FormattingAndHotwordsTests: XCTestCase {
     }
 
     func testLiveNeuralEngineFuzzyAblationSwitchStrictAssetsAndStageTimings() throws {
-        let appSupport = SettingsStore.appSupportDirectory
-        let lexURL = appSupport.appendingPathComponent("lexicon.bin")
-        let modelsDir = appSupport.appendingPathComponent("models/neural", isDirectory: true)
-        guard FileManager.default.fileExists(atPath: lexURL.path),
-              FileManager.default.fileExists(atPath: modelsDir.appendingPathComponent("decoder.mlmodelc").path),
-              let mmap = MmapLexicon(url: lexURL) else {
+        guard let neuralNoFuzzy = LiveNeuralTestFixtures.shared.makeEngine(
+            enableFuzzyTyping: false,
+            enableSubEditBeam: false
+        ),
+        let mmap = LiveNeuralTestFixtures.shared.mmapLexicon,
+        let scheme = LiveNeuralTestFixtures.shared.scheme else {
             throw XCTSkip("Live production lexicon/neural models not installed")
         }
 
-        let scheme = try loadXiaoheScheme()
-        let lex = LexiconStore()
-        lex.setPhoneticMap(mmap.buildSingleCharPhoneticMap())
-        let mem = UserMemory()
-
-        // 1. Strict asset loading succeeds on complete production directory and reports diagnostics
-        let fallbackNoFuzzy = LexiconEngine(
-            scheme: scheme,
-            lexicon: lex,
-            mmapLexicon: mmap,
-            userMemory: mem,
-            enableFuzzyTyping: false
-        )
-        guard let neuralNoFuzzy = NeuralEngine(
-            modelDirectory: modelsDir,
-            fallback: fallbackNoFuzzy,
-            userMemory: mem,
-            enableSubEditBeam: false,
-            strictAssets: true
-        ) else {
-            XCTFail("strictAssets=true should succeed when all production neural assets exist")
-            return
-        }
+        // 1. Strict asset loading succeeded on complete production directory and reports diagnostics
         XCTAssertTrue(neuralNoFuzzy.loadedCalibratorFromFile)
         XCTAssertTrue(neuralNoFuzzy.loadedLexiconBinary)
         XCTAssertFalse(neuralNoFuzzy.rescorerBuckets.isEmpty)
@@ -466,30 +413,29 @@ final class FormattingAndHotwordsTests: XCTestCase {
         XCTAssertGreaterThan(noFuzzyTimings.postRankNs, 0)
 
         let neuralWithSubEdit = neuralNoFuzzy.rebinding(
-            fallback: fallbackNoFuzzy,
-            userMemory: mem,
+            fallback: neuralNoFuzzy.fallback,
+            userMemory: neuralNoFuzzy.userMemory,
             enableSubEditBeam: true
         )
         let recovered = neuralWithSubEdit.decode(rawCode: "jbtntmqivfhc", context: TypingContext(), limit: 5)
         XCTAssertEqual(recovered.first?.text, "今天天气真好")
 
-        // 3. strictAssets=true must reject a directory missing calibrator.json / rescorer
+        // 3. strictAssets=true must reject a directory missing calibrator.json / rescorer immediately
+        //    BEFORE loading CoreML (zero E5 cache pollution).
         let tmpDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("mixed-strict-assets-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tmpDir) }
-        try FileManager.default.createSymbolicLink(
-            at: tmpDir.appendingPathComponent("decoder.mlmodelc"),
-            withDestinationURL: modelsDir.appendingPathComponent("decoder.mlmodelc")
+        try FileManager.default.createDirectory(
+            at: tmpDir.appendingPathComponent("decoder.mlmodelc", isDirectory: true),
+            withIntermediateDirectories: true
         )
-        try FileManager.default.createSymbolicLink(
-            at: tmpDir.appendingPathComponent("decoder_vocab.json"),
-            withDestinationURL: modelsDir.appendingPathComponent("decoder_vocab.json")
-        )
+        try Data("{}".utf8).write(to: tmpDir.appendingPathComponent("decoder_vocab.json"))
+        let emptyFallback = LexiconEngine(scheme: scheme, lexicon: LexiconStore(), mmapLexicon: mmap, userMemory: UserMemory())
         let strictFail = NeuralEngine(
             modelDirectory: tmpDir,
-            fallback: fallbackNoFuzzy,
-            userMemory: mem,
+            fallback: emptyFallback,
+            userMemory: emptyFallback.userMemory,
             enableSubEditBeam: true,
             strictAssets: true
         )

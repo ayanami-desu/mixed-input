@@ -159,23 +159,8 @@ final class CanonicalCasingAndTraceTests: XCTestCase {
     }
 
     func testLiveNeuralEngineDecodeWithTraceAndCanonicalCasing() throws {
-        let appSupport = SettingsStore.appSupportDirectory
-        let lexURL = appSupport.appendingPathComponent("lexicon.bin")
-        let modelsDir = appSupport.appendingPathComponent("models/neural", isDirectory: true)
-        guard FileManager.default.fileExists(atPath: lexURL.path),
-              FileManager.default.fileExists(atPath: modelsDir.appendingPathComponent("decoder.mlmodelc").path),
-              let mmap = MmapLexicon(url: lexURL) else {
+        guard let neural = LiveNeuralTestFixtures.shared.makeEngine() else {
             throw XCTSkip("Live production lexicon/neural models not installed")
-        }
-
-        let scheme = try loadXiaoheScheme()
-        let lex = LexiconStore()
-        lex.setPhoneticMap(mmap.buildSingleCharPhoneticMap())
-        let mem = UserMemory()
-        let fallback = LexiconEngine(scheme: scheme, lexicon: lex, mmapLexicon: mmap, userMemory: mem)
-        guard let neural = NeuralEngine(modelDirectory: modelsDir, fallback: fallback, userMemory: mem, strictAssets: true) else {
-            XCTFail("Failed to instantiate live NeuralEngine")
-            return
         }
 
         let (cands, _, trace) = neural.decodeWithTrace(
@@ -196,5 +181,146 @@ final class CanonicalCasingAndTraceTests: XCTestCase {
         let analysis = trace.analyze(expected: "用 vLLM 部署替代 TensorRT")
         XCTAssertEqual(analysis.outcome, "top1_exact")
         XCTAssertTrue(analysis.inRescorerBudgetExact)
+
+        // Explicit all-uppercase Shift inputs (including OOV acronyms colliding with valid Shuangpin)
+        // must hit the fast path verbatim as Top-1, and mixed Shift-uppercase clauses must stay protected.
+        let cnCtx = TypingContext(precedingText: "遇到个很奇怪的问题")
+        for upper in ["JIUI", "JG", "JI", "JIU", "WO", "ZH", "API", "P1", "FOO_BAR"] {
+            let upperCands = neural.decode(rawCode: upper, context: cnCtx, limit: 5)
+            XCTAssertEqual(upperCands.first?.text, upper, "Expected all-uppercase '\(upper)' as Top-1")
+        }
+        XCTAssertEqual(
+            neural.decode(rawCode: "woysJG", context: TypingContext(), limit: 5).first?.text,
+            "我用 JG"
+        )
+        XCTAssertEqual(
+            neural.decode(rawCode: "woysJIUI", context: TypingContext(), limit: 5).first?.text,
+            "我用 JIUI"
+        )
+    }
+
+    func testExplicitShiftUppercaseFastPathPreeditAndMixedProtection() throws {
+        // 1. Predicate invariants
+        XCTAssertTrue(SafetyPolicy.isExplicitAllUppercaseAscii("J"))
+        XCTAssertTrue(SafetyPolicy.isExplicitAllUppercaseAscii("JIUI"))
+        XCTAssertTrue(SafetyPolicy.isExplicitAllUppercaseAscii("JG"))
+        XCTAssertTrue(SafetyPolicy.isExplicitAllUppercaseAscii("P1"))
+        XCTAssertTrue(SafetyPolicy.isExplicitAllUppercaseAscii("FOO_BAR"))
+        XCTAssertFalse(SafetyPolicy.isExplicitAllUppercaseAscii(""))
+        XCTAssertFalse(SafetyPolicy.isExplicitAllUppercaseAscii("123"))
+        XCTAssertFalse(SafetyPolicy.isExplicitAllUppercaseAscii("jiui"))
+        XCTAssertFalse(SafetyPolicy.isExplicitAllUppercaseAscii("Jiui"))
+        XCTAssertFalse(SafetyPolicy.isExplicitAllUppercaseAscii("woysJG"))
+
+        XCTAssertTrue(SafetyPolicy.hasExplicitMultiUpperRun("JG"))
+        XCTAssertTrue(SafetyPolicy.hasExplicitMultiUpperRun("woysJG"))
+        XCTAssertTrue(SafetyPolicy.hasExplicitMultiUpperRun("ysSwiftUIxpjpmm"))
+        XCTAssertFalse(SafetyPolicy.hasExplicitMultiUpperRun("Jiui"))
+        XCTAssertFalse(SafetyPolicy.hasExplicitMultiUpperRun("hvcw"))
+
+        XCTAssertTrue(SafetyPolicy.isExplicitShiftEnglishToken("JIUI", in: "JIUI"))
+        XCTAssertFalse(SafetyPolicy.isExplicitShiftEnglishToken("JIU", in: "JIUI"))
+        XCTAssertTrue(SafetyPolicy.isExplicitShiftEnglishToken("JG", in: "woysJG"))
+        XCTAssertTrue(SafetyPolicy.isExplicitShiftEnglishToken("JIUI", in: "woysJIUI"))
+        XCTAssertTrue(SafetyPolicy.isExplicitShiftEnglishToken("SwiftUI", in: "ysSwiftUIxpjpmm"))
+        XCTAssertFalse(SafetyPolicy.isExplicitShiftEnglishToken("CW", in: "hvcw"))
+
+        // 2. LexiconFallbackDecoder / LexiconEngine all-uppercase fast path
+        let scheme = try loadXiaoheScheme()
+        let lex = LexiconStore()
+        lex.addChineseEntry(spCode: "jiui", text: "即使", weight: 5_000_000)
+        lex.addChineseEntry(spCode: "wo", text: "我", weight: 10_000_000)
+        let engine = LexiconEngine(scheme: scheme, lexicon: lex)
+        XCTAssertEqual(engine.decode(rawCode: "JIUI", context: TypingContext(precedingText: "题"), limit: 5).map(\.text), ["JIUI"])
+        XCTAssertEqual(engine.decode(rawCode: "JG", context: TypingContext(), limit: 5).map(\.text), ["JG"])
+        XCTAssertEqual(engine.decode(rawCode: "WO", context: TypingContext(precedingText: "题"), limit: 5).map(\.text), ["WO"])
+        // Lowercase continues to decode Chinese normally
+        XCTAssertEqual(engine.decode(rawCode: "jiui", context: TypingContext(precedingText: "题"), limit: 5).first?.text, "即使")
+
+        // 3. PreeditFormatter keeps all-uppercase and contiguous uppercase runs unbroken even with nil candidate
+        XCTAssertEqual(PreeditFormatter.format(rawCode: "JIUI", candidate: nil), "JIUI")
+        XCTAssertEqual(PreeditFormatter.format(rawCode: "woysJIUI", candidate: nil), "wo'ys'JIUI")
+        XCTAssertEqual(PreeditFormatter.format(rawCode: "woysJG", candidate: nil), "wo'ys'JG")
+
+        // 4. CompositionSession never pollutes lowercase UserMemory when committing verbatim all-uppercase Shift inputs
+        var session = CompositionSession()
+        for ch in "JIUI" { session.append(ch) }
+        let jiuiCand = Candidate(
+            text: "JIUI",
+            rawCode: "JIUI",
+            score: 10.0,
+            source: .lexicon,
+            segments: [DecodedSegment(rawSlice: "JIUI", text: "JIUI", isEnglish: true)],
+            consumedCodeLength: 4
+        )
+        if case .committed(let commit) = session.select(candidate: jiuiCand) {
+            XCTAssertEqual(commit.text, "JIUI")
+            XCTAssertTrue(commit.learnedSelections.isEmpty, "Verbatim all-uppercase Shift commit must not pollute lowercase UserMemory")
+        } else {
+            XCTFail("Expected full-span commit for JIUI")
+        }
+
+        // 5. CandidateMerger preserves confident Shift-uppercase mixed Top-1 without typo-rescue or pure-CN injection
+        let topMixed = NeuralEngine.FsaCandidate(
+            text: "我用 JG",
+            decoderScore: 0.85,
+            lexScore: 0.0,
+            hasEn: true,
+            nSwitches: 1,
+            nSpaces: 1,
+            cnRatio: 0.4,
+            consumedCodeLength: 6
+        )
+        let runnerMixed = NeuralEngine.FsaCandidate(
+            text: "我拥 JG",
+            decoderScore: -7.16,
+            lexScore: 0.0,
+            hasEn: true,
+            nSwitches: 1,
+            nSpaces: 1,
+            cnRatio: 0.4,
+            consumedCodeLength: 6
+        )
+        let fuzzyCn = Candidate(
+            text: "我勇敢",
+            rawCode: "woysJG",
+            score: 5.0,
+            source: .lexicon,
+            segments: [DecodedSegment(rawSlice: "woysJG", text: "我勇敢", isEnglish: false)],
+            consumedCodeLength: 6,
+            fuzzyPenalty: -1.5
+        )
+        let mergeResult = CandidateMerger.merge(
+            fsaCands: [topMixed, runnerMixed],
+            subEditFsa: [],
+            fallbackFullSpan: [fuzzyCn],
+            rawCode: "woysJG",
+            rawLower: "woysjg",
+            context: TypingContext(),
+            memSnap: UserMemory().snapshot(),
+            rescorerBudget: 8,
+            hasUnknownEn: { _ in false },
+            userContextMargin: { _, _, _ in 0.0 }
+        )
+        XCTAssertFalse(mergeResult.enableTypoRescue)
+        XCTAssertEqual(mergeResult.mergedFsa.first?.text, "我用 JG")
+        XCTAssertFalse(mergeResult.mergedFsa.prefix(8).contains(where: { $0.text == "我勇敢" }))
+
+        // 6. CN-Hijack Guard exempts explicit Shift-uppercase candidates
+        XCTAssertFalse(SafetyPolicy.isCnHijackBlocked(
+            isRescored: true,
+            top1IsPureCn: true,
+            fc: topMixed,
+            decoderEnMargin: -5.0,
+            cnHijackMargin: -1.0,
+            isUserHotword: false,
+            isWorkspaceSafe: false,
+            userMargin: 0.0,
+            topicCache: 0.0,
+            appPrior: .balanced,
+            isKnownCleanEn: true,
+            precedingEndsWithCJK: true,
+            hasExplicitShift: true
+        ))
     }
 }

@@ -174,13 +174,23 @@ final class UserMemoryTests: XCTestCase {
             "长": ["ih"],
             "词": ["ci"],
             "组": ["zu"],
+            "本": ["bf"],
+            "地": ["di"],
+            "运": ["yy"],
+            "行": ["xk"],
+            "模": ["mo"],
+            "型": ["xk"],
+            "爱": ["ai"],
         ]
         let mem = UserMemory(sqliteURL: nil, hanziToCodes: hanziMap)
 
-        // Strict verifyPhoneticMatch invariants
+        // Strict verifyPhoneticMatch invariants (pure CN + mixed CN-EN hallucination guards)
         XCTAssertTrue(mem.verifyPhoneticMatch(candidate: "可以", rawCode: "keyi"))
         XCTAssertTrue(mem.verifyPhoneticMatch(candidate: "可以", rawCode: "ke-yi"))
         XCTAssertTrue(mem.verifyPhoneticMatch(candidate: "在输入长词组", rawCode: "zduuruihcizu"))
+        XCTAssertTrue(mem.verifyPhoneticMatch(candidate: "本地运行 AI 模型", rawCode: "bfdiyyxkaimoxk"))
+        XCTAssertFalse(mem.verifyPhoneticMatch(candidate: "Run AI model locally", rawCode: "bfdiyyxkaimoxk"))
+        XCTAssertFalse(mem.verifyPhoneticMatch(candidate: "本地运行，AI 模型", rawCode: "bfdiyyxkaimoxk"))
         XCTAssertFalse(mem.verifyPhoneticMatch(candidate: "可以", rawCode: "keiy"))
         XCTAssertFalse(mem.verifyPhoneticMatch(candidate: "可以，", rawCode: "keyi"))
         XCTAssertFalse(mem.verifyPhoneticMatch(candidate: "", rawCode: "keyi"))

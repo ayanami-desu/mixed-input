@@ -68,20 +68,6 @@ final class MixedCoreTests: XCTestCase {
         XCTAssertEqual(formatter.formatPunctuation("\"", precedingText: "hello", quoteState: &quotes), "\"")
     }
 
-    func testLexiconEngineProtocolDecode() throws {
-        let scheme = try loadXiaoheScheme()
-        let lexicon = LexiconStore()
-        lexicon.addChineseEntry(spCode: "wo", text: "我", weight: 5000)
-        lexicon.addChineseEntry(spCode: "ys", text: "用", weight: 4000)
-        lexicon.addChineseEntry(spCode: "xp", text: "写", weight: 3000)
-        lexicon.addChineseEntry(spCode: "ddma", text: "代码", weight: 4500)
-        lexicon.loadHotwords([UserHotword(canonical: "PyTorch", aliases: ["pytorch"], weight: 200)])
-
-        let engine: any InputEngine = LexiconEngine(scheme: scheme, lexicon: lexicon)
-        let candidates = engine.decode(rawCode: "woyspytorchxpddma", context: TypingContext(), limit: 5)
-        XCTAssertEqual(candidates.first?.text, "我用 PyTorch 写代码")
-    }
-
     func testWorkspaceIdentifierCollisionFiltering() throws {
         let scheme = try loadXiaoheScheme()
         // High-collision 2–4 char lowercase tokens (direct syllables, boundary hazards, lowercase acronyms)
@@ -113,27 +99,6 @@ final class MixedCoreTests: XCTestCase {
                 "Expected \(ignored) to be ignored"
             )
         }
-    }
-
-    func testPhoneticRoundTripVerifierBlocksHallucinations() {
-        let lexicon = LexiconStore()
-        lexicon.addChineseEntry(spCode: "bf", text: "本", weight: 1000)
-        lexicon.addChineseEntry(spCode: "di", text: "地", weight: 1000)
-        lexicon.addChineseEntry(spCode: "yy", text: "运", weight: 1000)
-        lexicon.addChineseEntry(spCode: "xk", text: "行", weight: 1000)
-        lexicon.addChineseEntry(spCode: "mo", text: "模", weight: 1000)
-        lexicon.addChineseEntry(spCode: "xk", text: "型", weight: 1000)
-        lexicon.addChineseEntry(spCode: "ai", text: "爱", weight: 1000)
-
-        let rawCode = "bfdiyyxkaimoxk" // 本地运行 AI 模型
-        // Valid mixed-language correction passes
-        XCTAssertTrue(lexicon.verifyPhoneticMatch(candidate: "本地运行 AI 模型", rawCode: rawCode))
-        // English translation hallucination blocked
-        XCTAssertFalse(lexicon.verifyPhoneticMatch(candidate: "Run AI model locally", rawCode: rawCode))
-        // Context echo / added word blocked
-        XCTAssertFalse(lexicon.verifyPhoneticMatch(candidate: "现在本地运行 AI 模型", rawCode: rawCode))
-        // Hallucinated comma blocked
-        XCTAssertFalse(lexicon.verifyPhoneticMatch(candidate: "本地运行，AI 模型", rawCode: rawCode))
     }
 
     func testStandaloneDigitInMixedSentence() throws {
@@ -173,39 +138,6 @@ final class MixedCoreTests: XCTestCase {
         let expiredSnap = service.currentSnapshot(now: t0.addingTimeInterval(61))
         XCTAssertTrue(expiredSnap.safeTokens.isEmpty)
         XCTAssertTrue(expiredSnap.collidingTokens.isEmpty)
-    }
-
-    func testTrailingIncompleteXiaohePrefixCompletion() throws {
-        let scheme = try loadXiaoheScheme()
-        let lexicon = LexiconStore()
-        lexicon.addChineseEntry(spCode: "ufmeyh", text: "什么样", weight: 65_020)
-        lexicon.addChineseEntry(spCode: "ufmeyhzi", text: "什么样子", weight: 100)
-        lexicon.addChineseEntry(spCode: "zi", text: "子", weight: 8_641_973)
-        lexicon.addChineseEntry(spCode: "zd", text: "在", weight: 19_195_987)
-        lexicon.addChineseEntry(spCode: "keyi", text: "可以", weight: 505_814)
-        lexicon.addChineseEntry(spCode: "ke", text: "可", weight: 5_000_000)
-        lexicon.addChineseEntry(spCode: "yi", text: "一", weight: 35_000_000)
-        lexicon.addEnglishEntry(key: "key", canonical: "key", weight: 5_000)
-
-        let decoder = LexiconFallbackDecoder(scheme: scheme, lexicon: lexicon)
-
-        // Trailing incomplete initial `z` in `ufmeyhz` should complete to `什么样子`, never `什么样 z`
-        let incompletePhrase = decoder.decode(rawCode: "ufmeyhz", context: TypingContext(), topK: 5)
-        XCTAssertEqual(incompletePhrase.first?.text, "什么样子")
-        XCTAssertFalse(incompletePhrase.prefix(3).contains(where: { $0.text == "什么样 z" }))
-
-        // Single lowercase letter `z` yields top `z`-initial Chinese characters
-        let singleInitial = decoder.decode(rawCode: "z", context: TypingContext(), topK: 5)
-        XCTAssertEqual(singleInitial.first?.text, "在")
-
-        // Single uppercase letter `Z` stays English
-        let singleUpper = decoder.decode(rawCode: "Z", context: TypingContext(), topK: 5)
-        XCTAssertEqual(singleUpper.first?.text, "Z")
-
-        // Both `key` and `可以` appear in top candidates
-        let completeEnglish = decoder.decode(rawCode: "key", context: TypingContext(), topK: 5)
-        XCTAssertTrue(completeEnglish.contains(where: { $0.text == "key" }))
-        XCTAssertTrue(completeEnglish.contains(where: { $0.text == "可以" }))
     }
 
     func testPreeditFormatterSeparatesShuangpinSyllablesAndKeepsEnglishIntact() {

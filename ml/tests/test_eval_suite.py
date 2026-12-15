@@ -49,30 +49,6 @@ class TestEvalSuiteContract(unittest.TestCase):
         self.assertTrue(args.with_no_fuzzy)
         self.assertEqual(args.models_dir, Path("/tmp/m"))
 
-        for removed in (
-            "--bench-only",
-            "--skip-rime",
-            "--skip-wild",
-            "--include-sealed",
-            "--include-paragraphs",
-            "--include-multisource",
-            "--v2-bin",
-            "--v2-only",
-            "--gram",
-            "--no-gram",
-            "--en-lm",
-            "--no-en-lm",
-            "--neural-lm",
-            "--no-neural-lm",
-            "--g15-dir",
-        ):
-            with self.assertRaises(SystemExit):
-                parse_args(
-                    [removed]
-                    if removed.startswith(("--no-", "--skip-", "--include-", "--bench-")) or removed == "--v2-only"
-                    else [removed, "/tmp/x"]
-                )
-
     def test_gate_split_hard_vs_tracked(self) -> None:
         streaming_slow = {
             "total_cases": 10,

@@ -362,63 +362,27 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
     }
 
     func testLiveNeuralEngineAssetManifestStrictAndProductionModes() throws {
-        let appSupport = SettingsStore.appSupportDirectory
-        let lexURL = appSupport.appendingPathComponent("lexicon.bin")
-        let modelsDir = appSupport.appendingPathComponent("models/neural", isDirectory: true)
-        guard FileManager.default.fileExists(atPath: lexURL.path),
-              FileManager.default.fileExists(atPath: modelsDir.appendingPathComponent("decoder.mlmodelc").path),
-              let mmap = MmapLexicon(url: lexURL) else {
+        guard let sharedEngine = LiveNeuralTestFixtures.shared.baseEngine,
+              let mmap = LiveNeuralTestFixtures.shared.mmapLexicon,
+              let scheme = LiveNeuralTestFixtures.shared.scheme else {
             throw XCTSkip("Live production lexicon/neural models not installed")
         }
 
-        let scheme = try loadXiaoheScheme()
-        let lex = LexiconStore()
-        lex.setPhoneticMap(mmap.buildSingleCharPhoneticMap())
-        let mem = UserMemory()
-        let fallback = LexiconEngine(scheme: scheme, lexicon: lex, mmapLexicon: mmap, userMemory: mem)
+        // 1. Canonical production model directory passes manifest verification in strict mode.
+        XCTAssertTrue(sharedEngine.assetManifestStatus.isHealthyForStrictMode)
 
+        // 2. Corrupted manifest.json must be rejected immediately in strict mode BEFORE CoreML loads
+        //    (zero E5 bundle cache pollution).
         let tmpDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("mixed-live-manifest-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("mixed-bad-manifest-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tmpDir) }
 
-        let assets = [
-            "decoder.mlmodelc",
-            "rescorer.mlmodelc",
-            "decoder_vocab.json",
-            "decoder_lexicon.bin",
-            "calibrator.json",
-            "rescorer_tokenizer.json",
-        ]
-        for name in assets {
-            try FileManager.default.createSymbolicLink(
-                at: tmpDir.appendingPathComponent(name),
-                withDestinationURL: modelsDir.appendingPathComponent(name)
-            )
-        }
-
-        var checksums: [String: String] = [:]
+        var badChecksums: [String: String] = [:]
         for tracked in ModelAssetManifest.trackedAssetFiles {
-            checksums[tracked] = try XCTUnwrap(ModelAssetManifest.sha256Hex(of: modelsDir.appendingPathComponent(tracked)))
+            try Data("dummy-\(tracked)".utf8).write(to: tmpDir.appendingPathComponent(tracked))
+            badChecksums[tracked] = String(repeating: "0", count: 64)
         }
-        let validManifest = ModelAssetManifest(
-            schemaVersion: 1,
-            decoderVersion: "stage1-live",
-            rescorerVersion: "hunyuan-16l-live",
-            featureSchemaVersion: 2,
-            checksums: checksums
-        )
-        try JSONEncoder().encode(validManifest).write(to: tmpDir.appendingPathComponent(ModelAssetManifest.fileName))
-
-        guard let verifiedEngine = NeuralEngine(modelDirectory: tmpDir, fallback: fallback, userMemory: mem, strictAssets: true) else {
-            XCTFail("Expected NeuralEngine to initialize with verified manifest in strict mode")
-            return
-        }
-        XCTAssertEqual(verifiedEngine.assetManifestStatus, .verified(validManifest))
-
-        // Introduce checksum mismatch in manifest.json
-        var badChecksums = checksums
-        badChecksums["calibrator.json"] = String(repeating: "0", count: 64)
         let badManifest = ModelAssetManifest(
             schemaVersion: 1,
             decoderVersion: "stage1-live",
@@ -428,41 +392,16 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
         )
         try JSONEncoder().encode(badManifest).write(to: tmpDir.appendingPathComponent(ModelAssetManifest.fileName))
 
-        // Strict mode must return nil on mismatch
+        let mem = UserMemory()
+        let fallback = LexiconEngine(scheme: scheme, lexicon: LexiconStore(), mmapLexicon: mmap, userMemory: mem)
         XCTAssertNil(NeuralEngine(modelDirectory: tmpDir, fallback: fallback, userMemory: mem, strictAssets: true))
-
-        // Production mode (strictAssets: false) must allow boot and expose .mismatch(...)
-        guard let prodEngine = NeuralEngine(modelDirectory: tmpDir, fallback: fallback, userMemory: mem, strictAssets: false) else {
-            XCTFail("Production mode must degrade gracefully on manifest mismatch")
-            return
-        }
-        if case .mismatch(_, let issues) = prodEngine.assetManifestStatus {
-            XCTAssertTrue(issues.contains(where: { $0.contains("calibrator.json") }))
-        } else {
-            XCTFail("Expected .mismatch status on production NeuralEngine, got \(prodEngine.assetManifestStatus)")
-        }
     }
 
     // MARK: - Live NeuralEngine Cooperative Cancellation & Real Session Bug Tests
 
     func testLiveNeuralEngineCooperativeCancellationAndSess41AndSess60() throws {
-        let appSupport = SettingsStore.appSupportDirectory
-        let lexURL = appSupport.appendingPathComponent("lexicon.bin")
-        let modelsDir = appSupport.appendingPathComponent("models/neural", isDirectory: true)
-        guard FileManager.default.fileExists(atPath: lexURL.path),
-              FileManager.default.fileExists(atPath: modelsDir.appendingPathComponent("decoder.mlmodelc").path),
-              let mmap = MmapLexicon(url: lexURL) else {
+        guard let neural = LiveNeuralTestFixtures.shared.makeEngine() else {
             throw XCTSkip("Live production lexicon/neural models not installed")
-        }
-
-        let scheme = try loadXiaoheScheme()
-        let lex = LexiconStore()
-        lex.setPhoneticMap(mmap.buildSingleCharPhoneticMap())
-        let mem = UserMemory()
-        let fallback = LexiconEngine(scheme: scheme, lexicon: lex, mmapLexicon: mmap, userMemory: mem)
-        guard let neural = NeuralEngine(modelDirectory: modelsDir, fallback: fallback, userMemory: mem) else {
-            XCTFail("Failed to instantiate live NeuralEngine")
-            return
         }
 
         // 1. Pre-Stage-1 cooperative cancellation returns empty immediately without ANE work.

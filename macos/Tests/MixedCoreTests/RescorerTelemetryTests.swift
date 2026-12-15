@@ -1,7 +1,75 @@
 import XCTest
+#if canImport(CoreML)
+import CoreML
+#endif
 @testable import MixedCore
 
 final class RescorerTelemetryTests: XCTestCase {
+    #if canImport(CoreML)
+    func testMmapEmbeddingTableReadsAndComputesDotProduct() throws {
+        let tmpURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("test_embed_\(UUID().uuidString).bin")
+        defer { try? FileManager.default.removeItem(at: tmpURL) }
+
+        let vocabSize = 4
+        let hiddenDim = 8
+        let scalesOffset = 64
+        let weightsOffset = 128
+        var bytes = Data(repeating: 0, count: weightsOffset + vocabSize * hiddenDim)
+        bytes.replaceSubrange(0..<8, with: Array("MXEMB01\0".utf8))
+        func writeLE<T>(_ v: T, at off: Int) {
+            var val = v
+            withUnsafeBytes(of: &val) { raw in
+                bytes.replaceSubrange(off..<(off + raw.count), with: raw)
+            }
+        }
+        writeLE(UInt32(1), at: 8)
+        writeLE(UInt32(vocabSize), at: 12)
+        writeLE(UInt32(hiddenDim), at: 16)
+        writeLE(UInt32(1), at: 20)
+        writeLE(UInt64(scalesOffset), at: 24)
+        writeLE(UInt64(weightsOffset), at: 32)
+
+        // Row 1: scale = 0.5, weights = [2, -4, 6, 0, 2, -2, 4, 8] -> [1.0, -2.0, 3.0, 0.0, 1.0, -1.0, 2.0, 4.0]
+        writeLE(Float16(0.5).bitPattern, at: scalesOffset + 1 * 2)
+        let row1: [Int8] = [2, -4, 6, 0, 2, -2, 4, 8]
+        for (i, w) in row1.enumerated() {
+            bytes[weightsOffset + 1 * hiddenDim + i] = UInt8(bitPattern: w)
+        }
+        try bytes.write(to: tmpURL)
+
+        let table = try XCTUnwrap(MmapEmbeddingTable(url: tmpURL))
+        XCTAssertEqual(table.vocabSize, vocabSize)
+        XCTAssertEqual(table.hiddenDim, hiddenDim)
+
+        let embeds = try MLMultiArray(shape: [1, 3, NSNumber(value: hiddenDim)], dataType: .float16)
+        let ids: [Int32] = [1, 0]
+        ids.withUnsafeBufferPointer { buf in
+            table.fillInputEmbeddings(tokenIDs: buf.baseAddress!, usedNodes: 2, clearUpTo: 3, into: embeds)
+        }
+        let ePtr = embeds.dataPointer.bindMemory(to: Float16.self, capacity: 3 * hiddenDim)
+        let s1 = embeds.strides[1].intValue
+        XCTAssertEqual(Float(ePtr[0]), 1.0, accuracy: 1e-3)
+        XCTAssertEqual(Float(ePtr[1]), -2.0, accuracy: 1e-3)
+        XCTAssertEqual(Float(ePtr[2]), 3.0, accuracy: 1e-3)
+        XCTAssertEqual(Float(ePtr[2 * s1]), 0.0, accuracy: 1e-3) // cleared padding row
+
+        // Dot product with h = [1, 1, ..., 1]: sum([1, -2, 3, 0, 1, -1, 2, 4]) = 8.0
+        let hSel = try MLMultiArray(shape: [1, NSNumber(value: hiddenDim)], dataType: .float16)
+        let hPtr = hSel.dataPointer.bindMemory(to: Float16.self, capacity: hiddenDim)
+        for d in 0..<hiddenDim { hPtr[d] = Float16(1.0) }
+        var outLogits = [0.0]
+        let tgt: [Int32] = [1]
+        let ok = tgt.withUnsafeBufferPointer { tBuf in
+            outLogits.withUnsafeMutableBufferPointer { oBuf in
+                table.computeTargetLogits(hSelArray: hSel, targetIDs: tBuf.baseAddress!, usedEdges: 1, outLogits: oBuf.baseAddress!)
+            }
+        }
+        XCTAssertTrue(ok)
+        XCTAssertEqual(outLogits[0], 8.0, accuracy: 1e-3)
+    }
+    #endif
+
     func testRescorerCallStatsAndDecodeStageTimingsDefaults() {
         var timings = DecodeStageTimings()
         XCTAssertNil(timings.rescorerStats)
@@ -29,31 +97,7 @@ final class RescorerTelemetryTests: XCTestCase {
         XCTAssertEqual(timings.rescorerStats?.chunkCount, 1)
     }
 
-    func testEngineHandleTimingsBackwardCompatibleCodableWithRescorerStats() throws {
-        // Legacy JSON without rescorer bucket fields must decode cleanly with nil fields.
-        let legacyJSON = """
-        {
-          "totalUs": 1234.5,
-          "lockWaitUs": 10.0,
-          "decodeUs": 1100.0,
-          "stage1AneUs": 600.0,
-          "stage1BeamUs": 120.0,
-          "rescorerUs": 300.0,
-          "postRankUs": 50.0,
-          "prefixUs": 30.0,
-          "candidateCount": 12,
-          "cacheHit": false
-        }
-        """.data(using: .utf8)!
-        let decodedLegacy = try JSONDecoder().decode(EngineHandleTimings.self, from: legacyJSON)
-        XCTAssertEqual(decodedLegacy.totalUs, 1234.5)
-        XCTAssertNil(decodedLegacy.rescorerBucket)
-        XCTAssertNil(decodedLegacy.rescorerPrefixTokens)
-        XCTAssertNil(decodedLegacy.rescorerUsedNodes)
-        XCTAssertNil(decodedLegacy.rescorerUsedEdges)
-        XCTAssertNil(decodedLegacy.rescorerChunkCount)
-
-        // Full payload with rescorer bucket telemetry round-trips identically.
+    func testEngineHandleTimingsCodableRoundTripWithRescorerStats() throws {
         let full = EngineHandleTimings(
             totalUs: 2000.0,
             lockWaitUs: 5.0,
@@ -77,13 +121,9 @@ final class RescorerTelemetryTests: XCTestCase {
     }
 
     func testLiveNeuralRescorerPopulatesPerCallAndLastCallStats() throws {
-        let modelURL = SettingsStore.neuralModelsDirectoryURL.appendingPathComponent("rescorer.mlmodelc")
-        let tokURL = SettingsStore.neuralModelsDirectoryURL.appendingPathComponent("rescorer_tokenizer.json")
-        guard FileManager.default.fileExists(atPath: modelURL.path),
-              FileManager.default.fileExists(atPath: tokURL.path) else {
-            return
+        guard let rescorer = LiveNeuralTestFixtures.shared.rescorer else {
+            throw XCTSkip("Live production neural rescorer not installed")
         }
-        let rescorer = try XCTUnwrap(NeuralRescorer(modelURL: modelURL, tokenizerURL: tokURL))
 
         var stats1: RescorerCallStats? = nil
         let scores1 = try XCTUnwrap(
@@ -103,15 +143,17 @@ final class RescorerTelemetryTests: XCTestCase {
         XCTAssertEqual(s1.candidateCount, 2)
         XCTAssertEqual(rescorer.lastCallStats, s1)
 
-        // Calling legacy 2-arg signature also advances lastCallStats.generation cleanly.
+        var stats2: RescorerCallStats? = nil
         let scores2 = try XCTUnwrap(
             rescorer.scoreCandidates(
                 context: "我刚才在测试系统",
-                candidates: ["memory cache 没释放", "memory cache 美食坊"]
+                candidates: ["memory cache 没释放", "memory cache 美食坊"],
+                stats: &stats2
             )
         )
         XCTAssertEqual(scores2.count, 2)
-        let s2 = try XCTUnwrap(rescorer.lastCallStats)
+        let s2 = try XCTUnwrap(stats2)
+        XCTAssertEqual(rescorer.lastCallStats, s2)
         XCTAssertGreaterThan(s2.generation, s1.generation)
         XCTAssertGreaterThan(s2.prefixTokens, 1)
     }

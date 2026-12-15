@@ -521,20 +521,16 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
     }
 
     func testP11NeuralRescorerAndByteLevelBPETokenizer() throws {
-        let modelURL = SettingsStore.neuralModelsDirectoryURL.appendingPathComponent("rescorer.mlmodelc")
-        let tokURL = SettingsStore.neuralModelsDirectoryURL.appendingPathComponent("rescorer_tokenizer.json")
-        guard FileManager.default.fileExists(atPath: modelURL.path),
-              FileManager.default.fileExists(atPath: tokURL.path) else {
-            return
+        guard let rescorer = LiveNeuralTestFixtures.shared.rescorer else {
+            throw XCTSkip("Live production neural rescorer not installed")
         }
-        let tokenizer = try XCTUnwrap(ByteLevelBPETokenizer(url: tokURL))
+        let tokenizer = rescorer.tokenizer
         XCTAssertGreaterThanOrEqual(tokenizer.vocabSize, 6400)
         XCTAssertGreaterThanOrEqual(tokenizer.bosTokenID, 1)
         let ids = tokenizer.encode("\n用 Rust 写高并发服务")
         XCTAssertFalse(ids.isEmpty)
         XCTAssertEqual(ids, tokenizer.encode("\n用 Rust 写高并发服务"), "BPE encoding must be deterministic")
 
-        let rescorer = try XCTUnwrap(NeuralRescorer(modelURL: modelURL, tokenizerURL: tokURL))
         XCTAssertGreaterThanOrEqual(rescorer.batchSize, 5)
         XCTAssertGreaterThanOrEqual(rescorer.seqLen, 32)
 

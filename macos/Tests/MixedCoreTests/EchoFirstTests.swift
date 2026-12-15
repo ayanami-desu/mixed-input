@@ -604,22 +604,7 @@ final class EchoFirstTests: XCTestCase {
         XCTAssertTrue(host.isJobSuperseded(sessionID: sid, generation: 1, sequence: 2))
 
         // 2. Wire InputSessionHost.isJobSuperseded into live NeuralEngine.decodeWithTimings between Stage-1 and Stage-2.
-        let appSupport = SettingsStore.appSupportDirectory
-        let lexURL = appSupport.appendingPathComponent("lexicon.bin")
-        let modelsDir = appSupport.appendingPathComponent("models/neural", isDirectory: true)
-        let schemeURL = PropertyTestHelpers.repoRootURL().appendingPathComponent("config/shuangpin/xiaohe.json")
-        guard FileManager.default.fileExists(atPath: lexURL.path),
-              FileManager.default.fileExists(atPath: modelsDir.appendingPathComponent("decoder.mlmodelc").path),
-              let mmap = MmapLexicon(url: lexURL),
-              let scheme = try? ShuangpinScheme.load(from: schemeURL) else {
-            return
-        }
-
-        let lex = LexiconStore()
-        lex.setPhoneticMap(mmap.buildSingleCharPhoneticMap())
-        let mem = UserMemory()
-        let fallback = LexiconEngine(scheme: scheme, lexicon: lex, mmapLexicon: mmap, userMemory: mem)
-        guard let neural = NeuralEngine(modelDirectory: modelsDir, fallback: fallback, userMemory: mem) else {
+        guard let neural = LiveNeuralTestFixtures.shared.makeEngine() else {
             return
         }
 
