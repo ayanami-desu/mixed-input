@@ -102,6 +102,22 @@ extension NeuralEngine {
             return decodeViaFallback(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes, timings: timings, trace: trace, stageLabel: "fallback")
         }
 
+        if SafetyPolicy.isExplicitAllUppercaseAscii(rawCode) {
+            let out = [Candidate(
+                text: rawCode,
+                rawCode: rawCode,
+                score: 10.0,
+                source: .lexicon,
+                segments: [DecodedSegment(rawSlice: rawCode, text: rawCode, isEnglish: true)],
+                consumedCodeLength: rawCode.count
+            )]
+            if let trace {
+                let snaps = out.map { StageCandidateSnapshot(text: $0.text, score: $0.score, source: "explicitUpperFastPath", consumedCodeLength: $0.consumedCodeLength) }
+                trace.pointee.record(stage: "final", candidates: snaps)
+            }
+            return out
+        }
+
         if rawCode.count == 1 {
             let out = decodeSingleKey(rawCode: rawCode, context: context, limit: limit, timings: timings, isCancelled: isCancelled)
             if let trace {
@@ -160,7 +176,7 @@ extension NeuralEngine {
         @inline(__always)
         func cachedHasUnknownEn(_ text: String) -> Bool {
             if let hit = unknownEnCache[text] { return hit }
-            let val = hasUnknownEnglishToken(text)
+            let val = hasUnknownEnglishToken(text, rawCode: rawCode)
             unknownEnCache[text] = val
             return val
         }

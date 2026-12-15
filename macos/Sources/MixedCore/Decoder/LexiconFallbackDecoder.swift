@@ -46,6 +46,17 @@ public final class LexiconFallbackDecoder: @unchecked Sendable {
 
     public func decode(rawCode: String, context: TypingContext, topK: Int = 15) -> [Candidate] {
         guard !rawCode.isEmpty, topK > 0 else { return [] }
+        // Preserve explicit all-uppercase ASCII input (e.g. `A`, `JG`, `JIUI`, `P1`, `FOO_BAR`) verbatim as Top-1.
+        if SafetyPolicy.isExplicitAllUppercaseAscii(rawCode) {
+            return [Candidate(
+                text: rawCode,
+                rawCode: rawCode,
+                score: 10.0,
+                source: .lexicon,
+                segments: [DecodedSegment(rawSlice: rawCode, text: rawCode, isEnglish: true)],
+                consumedCodeLength: rawCode.count
+            )]
+        }
         let memSnap = userMemory.snapshot()
 
         if rawCode.count == 1 {

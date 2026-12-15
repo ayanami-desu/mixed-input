@@ -18,6 +18,71 @@ enum SafetyPolicy {
     static let editAutoMargin: Double = 7.5
     static let editSuggestMargin: Double = 1.5
 
+    /// Returns true iff `rawCode` is a non-empty all-ASCII span containing at least one uppercase letter
+    /// (`A`–`Z`) and zero lowercase letters (`a`–`z`) — e.g. `J`, `JI`, `JG`, `JIUI`, `API`, `P1`, `FOO_BAR`.
+    static func isExplicitAllUppercaseAscii(_ rawCode: String) -> Bool {
+        var hasUpperLetter = false
+        for ch in rawCode {
+            guard ch.isASCII else { return false }
+            if ch.isLowercase { return false }
+            if ch.isUppercase { hasUpperLetter = true }
+        }
+        return hasUpperLetter
+    }
+
+    /// Returns true iff `rawCode` contains a contiguous run of at least 2 uppercase ASCII letters
+    /// (e.g. `JG`, `JIUI`, `woysJG`, `woysJIUI`, `ysSwiftUIxpjpmm`, `dnysAXUIElementhoquqmwf`).
+    static func hasExplicitMultiUpperRun(_ rawCode: String) -> Bool {
+        var run = 0
+        for ch in rawCode {
+            if ch.isASCII && ch.isUppercase {
+                run += 1
+                if run >= 2 { return true }
+            } else {
+                run = 0
+            }
+        }
+        return false
+    }
+
+    /// Returns true iff an ASCII alphabetic candidate token `token` was explicitly Shift-typed by the user
+    /// in `rawCode` — either:
+    /// 1) `token == rawCode` and `token` contains an uppercase ASCII letter (e.g. `Hunyuan`, `JIUI`, `JG`), or
+    /// 2) `token` contains at least 2 uppercase ASCII letters and appears verbatim in `rawCode` at non-uppercase
+    ///    boundaries (so `JG` in `woysJG` and `JIUI` in `woysJIUI` match, while partial slices like `JIU`
+    ///    inside `JIUI` do not).
+    static func isExplicitShiftEnglishToken(_ token: String, in rawCode: String) -> Bool {
+        guard !token.isEmpty, !rawCode.isEmpty else { return false }
+        var upperCount = 0
+        for ch in token where ch.isASCII && ch.isUppercase {
+            upperCount += 1
+        }
+        guard upperCount > 0 else { return false }
+        if token == rawCode {
+            return true
+        }
+        guard upperCount >= 2 else { return false }
+        var searchStart = rawCode.startIndex
+        while searchStart < rawCode.endIndex,
+              let range = rawCode.range(of: token, range: searchStart..<rawCode.endIndex) {
+            let prevIsUpper: Bool = {
+                guard range.lowerBound > rawCode.startIndex else { return false }
+                let prev = rawCode[rawCode.index(before: range.lowerBound)]
+                return prev.isASCII && prev.isUppercase
+            }()
+            let nextIsUpper: Bool = {
+                guard range.upperBound < rawCode.endIndex else { return false }
+                let next = rawCode[range.upperBound]
+                return next.isASCII && next.isUppercase
+            }()
+            if !prevIsUpper && !nextIsUpper {
+                return true
+            }
+            searchStart = rawCode.index(after: range.lowerBound)
+        }
+        return false
+    }
+
     /// Exact set of valid 2-key lowercase Xiaohe Shuangpin codes (matching `config/shuangpin/xiaohe.json`),
     /// used to distinguish invalid-Shuangpin 2-letter English tokens (`db`, `ml`, `pr`, `qa`, `os`) from
     /// valid Shuangpin syllables (`ui`, `ts`, `go`, `ai`, `pm`, `ci`, `ux`) without requiring runtime I/O.
@@ -139,6 +204,7 @@ enum SafetyPolicy {
         appPrior: AppLanguagePrior,
         isKnownCleanEn: Bool,
         precedingEndsWithCJK: Bool = false,
+        hasExplicitShift: Bool = false,
         isValidTwoKeySyllable: ((String) -> Bool)? = nil
     ) -> Bool {
         let stage1Generated = (stage1DecoderScore != nil)
@@ -164,6 +230,7 @@ enum SafetyPolicy {
                 isValidTwoKeyPair: isValidTwoKeySyllable ?? isValidXiaoheTwoKeyPair
             )
         let exempt = fc.bypassHijackGuard
+            || hasExplicitShift
             || isUserHotword
             || isWorkspaceSafe
             || userMargin > 0.4

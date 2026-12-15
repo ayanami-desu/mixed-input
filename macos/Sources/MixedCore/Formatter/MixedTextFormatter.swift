@@ -338,6 +338,9 @@ public enum PreeditFormatter {
 
     public static func format(rawCode: String, candidate: Candidate?) -> String {
         guard !rawCode.isEmpty else { return "" }
+        if SafetyPolicy.isExplicitAllUppercaseAscii(rawCode) {
+            return rawCode
+        }
         guard let candidate, !candidate.segments.isEmpty else {
             return splitShuangpinPairs(rawCode)
         }
@@ -393,6 +396,18 @@ public enum PreeditFormatter {
         let chars = Array(slice)
         var i = 0
         while i < chars.count {
+            // Keep explicit contiguous uppercase runs (len >= 2, e.g. `JG`, `JIUI`) unbroken during provisional echo.
+            if chars[i].isASCII && chars[i].isUppercase {
+                var j = i + 1
+                while j < chars.count && chars[j].isASCII && chars[j].isUppercase {
+                    j += 1
+                }
+                if j - i >= 2 {
+                    parts.append(String(chars[i..<j]))
+                    i = j
+                    continue
+                }
+            }
             let end = min(i + 2, chars.count)
             parts.append(String(chars[i..<end]))
             i = end

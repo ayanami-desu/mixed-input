@@ -202,15 +202,22 @@ enum CandidateMerger {
         let top1IsPureCn = !topNonForgotten.hasEn && isNotForgotten(topNonForgotten)
         let top1HasOovEn = topNonForgotten.hasEn && hasUnknownEn(topNonForgotten.text)
         let top1LowConfidence = (topNonForgotten.decoderScore / Double(max(1, rawCode.count))) < -2.2
+        let hasConfidentShiftEnTop1 = SafetyPolicy.hasExplicitMultiUpperRun(rawCode)
+            && topNonForgotten.hasEn
+            && !top1HasOovEn
+            && !top1LowConfidence
+            && (bestCnDecoder < bestEnDecoder - 3.0)
 
         let fallbackTopIsFuzzy = (fallbackFullSpan.first?.fuzzyPenalty ?? 0.0) < -0.01
         let hasFallbackFuzzy = fallbackTopIsFuzzy || fallbackFullSpan.prefix(4).contains(where: { $0.fuzzyPenalty < -0.01 })
         let hasCleanFallbackForOov = top1HasOovEn && fallbackFullSpan.prefix(4).contains(where: {
             !$0.isPartial && !hasUnknownEn($0.text)
         })
-        let enableTypoRescue = fallbackTopIsFuzzy
-            || (hasFallbackFuzzy && (top1HasOovEn || top1LowConfidence))
-            || hasCleanFallbackForOov
+        let enableTypoRescue = !hasConfidentShiftEnTop1 && (
+            fallbackTopIsFuzzy
+                || (hasFallbackFuzzy && (top1HasOovEn || top1LowConfidence))
+                || hasCleanFallbackForOov
+        )
 
         var existingFsaByText: [String: NeuralEngine.FsaCandidate] = [:]
         var stage1DecoderScoreByText: [String: Double] = [:]
@@ -433,8 +440,9 @@ enum CandidateMerger {
         }
 
         // Priority 2: User-memory / TopicCache / englishHeavy short-EN hits missing from decoder head
-        // Reserve 1 injection slot when fallback's top full-span candidate is pure CJK missing from head.
-        let topFallbackPureCnText: String? = fallbackFullSpan.first(where: {
+        // Reserve 1 injection slot when fallback's top full-span candidate is pure CJK missing from head,
+        // unless Stage-1 already produced a confident English/mixed Top-1 honoring explicit Shift-uppercase runs.
+        let topFallbackPureCnText: String? = hasConfidentShiftEnTop1 ? nil : fallbackFullSpan.first(where: {
             !$0.isPartial
                 && $0.consumedCodeLength >= rawCode.count
                 && !(hasForgotten && memSnap.isForgotten(rawCode: rawLower, text: $0.text))
@@ -622,11 +630,12 @@ enum CandidateMerger {
                 if backupCount >= maxBackup || injected.count >= maxInject { break }
                 if hasForgotten && memSnap.isForgotten(rawCode: rawLower, text: fb.text) { continue }
                 let hasCJK = fb.text.contains(where: MixedTextFormatter.isCJK)
+                let fbHasEn = fb.text.contains(where: { $0.isASCII && $0.isLetter })
+                if hasConfidentShiftEnTop1 && !fbHasEn { continue }
                 let isVerifiedExact = verifiedLexiconFullSpan.contains(fb.text)
                 guard hasCJK || isVerifiedExact else { continue }
                 if isDenseFourKey && !isVerifiedExact { continue }
                 guard headSeen.insert(fb.text).inserted else { continue }
-                let fbHasEn = fb.text.contains(where: { $0.isASCII && $0.isLetter })
                 let matchingScores = fsaCands.prefix(6).filter { $0.hasEn == fbHasEn && isNotForgotten($0) }.map(\.decoderScore)
                 let decoderFloor = (matchingScores.min() ?? safeAnchor(forHasEn: fbHasEn, fallbackOffset: 0.0)) - 0.75
                 injected.append(makeInjectedFsa(

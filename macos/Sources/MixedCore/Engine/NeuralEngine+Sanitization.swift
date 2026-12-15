@@ -186,12 +186,16 @@ extension NeuralEngine {
         return chars.isEmpty ? nil : String(chars.reversed())
     }
 
-    /// Check whether `text` contains any multi-character ASCII alphabetic token unknown to English lexicons/hotwords.
-    func hasUnknownEnglishToken(_ text: String) -> Bool {
+    /// Check whether `text` contains any multi-character ASCII alphabetic token unknown to English lexicons/hotwords
+    /// and not explicitly Shift-typed by the user in `rawCode`.
+    func hasUnknownEnglishToken(_ text: String, rawCode: String = "") -> Bool {
         let overlaySnap = fallback.lexicon?.englishOverlaySnapshot()
         var token = ""
         func isKnownWord(_ w: String) -> Bool {
             guard w.count >= 2 else { return true }
+            if SafetyPolicy.isExplicitShiftEnglishToken(w, in: rawCode) {
+                return true
+            }
             let lower = w.lowercased()
             if let overlaySnap, overlaySnap.knownEnglishTokens.contains(lower) {
                 return true

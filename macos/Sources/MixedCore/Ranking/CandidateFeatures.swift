@@ -416,6 +416,7 @@ enum CandidateRanker {
         let hasUserMargins = memSnap.hasUserMargins
         let emptyContext = context.precedingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let precedingEndsWithCJK = context.precedingText.last.map(MixedTextFormatter.isCJK) ?? false
+        let rawHasExplicitShift = rawCode.contains(where: { $0.isASCII && $0.isUppercase })
 
         let rescorerCount = rescorerScores?.count ?? 0
         let rescorerMin = rescorerScores?.min() ?? 0.0
@@ -560,7 +561,8 @@ enum CandidateRanker {
                 topicCache: effectiveTopicCache,
                 appPrior: context.appPrior,
                 isKnownCleanEn: isKnownCleanEn,
-                precedingEndsWithCJK: precedingEndsWithCJK
+                precedingEndsWithCJK: precedingEndsWithCJK,
+                hasExplicitShift: rawHasExplicitShift && fc.hasEn
             ) {
                 safetyPenalty += SafetyPolicy.cnHijackPenalty
             }
@@ -577,6 +579,7 @@ enum CandidateRanker {
             if isRescored,
                fc.hasEn,
                fc.cnRatio == 0.0,
+               !rawHasExplicitShift,
                rawCode.count <= 4,
                precedingEndsWithCJK,
                !isUserHotword,
