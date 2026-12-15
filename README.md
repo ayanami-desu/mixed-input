@@ -15,14 +15,13 @@
   - `UserMemory`（`user.sqlite`）持久化记录个人词频、上下文边际与遗忘列表，单次改选即刻生效，自动记忆 2–8 字用户自造词，后台串行异步写盘零阻塞；
   - 长串输入严格按消耗编码长度降序展示候选（完整句 → 长前缀 → 短前缀 → 单字），流式单调性 100%，支持逐段选词。
 - **可展开网格候选窗**：默认每行 7 个候选（`1`–`7` 快选）并显示页码与展开按钮；按 `↓` / `Tab` 或点击 `⌄` 展开为等宽滚动网格，快选数字随当前焦点行滚动，回到首行自动收起。
-- **防污染上下文与自动排版**：IMK `attributedSubstring` → Accessibility API → 会话缓冲三级降级，支持退格同步、切 App 清空、空输入框识别与 15 秒空闲过期，杜绝幽灵前文干扰；支持专有名词大小写还原、盘古之白、标点语境自适应与密码框安全直出。
+- **防污染上下文与自动排版**：免权限 IMK `attributedSubstring` → 会话缓冲二级降级，支持退格同步、切 App 清空、空输入框识别与 15 秒空闲过期，杜绝幽灵前文干扰；支持专有名词大小写还原、盘古之白、标点语境自适应与密码框安全直出。
 
 ## 目录结构
 
 - [config/](config/)：小鹤双拼键位表（`shuangpin/xiaohe.json`）、补充技术词表（`en_dicts/tech_supplement.txt`、`cn_dicts/tech_cn_supplement.txt`）及用户热词示例（`user_hotwords.example.yaml`）。
 - [macos/](macos/)：macOS 原生纯 Swift 工程，包含 `MixedCore` 核心库、`MixedBenchCLI`（`mixed-bench`）离线/真 XPC 评测 CLI、`MixedEngineControl`（`mixed-engine-control`）引擎重载校验工具、`MixedInputApp` IMK 薄外壳、`MixedInputEngine` XPC 独立解码服务、`MixedInputManager` 个人词库管理端与单元测试/属性测试（`MixedCoreTests`）。
 - [ml/](ml/)：Python 离线管线，包含词典清洗与二进制编译（`lexicon_compiler.py`、`lexicon_binary.py`）、小鹤双拼编解码（`shuangpin.py`）、核心模型导出与严格 v2 排序校准训练（`tools/`）及多维/外部双语评测套件（`eval_suite/`、`external_cs_eval.py`、`wild_noisy.py`、`data/`）。
-- [docs/](docs/)：系统架构指南（[ARCHITECTURE.md](docs/ARCHITECTURE.md)）、评测体系说明（[EVALUATION_UPGRADE_PLAN.md](docs/EVALUATION_UPGRADE_PLAN.md)）、外部双语盲测说明（[EXTERNAL_BENCHMARKS.md](docs/EXTERNAL_BENCHMARKS.md)）与 Rime 对比报告（[RIME_PURE_CN_BENCHMARK.md](docs/RIME_PURE_CN_BENCHMARK.md)）。
 - [scripts/](scripts/)：一键编译安装脚本（`install_macos.sh`）、外壳全量部署脚本（`deploy_app.sh`）、引擎零断联热更新与模型原子切换脚本（`hot_update_engine.sh`）、统一 9 维评测套件（`eval_suite.py`）与输入源注册脚本（`register_input_method.swift`）。
 
 ## 快速开始
