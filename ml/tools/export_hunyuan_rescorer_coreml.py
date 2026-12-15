@@ -13,7 +13,7 @@ Architecture details matched 1:1 with HuggingFace HunYuanDenseV1ForCausalLM:
   - NTK-aware RoPE (`base = rope_theta * (alpha ** (head_dim / (head_dim - 2)))`)
   - SwiGLU MLP (`down_proj(silu(gate_proj(h)) * up_proj(h))`)
   - Compact FP16 `LogZMLP` predicting `logsumexp(W_emb @ h)` so runtime avoids giant V-axis matmul
-  - Single-bucket pure-ANE export by default (`64:48`), with optional Multi-Function export if >=2 buckets given
+  - Single-bucket pure-ANE export by default (`48:32`), with optional Multi-Function export if >=2 buckets given
   - LUT6 (`palettize_weights`, nbits=6, native M1 Pro ANE!) or INT8 (`linear_quantize_weights`)
 """
 
@@ -434,7 +434,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--ckpt", required=True, help="Hunyuan HF checkpoint directory")
     ap.add_argument("--out-dir", required=True, help="Output directory for rescorer.mlmodelc, rescorer_embed.bin & rescorer_tokenizer.json")
-    ap.add_argument("--buckets", type=str, default="64:48", help="Single bucket (e.g. 64:48) or comma-separated Multi-Function buckets")
+    ap.add_argument("--buckets", type=str, default="48:32", help="Single bucket (e.g. 48:32) or comma-separated Multi-Function buckets")
     ap.add_argument("--quantize", choices=["lut6", "int8"], default="lut6")
     ap.add_argument("--logz-head", type=str, required=True, help="Path to distilled LogZMLP .pt state_dict")
     ap.add_argument("--workers", type=int, default=4, help="Parallel bucket worker processes when >=2 buckets")

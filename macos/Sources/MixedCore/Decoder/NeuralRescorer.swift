@@ -553,22 +553,50 @@ public final class NeuralRescorer: @unchecked Sendable {
             return nil
         }
 
-        // Load the single pure-ANE rescorer model (one E5 compile, zero BNNS embedding duplication).
+        // Load default pure-ANE rescorer bucket plus any additional Multi-Function shape buckets present.
         let defaultConfig = MLModelConfiguration()
         defaultConfig.computeUnits = .cpuAndNeuralEngine
         guard let defaultModel = try? MLModel(contentsOf: modelURL, configuration: defaultConfig),
-              let singleBucket = PackedTrieBucket(name: "default", model: defaultModel, expectedDim: embTable.hiddenDim) else {
+              let defaultBucket = PackedTrieBucket(name: "default", model: defaultModel, expectedDim: embTable.hiddenDim) else {
             return nil
         }
-        singleBucket.name = "f_\(singleBucket.seqLen)_\(singleBucket.maxEdges)"
+        defaultBucket.name = "f_\(defaultBucket.seqLen)_\(defaultBucket.maxEdges)"
+
+        var loadedBuckets: [PackedTrieBucket] = [defaultBucket]
+        var seenShapes: Set<Int> = [(defaultBucket.seqLen << 16) | defaultBucket.maxEdges]
+        let candidateBuckets: [(name: String, l: Int, k: Int)] = [
+            ("f_48_32", 48, 32),
+            ("f_64_40", 64, 40),
+            ("f_64_48", 64, 48),
+            ("f_80_48", 80, 48),
+            ("f_96_64", 96, 64),
+        ]
+        for item in candidateBuckets {
+            let shapeKey = (item.l << 16) | item.k
+            if seenShapes.contains(shapeKey) { continue }
+            let fnCfg = MLModelConfiguration()
+            fnCfg.computeUnits = .cpuAndNeuralEngine
+            fnCfg.functionName = item.name
+            if let fnModel = try? MLModel(contentsOf: modelURL, configuration: fnCfg),
+               let bucket = PackedTrieBucket(name: item.name, model: fnModel, expectedDim: embTable.hiddenDim) {
+                let actualKey = (bucket.seqLen << 16) | bucket.maxEdges
+                if seenShapes.insert(actualKey).inserted {
+                    loadedBuckets.append(bucket)
+                }
+            }
+        }
+        loadedBuckets.sort {
+            if $0.seqLen != $1.seqLen { return $0.seqLen < $1.seqLen }
+            return $0.maxEdges < $1.maxEdges
+        }
 
         self.embedTable = embTable
-        self.trieBuckets = [singleBucket]
+        self.trieBuckets = loadedBuckets
         self.tokenizer = tok
         self.emptyPrefixIDs = [tok.bosTokenID]
         self.batchSize = 8
-        self.seqLen = singleBucket.seqLen
-        self.loadedBucketNames = ["\(singleBucket.name)(\(singleBucket.seqLen):\(singleBucket.maxEdges))"]
+        self.seqLen = loadedBuckets.last?.seqLen ?? defaultBucket.seqLen
+        self.loadedBucketNames = loadedBuckets.map { "\($0.name)(\($0.seqLen):\($0.maxEdges))" }
         warmup()
         #else
         return nil

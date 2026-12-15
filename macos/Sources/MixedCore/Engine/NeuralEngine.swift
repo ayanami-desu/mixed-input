@@ -195,8 +195,7 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
             return nil
         }
 
-        // Single-bucket Stage-1 decoder: load only the default full-capacity function (`f_128`, 63+1+64),
-        // cutting cold compile & E5 cache by 3x at ~0.1 ms latency delta.
+        // Load default bucket plus `f_64` (covers <=32 keys, ~99% of typing) when present in Multi-Function decoder.
         let cfg = MLModelConfiguration()
         cfg.computeUnits = .cpuAndNeuralEngine
         guard let defaultDecoder = try? MLModel(contentsOf: decoderURL, configuration: cfg),
@@ -204,7 +203,27 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
             return nil
         }
         defaultBucket.name = "f_\(defaultBucket.encLen)"
-        let buckets: [DecoderBucket] = [defaultBucket]
+
+        var buckets: [DecoderBucket] = [defaultBucket]
+        var seenEncLens: Set<Int> = [defaultBucket.encLen]
+        let candidateBuckets: [(name: String, encLen: Int)] = [
+            ("f_64", 64),
+            ("f_128", 128),
+        ]
+        for item in candidateBuckets where !seenEncLens.contains(item.encLen) {
+            let fnCfg = MLModelConfiguration()
+            fnCfg.computeUnits = .cpuAndNeuralEngine
+            fnCfg.functionName = item.name
+            if let fnModel = try? MLModel(contentsOf: decoderURL, configuration: fnCfg),
+               let bucket = DecoderBucket(name: item.name, model: fnModel),
+               seenEncLens.insert(bucket.encLen).inserted {
+                buckets.append(bucket)
+            }
+        }
+        buckets.sort {
+            if $0.maxKeys != $1.maxKeys { return $0.maxKeys < $1.maxKeys }
+            return $0.encLen < $1.encLen
+        }
 
         var charMap: [Character: Int32] = [:]
         charMap.reserveCapacity(vocabFile.id_to_tok.count)
