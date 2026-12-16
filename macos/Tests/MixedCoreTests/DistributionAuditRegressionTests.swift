@@ -525,6 +525,10 @@ final class DistributionAuditRegressionTests: XCTestCase {
 
     func testNeuralModelInstallerTarValidationAndSidecarParsing() throws {
         XCTAssertEqual(
+            NeuralModelInstaller.defaultLatestReleaseURLString,
+            "https://github.com/ayanami-desu/mixed-input/releases/download/models-latest/mixedinput-neural-models.tar.gz"
+        )
+        XCTAssertEqual(
             NeuralModelInstaller.parseSHA256Sidecar("ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef0123456789  mixedinput-neural-models.tar.gz\n"),
             "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
         )

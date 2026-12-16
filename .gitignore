@@ -3,6 +3,7 @@
 *.xcodeproj/
 *.xcworkspace/
 DerivedData/
+dist/
 macos/.build/
 macos/.swiftpm/
 

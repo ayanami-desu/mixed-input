@@ -42,7 +42,7 @@
 - **严格 v2 排序校准器契约（`calibrator.json`）**：`ModelAssetManifest.currentFeatureSchemaVersion` 为 `2`；`ml/tools/train_ranking_calibrator.py` 与 `macos/Sources/MixedCore/Ranking/CandidateFeatures.swift` 中的 `CalibratorConfig` 强校验全部 8 个基础权重、`cn_hijack_margin` 与完整 `extra_weights` 字段，缺失任意键会显式解码失败。
 - **模型资产清单与原子切换**：`models/neural/manifest.json` 校验 `decoder_vocab.json`、`decoder_lexicon.bin`、`calibrator.json`、`rescorer_embed.bin`、`rescorer_tokenizer.json` 及 `.mlmodelc` 目录递归 SHA-256（见 `macos/Sources/MixedCore/Engine/ModelAssetManifest.swift`）。使用 `scripts/hot_update_engine.sh --models-staging <dir>` 时，`~/Library/Application Support/MixedInput/models/neural` 必须是版本符号链接，脚本会先校验清单并通过 `mixed-engine-control verify-bundle` 预热 ANE 分桶，失败自动回滚。
 - **评测封箱隔离纪律**：日常开发与调参严格限定使用 `--profile quick` 或 `--profile dev`；严禁针对封箱集（`ml/data/benchmark_sealed_ood.jsonl`、Dim 7 动态带噪、Dim 8 连续段落、Dim 9 外部双语）调参或拟合权重，仅在里程碑验收时运行 `--profile milestone`。
-- **工作区与隐私卫生**：禁止提交构建产物、模型权重、评测报告、SQLite 库及个人热词/摩擦日志（`ml/build/`、`ml/artifacts/`、`ml/models/`、`config/user_hotwords.yaml`、`friction_log.jsonl`、`*.sqlite*` 等已在 `.gitignore` 中排除）。
+- **工作区与隐私卫生**：禁止提交任何本地构建与发行产物、模型权重、评测报告、数据库文件以及个人热词和摩擦日志，具体排除规则以 `.gitignore` 为准。
 
 ## 验证与部署流程
 
@@ -54,8 +54,12 @@
   - 仅热重载/原子切换神经模型：`bash scripts/hot_update_engine.sh --models-only` 或 `bash scripts/hot_update_engine.sh --models-staging <dir>`
   - 修改 `MixedInputApp` 外壳、候选窗 UI、`MixedInputManager` 或 XPC 协议后全量重装：`bash scripts/deploy_app.sh`
   - 首次环境搭建与词库全量编译安装：`bash scripts/install_macos.sh`
+- GitHub Release 分发采用**应用与模型解耦**机制：
+  - **应用发版（`.github/workflows/release.yml` + `scripts/build_release_artifacts.sh`）**：推送 `v*.*.*` Tag（或手动 `workflow_dispatch`）在 `macos-26` Runner 上运行 Python + Swift 全量单测，动态向构建产物内的 3 个 `Info.plist` 注入版本号（不污染仓库源码），产出用户级 `.pkg`（内置预编译 `lexicon.bin` 与零 CLT 依赖的 `register-input-method`，`postinstall` 沿用就地 `ditto` 覆盖约束）与 `.zip` + `SHA256SUMS.txt`；默认 Ad-hoc 签名，配置 `APPLE_APP_CERT_P12` / `APPLE_NOTARY_*` Secrets 后自动启用 Developer ID 签名与公证；含 `-alpha`/`-beta`/`-rc` 的 Tag 自动标为 Pre-release。
+  - **神经模型发版（`scripts/publish_models_release.sh`）**：模型包固定托管在 Tag `models-latest`（对应 `NeuralModelInstaller.defaultModelTag`），本地校验 `manifest.json` 与 `mixed-engine-control verify-bundle` 后打包上传并固定带 `--latest=false`，避免更新模型抢占 App 的 Latest 标记。
 
 ## 安全策略与审批
 
 - 执行 `scripts/install_macos.sh`、`scripts/deploy_app.sh`、`scripts/hot_update_engine.sh` 或 `scripts/setup_dev_cert.sh` 前须征得用户确认：这些脚本会改动用户本机 `~/Library/Input Methods/MixedInput.app`、`~/Library/Application Support/MixedInput/` 或登录钥匙串证书，且 `deploy_app.sh` / `install_macos.sh` 会重启 `MixedInputApp` 及 macOS 输入法系统服务。
+- 执行 `scripts/publish_models_release.sh`（非 `--dry-run`）或推送 `v*.*.*` Tag 前须征得用户确认：前者会更新远端 `models-latest` Tag 与公开模型资产，后者会触发 GitHub Actions 自动公开发布正式 Release。
 - 严禁删除 `~/Library/Input Methods/MixedInput.app` 顶层目录后再拷贝安装；必须按脚本中的就地 `ditto` 流程覆盖内部子目录，避免 HIToolbox 将 MixedInput 从 `AppleEnabledInputSources` 移除。

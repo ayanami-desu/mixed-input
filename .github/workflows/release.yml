@@ -1,0 +1,267 @@
+name: Release MixedInput (macOS 26 arm64)
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version label without leading v (e.g. 0.1.1 or 0.2.0-rc1; defaults to 0.0.0-dev)'
+        required: false
+        default: ''
+      publish_release:
+        description: 'Create/update a GitHub Release (keep false for build-only dry run)'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    runs-on: macos-26
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version & release flags
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#v}"
+            PUBLISH="true"
+          else
+            RAW_VER="${{ inputs.version }}"
+            if [[ -z "${RAW_VER}" ]]; then
+              RAW_VER="0.0.0-dev.${GITHUB_RUN_NUMBER}"
+            fi
+            VERSION="${RAW_VER#v}"
+            TAG="v${VERSION}"
+            PUBLISH="${{ inputs.publish_release }}"
+          fi
+
+          IS_PRERELEASE="false"
+          if [[ "${VERSION}" == *-* ]]; then
+            IS_PRERELEASE="true"
+          fi
+
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "build_number=${GITHUB_RUN_NUMBER}" >> "${GITHUB_OUTPUT}"
+          echo "publish=${PUBLISH}" >> "${GITHUB_OUTPUT}"
+          echo "prerelease=${IS_PRERELEASE}" >> "${GITHUB_OUTPUT}"
+
+      - name: Install XcodeGen
+        run: |
+          brew install xcodegen
+          xcodebuild -version
+          swift --version
+          python3 --version
+
+      - name: Run Python unit tests
+        run: PYTHONPATH=ml/src python3 -m unittest discover -s ml/tests -v
+
+      - name: Run Swift unit tests
+        working-directory: macos
+        run: swift test
+
+      - name: Cache upstream Rime dictionaries
+        uses: actions/cache@v4
+        with:
+          path: |
+            ml/build/rime-ice
+            ml/build/rime-wanxiang
+          key: rime-dicts-v1-${{ hashFiles('scripts/install_macos.sh') }}
+
+      - name: Import Apple Developer ID certificates (optional)
+        id: signing
+        shell: bash
+        env:
+          APP_CERT_P12: ${{ secrets.APPLE_APP_CERT_P12 }}
+          APP_CERT_PASSWORD: ${{ secrets.APPLE_APP_CERT_PASSWORD }}
+          INSTALLER_CERT_P12: ${{ secrets.APPLE_INSTALLER_CERT_P12 }}
+          INSTALLER_CERT_PASSWORD: ${{ secrets.APPLE_INSTALLER_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PATH="${RUNNER_TEMP}/mixedinput-signing.keychain-db"
+          KEYCHAIN_PASS="$(uuidgen)"
+
+          SIGN_ID="-"
+          INSTALLER_ID=""
+
+          if [[ -n "${APP_CERT_P12}" && -n "${APP_CERT_PASSWORD}" ]]; then
+            security create-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+            security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
+            security unlock-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+
+            echo "${APP_CERT_P12}" | base64 --decode > "${RUNNER_TEMP}/app_cert.p12"
+            security import "${RUNNER_TEMP}/app_cert.p12" \
+              -P "${APP_CERT_PASSWORD}" \
+              -A -t cert -f pkcs12 \
+              -k "${KEYCHAIN_PATH}"
+
+            if [[ -n "${INSTALLER_CERT_P12}" && -n "${INSTALLER_CERT_PASSWORD}" ]]; then
+              echo "${INSTALLER_CERT_P12}" | base64 --decode > "${RUNNER_TEMP}/installer_cert.p12"
+              security import "${RUNNER_TEMP}/installer_cert.p12" \
+                -P "${INSTALLER_CERT_PASSWORD}" \
+                -A -t cert -f pkcs12 \
+                -k "${KEYCHAIN_PATH}"
+            fi
+
+            security list-keychain -d user -s "${KEYCHAIN_PATH}" login.keychain-db
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -k "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+
+            SIGN_ID="$(security find-identity -v -p codesigning "${KEYCHAIN_PATH}" | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -1 || true)"
+            INSTALLER_ID="$(security find-identity -v "${KEYCHAIN_PATH}" | sed -n 's/.*"\(Developer ID Installer:[^"]*\)".*/\1/p' | head -1 || true)"
+
+            if [[ -z "${SIGN_ID}" ]]; then
+              echo "::error::APPLE_APP_CERT_P12 was provided, but no Developer ID Application identity was found."
+              exit 1
+            fi
+          fi
+
+          echo "keychain_path=${KEYCHAIN_PATH}" >> "${GITHUB_OUTPUT}"
+          echo "sign_identity=${SIGN_ID}" >> "${GITHUB_OUTPUT}"
+          echo "installer_identity=${INSTALLER_ID}" >> "${GITHUB_OUTPUT}"
+
+      - name: Build .pkg, .zip, and SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARGS=(
+            --version "${{ steps.meta.outputs.version }}"
+            --build-number "${{ steps.meta.outputs.build_number }}"
+            --out-dir "${GITHUB_WORKSPACE}/dist"
+            --sign-identity "${{ steps.signing.outputs.sign_identity }}"
+          )
+          if [[ -n "${{ steps.signing.outputs.installer_identity }}" ]]; then
+            ARGS+=(--installer-identity "${{ steps.signing.outputs.installer_identity }}")
+          fi
+          bash scripts/build_release_artifacts.sh "${ARGS[@]}"
+
+      - name: Notarize & staple .pkg (optional)
+        id: notary
+        shell: bash
+        env:
+          NOTARY_KEY_P8: ${{ secrets.APPLE_NOTARY_API_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          NOTARIZED="false"
+          VER="${{ steps.meta.outputs.version }}"
+          PKG_FILE="${GITHUB_WORKSPACE}/dist/MixedInput-${VER}-macos26-arm64.pkg"
+          ZIP_FILE="${GITHUB_WORKSPACE}/dist/MixedInput-${VER}-macos26-arm64.zip"
+
+          if [[ "${{ steps.signing.outputs.sign_identity }}" != "-" && -n "${NOTARY_KEY_P8}" && -n "${NOTARY_KEY_ID}" && -n "${NOTARY_ISSUER_ID}" ]]; then
+            KEY_PATH="${RUNNER_TEMP}/AuthKey_${NOTARY_KEY_ID}.p8"
+            echo "${NOTARY_KEY_P8}" | base64 --decode > "${KEY_PATH}"
+            xcrun notarytool submit "${PKG_FILE}" \
+              --key "${KEY_PATH}" \
+              --key-id "${NOTARY_KEY_ID}" \
+              --issuer "${NOTARY_ISSUER_ID}" \
+              --wait
+            xcrun stapler staple "${PKG_FILE}"
+            xcrun stapler validate "${PKG_FILE}"
+            rm -f "${KEY_PATH}"
+
+            (
+              cd "${GITHUB_WORKSPACE}/dist"
+              shasum -a 256 "$(basename "${PKG_FILE}")" "$(basename "${ZIP_FILE}")" > SHA256SUMS.txt
+            )
+            NOTARIZED="true"
+          fi
+
+          echo "notarized=${NOTARIZED}" >> "${GITHUB_OUTPUT}"
+
+      - name: Cleanup temporary keychain
+        if: always()
+        shell: bash
+        run: |
+          rm -f "${RUNNER_TEMP}/app_cert.p12" "${RUNNER_TEMP}/installer_cert.p12"
+          if [[ -f "${{ steps.signing.outputs.keychain_path }}" ]]; then
+            security delete-keychain "${{ steps.signing.outputs.keychain_path }}" || true
+          fi
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: MixedInput-${{ steps.meta.outputs.version }}-macos26-arm64
+          path: dist/*
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.publish == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag }}"
+          VER="${{ steps.meta.outputs.version }}"
+          PKG_NAME="MixedInput-${VER}-macos26-arm64.pkg"
+          ZIP_NAME="MixedInput-${VER}-macos26-arm64.zip"
+          NOTES_FILE="${RUNNER_TEMP}/release_notes.md"
+
+          {
+            echo "## 系统要求"
+            echo ""
+            echo "- **Apple Silicon Mac**（arm64）"
+            echo "- **macOS 26.0 及以上**"
+            echo ""
+            echo "## 安装方式"
+            echo ""
+            echo "1. 下载并安装 \`${PKG_NAME}\`（将自动就地更新 \`~/Library/Input Methods/MixedInput.app\` 与 \`lexicon.bin\`，不会覆盖个人词库 \`user.sqlite\` 与热词配置）。"
+            echo "2. 在 **系统设置 → 键盘 → 输入法** 中添加 **MixedInput**（如列表未刷新，重新打开系统设置或注销重新登录）。"
+            echo "3. 切换到 MixedInput 后，点击顶部菜单栏图标 → **「下载神经模型…」**，自动从 [\`models-latest\`](https://github.com/${GITHUB_REPOSITORY}/releases/tag/models-latest) 下载并校验端侧神经模型。"
+            echo ""
+            if [[ "${{ steps.notary.outputs.notarized }}" != "true" ]]; then
+              echo "> **未公证说明（Ad-hoc 签名）**：当前安装包尚未通过 Apple 公证。如双击 \`.pkg\` 被系统拦截，请在终端执行以下命令清除隔离属性后再打开，或在「系统设置 → 隐私与安全性」点击「仍要打开」："
+              echo "> \`\`\`bash"
+              echo "> xattr -dr com.apple.quarantine ~/Downloads/${PKG_NAME}"
+              echo "> \`\`\`"
+              echo ""
+            fi
+            echo "## 产物校验（SHA-256）"
+            echo ""
+            echo '```text'
+            cat "${GITHUB_WORKSPACE}/dist/SHA256SUMS.txt"
+            echo '```'
+          } > "${NOTES_FILE}"
+
+          RELEASE_ARGS=(
+            --title "MixedInput ${TAG}"
+            --notes-file "${NOTES_FILE}"
+            --generate-notes
+          )
+          if [[ "${{ steps.meta.outputs.prerelease }}" == "true" ]]; then
+            RELEASE_ARGS+=(--prerelease)
+          fi
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" \
+              "${GITHUB_WORKSPACE}/dist/${PKG_NAME}" \
+              "${GITHUB_WORKSPACE}/dist/${ZIP_NAME}" \
+              "${GITHUB_WORKSPACE}/dist/SHA256SUMS.txt" \
+              --clobber
+            gh release edit "${TAG}" --title "MixedInput ${TAG}" --notes-file "${NOTES_FILE}"
+          else
+            gh release create "${TAG}" \
+              "${GITHUB_WORKSPACE}/dist/${PKG_NAME}" \
+              "${GITHUB_WORKSPACE}/dist/${ZIP_NAME}" \
+              "${GITHUB_WORKSPACE}/dist/SHA256SUMS.txt" \
+              "${RELEASE_ARGS[@]}"
+          fi

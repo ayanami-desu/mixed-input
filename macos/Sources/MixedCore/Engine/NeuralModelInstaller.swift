@@ -98,9 +98,10 @@ public enum NeuralModelInstallerError: Error, LocalizedError, Equatable, Sendabl
 /// and live `MixedInputEngine.xpc` hot-reloader.
 public enum NeuralModelInstaller {
     public static let defaultRepo = "ayanami-desu/mixed-input"
+    public static let defaultModelTag = "models-latest"
     public static let defaultAssetName = "mixedinput-neural-models.tar.gz"
     public static let defaultLatestReleaseURLString =
-        "https://github.com/\(defaultRepo)/releases/latest/download/\(defaultAssetName)"
+        "https://github.com/\(defaultRepo)/releases/download/\(defaultModelTag)/\(defaultAssetName)"
     public static let managedMarkerFileName = ".mixedinput-managed-bundle"
 
     public static var defaultModelsRootURL: URL {

@@ -22,7 +22,7 @@
 - [config/](config/)：小鹤双拼键位表（`shuangpin/xiaohe.json`）、Emoji 映射表（`emoji_map.tsv`）、补充技术词表（`en_dicts/tech_supplement.txt`、`cn_dicts/tech_cn_supplement.txt`）及用户热词示例（`user_hotwords.example.yaml`）。
 - [macos/](macos/)：macOS 原生纯 Swift 工程，包含 `MixedCore` 核心库、`MixedBenchCLI`（`mixed-bench`）离线/真 XPC 评测 CLI、`MixedEngineControl`（`mixed-engine-control`）引擎重载校验工具、`MixedInputApp` IMK 薄外壳、`MixedInputEngine` XPC 独立解码服务、`MixedInputManager` 个人词库管理端与单元测试/属性测试（`MixedCoreTests`）。
 - [ml/](ml/)：Python 离线管线，包含词典清洗与二进制编译（`lexicon_compiler.py`、`lexicon_binary.py`）、小鹤双拼编解码（`shuangpin.py`）、核心模型导出与严格 v2 排序校准训练（`tools/`）及多维/外部双语评测套件（`eval_suite/`、`external_cs_eval.py`、`wild_noisy.py`、`data/`）。
-- [scripts/](scripts/)：一键编译安装脚本（`install_macos.sh`）、外壳全量部署脚本（`deploy_app.sh`）、引擎零断联热更新与模型原子切换脚本（`hot_update_engine.sh`）、本地签名证书脚本（`setup_dev_cert.sh`）、统一 9 维评测套件（`eval_suite.py`）与输入源注册脚本（`register_input_method.swift`）。
+- [scripts/](scripts/)：一键编译安装脚本（`install_macos.sh`）、外壳全量部署脚本（`deploy_app.sh`）、引擎零断联热更新与模型原子切换脚本（`hot_update_engine.sh`）、发行包构建脚本（`build_release_artifacts.sh`）、端侧模型发布脚本（`publish_models_release.sh`）、本地签名证书脚本（`setup_dev_cert.sh`）、统一 9 维评测套件（`eval_suite.py`）与输入源注册脚本（`register_input_method.swift`）。
 
 ## 快速开始
 
@@ -52,9 +52,18 @@ python3 scripts/eval_suite.py --profile external
 python3 scripts/eval_suite.py --profile dev --compare ml/artifacts/eval/<baseline>.json
 ```
 
-### 2. 在 Apple Silicon Mac 上编译与安装
+### 2. 在 Apple Silicon Mac 上安装（仅支持 macOS 26.0+）
 
-前置依赖：仅支持 **macOS 26.0+ (Apple Silicon)**、**Xcode 26.0+**、[XcodeGen](https://github.com/yonaskolb/XcodeGen)（`brew install xcodegen`）、`python3`（≥ 3.10）。
+#### 方式 A：下载预编译安装包（推荐，免装 Xcode）
+
+1. 前往 [GitHub Releases](https://github.com/ayanami-desu/mixed-input/releases/latest) 下载 `MixedInput-<version>-macos26-arm64.pkg` 并安装（装至 `~/Library/Input Methods/MixedInput.app`，内置预编译 `lexicon.bin`，升级时自动保留个人词库与热词）。
+   - 如因 Ad-hoc 签名被 macOS Gatekeeper 拦截，在终端执行 `xattr -dr com.apple.quarantine ~/Downloads/MixedInput-*.pkg` 后再次打开。
+2. 在 **系统设置 → 键盘 → 输入法** 中添加 **MixedInput**。
+3. 切换到 MixedInput 后，点击顶部菜单栏 MixedInput 图标 → **「下载神经模型…」**，自动从 [`models-latest`](https://github.com/ayanami-desu/mixed-input/releases/tag/models-latest) 下载模型包、校验 SHA-256 与 `manifest.json`、原子安装并热重载引擎（无需重启输入法，也支持在管理窗口中填写自定义镜像直链）。未下载模型前输入法会自动以 `LexiconEngine` 词典模式正常运行。
+
+#### 方式 B：从源码编译安装
+
+前置依赖：**macOS 26.0+ (Apple Silicon)**、**Xcode 26.0+**、[XcodeGen](https://github.com/yonaskolb/XcodeGen)（`brew install xcodegen`）、`python3`（≥ 3.10）。
 
 ```bash
 # （可选）创建本地代码签名证书 "MixedInput Dev"，跨构建保持稳定代码身份
@@ -72,7 +81,7 @@ bash scripts/hot_update_engine.sh --models-staging /path/to/new_neural_bundle
 bash scripts/deploy_app.sh
 ```
 
-> **一键下载端侧神经模型**：安装并切换到 MixedInput 后，点击 macOS 顶部菜单栏的 MixedInput 输入法图标 → 选择 **「下载神经模型…」**，应用会自动从 GitHub Releases 下载模型包、校验 SHA-256 与 `manifest.json`、原子安装并热重载引擎（无需重启输入法，也支持在管理窗口中填写自定义镜像直链）。未下载模型前输入法会自动以 `LexiconEngine` 词典模式正常运行。
+> **维护者发版**：推送 `vX.Y.Z` Tag 将由 GitHub Actions（`.github/workflows/release.yml`）在 `macos-26` Runner 上自动跑全量单测并构建发布 `.pkg`、`.zip` 与 `SHA256SUMS.txt`；更新端侧神经模型时在本地运行 `bash scripts/publish_models_release.sh` 校验并更新固定 Tag `models-latest`（不抢占 App 的 Latest 标记）。
 
 ## 开源协议
 
