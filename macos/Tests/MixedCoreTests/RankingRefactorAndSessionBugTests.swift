@@ -406,7 +406,7 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
 
         // 1. Pre-Stage-1 cooperative cancellation returns empty immediately without ANE work.
         let (preStage1Cands, preStage1Timings) = neural.decodeWithTimings(
-            rawCode: "nihk",
+            rawCode: "nihc",
             context: TypingContext(),
             limit: 5,
             isCancelled: { true }
@@ -602,7 +602,7 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
             stage1EnMargin: 1.5
         ))
         let pureCn = LanguageIntentClassifier.estimate(LanguageIntentInputs(
-            rawCode: "nihk",
+            rawCode: "nihc",
             precedingText: "我们今天",
             appPrior: .chineseHeavy,
             hasExactLexiconEn: false,

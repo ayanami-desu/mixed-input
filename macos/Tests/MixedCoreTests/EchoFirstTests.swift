@@ -204,16 +204,20 @@ final class EchoFirstTests: XCTestCase {
             delayMs: 25,
             map: [
                 "n": [makeCandidate("你", rawCode: "n")],
-                "nihk": [
-                    makeCandidate("你好", rawCode: "nihk"),
-                    makeCandidate("拟好", rawCode: "nihk"),
+                "nihc": [
+                    makeCandidate("你好", rawCode: "nihc"),
+                    makeCandidate("拟好", rawCode: "nihc"),
                 ],
             ]
         )
-        let host = InputSessionHost(settings: AppSettingsSnapshot(), engineProvider: { mock })
+        let host = InputSessionHost(
+            settings: AppSettingsSnapshot(),
+            engineProvider: { mock },
+            panelBarrierTimeoutSeconds: 0.5
+        )
         let sid = "barrier-commit"
 
-        for (idx, ch) in "nihk".enumerated() {
+        for (idx, ch) in "nihc".enumerated() {
             let r = host.handleKeyEvent(ShellKeyEvent(
                 sessionID: sid,
                 generation: 1,
@@ -244,7 +248,7 @@ final class EchoFirstTests: XCTestCase {
         XCTAssertFalse(spaceResp.engineTimings?.barrierTimedOut ?? true)
 
         // Also test digit '2' selecting 2nd candidate while decode is in-flight (Invariant I4/I5)
-        for (idx, ch) in "nihk".enumerated() {
+        for (idx, ch) in "nihc".enumerated() {
             _ = host.handleKeyEvent(ShellKeyEvent(
                 sessionID: sid,
                 generation: 2,
@@ -518,19 +522,23 @@ final class EchoFirstTests: XCTestCase {
             delayMs: 25,
             map: [
                 "gpt": [makeCandidate("GPT", rawCode: "gpt", isEnglish: true)],
-                "nihk": [
-                    makeCandidate("你好", rawCode: "nihk"),
-                    makeCandidate("拟好", rawCode: "nihk"),
-                    makeCandidate("尼好", rawCode: "nihk"),
-                    makeCandidate("你号", rawCode: "nihk"),
-                    makeCandidate("逆好", rawCode: "nihk"),
-                    makeCandidate("呢好", rawCode: "nihk"),
-                    makeCandidate("腻好", rawCode: "nihk"),
-                    makeCandidate("泥好", rawCode: "nihk"),
+                "nihc": [
+                    makeCandidate("你好", rawCode: "nihc"),
+                    makeCandidate("拟好", rawCode: "nihc"),
+                    makeCandidate("尼好", rawCode: "nihc"),
+                    makeCandidate("你号", rawCode: "nihc"),
+                    makeCandidate("逆好", rawCode: "nihc"),
+                    makeCandidate("呢好", rawCode: "nihc"),
+                    makeCandidate("腻好", rawCode: "nihc"),
+                    makeCandidate("泥好", rawCode: "nihc"),
                 ],
             ]
         )
-        let host = InputSessionHost(settings: AppSettingsSnapshot(), engineProvider: { mock })
+        let host = InputSessionHost(
+            settings: AppSettingsSnapshot(),
+            engineProvider: { mock },
+            panelBarrierTimeoutSeconds: 0.5
+        )
 
         // 1. English token "gpt" + "-" -> waits on barrier -> recognizes English tail -> appends "-" to rawCode ("gpt-")
         for (idx, ch) in "gpt".enumerated() {
@@ -547,8 +555,8 @@ final class EchoFirstTests: XCTestCase {
         XCTAssertTrue(hyphenEn.engineTimings?.barrierWaited ?? false)
         XCTAssertEqual(hyphenEn.markedText?.text, "gpt-")
 
-        // 2. Chinese token "nihk" + "=" (page 2) then "-" (page 1) -> waits on barrier -> paginates without leaking "-"
-        for (idx, ch) in "nihk".enumerated() {
+        // 2. Chinese token "nihc" + "=" (page 2) then "-" (page 1) -> waits on barrier -> paginates without leaking "-"
+        for (idx, ch) in "nihc".enumerated() {
             _ = host.handleKeyEvent(ShellKeyEvent(
                 sessionID: "hyphen-cn", generation: 1, sequence: UInt64(idx + 1),
                 kind: .keyDown, keyCode: 0, characters: String(ch), charactersIgnoringModifiers: String(ch)
@@ -567,7 +575,7 @@ final class EchoFirstTests: XCTestCase {
             kind: .keyDown, keyCode: 27, characters: "-", charactersIgnoringModifiers: "-", pageSize: 7
         ))
         XCTAssertEqual(page1.candidatePanel?.selectedIndex, 0)
-        XCTAssertEqual(page1.markedText?.text, "ni'hk")
+        XCTAssertEqual(page1.markedText?.text, "ni'hc")
     }
 
     func testIsJobSupersededAndStage1ToStage2CooperativeCancellation() throws {
@@ -662,14 +670,14 @@ final class EchoFirstTests: XCTestCase {
                         )
                     ]
                 }
-                if rawCode == "nihk" {
+                if rawCode == "nihc" {
                     return [
                         Candidate(
                             text: "你好",
-                            rawCode: "nihk",
+                            rawCode: "nihc",
                             score: 0.0,
                             source: .lexicon,
-                            segments: [DecodedSegment(rawSlice: "nihk", text: "你好", isEnglish: false)],
+                            segments: [DecodedSegment(rawSlice: "nihc", text: "你好", isEnglish: false)],
                             consumedCodeLength: 4
                         )
                     ]
@@ -711,8 +719,8 @@ final class EchoFirstTests: XCTestCase {
             ))
         }
 
-        // 1. Type `nihk` and await its decoded panel ("你好", consumedCodeLength=4).
-        for ch in ["n", "i", "h", "k"] { _ = send(chars: ch) }
+        // 1. Type `nihc` and await its decoded panel ("你好", consumedCodeLength=4).
+        for ch in ["n", "i", "h", "c"] { _ = send(chars: ch) }
         let ready = host.awaitCandidates(AwaitCandidatesRequest(sessionID: sid, generation: 1, sequence: seq))
         XCTAssertEqual(ready.candidatePanel?.candidates.first, "你好")
 

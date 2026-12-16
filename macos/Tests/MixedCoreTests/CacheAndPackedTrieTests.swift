@@ -96,9 +96,9 @@ final class CacheAndPackedTrieTests: XCTestCase {
         let lexicon = LexiconStore()
         lexicon.addChineseEntry(spCode: "ni", text: "你", weight: 900_000)
         lexicon.addChineseEntry(spCode: "ni", text: "拟", weight: 100_000)
-        lexicon.addChineseEntry(spCode: "hk", text: "好", weight: 900_000)
-        lexicon.addChineseEntry(spCode: "nihk", text: "你好", weight: 1_000_000)
-        lexicon.addChineseEntry(spCode: "nihk", text: "拟好", weight: 200_000)
+        lexicon.addChineseEntry(spCode: "hc", text: "好", weight: 900_000)
+        lexicon.addChineseEntry(spCode: "nihc", text: "你好", weight: 1_000_000)
+        lexicon.addChineseEntry(spCode: "nihc", text: "拟好", weight: 200_000)
         let memory = UserMemory(sqliteURL: nil, hanziToCodes: lexicon.phoneticMap())
         let baseEngine = LexiconEngine(scheme: scheme, lexicon: lexicon, userMemory: memory)
         let counting = CountingInputEngine(wrapped: baseEngine)
@@ -131,14 +131,14 @@ final class CacheAndPackedTrieTests: XCTestCase {
         let r1 = send(chars: "n", ctx: TypingContext(precedingText: "刚才"))
         let r2 = send(chars: "i")
         let r3 = send(chars: "h")
-        let r4 = send(chars: "k")
+        let r4 = send(chars: "c")
 
         XCTAssertEqual(counting.decodeCalls, 4)
         XCTAssertEqual(r1.engineTimings?.cacheHit, false)
         XCTAssertEqual(r4.engineTimings?.cacheHit, false)
         XCTAssertEqual(r4.candidatePanel?.candidates.first, "你好")
 
-        // Backspace 3 times: k -> nih, h -> ni, i -> n. All 3 must hit cache with zero engine decode calls.
+        // Backspace 3 times: c -> nih, h -> ni, i -> n. All 3 must hit cache with zero engine decode calls.
         let b1 = send(keyCode: 51)
         let b2 = send(keyCode: 51)
         let b3 = send(keyCode: 51)
@@ -151,16 +151,16 @@ final class CacheAndPackedTrieTests: XCTestCase {
         XCTAssertEqual(b2.candidatePanel?.candidates, r2.candidatePanel?.candidates)
         XCTAssertEqual(b3.candidatePanel?.candidates, r1.candidatePanel?.candidates)
 
-        // Retyping i -> h -> k within the same composition also hits cached prefixes.
+        // Retyping i -> h -> c within the same composition also hits cached prefixes.
         let re2 = send(chars: "i")
         let re3 = send(chars: "h")
-        let re4 = send(chars: "k")
+        let re4 = send(chars: "c")
         XCTAssertEqual(counting.decodeCalls, 4)
         XCTAssertEqual(re2.engineTimings?.cacheHit, true)
         XCTAssertEqual(re3.engineTimings?.cacheHit, true)
         XCTAssertEqual(re4.engineTimings?.cacheHit, true)
 
-        // Moving caret left to `nih` and `ni`, then back right to `nihk` must also hit cache.
+        // Moving caret left to `nih` and `ni`, then back right to `nihc` must also hit cache.
         let left1 = send(keyCode: 123)
         let left2 = send(keyCode: 123)
         let right1 = send(keyCode: 124)
@@ -199,7 +199,7 @@ final class CacheAndPackedTrieTests: XCTestCase {
         _ = send(chars: "n")
         _ = send(chars: "i")
         _ = send(chars: "h")
-        _ = send(chars: "k")
+        _ = send(chars: "c")
         XCTAssertEqual(counting.decodeCalls, 4)
 
         // Mutate LexiconStore (e.g. hotword / workspace reload) -> backspace to `nih` must NOT serve stale cache.
@@ -214,9 +214,9 @@ final class CacheAndPackedTrieTests: XCTestCase {
         XCTAssertEqual(counting.decodeCalls, 6)
         XCTAssertEqual(afterMemory.engineTimings?.cacheHit, false)
 
-        // Retype `h`, `k` -> then Shift+Backspace (forget highlighted `你好`) must invalidate and re-decode.
+        // Retype `h`, `c` -> then Shift+Backspace (forget highlighted `你好`) must invalidate and re-decode.
         _ = send(chars: "h")
-        let beforeForget = send(chars: "k")
+        let beforeForget = send(chars: "c")
         XCTAssertEqual(beforeForget.candidatePanel?.candidates.first, "你好")
         let callsBeforeForget = counting.decodeCalls
 
@@ -449,14 +449,14 @@ final class CacheAndPackedTrieTests: XCTestCase {
         XCTAssertTrue(
             NeuralEngine.shouldSkipRescorerHighConfidence(
                 pool: decisivePool[...],
-                rawCode: "nihk",
+                rawCode: "nihc",
                 context: TypingContext(),
                 enableTypoRescue: false,
                 hasForgotten: false,
                 hasUserMargins: false,
                 hasActiveTopics: false,
                 memSnap: snap,
-                rawLower: "nihk",
+                rawLower: "nihc",
                 verifiedLexiconFullSpan: ["你好"],
                 fallbackHotwordByText: [:],
                 hasUnknownEn: { _ in false }

@@ -584,7 +584,7 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
     }
 
     // Rollover Space Barrier probe (5 phrases without awaitCandidates before Space, honoring opts.gapMs)
-    let barrierPhrases = ["woys", "nihk", "python", "keyi", "dazi"]
+    let barrierPhrases = ["woys", "nihc", "python", "keyi", "dazi"]
     for (pIdx, phrase) in barrierPhrases.enumerated() {
         generation += 1
         client.notifySessionLifecycle(

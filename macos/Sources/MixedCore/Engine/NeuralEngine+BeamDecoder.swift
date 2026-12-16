@@ -622,7 +622,7 @@ extension NeuralEngine {
                             lastScript: 1
                         ))
 
-                        // 1b. Tail 1-key jianpin CN_EMIT (odd-length prefixes like dvl -> 对了, nihkw -> 你好我).
+                        // 1b. Tail 1-key jianpin CN_EMIT (odd-length prefixes like dvl -> 对了, nihcw -> 你好我).
                         // Neural decoder's cn_delta is only supervised on even CN_EMIT steps, so score trailing 1-key
                         // completions using lexicon bigram/phrase continuity + corpus frequency rank instead of noisy cn_delta.
                         if isLast {
@@ -968,7 +968,7 @@ extension NeuralEngine {
 
     func warmup() {
         // Warm primary short-key bucket + FSA path
-        _ = runDecoderAndFSA(rawCode: "nihk", context: "", beamSize: 4)
+        _ = runDecoderAndFSA(rawCode: "nihc", context: "", beamSize: 4)
         guard loadedDecoderBuckets.count > 1 else { return }
         let warmedEncLen = selectDecoderBucket(forKeyCount: 4).encLen
         predictLock.lock()

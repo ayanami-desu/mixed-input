@@ -290,7 +290,7 @@ private func runVerifyBundleCommand(args: [String]) -> Int32 {
         return 5
     }
 
-    let probeCands = engine.decode(rawCode: "nihk", context: TypingContext(), limit: 5)
+    let probeCands = engine.decode(rawCode: "nihc", context: TypingContext(), limit: 5)
     let probeOK = !probeCands.isEmpty
     if !probeOK {
         stderrPrint("ERROR: NeuralEngine bundle loaded from \(modelsURL.path) but sanity decode probe returned empty candidates.")

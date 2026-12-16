@@ -351,6 +351,7 @@ public final class InputSessionHost: @unchecked Sendable {
     let frictionLogger: FrictionLogger?
     let nowProvider: @Sendable () -> TimeInterval
     let maxSessions: Int
+    let barrierTimeoutSeconds: TimeInterval
 
     public init(
         settings: AppSettingsSnapshot = AppSettingsSnapshot(),
@@ -361,7 +362,8 @@ public final class InputSessionHost: @unchecked Sendable {
         onRefreshWorkspace: @escaping @Sendable () -> Void = {},
         frictionLogger: FrictionLogger? = nil,
         nowProvider: @escaping @Sendable () -> TimeInterval = { Date().timeIntervalSinceReferenceDate },
-        maxSessions: Int = 64
+        maxSessions: Int = 64,
+        panelBarrierTimeoutSeconds: TimeInterval? = nil
     ) {
         self.settings = settings
         self.engineProvider = engineProvider
@@ -372,6 +374,7 @@ public final class InputSessionHost: @unchecked Sendable {
         self.frictionLogger = frictionLogger
         self.nowProvider = nowProvider
         self.maxSessions = max(4, maxSessions)
+        self.barrierTimeoutSeconds = max(0.001, panelBarrierTimeoutSeconds ?? Self.panelBarrierTimeoutSeconds)
     }
 
     public func updateSettings(_ newSettings: AppSettingsSnapshot) {
@@ -464,7 +467,7 @@ public final class InputSessionHost: @unchecked Sendable {
                 sequence: event.sequence
             )
             let tWait0 = DispatchTime.now().uptimeNanoseconds
-            let finished = job.wait(timeoutSeconds: Self.panelBarrierTimeoutSeconds)
+            let finished = job.wait(timeoutSeconds: self.barrierTimeoutSeconds)
             barrierWaitNs = DispatchTime.now().uptimeNanoseconds &- tWait0
             barrierWaited = true
             barrierTimedOut = !finished
@@ -875,7 +878,7 @@ public final class InputSessionHost: @unchecked Sendable {
             if case .commitComposition = request.command {
                 return Self.commitBarrierTimeoutSeconds
             }
-            return Self.panelBarrierTimeoutSeconds
+            return self.barrierTimeoutSeconds
         }()
         let isCommitCommand: Bool = {
             if case .commitComposition = request.command { return true }

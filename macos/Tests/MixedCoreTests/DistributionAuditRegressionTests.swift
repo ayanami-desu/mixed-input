@@ -240,47 +240,47 @@ final class DistributionAuditRegressionTests: XCTestCase {
         // Scenario A: Fallback in first segment, normal in second segment.
         do {
             var session = CompositionSession()
-            for ch in "nihk" { session.append(ch) }
+            for ch in "nihc" { session.append(ch) }
             let seg1 = makeCand("ni", rawCode: "ni", consumed: 2, isEnglish: true)
-            let seg2 = makeCand("好", rawCode: "hk", consumed: 2)
+            let seg2 = makeCand("好", rawCode: "hc", consumed: 2)
             let p1 = session.select(candidate: seg1, skipLearning: true)
             if case .partialLocked = p1 {} else { return XCTFail("Expected partial lock") }
             guard case .committed(let result) = session.select(candidate: seg2, skipLearning: false) else {
                 return XCTFail("Expected commit")
             }
-            XCTAssertFalse(result.learnedSelections.contains(where: { $0.rawCode == "nihk" }), "Must not learn full phrase containing fallback piece")
+            XCTAssertFalse(result.learnedSelections.contains(where: { $0.rawCode == "nihc" }), "Must not learn full phrase containing fallback piece")
             XCTAssertFalse(result.learnedSelections.contains(where: { $0.rawCode == "ni" }), "Must not learn fallback first piece")
-            XCTAssertEqual(result.learnedSelections, [LearnedSelection(rawCode: "hk", text: "好")])
+            XCTAssertEqual(result.learnedSelections, [LearnedSelection(rawCode: "hc", text: "好")])
         }
 
         // Scenario B: Normal in first segment, fallback in last segment.
         do {
             var session = CompositionSession()
-            for ch in "nihk" { session.append(ch) }
+            for ch in "nihc" { session.append(ch) }
             let seg1 = makeCand("你", rawCode: "ni", consumed: 2)
-            let seg2 = makeCand("hk", rawCode: "hk", consumed: 2, isEnglish: true)
+            let seg2 = makeCand("hc", rawCode: "hc", consumed: 2, isEnglish: true)
             _ = session.select(candidate: seg1, skipLearning: false)
             guard case .committed(let result) = session.select(candidate: seg2, skipLearning: true) else {
                 return XCTFail("Expected commit")
             }
-            XCTAssertFalse(result.learnedSelections.contains(where: { $0.rawCode == "nihk" }), "Must not learn full phrase containing fallback tail")
-            XCTAssertFalse(result.learnedSelections.contains(where: { $0.rawCode == "hk" }), "Must not learn fallback tail piece")
+            XCTAssertFalse(result.learnedSelections.contains(where: { $0.rawCode == "nihc" }), "Must not learn full phrase containing fallback tail")
+            XCTAssertFalse(result.learnedSelections.contains(where: { $0.rawCode == "hc" }), "Must not learn fallback tail piece")
             XCTAssertEqual(result.learnedSelections, [LearnedSelection(rawCode: "ni", text: "你")])
         }
 
         // Scenario C: Never fallback -> learns both full phrase and explicit segments.
         do {
             var session = CompositionSession()
-            for ch in "nihk" { session.append(ch) }
+            for ch in "nihc" { session.append(ch) }
             let seg1 = makeCand("你", rawCode: "ni", consumed: 2)
-            let seg2 = makeCand("好", rawCode: "hk", consumed: 2)
+            let seg2 = makeCand("好", rawCode: "hc", consumed: 2)
             _ = session.select(candidate: seg1, skipLearning: false)
             guard case .committed(let result) = session.select(candidate: seg2, skipLearning: false) else {
                 return XCTFail("Expected commit")
             }
-            XCTAssertTrue(result.learnedSelections.contains(LearnedSelection(rawCode: "nihk", text: "你好")))
+            XCTAssertTrue(result.learnedSelections.contains(LearnedSelection(rawCode: "nihc", text: "你好")))
             XCTAssertTrue(result.learnedSelections.contains(LearnedSelection(rawCode: "ni", text: "你")))
-            XCTAssertTrue(result.learnedSelections.contains(LearnedSelection(rawCode: "hk", text: "好")))
+            XCTAssertTrue(result.learnedSelections.contains(LearnedSelection(rawCode: "hc", text: "好")))
         }
 
         // End-to-end host verification: stalled first segment hits barrier timeout (fallbackOnly=true),
@@ -289,9 +289,9 @@ final class DistributionAuditRegressionTests: XCTestCase {
             let gate = DispatchSemaphore(value: 0)
             let engine = RecordingFeedbackEngine(
                 map: [
-                    "nihk": [makeCand("你", rawCode: "ni", consumed: 2), makeCand("你好", rawCode: "nihk", consumed: 4)],
+                    "nihc": [makeCand("你", rawCode: "ni", consumed: 2), makeCand("你好", rawCode: "nihc", consumed: 4)],
                     "ni": [makeCand("你", rawCode: "ni", consumed: 2)],
-                    "hk": [makeCand("好", rawCode: "hk", consumed: 2)],
+                    "hc": [makeCand("好", rawCode: "hc", consumed: 2)],
                 ]
             )
             // First decode stalls >120ms so barrier times out into fallbackOnly; then release gate for clean 2nd step.

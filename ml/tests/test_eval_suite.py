@@ -158,7 +158,7 @@ class TestEvalSuiteContract(unittest.TestCase):
             archive_dir = tmp / "archive"
 
             heldout_ds = tmp / "heldout.jsonl"
-            heldout_ds.write_text('{"id":"1","raw_code":"nihk","expected":"你好"}\n', encoding="utf-8")
+            heldout_ds.write_text('{"id":"1","raw_code":"nihc","expected":"你好"}\n', encoding="utf-8")
             sessions_ds = tmp / "sessions.jsonl"
             sessions_ds.write_text('{"id":"s1","steps":[]}\n', encoding="utf-8")
             formatting_ds = tmp / "formatting.jsonl"
@@ -626,7 +626,7 @@ class TestEvalSuiteContract(unittest.TestCase):
             models_dir.mkdir(parents=True)
 
             heldout_ds = tmp / "heldout.jsonl"
-            heldout_ds.write_text('{"id":"h1","raw_code":"nihk","expected":"你好","hotwords":["Bun"]}\n', encoding="utf-8")
+            heldout_ds.write_text('{"id":"h1","raw_code":"nihc","expected":"你好","hotwords":["Bun"]}\n', encoding="utf-8")
             cn_guard_ds = tmp / "cn_guard.jsonl"
             cn_guard_ds.write_text(
                 "\n".join(
@@ -1090,10 +1090,10 @@ class TestEvalSuiteContract(unittest.TestCase):
             models_dir.mkdir(parents=True)
 
             heldout_ds = tmp / "heldout.jsonl"
-            heldout_ds.write_text('{"id":"h1","raw_code":"nihk","expected":"你好"}\n', encoding="utf-8")
+            heldout_ds.write_text('{"id":"h1","raw_code":"nihc","expected":"你好"}\n', encoding="utf-8")
             replay_ds = tmp / "personal_replay.jsonl"
             replay_ds.write_text(
-                json.dumps({"id": "p1", "raw_code": "nihk", "expected": sentinel_expected}, ensure_ascii=False) + "\n",
+                json.dumps({"id": "p1", "raw_code": "nihc", "expected": sentinel_expected}, ensure_ascii=False) + "\n",
                 encoding="utf-8",
             )
             sessions_ds = tmp / "sessions.jsonl"

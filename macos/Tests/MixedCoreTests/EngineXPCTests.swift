@@ -113,7 +113,7 @@ final class EngineXPCTests: XCTestCase {
         lexicon.addChineseEntry(spCode: "biru", text: "比如", weight: 500_000)
         lexicon.addChineseEntry(spCode: "xl", text: "像", weight: 400_000)
         lexicon.addChineseEntry(spCode: "veyh", text: "这样", weight: 600_000)
-        lexicon.addChineseEntry(spCode: "nihk", text: "你好", weight: 800_000)
+        lexicon.addChineseEntry(spCode: "nihc", text: "你好", weight: 800_000)
         let engine = LexiconEngine(scheme: scheme, lexicon: lexicon)
 
         final class FakeClock: @unchecked Sendable { var now: TimeInterval = 100.0 }
@@ -168,8 +168,8 @@ final class EngineXPCTests: XCTestCase {
         XCTAssertEqual(esc.markedText, .empty)
         XCTAssertEqual(esc.candidatePanel, .hidden)
 
-        // 2. Typing `nihk` + `,` commits `你好` and appends full-width `，` in one response, then double-tap flips to `,`.
-        for ch in "nihk" {
+        // 2. Typing `nihc` + `,` commits `你好` and appends full-width `，` in one response, then double-tap flips to `,`.
+        for ch in "nihc" {
             _ = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .keyDown, keyCode: 0, characters: String(ch), charactersIgnoringModifiers: String(ch), timestamp: clock.now))
         }
         let commaResp = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .keyDown, keyCode: 43, characters: ",", charactersIgnoringModifiers: ",", timestamp: clock.now))
@@ -359,7 +359,7 @@ final class EngineXPCTests: XCTestCase {
         let scheme = try ShuangpinScheme.load(from: root.appendingPathComponent("config/shuangpin/xiaohe.json"))
         let lexicon = LexiconStore()
         lexicon.addChineseEntry(spCode: "ni", text: "你", weight: 900_000)
-        lexicon.addChineseEntry(spCode: "nihk", text: "你好", weight: 800_000)
+        lexicon.addChineseEntry(spCode: "nihc", text: "你好", weight: 800_000)
         lexicon.addChineseEntry(spCode: "wo", text: "我", weight: 900_000)
         let engine = LexiconEngine(scheme: scheme, lexicon: lexicon)
         let host = InputSessionHost(settings: AppSettingsSnapshot(), engineProvider: { engine })
@@ -479,7 +479,7 @@ final class EngineXPCTests: XCTestCase {
         let lexicon = LexiconStore()
         lexicon.addChineseEntry(spCode: "wo", text: "我", weight: 900_000)
         lexicon.addChineseEntry(spCode: "ni", text: "你", weight: 900_000)
-        lexicon.addChineseEntry(spCode: "nihk", text: "你好", weight: 950_000)
+        lexicon.addChineseEntry(spCode: "nihc", text: "你好", weight: 950_000)
         let engine = LexiconEngine(scheme: scheme, lexicon: lexicon)
         let host = InputSessionHost(settings: AppSettingsSnapshot(), engineProvider: { engine })
 
@@ -675,7 +675,7 @@ final class EngineXPCTests: XCTestCase {
         let scheme = try ShuangpinScheme.load(from: root.appendingPathComponent("config/shuangpin/xiaohe.json"))
         let lexicon = LexiconStore()
         lexicon.addChineseEntry(spCode: "ni", text: "你", weight: 900_000)
-        lexicon.addChineseEntry(spCode: "nihk", text: "你好", weight: 950_000)
+        lexicon.addChineseEntry(spCode: "nihc", text: "你好", weight: 950_000)
         lexicon.addChineseEntry(spCode: "wo", text: "我", weight: 900_000)
 
         let engine1 = LexiconEngine(scheme: scheme, lexicon: lexicon)
@@ -831,8 +831,8 @@ final class EngineXPCTests: XCTestCase {
                 sequence: inFlightID.sequence,
                 kind: .keyDown,
                 keyCode: 0,
-                characters: "k",
-                charactersIgnoringModifiers: "k"
+                characters: "c",
+                charactersIgnoringModifiers: "c"
             ))
             inFlightDone.signal()
         }
@@ -946,7 +946,7 @@ final class EngineXPCTests: XCTestCase {
             private static func makeEngine(scheme: ShuangpinScheme, version: Int) -> LexiconEngine {
                 let lex = LexiconStore()
                 lex.addChineseEntry(spCode: "ni", text: "你", weight: 900_000)
-                lex.addChineseEntry(spCode: "nihk", text: "你好", weight: 950_000)
+                lex.addChineseEntry(spCode: "nihc", text: "你好", weight: 950_000)
                 lex.addChineseEntry(spCode: "wo", text: "我", weight: 900_000)
                 lex.addChineseEntry(spCode: "ceui", text: "测试 \(version)", weight: 950_000)
                 return LexiconEngine(scheme: scheme, lexicon: lex)
@@ -1084,7 +1084,7 @@ final class EngineXPCTests: XCTestCase {
         let group = DispatchGroup()
         let targetReloads = 6
 
-        // Concurrent decode worker 1: rapid `nihk` typing + awaitCandidates + Escape
+        // Concurrent decode worker 1: rapid `nihc` typing + awaitCandidates + Escape
         group.enter()
         DispatchQueue.global(qos: .userInteractive).async {
             defer { group.leave() }
@@ -1092,7 +1092,7 @@ final class EngineXPCTests: XCTestCase {
             for iter in 1...25 {
                 let gen = UInt64(iter)
                 var seq: UInt64 = 0
-                for ch in "nihk" {
+                for ch in "nihc" {
                     seq += 1
                     let resp = client.handleKeyEvent(ShellKeyEvent(
                         sessionID: sid,

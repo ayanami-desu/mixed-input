@@ -460,7 +460,7 @@ final class EngineRuntime: @unchecked Sendable {
                 let probeHost = InputSessionHost(settings: AppSettingsSnapshot(), engineProvider: { engine })
                 let sid = "health-probe-\(UUID().uuidString)"
                 var seq: UInt64 = 0
-                for ch in "nihk" {
+                for ch in "nihc" {
                     seq += 1
                     _ = probeHost.handleKeyEvent(ShellKeyEvent(
                         sessionID: sid,

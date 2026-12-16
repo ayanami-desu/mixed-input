@@ -255,13 +255,13 @@ final class EchoAdaptiveBudgetTests: XCTestCase {
                 "n": [makeCandidate("你", rawCode: "n")],
                 "ni": [makeCandidate("你", rawCode: "ni")],
                 "nih": [makeCandidate("你好", rawCode: "nih")],
-                "nihk": [makeCandidate("你好", rawCode: "nihk")],
+                "nihc": [makeCandidate("你好", rawCode: "nihc")],
             ]
         )
         let host = InputSessionHost(settings: AppSettingsSnapshot(), engineProvider: { engine })
         let sid = "fast-bucket"
 
-        for (idx, ch) in "nihk".enumerated() {
+        for (idx, ch) in "nihc".enumerated() {
             let seq = UInt64(idx + 1)
             let resp = host.handleKeyEvent(keyEvent(sessionID: sid, generation: 1, sequence: seq, ch: String(ch)))
             XCTAssertTrue(resp.consumed)
@@ -340,14 +340,18 @@ final class EchoAdaptiveBudgetTests: XCTestCase {
                 "n": [makeCandidate("你", rawCode: "n")],
                 "ni": [makeCandidate("拟", rawCode: "ni")],
                 "nih": [makeCandidate("你好吗", rawCode: "nih")],
-                "nihk": [
-                    makeCandidate("你好", rawCode: "nihk"),
-                    makeCandidate("拟好", rawCode: "nihk"),
+                "nihc": [
+                    makeCandidate("你好", rawCode: "nihc"),
+                    makeCandidate("拟好", rawCode: "nihc"),
                 ],
             ],
             enableCacheVersion: true
         )
-        let host = InputSessionHost(settings: AppSettingsSnapshot(), engineProvider: { engine })
+        let host = InputSessionHost(
+            settings: AppSettingsSnapshot(),
+            engineProvider: { engine },
+            panelBarrierTimeoutSeconds: 0.5
+        )
 
         // Pre-warm len1, len2, and 3-4 buckets into 0ms adaptive sync-wait mode
         host.lock.withLock {
@@ -365,8 +369,8 @@ final class EchoAdaptiveBudgetTests: XCTestCase {
         let sid = "invariants-zero-wait"
 
         // 1. Rapid typing with 0ms sync-wait preserves monotonic panelVersion, provisional markedText, and I1/I2 latest-wins
-        let expectedPreedits = ["n", "ni", "ni'h", "ni'hk"]
-        for (idx, ch) in "nihk".enumerated() {
+        let expectedPreedits = ["n", "ni", "ni'h", "ni'hc"]
+        for (idx, ch) in "nihc".enumerated() {
             let seq = UInt64(idx + 1)
             let r = host.handleKeyEvent(keyEvent(sessionID: sid, generation: 1, sequence: seq, ch: String(ch)))
             XCTAssertTrue(r.consumed)
