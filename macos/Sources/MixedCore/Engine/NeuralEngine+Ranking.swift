@@ -373,7 +373,8 @@ extension NeuralEngine {
                     rawCode: rawCode,
                     lexicon: fallback.lexicon,
                     mmapLexicon: fallback.mmapLexicon,
-                    userMemory: memSnap
+                    userMemory: memSnap,
+                    segments: orig.segments
                 )
                 : orig.text
             guard resolvedSeen.insert(finalText).inserted else { continue }

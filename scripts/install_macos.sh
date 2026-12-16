@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# One-click macOS (Apple Silicon) setup, lexicon compilation, Xcode build, and InputMethod installation.
+# One-click macOS 26+ (Apple Silicon) setup, lexicon compilation, Xcode build, and InputMethod installation.
 # Usage: bash scripts/install_macos.sh
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -15,7 +15,12 @@ WX_ZIP=""
 
 trap 'rm -rf "${DERIVED_DATA}" "${WX_ZIP}"' EXIT
 
-echo "=== [1/6] 检查前置依赖 ==="
+echo "=== [1/6] 检查前置依赖与系统版本 ==="
+MACOS_MAJOR="$(sw_vers -productVersion 2>/dev/null | cut -d. -f1 || echo 0)"
+if [ "${MACOS_MAJOR:-0}" -lt 26 ]; then
+  echo "ERROR: MixedInput 仅支持 macOS 26.0+ (Apple Silicon)，当前系统版本: $(sw_vers -productVersion 2>/dev/null || echo unknown)" >&2
+  exit 1
+fi
 for cmd in git python3 xcodebuild xcodegen curl unzip; do
   if ! command -v "${cmd}" >/dev/null 2>&1; then
     echo "缺少依赖: ${cmd}"
@@ -126,8 +131,9 @@ if [ -x "${LSREGISTER}" ]; then
     "${LSREGISTER}" -f -R -trusted "${INSTALLED_HELPER}" >/dev/null 2>&1 || true
   fi
 fi
+pkill -x MixedInputManager >/dev/null 2>&1 || true
 if [ -d "${INSTALLED_HELPER}" ]; then
-  open -g -j -W -a "${INSTALLED_HELPER}" --args --prewarm >/dev/null 2>&1 || true
+  open -n -g -j -W -a "${INSTALLED_HELPER}" --args --prewarm >/dev/null 2>&1 || true
 fi
 pkill -x MixedInputApp >/dev/null 2>&1 || true
 
@@ -141,8 +147,7 @@ echo ""
 echo "✅ 安装完成！"
 echo "1. 打开【系统设置 → 键盘 → 输入法】添加 MixedInput；如列表未刷新，重新打开系统设置即可。"
 echo "2. 仍不可见时注销并重新登录 macOS（或重启）作为兜底。"
-echo "3. 只读二进制词库: ${APP_SUPPORT}/lexicon.bin"
-echo "4. 个人记忆库: ${APP_SUPPORT}/user.sqlite"
-echo "5. 用户热词路径: ${HOTWORDS_DST}"
-echo "6. 端侧两阶段神经流式模型目录: ${APP_SUPPORT}/models/neural"
-echo "   (decoder.mlmodelc, rescorer.mlmodelc, rescorer_embed.bin, decoder_lexicon.bin, decoder_vocab.json, calibrator.json, rescorer_tokenizer.json)"
+echo "3. 切换到 MixedInput 后，点击顶部菜单栏 MixedInput 图标 →「下载神经模型…」即可一键从 GitHub 下载并启用端侧神经引擎。"
+echo "4. 只读二进制词库: ${APP_SUPPORT}/lexicon.bin"
+echo "5. 个人记忆库: ${APP_SUPPORT}/user.sqlite"
+echo "6. 用户热词路径: ${HOTWORDS_DST}"

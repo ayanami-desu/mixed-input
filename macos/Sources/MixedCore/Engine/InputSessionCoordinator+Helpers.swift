@@ -155,7 +155,7 @@ extension InputSessionHost {
         state.lastCommitTop5 = Array(state.normalPanel.candidates.prefix(5).map(\.text))
         state.lastCommitChosenRank = index
 
-        switch state.session.select(candidate: chosen, formatter: formatter) {
+        switch state.session.select(candidate: chosen, skipLearning: isFallbackPanel, formatter: formatter) {
         case .partialLocked:
             if !chosen.isEmoji && !isFallbackPanel && !skippedTopTexts.isEmpty {
                 state.pendingPartialSkippedFeedback[feedbackKey(rawCode: stepRawCode, text: chosen.text)] = skippedTopTexts
@@ -166,7 +166,7 @@ extension InputSessionHost {
                 result,
                 state: &state,
                 fallbackContext: fallbackContext,
-                recordLearning: !isFallbackPanel && !result.learnedSelections.isEmpty,
+                recordLearning: !result.learnedSelections.isEmpty,
                 finalStepSkipped: skippedTopTexts,
                 finalStepRawCode: stepRawCode,
                 finalStepText: chosen.text,
@@ -220,13 +220,14 @@ extension InputSessionHost {
         let result = state.session.commitAll(
             highlighted: highlighted,
             fullSpanFallback: fullSpanFallback,
+            skipLearning: isFallbackPanel,
             formatter: currentFormatterLocked()
         )
         let out = finalizeCommitResultLocked(
             result,
             state: &state,
             fallbackContext: fallbackContext,
-            recordLearning: !isFallbackPanel && !result.learnedSelections.isEmpty,
+            recordLearning: !result.learnedSelections.isEmpty,
             finalStepSkipped: skippedTopTexts,
             finalStepRawCode: stepRawCode,
             finalStepText: stepText,
@@ -389,7 +390,7 @@ extension InputSessionHost {
                 chosenRank: state.normalPanel.selectedIndex
             )
         }
-        (lastKnownEngine ?? engineProvider())?.forgetSelection(rawCode: rawSlice, selectedText: chosen.text)
+        (engineProvider() ?? lastKnownEngine)?.forgetSelection(rawCode: rawSlice, selectedText: chosen.text)
         state.prefixDecodeCache.removeAll(keepingCapacity: true)
         return true
     }
@@ -397,6 +398,7 @@ extension InputSessionHost {
     func clearCompositionLocked(state: inout SessionState, builder: inout ResponseBuilder) {
         state.pendingDecodeJob?.markSuperseded()
         state.pendingDecodeJob = nil
+        state.hasUnpresentedPanelUpdate = false
         state.session.clear()
         state.sessionBaseContext = nil
         state.normalPanel.reset()

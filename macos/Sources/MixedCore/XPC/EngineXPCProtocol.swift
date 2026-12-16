@@ -4,6 +4,8 @@ public enum MixedInputEngineXPC {
     public static let serviceName = "io.mixedinput.inputmethod.MixedInputEngine"
     public static let reloadNotificationName = "io.mixedinput.reloadEngine"
     public static let reloadResultNotificationName = "io.mixedinput.reloadEngineResult"
+    public static let statusNotificationName = "io.mixedinput.engineStatus"
+    public static let statusResultNotificationName = "io.mixedinput.engineStatusResult"
     public static let protocolVersion = 5
 }
 
@@ -22,12 +24,50 @@ public struct EngineStatusResponse: Sendable, Codable, Equatable {
     public let protocolVersion: Int
     public let engineKind: String
     public let isReady: Bool
+    /// True when Stage-2 `NeuralRescorer` is attached to the active `NeuralEngine` (distinguishes Stage-1-only vs full neural).
+    public let hasRescorer: Bool?
+    /// Resolved physical path of the active neural models directory (nil when running pure lexicon fallback).
+    public let loadedModelsPath: String?
+    /// 12-char SHA-256 digest of the loaded neural bundle matching `scripts/hot_update_engine.sh`.
+    public let modelBundleDigest: String?
+    /// Non-nil when a live candidate/commit sanity probe was executed.
+    public let probeOK: Bool?
 
-    public init(pid: Int32, protocolVersion: Int, engineKind: String, isReady: Bool) {
+    public init(
+        pid: Int32,
+        protocolVersion: Int,
+        engineKind: String,
+        isReady: Bool,
+        hasRescorer: Bool? = nil,
+        loadedModelsPath: String? = nil,
+        modelBundleDigest: String? = nil,
+        probeOK: Bool? = nil
+    ) {
         self.pid = pid
         self.protocolVersion = protocolVersion
         self.engineKind = engineKind
         self.isReady = isReady
+        self.hasRescorer = hasRescorer
+        self.loadedModelsPath = loadedModelsPath
+        self.modelBundleDigest = modelBundleDigest
+        self.probeOK = probeOK
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case pid, protocolVersion, engineKind, isReady
+        case hasRescorer, loadedModelsPath, modelBundleDigest, probeOK
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        pid = try c.decode(Int32.self, forKey: .pid)
+        protocolVersion = try c.decode(Int.self, forKey: .protocolVersion)
+        engineKind = try c.decode(String.self, forKey: .engineKind)
+        isReady = try c.decode(Bool.self, forKey: .isReady)
+        hasRescorer = try c.decodeIfPresent(Bool.self, forKey: .hasRescorer)
+        loadedModelsPath = try c.decodeIfPresent(String.self, forKey: .loadedModelsPath)
+        modelBundleDigest = try c.decodeIfPresent(String.self, forKey: .modelBundleDigest)
+        probeOK = try c.decodeIfPresent(Bool.self, forKey: .probeOK)
     }
 }
 

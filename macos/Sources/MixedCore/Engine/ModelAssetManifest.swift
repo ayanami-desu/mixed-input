@@ -117,6 +117,19 @@ public struct ModelAssetManifest: Codable, Sendable, Equatable {
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
+    /// Compute the canonical 12-hex-character bundle digest matching `scripts/hot_update_engine.sh`:
+    /// SHA-256 prefix of `manifest.json` when present, otherwise recursive SHA-256 prefix of non-hidden files.
+    public static func bundleDigest12(in modelDirectory: URL) -> String? {
+        let resolvedDir = modelDirectory.resolvingSymlinksInPath().standardizedFileURL
+        let manifestURL = resolvedDir.appendingPathComponent(fileName)
+        if FileManager.default.fileExists(atPath: manifestURL.path),
+           let full = sha256Hex(of: manifestURL) {
+            return String(full.prefix(12))
+        }
+        guard let full = sha256Hex(ofDirectory: resolvedDir) else { return nil }
+        return String(full.prefix(12))
+    }
+
     /// Verify all checksums declared by this manifest inside `modelDirectory`.
     /// Supports both regular files and `.mlmodelc` bundle directories.
     /// Returns a list of human-readable issues (empty means all declared assets verified cleanly).

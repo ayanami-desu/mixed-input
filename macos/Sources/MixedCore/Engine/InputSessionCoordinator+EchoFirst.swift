@@ -189,6 +189,7 @@ extension InputSessionHost {
             state.normalPanel.set(cached, decodedRawCode: decodeCode)
             state.latestDecodeSequence = event.sequence
             state.latestRenderedSequence = event.sequence
+            state.hasUnpresentedPanelUpdate = false
             builder.consumed = true
             builder.cacheHit = true
             builder.candidateCount = cached.count
@@ -229,6 +230,7 @@ extension InputSessionHost {
         nextJobID &+= 1
         let job = DecodeJob(
             id: nextJobID,
+            engineEpoch: engineEpoch,
             sessionID: event.sessionID,
             generation: state.generation,
             sequence: event.sequence,
@@ -238,6 +240,7 @@ extension InputSessionHost {
         )
         state.pendingDecodeJob = job
         state.latestDecodeSequence = event.sequence
+        state.hasUnpresentedPanelUpdate = true
         saveSessionLocked(state, id: event.sessionID)
 
         decodeQueue.async { [weak self] in
@@ -254,7 +257,7 @@ extension InputSessionHost {
         let finishedInBudget = syncWaitBudget > 0 ? job.wait(timeoutSeconds: syncWaitBudget) : false
         if finishedInBudget {
             lock.lock()
-            guard let freshState = sessions[event.sessionID],
+            guard var freshState = sessions[event.sessionID],
                   freshState.generation == job.generation,
                   (event.sequence == 0 || freshState.lastSequence == event.sequence) else {
                 lock.unlock()
@@ -262,7 +265,7 @@ extension InputSessionHost {
                 return .staleDropped(generation: event.generation, sequence: event.sequence)
             }
             let snap = job.snapshotResult()
-            if !snap.superseded && freshState.latestDecodeSequence == job.sequence {
+            if !snap.superseded && engineEpoch == job.engineEpoch && freshState.latestDecodeSequence == job.sequence {
                 builder.consumed = true
                 builder.decodeNs = snap.decodeNs
                 builder.stageTimings = snap.stageTimings
@@ -271,6 +274,7 @@ extension InputSessionHost {
                 builder.candidatesPending = false
                 builder.panelVersion = event.sequence
                 presentActivePanelLocked(state: freshState, builder: &builder)
+                freshState.hasUnpresentedPanelUpdate = false
                 saveSessionLocked(freshState, id: event.sessionID)
                 let timings = event.collectTimings ? makeEngineTimings(
                     totalNs: DispatchTime.now().uptimeNanoseconds &- tStart,
@@ -342,7 +346,8 @@ extension InputSessionHost {
         }
 
         let stillLatest: Bool = lock.withLock {
-            guard let state = sessions[job.sessionID],
+            guard engineEpoch == job.engineEpoch,
+                  let state = sessions[job.sessionID],
                   state.generation == job.generation,
                   state.pendingDecodeJob?.id == job.id else {
                 return false
@@ -374,7 +379,7 @@ extension InputSessionHost {
             includePrefixes: true,
             includeEmoji: true,
             isCancelled: { [weak self] in
-                if job.isSuperseded || (self?.isJobSuperseded(sessionID: job.sessionID, generation: job.generation, sequence: job.sequence) ?? true) {
+                if job.isSuperseded || (self?.isJobSuperseded(sessionID: job.sessionID, generation: job.generation, sequence: job.sequence, engineEpoch: job.engineEpoch) ?? true) {
                     cancelFlag.markCancelled()
                     return true
                 }
@@ -394,6 +399,11 @@ extension InputSessionHost {
 
         var shouldComplete = false
         lock.lock()
+        guard engineEpoch == job.engineEpoch else {
+            lock.unlock()
+            job.markSuperseded()
+            return
+        }
         if let engine {
             lastKnownEngine = engine
         }
@@ -486,6 +496,7 @@ extension InputSessionHost {
                 state.normalPanel.set(cached, decodedRawCode: decodeCode)
                 state.latestDecodeSequence = sequence
                 state.latestRenderedSequence = sequence
+                state.hasUnpresentedPanelUpdate = false
                 builder.panelVersion = sequence
                 presentActivePanelLocked(state: state, builder: &builder)
                 emitDecodeSignpostEnd(
@@ -498,35 +509,63 @@ extension InputSessionHost {
                 break
             }
 
+            var capturedEpoch = engineEpoch
             saveSessionLocked(state, id: sessionID)
             lock.unlock()
 
-            let decSp = InteractionSignposts.begin("EngineDecode", generation: generation, sequence: sequence)
-            let tDec0 = DispatchTime.now().uptimeNanoseconds
-            let engine = engineProvider()
-            let preDecodeVersion = engine?.cacheVersion
-            let decodedResult = performDecodeOutsideLock(
-                engine: engine,
-                decodeCode: decodeCode,
-                context: ctx,
-                limit: 210,
-                includePrefixes: true,
-                includeEmoji: true
-            )
-            let decodeNs = DispatchTime.now().uptimeNanoseconds &- tDec0
-            emitDecodeSignpostEnd(
-                decSp,
-                decodeCode: decodeCode,
-                candidateCount: decodedResult.candidates.count,
-                hitCache: false,
-                stageTimings: decodedResult.stageTimings
-            )
+            var decodeNs: UInt64 = 0
+            var engine: (any InputEngine)? = nil
+            var preDecodeVersion: EngineCacheVersion? = nil
+            var decodedResult: (candidates: [Candidate], stageTimings: DecodeStageTimings) = ([], DecodeStageTimings())
 
-            lock.lock()
-            if let engine {
-                lastKnownEngine = engine
+            for attempt in 0..<2 {
+                let decSp = InteractionSignposts.begin("EngineDecode", generation: generation, sequence: sequence)
+                let tDec0 = DispatchTime.now().uptimeNanoseconds
+                engine = engineProvider()
+                preDecodeVersion = engine?.cacheVersion
+                decodedResult = performDecodeOutsideLock(
+                    engine: engine,
+                    decodeCode: decodeCode,
+                    context: ctx,
+                    limit: 210,
+                    includePrefixes: true,
+                    includeEmoji: true
+                )
+                decodeNs = DispatchTime.now().uptimeNanoseconds &- tDec0
+                emitDecodeSignpostEnd(
+                    decSp,
+                    decodeCode: decodeCode,
+                    candidateCount: decodedResult.candidates.count,
+                    hitCache: false,
+                    stageTimings: decodedResult.stageTimings
+                )
+
+                lock.lock()
+                if engineEpoch == capturedEpoch {
+                    break
+                }
+                // Engine swapped mid-decode: reject old-engine result and retry once against current epoch.
+                guard let retryState = sessions[sessionID],
+                      retryState.generation == generation,
+                      (sequence == 0 || retryState.lastSequence == sequence) else {
+                    lock.unlock()
+                    InteractionSignposts.end("EngineHandleKeyEvent", spState, detail: "stale_after_sync_decode")
+                    return .staleDropped(generation: generation, sequence: sequence)
+                }
+                if attempt == 1 {
+                    break
+                }
+                capturedEpoch = engineEpoch
+                lock.unlock()
             }
-            recordDecodeLatencyLocked(codeLength: decodeCode.count, decodeNs: decodeNs)
+
+            let epochMatches = (engineEpoch == capturedEpoch)
+            if epochMatches {
+                if let engine {
+                    lastKnownEngine = engine
+                }
+                recordDecodeLatencyLocked(codeLength: decodeCode.count, decodeNs: decodeNs)
+            }
             guard var freshState = sessions[sessionID],
                   freshState.generation == generation,
                   (sequence == 0 || freshState.lastSequence == sequence) else {
@@ -534,7 +573,8 @@ extension InputSessionHost {
                 InteractionSignposts.end("EngineHandleKeyEvent", spState, detail: "stale_after_sync_decode")
                 return .staleDropped(generation: generation, sequence: sequence)
             }
-            if let engine,
+            if epochMatches,
+               let engine,
                preDecodeVersion == engine.cacheVersion,
                let cacheKey = makePrefixCacheKey(engine: engine, decodeCode: decodeCode, context: ctx) {
                 if freshState.prefixDecodeCache.count >= 64 {
@@ -545,6 +585,7 @@ extension InputSessionHost {
             freshState.normalPanel.set(decodedResult.candidates, decodedRawCode: decodeCode)
             freshState.latestDecodeSequence = sequence
             freshState.latestRenderedSequence = sequence
+            freshState.hasUnpresentedPanelUpdate = false
             builder.decodeNs = decodeNs
             builder.stageTimings = decodedResult.stageTimings
             builder.candidateCount = decodedResult.candidates.count
@@ -562,20 +603,36 @@ extension InputSessionHost {
                let cached = state.prefixDecodeCache[cacheKey] {
                 fullDecoded = cached
             } else {
+                var capturedEpoch = engineEpoch
                 saveSessionLocked(state, id: sessionID)
                 lock.unlock()
 
-                let engine = engineProvider()
-                let decodedResult = performDecodeOutsideLock(
-                    engine: engine,
-                    decodeCode: remainingCode,
-                    context: ctx,
-                    limit: 5,
-                    includePrefixes: false
-                )
-
-                lock.lock()
-                if let engine {
+                var engine: (any InputEngine)? = nil
+                var decodedResult: (candidates: [Candidate], stageTimings: DecodeStageTimings) = ([], DecodeStageTimings())
+                for attempt in 0..<2 {
+                    engine = engineProvider()
+                    decodedResult = performDecodeOutsideLock(
+                        engine: engine,
+                        decodeCode: remainingCode,
+                        context: ctx,
+                        limit: 5,
+                        includePrefixes: false
+                    )
+                    lock.lock()
+                    if engineEpoch == capturedEpoch || attempt == 1 {
+                        break
+                    }
+                    guard let retryState = sessions[sessionID],
+                          retryState.generation == generation,
+                          (sequence == 0 || retryState.lastSequence == sequence) else {
+                        lock.unlock()
+                        InteractionSignposts.end("EngineHandleKeyEvent", spState, detail: "stale_after_commit_decode")
+                        return .staleDropped(generation: generation, sequence: sequence)
+                    }
+                    capturedEpoch = engineEpoch
+                    lock.unlock()
+                }
+                if engineEpoch == capturedEpoch, let engine {
                     lastKnownEngine = engine
                 }
                 guard let freshState = sessions[sessionID],
@@ -667,32 +724,57 @@ extension InputSessionHost {
                 state.normalPanel.set(cached, decodedRawCode: decodeCode)
                 state.latestDecodeSequence = sequence
                 state.latestRenderedSequence = sequence
+                state.hasUnpresentedPanelUpdate = false
                 builder.panelVersion = sequence
                 presentActivePanelLocked(state: state, builder: &builder)
                 break
             }
 
+            var capturedEpoch = engineEpoch
             saveSessionLocked(state, id: sessionID)
             lock.unlock()
 
-            let tDec0 = DispatchTime.now().uptimeNanoseconds
-            let engine = engineProvider()
-            let preDecodeVersion = engine?.cacheVersion
-            let decodedResult = performDecodeOutsideLock(
-                engine: engine,
-                decodeCode: decodeCode,
-                context: ctx,
-                limit: 210,
-                includePrefixes: true,
-                includeEmoji: true
-            )
-            let decodeNs = DispatchTime.now().uptimeNanoseconds &- tDec0
+            var decodeNs: UInt64 = 0
+            var engine: (any InputEngine)? = nil
+            var preDecodeVersion: EngineCacheVersion? = nil
+            var decodedResult: (candidates: [Candidate], stageTimings: DecodeStageTimings) = ([], DecodeStageTimings())
 
-            lock.lock()
-            if let engine {
-                lastKnownEngine = engine
+            for attempt in 0..<2 {
+                let tDec0 = DispatchTime.now().uptimeNanoseconds
+                engine = engineProvider()
+                preDecodeVersion = engine?.cacheVersion
+                decodedResult = performDecodeOutsideLock(
+                    engine: engine,
+                    decodeCode: decodeCode,
+                    context: ctx,
+                    limit: 210,
+                    includePrefixes: true,
+                    includeEmoji: true
+                )
+                decodeNs = DispatchTime.now().uptimeNanoseconds &- tDec0
+
+                lock.lock()
+                if engineEpoch == capturedEpoch || attempt == 1 {
+                    break
+                }
+                guard let retryState = sessions[sessionID],
+                      retryState.generation == generation,
+                      (sequence == 0 || retryState.lastSequence == sequence) else {
+                    lock.unlock()
+                    InteractionSignposts.end("EngineHandleCommand", spState, detail: "stale_after_sync_decode")
+                    return .staleDropped(generation: generation, sequence: sequence)
+                }
+                capturedEpoch = engineEpoch
+                lock.unlock()
             }
-            recordDecodeLatencyLocked(codeLength: decodeCode.count, decodeNs: decodeNs)
+
+            let epochMatches = (engineEpoch == capturedEpoch)
+            if epochMatches {
+                if let engine {
+                    lastKnownEngine = engine
+                }
+                recordDecodeLatencyLocked(codeLength: decodeCode.count, decodeNs: decodeNs)
+            }
             guard var freshState = sessions[sessionID],
                   freshState.generation == generation,
                   (sequence == 0 || freshState.lastSequence == sequence) else {
@@ -700,7 +782,8 @@ extension InputSessionHost {
                 InteractionSignposts.end("EngineHandleCommand", spState, detail: "stale_after_sync_decode")
                 return .staleDropped(generation: generation, sequence: sequence)
             }
-            if let engine,
+            if epochMatches,
+               let engine,
                preDecodeVersion == engine.cacheVersion,
                let cacheKey = makePrefixCacheKey(engine: engine, decodeCode: decodeCode, context: ctx) {
                 if freshState.prefixDecodeCache.count >= 64 {
@@ -711,6 +794,7 @@ extension InputSessionHost {
             freshState.normalPanel.set(decodedResult.candidates, decodedRawCode: decodeCode)
             freshState.latestDecodeSequence = sequence
             freshState.latestRenderedSequence = sequence
+            freshState.hasUnpresentedPanelUpdate = false
             builder.panelVersion = sequence
             presentActivePanelLocked(state: freshState, builder: &builder)
             state = freshState
@@ -724,20 +808,36 @@ extension InputSessionHost {
                let cached = state.prefixDecodeCache[cacheKey] {
                 fullDecoded = cached
             } else {
+                var capturedEpoch = engineEpoch
                 saveSessionLocked(state, id: sessionID)
                 lock.unlock()
 
-                let engine = engineProvider()
-                let decodedResult = performDecodeOutsideLock(
-                    engine: engine,
-                    decodeCode: remainingCode,
-                    context: ctx,
-                    limit: 5,
-                    includePrefixes: false
-                )
-
-                lock.lock()
-                if let engine {
+                var engine: (any InputEngine)? = nil
+                var decodedResult: (candidates: [Candidate], stageTimings: DecodeStageTimings) = ([], DecodeStageTimings())
+                for attempt in 0..<2 {
+                    engine = engineProvider()
+                    decodedResult = performDecodeOutsideLock(
+                        engine: engine,
+                        decodeCode: remainingCode,
+                        context: ctx,
+                        limit: 5,
+                        includePrefixes: false
+                    )
+                    lock.lock()
+                    if engineEpoch == capturedEpoch || attempt == 1 {
+                        break
+                    }
+                    guard let retryState = sessions[sessionID],
+                          retryState.generation == generation,
+                          (sequence == 0 || retryState.lastSequence == sequence) else {
+                        lock.unlock()
+                        InteractionSignposts.end("EngineHandleCommand", spState, detail: "stale_after_commit_decode")
+                        return .staleDropped(generation: generation, sequence: sequence)
+                    }
+                    capturedEpoch = engineEpoch
+                    lock.unlock()
+                }
+                if engineEpoch == capturedEpoch, let engine {
                     lastKnownEngine = engine
                 }
                 guard let freshState = sessions[sessionID],
@@ -797,10 +897,12 @@ extension InputSessionHost {
             )
             if !fallbackCands.isEmpty {
                 state.normalPanel.set(fallbackCands, decodedRawCode: decodeCode, isFallbackOnly: true)
+                state.hasUnpresentedPanelUpdate = true
                 return
             }
         }
         state.normalPanel.set(Self.fallbackCandidates(rawCode: decodeCode), decodedRawCode: decodeCode, isFallbackOnly: true)
+        state.hasUnpresentedPanelUpdate = true
     }
 
     // MARK: - Per-Bucket Adaptive Sync-Wait Budget
@@ -830,8 +932,11 @@ extension InputSessionHost {
         return stats.ewmaDecodeMs > Self.adaptiveSyncWaitThresholdMs ? 0.0 : Self.fastSyncWaitBudgetSeconds
     }
 
-    func isJobSuperseded(sessionID: String, generation: UInt64, sequence: UInt64) -> Bool {
+    func isJobSuperseded(sessionID: String, generation: UInt64, sequence: UInt64, engineEpoch jobEpoch: UInt64? = nil) -> Bool {
         lock.withLock {
+            if let jobEpoch, engineEpoch != jobEpoch {
+                return true
+            }
             if generation > 0 {
                 let currentGen = activeGenerationBySession[sessionID] ?? 0
                 if generation != currentGen {
@@ -1048,14 +1153,27 @@ extension InputSessionHost {
         }
         state.pendingEnglishAutoSpace = false
 
+        let armedEmitted = state.punctuationFlipState.emitted
         if settings.enablePunctuationTapFlip,
            !wasComposing,
-           let flip = state.punctuationFlipState.tryFlip(key: ch, now: timestamp),
            let selLoc = selectionLocation,
            let selLen = selectionLength,
            selLen == 0,
+           (state.punctuationFlipState.expectedSelectionLocation != nil || fallbackContext != nil),
+           let flip = state.punctuationFlipState.tryFlip(
+               key: ch,
+               now: timestamp,
+               currentSelectionLocation: selLoc,
+               precedingText: fallbackContext?.precedingText
+           ),
            selLoc >= flip.deleteCount {
-            builder.commits.append(CommitTextAction(text: flip.replacement, replaceBackwardCount: flip.deleteCount))
+            builder.commits.append(
+                CommitTextAction(
+                    text: flip.replacement,
+                    replaceBackwardCount: flip.deleteCount,
+                    expectedReplacedText: armedEmitted
+                )
+            )
             builder.contextBufferCommands.append(.deleteLast(flip.deleteCount))
             builder.contextBufferCommands.append(.append(flip.replacement))
             if settings.enableFrictionLogging {
@@ -1079,7 +1197,15 @@ extension InputSessionHost {
         builder.commits.append(CommitTextAction(text: punct))
         builder.contextBufferCommands.append(.append(punct))
         if settings.enablePunctuationTapFlip {
-            state.punctuationFlipState.record(key: ch, emitted: punct, timestamp: timestamp)
+            let expectedSelectionLoc: Int? = (!wasComposing && selectionLocation != nil)
+                ? selectionLocation.map { $0 + punct.utf16.count }
+                : nil
+            state.punctuationFlipState.record(
+                key: ch,
+                emitted: punct,
+                timestamp: timestamp,
+                expectedSelectionLocation: expectedSelectionLoc
+            )
         } else {
             state.punctuationFlipState.reset()
         }

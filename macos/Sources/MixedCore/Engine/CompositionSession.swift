@@ -170,6 +170,7 @@ public struct CompositionSession: Sendable, Equatable {
     /// Select a candidate (either partial prefix or full remaining span).
     public mutating func select(
         candidate: Candidate,
+        skipLearning: Bool = false,
         formatter: MixedTextFormatter = MixedTextFormatter()
     ) -> CompositionSelectionOutcome {
         let totalRemaining = remainingRawCode.count
@@ -183,7 +184,7 @@ public struct CompositionSession: Sendable, Equatable {
                 rawCode: prefixCode,
                 text: candidate.text,
                 isExplicitChoice: true,
-                skipLearning: candidate.isEmoji
+                skipLearning: candidate.isEmoji || skipLearning
             )
         )
         remainingRawCode = leftover
@@ -205,16 +206,17 @@ public struct CompositionSession: Sendable, Equatable {
     public mutating func commitAll(
         highlighted: Candidate?,
         fullSpanFallback: Candidate?,
+        skipLearning: Bool = false,
         formatter: MixedTextFormatter = MixedTextFormatter()
     ) -> CompositionCommitResult {
         let requiredLen = remainingRawCode.count
         if let highlighted, !highlighted.isPartial, highlighted.consumedCodeLength >= requiredLen {
-            if case .committed(let result) = select(candidate: highlighted, formatter: formatter) {
+            if case .committed(let result) = select(candidate: highlighted, skipLearning: skipLearning, formatter: formatter) {
                 return result
             }
         }
         if let full = fullSpanFallback, !full.isPartial, full.consumedCodeLength >= requiredLen {
-            if case .committed(let result) = select(candidate: full, formatter: formatter) {
+            if case .committed(let result) = select(candidate: full, skipLearning: skipLearning, formatter: formatter) {
                 return result
             }
         }

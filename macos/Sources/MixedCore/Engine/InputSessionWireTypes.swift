@@ -340,12 +340,27 @@ public struct CandidatePanelUpdate: Sendable, Equatable, Codable {
 
 public struct CommitTextAction: Sendable, Equatable, Codable {
     public let text: String
-    /// Non-zero only for punctuation double-tap flip (replaces `replaceBackwardCount` chars before caret).
+    /// Non-zero only for punctuation double-tap flip (replaces `replaceBackwardCount` UTF-16 units before caret).
     public let replaceBackwardCount: Int
+    /// Exact punctuation text expected immediately before the caret when `replaceBackwardCount > 0`.
+    /// Verified by the IMK shell via `attributedSubstring` before replacing so cursor moves never corrupt text.
+    public let expectedReplacedText: String?
 
-    public init(text: String, replaceBackwardCount: Int = 0) {
+    public init(text: String, replaceBackwardCount: Int = 0, expectedReplacedText: String? = nil) {
         self.text = text
         self.replaceBackwardCount = replaceBackwardCount
+        self.expectedReplacedText = expectedReplacedText
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case text, replaceBackwardCount, expectedReplacedText
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        text = try c.decode(String.self, forKey: .text)
+        replaceBackwardCount = try c.decodeIfPresent(Int.self, forKey: .replaceBackwardCount) ?? 0
+        expectedReplacedText = try c.decodeIfPresent(String.self, forKey: .expectedReplacedText)
     }
 }
 

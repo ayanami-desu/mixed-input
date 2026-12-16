@@ -35,7 +35,8 @@ public struct CanonicalCasingResolver: Sendable {
         rawCode: String,
         lexicon: LexiconStore?,
         mmapLexicon: MmapLexicon?,
-        userMemory: UserMemorySnapshot? = nil
+        userMemory: UserMemorySnapshot? = nil,
+        segments: [DecodedSegment]? = nil
     ) -> String {
         guard text.contains(where: { $0.isASCII && $0.isLetter }) else {
             return text
@@ -82,8 +83,65 @@ public struct CanonicalCasingResolver: Sendable {
         var changed = (workingText != text)
         var rawSearchCursor = rawLower.startIndex
 
+        // Precompute CJK/ASCII budgets across pieces so CJK Shuangpin spans (e.g. `和` = `he` in `heHE`)
+        // advance `rawSearchCursor` past Chinese keystrokes instead of colliding with trailing English tokens.
+        let totalCjkCount = pieces.reduce(0) { acc, p in
+            acc + (p.isAsciiToken ? 0 : p.text.reduce(0) { $0 + (MixedTextFormatter.isCJK($1) ? 1 : 0) })
+        }
+        let totalAsciiLen = pieces.reduce(0) { $0 + ($1.isAsciiToken ? $1.text.count : 0) }
+        let exactTwoKeyPerCjk = (totalCjkCount > 0 && (2 * totalCjkCount + totalAsciiLen) == rawCode.count)
+
+        // When explicit decoding segments are available and align with `rawCode`, collect English raw slices in order.
+        var segmentEnglishSlices: [String]? = nil
+        var segmentEnglishIndex = 0
+        if let segments, !segments.isEmpty {
+            let joinedRaw = segments.map(\.rawSlice).joined()
+            if joinedRaw.count == rawCode.count && joinedRaw.lowercased() == rawLower {
+                var slices: [String] = []
+                var offset = rawCode.startIndex
+                for seg in segments {
+                    let next = rawCode.index(offset, offsetBy: seg.rawSlice.count)
+                    if seg.isEnglish {
+                        slices.append(String(rawCode[offset..<next]))
+                    }
+                    offset = next
+                }
+                segmentEnglishSlices = slices
+            }
+        }
+
+        // Compute suffix ASCII/CJK counts for safe cursor advancement when not exact 2-key-per-CJK.
+        var remainingAsciiAfter = Array(repeating: 0, count: pieces.count)
+        var remainingCjkAfter = Array(repeating: 0, count: pieces.count)
+        if !pieces.isEmpty {
+            var accAscii = 0
+            var accCjk = 0
+            for i in stride(from: pieces.count - 1, through: 0, by: -1) {
+                remainingAsciiAfter[i] = accAscii
+                remainingCjkAfter[i] = accCjk
+                if pieces[i].isAsciiToken {
+                    accAscii += pieces[i].text.count
+                } else {
+                    accCjk += pieces[i].text.reduce(0) { $0 + (MixedTextFormatter.isCJK($1) ? 1 : 0) }
+                }
+            }
+        }
+
         for (idx, piece) in pieces.enumerated() {
             guard piece.isAsciiToken else {
+                if rawHasUpper {
+                    let cjkInPiece = piece.text.reduce(0) { $0 + (MixedTextFormatter.isCJK($1) ? 1 : 0) }
+                    if cjkInPiece > 0 && rawSearchCursor < rawLower.endIndex {
+                        let available = rawLower.distance(from: rawSearchCursor, to: rawLower.endIndex)
+                        let minNeededAfter = remainingAsciiAfter[idx] + remainingCjkAfter[idx]
+                        let maxSafeAdvance = max(0, available - minNeededAfter)
+                        let desiredAdvance = exactTwoKeyPerCjk ? (2 * cjkInPiece) : cjkInPiece
+                        let step = min(desiredAdvance, maxSafeAdvance)
+                        if step > 0 {
+                            rawSearchCursor = rawLower.index(rawSearchCursor, offsetBy: step)
+                        }
+                    }
+                }
                 out.append(piece.text)
                 continue
             }
@@ -93,7 +151,29 @@ public struct CanonicalCasingResolver: Sendable {
 
             // Priority 1: Explicit user Shift input on this occurrence's raw span (advances cursor for repeated words).
             if rawHasUpper {
-                if let explicitSlice = consumeExplicitUppercaseSlice(
+                var explicitFromSegment: String? = nil
+                var matchedSegmentSpan = false
+                if let slices = segmentEnglishSlices, segmentEnglishIndex < slices.count {
+                    let segSlice = slices[segmentEnglishIndex]
+                    if segSlice.lowercased() == low {
+                        matchedSegmentSpan = true
+                        segmentEnglishIndex += 1
+                        if segSlice.contains(where: { $0.isASCII && $0.isUppercase }) {
+                            explicitFromSegment = segSlice
+                        }
+                    }
+                }
+                if matchedSegmentSpan {
+                    if let explicitSlice = explicitFromSegment {
+                        if explicitSlice != tok { changed = true }
+                        out.append(explicitSlice)
+                        continue
+                    }
+                    if hasWholeMemoryOverride {
+                        out.append(tok)
+                        continue
+                    }
+                } else if let explicitSlice = consumeExplicitUppercaseSlice(
                     tokenLower: low,
                     rawCode: rawCode,
                     rawLower: rawLower,
@@ -102,8 +182,7 @@ public struct CanonicalCasingResolver: Sendable {
                     if explicitSlice != tok { changed = true }
                     out.append(explicitSlice)
                     continue
-                }
-                if hasWholeMemoryOverride {
+                } else if hasWholeMemoryOverride {
                     out.append(tok)
                     continue
                 }

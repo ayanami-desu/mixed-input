@@ -31,6 +31,27 @@ public struct AppSettingsSnapshot: Sendable, Equatable, Codable {
         self.enableEmojiSuggestions = enableEmojiSuggestions
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case enablePanguSpacing
+        case enableSmartAutoSpace
+        case enableContextPunctuation
+        case enableFuzzyTyping
+        case enablePunctuationTapFlip
+        case enableFrictionLogging
+        case enableEmojiSuggestions
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.enablePanguSpacing = try c.decodeIfPresent(Bool.self, forKey: .enablePanguSpacing) ?? true
+        self.enableSmartAutoSpace = try c.decodeIfPresent(Bool.self, forKey: .enableSmartAutoSpace) ?? true
+        self.enableContextPunctuation = try c.decodeIfPresent(Bool.self, forKey: .enableContextPunctuation) ?? true
+        self.enableFuzzyTyping = try c.decodeIfPresent(Bool.self, forKey: .enableFuzzyTyping) ?? true
+        self.enablePunctuationTapFlip = try c.decodeIfPresent(Bool.self, forKey: .enablePunctuationTapFlip) ?? true
+        self.enableFrictionLogging = try c.decodeIfPresent(Bool.self, forKey: .enableFrictionLogging) ?? false
+        self.enableEmojiSuggestions = try c.decodeIfPresent(Bool.self, forKey: .enableEmojiSuggestions) ?? true
+    }
+
     public var formattingSettings: FormattingSettings {
         FormattingSettings(
             enablePanguSpacing: enablePanguSpacing,

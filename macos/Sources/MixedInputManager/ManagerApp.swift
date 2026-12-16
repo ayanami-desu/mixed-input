@@ -7,6 +7,7 @@ import SwiftUI
 final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
     private var window: NSWindow?
     private let store = PersonalLexiconStore()
+    private let modelStore = ModelManagerStore()
     private var tabObserver: NSObjectProtocol?
     private static let isPrewarmLaunch = CommandLine.arguments.contains("--prewarm")
 
@@ -35,8 +36,14 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
             store.selectedTab = initialTab
         }
         store.ensureTabLoaded(store.selectedTab)
+        if store.selectedTab == .models {
+            modelStore.refreshStatus()
+            if shouldAutoDownloadOnLaunch() {
+                modelStore.startDownloadIfIdle()
+            }
+        }
 
-        let rootView = ManagerRootView(store: store)
+        let rootView = ManagerRootView(store: store, modelStore: modelStore)
         let hostingController = NSHostingController(rootView: rootView)
         hostingController.sizingOptions = []
 
@@ -47,7 +54,7 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
             defer: false
         )
         win.contentViewController = hostingController
-        win.title = "MixedInput 个人词库"
+        win.title = "MixedInput 管理中心"
         win.setContentSize(NSSize(width: 860, height: 660))
         win.minSize = NSSize(width: 780, height: 580)
         win.center()
@@ -63,13 +70,21 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
             queue: .main
         ) { [weak self] note in
             let rawTab = note.userInfo?["tab"] as? String
+            let autoDownload = (note.userInfo?["autoDownload"] as? Bool) ?? false
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if let rawTab,
                    let tab = ManagerTab(rawValue: rawTab) {
                     self.store.selectedTab = tab
                 }
-                self.store.reloadAll()
+                if self.store.selectedTab == .models {
+                    self.modelStore.refreshStatus()
+                    if autoDownload {
+                        self.modelStore.startDownloadIfIdle()
+                    }
+                } else {
+                    self.store.reloadAll()
+                }
                 self.window?.makeKeyAndOrderFront(nil)
                 NSApp.activate(ignoringOtherApps: true)
             }
@@ -95,6 +110,11 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
             return ManagerTab(rawValue: envTab)
         }
         return nil
+    }
+
+    private func shouldAutoDownloadOnLaunch() -> Bool {
+        CommandLine.arguments.contains("--auto-download")
+            || ProcessInfo.processInfo.environment["MIXEDINPUT_AUTO_DOWNLOAD"] == "1"
     }
 
     private func setupMainMenu() {

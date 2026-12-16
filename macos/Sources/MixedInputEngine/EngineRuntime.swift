@@ -19,6 +19,8 @@ final class EngineRuntime: @unchecked Sendable {
     private var settings: AppSettingsSnapshot = SettingsStore.shared.snapshot
     private var activeEngine: (any InputEngine)?
     private var engineKind: String = "initializing"
+    private var loadedModelsPath: String?
+    private var modelBundleDigest: String?
     private var isBootstrapped: Bool = false
 
     private var scheme: ShuangpinScheme?
@@ -31,6 +33,7 @@ final class EngineRuntime: @unchecked Sendable {
 
     private var userMemoryObserver: NSObjectProtocol?
     private var reloadObserver: NSObjectProtocol?
+    private var statusObserver: NSObjectProtocol?
     private var lastObservedWorkspaceTokens: Set<String> = []
     private let bootstrapGroup = DispatchGroup()
     private let frictionLogger = FrictionLogger(logURL: SettingsStore.frictionLogURL)
@@ -136,6 +139,33 @@ final class EngineRuntime: @unchecked Sendable {
             }
         }
 
+        statusObserver = DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name(MixedInputEngineXPC.statusNotificationName),
+            object: nil,
+            queue: nil
+        ) { [weak self] note in
+            guard let self else { return }
+            let rawObject = (note.object as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !rawObject.isEmpty else { return }
+            let runProbe = rawObject.hasSuffix(":probe")
+            let requestID = runProbe ? String(rawObject.dropLast(":probe".count)) : rawObject
+            guard !requestID.isEmpty else { return }
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                guard let self else { return }
+                let status = self.status(runProbe: runProbe)
+                let reply = EngineReloadNotificationReply(requestID: requestID, status: status)
+                if let data = try? JSONEncoder().encode(reply),
+                   let payload = String(data: data, encoding: .utf8) {
+                    DistributedNotificationCenter.default().postNotificationName(
+                        Notification.Name(MixedInputEngineXPC.statusResultNotificationName),
+                        object: payload,
+                        userInfo: nil,
+                        deliverImmediately: true
+                    )
+                }
+            }
+        }
+
         // Progressive non-blocking bootstrap:
         // 1) Mount lightweight LexiconEngine immediately (<1 ms) so typing is never blocked even on a cold E5 compile.
         // 2) Upgrade to Stage-1 Neural Decoder (~1-2 s cold / ~0.1 s warm), then Stage-2 Rescorer in place on lifecycleQueue.
@@ -200,9 +230,14 @@ final class EngineRuntime: @unchecked Sendable {
             return
         }
 
+        let resolvedNeuralURL = neuralDir.resolvingSymlinksInPath().standardizedFileURL
+        let bundleDigest = ModelAssetManifest.bundleDigest12(in: resolvedNeuralURL)
+
         stateLock.withLock {
             activeEngine = stage1Engine
             engineKind = "neural"
+            loadedModelsPath = resolvedNeuralURL.path
+            modelBundleDigest = bundleDigest
         }
         sessionHost.invalidateCache()
         let stage1Ms = Double(DispatchTime.now().uptimeNanoseconds &- bootStartNs) / 1_000_000.0
@@ -221,6 +256,8 @@ final class EngineRuntime: @unchecked Sendable {
             stateLock.withLock {
                 activeEngine = fullNeural
                 engineKind = "neural"
+                loadedModelsPath = resolvedNeuralURL.path
+                modelBundleDigest = bundleDigest
             }
             sessionHost.invalidateCache()
             let activeBucketCount = fullNeural.decoderBuckets.count + fullNeural.rescorerBuckets.count
@@ -303,6 +340,8 @@ final class EngineRuntime: @unchecked Sendable {
 
         let builtEngine: any InputEngine
         let kind: String
+        let modelsPath: String?
+        let bundleDigest: String?
         if !disableNeural, hasNeuralDecoder,
            let neural = NeuralEngine(
                modelDirectory: neuralDir,
@@ -310,17 +349,25 @@ final class EngineRuntime: @unchecked Sendable {
                userMemory: userMemory,
                enableSubEditBeam: snap.enableFuzzyTyping
            ) {
+            let resolvedURL = neuralDir.resolvingSymlinksInPath().standardizedFileURL
             builtEngine = neural
             kind = "neural"
+            modelsPath = resolvedURL.path
+            bundleDigest = ModelAssetManifest.bundleDigest12(in: resolvedURL)
         } else {
             builtEngine = fallbackEngine
             kind = "lexicon"
+            modelsPath = nil
+            bundleDigest = nil
         }
 
         stateLock.withLock {
             activeEngine = builtEngine
             engineKind = kind
+            loadedModelsPath = modelsPath
+            modelBundleDigest = bundleDigest
         }
+        sessionHost.invalidateCache()
         if let neural = builtEngine as? NeuralEngine {
             let activeBucketCount = neural.decoderBuckets.count + neural.rescorerBuckets.count
             pruneStaleE5BundleCachesAsync(activeBucketCount: activeBucketCount)
@@ -397,16 +444,61 @@ final class EngineRuntime: @unchecked Sendable {
 
     // MARK: - Public Service API
 
-    func status() -> EngineStatusResponse {
+    func status(runProbe: Bool = false) -> EngineStatusResponse {
         _ = bootstrapGroup.wait(timeout: .now() + 4.0)
-        return stateLock.withLock {
-            EngineStatusResponse(
-                pid: getpid(),
-                protocolVersion: MixedInputEngineXPC.protocolVersion,
-                engineKind: engineKind,
-                isReady: isBootstrapped && activeEngine != nil
-            )
+        return buildStatusResponse(runProbe: runProbe)
+    }
+
+    private func buildStatusResponse(runProbe: Bool) -> EngineStatusResponse {
+        let snap: (engine: (any InputEngine)?, kind: String, ready: Bool, modelsPath: String?, digest: String?) = stateLock.withLock {
+            (activeEngine, engineKind, isBootstrapped && activeEngine != nil, loadedModelsPath, modelBundleDigest)
         }
+        let hasRescorer: Bool? = (snap.engine as? NeuralEngine).map { $0.rescorer != nil }
+        var probeResult: Bool? = nil
+        if runProbe {
+            if let engine = snap.engine {
+                let probeHost = InputSessionHost(settings: AppSettingsSnapshot(), engineProvider: { engine })
+                let sid = "health-probe-\(UUID().uuidString)"
+                var seq: UInt64 = 0
+                for ch in "nihk" {
+                    seq += 1
+                    _ = probeHost.handleKeyEvent(ShellKeyEvent(
+                        sessionID: sid,
+                        generation: 1,
+                        sequence: seq,
+                        kind: .keyDown,
+                        keyCode: 0,
+                        characters: String(ch),
+                        charactersIgnoringModifiers: String(ch)
+                    ))
+                }
+                seq += 1
+                let commitResp = probeHost.handleKeyEvent(ShellKeyEvent(
+                    sessionID: sid,
+                    generation: 1,
+                    sequence: seq,
+                    kind: .keyDown,
+                    keyCode: 49,
+                    characters: " ",
+                    charactersIgnoringModifiers: " "
+                ))
+                probeResult = commitResp.consumed
+                    && !commitResp.isComposing
+                    && !(commitResp.commits.first?.text.isEmpty ?? true)
+            } else {
+                probeResult = false
+            }
+        }
+        return EngineStatusResponse(
+            pid: getpid(),
+            protocolVersion: MixedInputEngineXPC.protocolVersion,
+            engineKind: snap.kind,
+            isReady: snap.ready,
+            hasRescorer: hasRescorer,
+            loadedModelsPath: snap.modelsPath,
+            modelBundleDigest: snap.digest,
+            probeOK: probeResult
+        )
     }
 
     func handleKeyEvent(_ event: ShellKeyEvent) -> ShellActionResponse {
@@ -461,14 +553,7 @@ final class EngineRuntime: @unchecked Sendable {
             let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds &- t0) / 1_000_000.0
             let kind = stateLock.withLock { engineKind }
             logger.notice("Hot-reloaded engine in-place (pid=\(getpid()), engine=\(kind, privacy: .public), ms=\(elapsedMs, format: .fixed(precision: 1)))")
-            return stateLock.withLock {
-                EngineStatusResponse(
-                    pid: getpid(),
-                    protocolVersion: MixedInputEngineXPC.protocolVersion,
-                    engineKind: engineKind,
-                    isReady: isBootstrapped && activeEngine != nil
-                )
-            }
+            return buildStatusResponse(runProbe: true)
         }
     }
 

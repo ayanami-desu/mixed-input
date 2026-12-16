@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ManagerRootView: View {
     @ObservedObject var store: PersonalLexiconStore
+    @ObservedObject var modelStore: ModelManagerStore
 
     var body: some View {
         VStack(spacing: 0) {
@@ -14,6 +15,8 @@ struct ManagerRootView: View {
                     PersonalFrequencyDashboardView(store: store)
                 case .hotwords:
                     CustomHotwordsManagerView(store: store)
+                case .models:
+                    ModelManagerView(modelStore: modelStore)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -38,6 +41,9 @@ struct ManagerRootView: View {
         .animation(.easeInOut(duration: 0.2), value: store.statusBanner)
         .onChange(of: store.selectedTab) { _, newTab in
             store.ensureTabLoaded(newTab)
+            if newTab == .models {
+                modelStore.refreshStatus()
+            }
         }
         .frame(minWidth: 780, idealWidth: 860, minHeight: 580, idealHeight: 660)
     }
@@ -48,7 +54,7 @@ struct ManagerRootView: View {
                 Image(systemName: "keyboard")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.tint)
-                Text("MixedInput 个人词库")
+                Text("MixedInput 管理中心")
                     .font(.headline)
             }
 
@@ -60,12 +66,16 @@ struct ManagerRootView: View {
                 }
             }
             .pickerStyle(.segmented)
-            .frame(width: 240)
+            .frame(width: 340)
 
             Spacer()
 
             Button {
-                store.reloadAll()
+                if store.selectedTab == .models {
+                    modelStore.refreshStatus()
+                } else {
+                    store.reloadAll()
+                }
             } label: {
                 Label("刷新", systemImage: "arrow.clockwise")
             }

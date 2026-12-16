@@ -29,6 +29,7 @@ final class MixedInputController: IMKInputController {
     private var cachedIsComposing: Bool = false
     private var sessionCursorRect: NSRect?
     private weak var activeClientObject: AnyObject?
+    private var lastCommitAnchor: (clientID: ObjectIdentifier, postInsertLocation: Int?, emittedText: String)?
     private var interruptionObserver: NSObjectProtocol?
 
     override init!(server: IMKServer!, delegate: Any!, client inputClient: Any!) {
@@ -72,6 +73,7 @@ final class MixedInputController: IMKInputController {
         cachedIsComposing = false
         sessionCursorRect = nil
         activeClientObject = nil
+        lastCommitAnchor = nil
         if wasComposing, let textClient = client() {
             textClient.setMarkedText(
                 "",
@@ -271,6 +273,7 @@ final class MixedInputController: IMKInputController {
         cachedIsComposing = false
         sessionCursorRect = nil
         activeClientObject = sender as AnyObject?
+        lastCommitAnchor = nil
         let controllerBox = WeakControllerBox(self)
         runOnMainActor {
             Self.activeController = controllerBox.value
@@ -287,6 +290,7 @@ final class MixedInputController: IMKInputController {
         cachedIsComposing = false
         sessionCursorRect = nil
         activeClientObject = nil
+        lastCommitAnchor = nil
         SharedRuntime.shared.contextProvider.clearSessionBuffer()
         SharedRuntime.shared.engineClient.notifySessionLifecycle(
             SessionLifecycleNotification(sessionID: sessionID, kind: .deactivate, generation: gen)
@@ -311,20 +315,59 @@ final class MixedInputController: IMKInputController {
     ) {
         cachedIsComposing = response.isComposing
 
+        let clientID = ObjectIdentifier(client as AnyObject)
+        if response.commits.isEmpty || response.isComposing {
+            lastCommitAnchor = nil
+        }
+
         for commit in response.commits {
             if commit.replaceBackwardCount > 0 {
                 let sel = client.selectedRange()
-                if sel.location != NSNotFound, sel.length == 0, sel.location >= commit.replaceBackwardCount {
-                    let replaceRange = NSRange(
+                let sameClient = (lastCommitAnchor?.clientID == clientID)
+                let expectedLocMatches: Bool = {
+                    guard let expectedLoc = lastCommitAnchor?.postInsertLocation else { return true }
+                    return sel.location == expectedLoc
+                }()
+                var verifiedBeforeCursor = false
+                var replaceRange = NSRange(location: NSNotFound, length: NSNotFound)
+                if sameClient,
+                   expectedLocMatches,
+                   sel.location != NSNotFound,
+                   sel.length == 0,
+                   sel.location >= commit.replaceBackwardCount {
+                    let candidateRange = NSRange(
                         location: sel.location - commit.replaceBackwardCount,
                         length: commit.replaceBackwardCount
                     )
+                    if let expectedText = commit.expectedReplacedText {
+                        verifiedBeforeCursor = (client.attributedSubstring(from: candidateRange)?.string == expectedText)
+                    } else if let anchor = lastCommitAnchor {
+                        verifiedBeforeCursor = (client.attributedSubstring(from: candidateRange)?.string == anchor.emittedText)
+                    }
+                    if verifiedBeforeCursor {
+                        replaceRange = candidateRange
+                    }
+                }
+                if verifiedBeforeCursor {
                     client.insertText(commit.text, replacementRange: replaceRange)
                 } else {
+                    // Unable to verify cursor stayed right after the original punctuation: insert safely without overwriting.
                     client.insertText(commit.text, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
                 }
+                lastCommitAnchor = nil
             } else {
+                let preSel = client.selectedRange()
                 client.insertText(commit.text, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+                let postSel = client.selectedRange()
+                let postLoc: Int?
+                if postSel.location != NSNotFound && (preSel.location == NSNotFound || postSel.location != preSel.location) {
+                    postLoc = postSel.location
+                } else if preSel.location != NSNotFound {
+                    postLoc = preSel.location + (commit.text as NSString).length
+                } else {
+                    postLoc = nil
+                }
+                lastCommitAnchor = (clientID: clientID, postInsertLocation: postLoc, emittedText: commit.text)
             }
         }
 
@@ -487,6 +530,7 @@ final class MixedInputController: IMKInputController {
         cachedIsComposing = false
         sessionCursorRect = nil
         activeClientObject = nil
+        lastCommitAnchor = nil
         guard wasComposing else { return }
         client.setMarkedText(
             "",
@@ -570,6 +614,14 @@ final class MixedInputController: IMKInputController {
         customWordsItem.target = self
         menu.addItem(customWordsItem)
 
+        let hasNeuralModel = FileManager.default.fileExists(
+            atPath: SettingsStore.neuralModelsDirectoryURL.appendingPathComponent("decoder.mlmodelc").path
+        )
+        let modelItemTitle = hasNeuralModel ? "神经模型管理与更新…" : "下载神经模型…"
+        let modelsItem = NSMenuItem(title: modelItemTitle, action: #selector(openNeuralModels(_:)), keyEquivalent: "")
+        modelsItem.target = self
+        menu.addItem(modelsItem)
+
         let reloadEngineItem = NSMenuItem(title: "重载输入法", action: #selector(reloadEngine(_:)), keyEquivalent: "")
         reloadEngineItem.target = self
         menu.addItem(reloadEngineItem)
@@ -615,6 +667,13 @@ final class MixedInputController: IMKInputController {
 
     @objc private func openCustomHotwords(_ sender: Any?) {
         SharedRuntime.shared.openManagerApp(tab: "hotwords")
+    }
+
+    @objc private func openNeuralModels(_ sender: Any?) {
+        let hasNeuralModel = FileManager.default.fileExists(
+            atPath: SettingsStore.neuralModelsDirectoryURL.appendingPathComponent("decoder.mlmodelc").path
+        )
+        SharedRuntime.shared.openManagerApp(tab: "models", autoDownload: !hasNeuralModel)
     }
 
     @objc private func reloadEngine(_ sender: Any?) {

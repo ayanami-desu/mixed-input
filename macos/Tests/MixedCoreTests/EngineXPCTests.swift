@@ -191,7 +191,7 @@ final class EngineXPCTests: XCTestCase {
             selectionLength: 0
         ))
         XCTAssertTrue(flipResp.consumed)
-        XCTAssertEqual(flipResp.commits, [CommitTextAction(text: ",", replaceBackwardCount: 1)])
+        XCTAssertEqual(flipResp.commits, [CommitTextAction(text: ",", replaceBackwardCount: 1, expectedReplacedText: "，")])
         XCTAssertEqual(flipResp.contextBufferCommands, [.deleteLast(1), .append(",")])
     }
 

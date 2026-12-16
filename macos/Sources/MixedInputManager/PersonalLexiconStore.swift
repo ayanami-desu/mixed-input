@@ -5,6 +5,7 @@ import SwiftUI
 enum ManagerTab: String, CaseIterable, Identifiable {
     case stats = "stats"
     case hotwords = "hotwords"
+    case models = "models"
 
     var id: String { rawValue }
 
@@ -12,6 +13,7 @@ enum ManagerTab: String, CaseIterable, Identifiable {
         switch self {
         case .stats: return "个人词频"
         case .hotwords: return "自定义常用词"
+        case .models: return "神经模型"
         }
     }
 
@@ -19,6 +21,7 @@ enum ManagerTab: String, CaseIterable, Identifiable {
         switch self {
         case .stats: return "chart.bar.xaxis"
         case .hotwords: return "star.bubble"
+        case .models: return "cpu"
         }
     }
 }
@@ -117,6 +120,8 @@ final class PersonalLexiconStore: ObservableObject {
             if !hasLoadedStats { loadSQLiteStats() }
         case .hotwords:
             if !hasLoadedHotwords { loadHotwords() }
+        case .models:
+            break
         }
     }
 
@@ -128,6 +133,9 @@ final class PersonalLexiconStore: ObservableObject {
         case .hotwords:
             loadHotwords()
             hasLoadedStats = false
+        case .models:
+            hasLoadedStats = false
+            hasLoadedHotwords = false
         }
     }
 

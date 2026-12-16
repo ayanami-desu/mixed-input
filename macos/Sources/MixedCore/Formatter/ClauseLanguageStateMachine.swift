@@ -333,6 +333,7 @@ public struct PunctuationFlipState: Sendable, Equatable {
     public private(set) var emitted: String?
     public private(set) var alternate: String?
     public private(set) var timestamp: TimeInterval = 0
+    public private(set) var expectedSelectionLocation: Int?
     public private(set) var hasFlipped: Bool = false
 
     public var isArmed: Bool {
@@ -350,7 +351,12 @@ public struct PunctuationFlipState: Sendable, Equatable {
     }
 
     /// Record a freshly committed punctuation key so an immediate repeat tap can flip it.
-    public mutating func record(key: Character, emitted: String, timestamp: TimeInterval) {
+    public mutating func record(
+        key: Character,
+        emitted: String,
+        timestamp: TimeInterval,
+        expectedSelectionLocation: Int? = nil
+    ) {
         guard let alt = Self.alternatePunctuation(for: key, emitted: emitted) else {
             reset()
             return
@@ -359,16 +365,21 @@ public struct PunctuationFlipState: Sendable, Equatable {
         self.emitted = emitted
         self.alternate = alt
         self.timestamp = timestamp
+        self.expectedSelectionLocation = expectedSelectionLocation
         self.hasFlipped = false
     }
 
-    /// Attempt to flip the just-committed punctuation in-place if `key` matches within `windowSeconds`.
+    /// Attempt to flip the just-committed punctuation in-place if `key` matches within `windowSeconds`,
+    /// the caret has not moved away from `expectedSelectionLocation` (when known), and `precedingText`
+    /// (when supplied) still ends with the originally emitted punctuation.
     /// Returns `(deleteCount, replacement)` on the second tap, and `nil` (resetting state) on timeout,
-    /// mismatched key, or a third tap.
+    /// mismatched key/cursor/context, or a third tap.
     public mutating func tryFlip(
         key: Character,
         now: TimeInterval,
-        windowSeconds: TimeInterval = 1.5
+        windowSeconds: TimeInterval = 1.5,
+        currentSelectionLocation: Int? = nil,
+        precedingText: String? = nil
     ) -> (deleteCount: Int, replacement: String)? {
         guard let armedKey = self.key,
               let emitted = self.emitted,
@@ -377,6 +388,17 @@ public struct PunctuationFlipState: Sendable, Equatable {
               armedKey == key,
               now >= timestamp,
               (now - timestamp) <= windowSeconds else {
+            reset()
+            return nil
+        }
+
+        if let expectedLoc = self.expectedSelectionLocation {
+            guard let curLoc = currentSelectionLocation, curLoc == expectedLoc else {
+                reset()
+                return nil
+            }
+        }
+        if let precedingText, !precedingText.hasSuffix(emitted) {
             reset()
             return nil
         }
@@ -390,6 +412,7 @@ public struct PunctuationFlipState: Sendable, Equatable {
         emitted = nil
         alternate = nil
         timestamp = 0
+        expectedSelectionLocation = nil
         hasFlipped = false
     }
 }

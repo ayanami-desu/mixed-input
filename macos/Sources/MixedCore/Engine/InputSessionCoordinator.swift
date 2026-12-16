@@ -118,6 +118,7 @@ public final class InputSessionHost: @unchecked Sendable {
 
     final class DecodeJob: @unchecked Sendable {
         let id: UInt64
+        let engineEpoch: UInt64
         let sessionID: String
         let generation: UInt64
         let sequence: UInt64
@@ -136,6 +137,7 @@ public final class InputSessionHost: @unchecked Sendable {
 
         init(
             id: UInt64,
+            engineEpoch: UInt64,
             sessionID: String,
             generation: UInt64,
             sequence: UInt64,
@@ -144,6 +146,7 @@ public final class InputSessionHost: @unchecked Sendable {
             collectTimings: Bool
         ) {
             self.id = id
+            self.engineEpoch = engineEpoch
             self.sessionID = sessionID
             self.generation = generation
             self.sequence = sequence
@@ -266,6 +269,7 @@ public final class InputSessionHost: @unchecked Sendable {
         var lastSequence: UInt64 = 0
         var latestDecodeSequence: UInt64 = 0
         var latestRenderedSequence: UInt64 = 0
+        var hasUnpresentedPanelUpdate: Bool = false
         var pendingDecodeJob: DecodeJob?
         var lastCompletedDecodeSequence: UInt64 = 0
         var lastCompletedDecodeTimings: EngineHandleTimings?
@@ -335,6 +339,7 @@ public final class InputSessionHost: @unchecked Sendable {
     var activeGenerationBySession: [String: UInt64] = [:]
     var adaptiveDecodeStatsByBucket: [DecodeLengthBucket: AdaptiveDecodeBucketStats] = [:]
     var nextJobID: UInt64 = 0
+    var engineEpoch: UInt64 = 0
     var lastKnownEngine: (any InputEngine)?
     var settings: AppSettingsSnapshot
 
@@ -383,9 +388,12 @@ public final class InputSessionHost: @unchecked Sendable {
 
     public func invalidateCache() {
         lock.withLock {
+            engineEpoch &+= 1
             lastKnownEngine = nil
             adaptiveDecodeStatsByBucket.removeAll(keepingCapacity: true)
             for key in sessions.keys {
+                sessions[key]?.pendingDecodeJob?.markSuperseded()
+                sessions[key]?.pendingDecodeJob = nil
                 sessions[key]?.prefixDecodeCache.removeAll(keepingCapacity: true)
             }
         }
@@ -636,31 +644,37 @@ public final class InputSessionHost: @unchecked Sendable {
 
         case .moveSelection(let newIndex):
             state.punctuationFlipState.reset()
-            if state.normalPanel.applyMove(to: newIndex, pageSize: pageSize) {
+            let changed = state.normalPanel.applyMove(to: newIndex, pageSize: pageSize)
+            if changed || barrierWaited || state.hasUnpresentedPanelUpdate {
                 state.latestDecodeSequence = event.sequence
                 state.latestRenderedSequence = event.sequence
                 builder.panelVersion = event.sequence
                 presentActivePanelLocked(state: state, builder: &builder)
+                state.hasUnpresentedPanelUpdate = false
             }
             builder.consumed = true
 
         case .paginate(let newIndex):
             state.punctuationFlipState.reset()
-            if state.normalPanel.applyPaginate(to: newIndex, pageSize: pageSize) {
+            let changed = state.normalPanel.applyPaginate(to: newIndex, pageSize: pageSize)
+            if changed || barrierWaited || state.hasUnpresentedPanelUpdate {
                 state.latestDecodeSequence = event.sequence
                 state.latestRenderedSequence = event.sequence
                 builder.panelVersion = event.sequence
                 presentActivePanelLocked(state: state, builder: &builder)
+                state.hasUnpresentedPanelUpdate = false
             }
             builder.consumed = true
 
         case .setExpanded(let expanded, let newIndex):
             state.punctuationFlipState.reset()
-            if state.normalPanel.applySetExpanded(expanded, to: newIndex, pageSize: pageSize) {
+            let changed = state.normalPanel.applySetExpanded(expanded, to: newIndex, pageSize: pageSize)
+            if changed || barrierWaited || state.hasUnpresentedPanelUpdate {
                 state.latestDecodeSequence = event.sequence
                 state.latestRenderedSequence = event.sequence
                 builder.panelVersion = event.sequence
                 presentActivePanelLocked(state: state, builder: &builder)
+                state.hasUnpresentedPanelUpdate = false
             }
             builder.consumed = true
 
@@ -868,8 +882,10 @@ public final class InputSessionHost: @unchecked Sendable {
             return false
         }()
 
+        var barrierWaited = false
         var barrierTimedOut = false
         if state.session.isComposing, let pendingJob = state.pendingDecodeJob {
+            barrierWaited = true
             saveSessionLocked(state, id: request.sessionID)
             lock.unlock()
 
@@ -928,11 +944,13 @@ public final class InputSessionHost: @unchecked Sendable {
             builder.consumed = true
 
         case .toggleExpanded(let pageSize):
-            if state.normalPanel.toggleExpanded(pageSize: max(1, pageSize)) {
+            let changed = state.normalPanel.toggleExpanded(pageSize: max(1, pageSize))
+            if changed || barrierWaited || state.hasUnpresentedPanelUpdate {
                 state.latestDecodeSequence = request.sequence
                 state.latestRenderedSequence = request.sequence
                 builder.panelVersion = request.sequence
                 presentActivePanelLocked(state: state, builder: &builder)
+                state.hasUnpresentedPanelUpdate = false
             }
             builder.consumed = true
 

@@ -9,7 +9,8 @@ private func stderrPrint(_ message: String) {
 private func printUsage() {
     stderrPrint("""
     Usage:
-      mixed-engine-control reload [--timeout <seconds>] [--require-engine <kind>] [--json]
+      mixed-engine-control reload [--timeout <seconds>] [--require-engine <kind>] [--require-rescorer] [--expect-bundle-digest <sha12>] [--json]
+      mixed-engine-control status [--timeout <seconds>] [--require-engine <kind>] [--require-rescorer] [--expect-bundle-digest <sha12>] [--probe] [--json]
       mixed-engine-control verify-bundle --models-dir <dir> --scheme <xiaohe.json> [--require-manifest] [--json]
     """)
 }
@@ -24,9 +25,18 @@ private func encodeStatusJSON(_ status: EngineStatusResponse) -> String {
     return str
 }
 
-private func runReloadCommand(args: [String]) -> Int32 {
+private func runNotificationCommand(
+    args: [String],
+    requestNotificationName: String,
+    resultNotificationName: String,
+    defaultRequireEngine: String?,
+    allowProbeFlag: Bool
+) -> Int32 {
     var timeoutSeconds: TimeInterval = 20.0
-    var requiredEngineKind: String? = "neural"
+    var requiredEngineKind: String? = defaultRequireEngine
+    var requireRescorer = false
+    var expectedBundleDigest: String?
+    var runProbe = false
     var emitJSON = false
 
     var i = 0
@@ -47,6 +57,17 @@ private func runReloadCommand(args: [String]) -> Int32 {
             }
             let val = args[i].trimmingCharacters(in: .whitespacesAndNewlines)
             requiredEngineKind = (val.isEmpty || val == "any") ? nil : val
+        case "--require-rescorer":
+            requireRescorer = true
+        case "--expect-bundle-digest":
+            i += 1
+            guard i < args.count, !args[i].isEmpty else {
+                stderrPrint("ERROR: --expect-bundle-digest requires a digest value")
+                return 64
+            }
+            expectedBundleDigest = args[i].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        case "--probe" where allowProbeFlag:
+            runProbe = true
         case "--json":
             emitJSON = true
         case "-h", "--help":
@@ -66,7 +87,7 @@ private func runReloadCommand(args: [String]) -> Int32 {
 
     let center = DistributedNotificationCenter.default()
     let observer = center.addObserver(
-        forName: Notification.Name(MixedInputEngineXPC.reloadResultNotificationName),
+        forName: Notification.Name(resultNotificationName),
         object: nil,
         queue: nil
     ) { note in
@@ -89,9 +110,10 @@ private func runReloadCommand(args: [String]) -> Int32 {
         center.removeObserver(observer)
     }
 
+    let outgoingObject = runProbe ? "\(requestID):probe" : requestID
     center.postNotificationName(
-        Notification.Name(MixedInputEngineXPC.reloadNotificationName),
-        object: requestID,
+        Notification.Name(requestNotificationName),
+        object: outgoingObject,
         userInfo: nil,
         deliverImmediately: true
     )
@@ -106,30 +128,82 @@ private func runReloadCommand(args: [String]) -> Int32 {
 
     let status = receivedStatusLock.withLock { $0 }
     guard let status else {
-        stderrPrint("ERROR: timed out after \(String(format: "%.1f", timeoutSeconds))s waiting for MixedInputEngine reload confirmation (requestID=\(requestID)).")
-        stderrPrint("HINT: Ensure the running MixedInputEngine.xpc supports synchronous reload replies (run `bash scripts/hot_update_engine.sh` once to update the XPC binary).")
+        stderrPrint("ERROR: timed out after \(String(format: "%.1f", timeoutSeconds))s waiting for MixedInputEngine confirmation (requestID=\(requestID)).")
+        stderrPrint("HINT: Ensure the running MixedInputEngine.xpc supports synchronous replies (run `bash scripts/hot_update_engine.sh` once to update the XPC binary).")
         return 2
     }
 
     if emitJSON {
         print(encodeStatusJSON(status))
     } else {
-        print("engineKind=\(status.engineKind) isReady=\(status.isReady) pid=\(status.pid) protocolVersion=\(status.protocolVersion)")
+        var line = "engineKind=\(status.engineKind) isReady=\(status.isReady) pid=\(status.pid) protocolVersion=\(status.protocolVersion)"
+        if let hasRescorer = status.hasRescorer {
+            line += " hasRescorer=\(hasRescorer)"
+        }
+        if let digest = status.modelBundleDigest {
+            line += " bundleDigest=\(digest)"
+        }
+        if let probeOK = status.probeOK {
+            line += " probeOK=\(probeOK)"
+        }
+        if let path = status.loadedModelsPath {
+            line += " modelsPath=\(path)"
+        }
+        print(line)
     }
 
     if !status.isReady {
-        stderrPrint("ERROR: MixedInputEngine reload completed but isReady=false (engineKind=\(status.engineKind), pid=\(status.pid)).")
+        stderrPrint("ERROR: MixedInputEngine reported isReady=false (engineKind=\(status.engineKind), pid=\(status.pid)).")
         return 3
     }
     if let requiredEngineKind, status.engineKind != requiredEngineKind {
-        stderrPrint("ERROR: MixedInputEngine reload fell back to engineKind='\(status.engineKind)' (expected '\(requiredEngineKind)', pid=\(status.pid)).")
+        stderrPrint("ERROR: MixedInputEngine reported engineKind='\(status.engineKind)' (expected '\(requiredEngineKind)', pid=\(status.pid)).")
+        return 3
+    }
+    if requireRescorer && status.hasRescorer != true {
+        stderrPrint("ERROR: MixedInputEngine is missing Stage-2 rescorer (hasRescorer=\(String(describing: status.hasRescorer)), pid=\(status.pid)).")
+        return 3
+    }
+    if let expectedBundleDigest {
+        let actual = status.modelBundleDigest?.lowercased() ?? ""
+        if actual != expectedBundleDigest {
+            stderrPrint("ERROR: MixedInputEngine loaded bundle digest '\(actual)' != expected '\(expectedBundleDigest)' (modelsPath=\(status.loadedModelsPath ?? "nil")).")
+            return 3
+        }
+    }
+    if runProbe && status.probeOK != true {
+        stderrPrint("ERROR: MixedInputEngine candidate/commit probe failed (probeOK=\(String(describing: status.probeOK)), pid=\(status.pid)).")
+        return 3
+    }
+    if let probeOK = status.probeOK, !probeOK {
+        stderrPrint("ERROR: MixedInputEngine candidate/commit probe failed (pid=\(status.pid)).")
         return 3
     }
     return 0
     #else
-    stderrPrint("ERROR: reload command is only supported on macOS.")
+    stderrPrint("ERROR: command is only supported on macOS.")
     return 1
     #endif
+}
+
+private func runReloadCommand(args: [String]) -> Int32 {
+    runNotificationCommand(
+        args: args,
+        requestNotificationName: MixedInputEngineXPC.reloadNotificationName,
+        resultNotificationName: MixedInputEngineXPC.reloadResultNotificationName,
+        defaultRequireEngine: "neural",
+        allowProbeFlag: false
+    )
+}
+
+private func runStatusCommand(args: [String]) -> Int32 {
+    runNotificationCommand(
+        args: args,
+        requestNotificationName: MixedInputEngineXPC.statusNotificationName,
+        resultNotificationName: MixedInputEngineXPC.statusResultNotificationName,
+        defaultRequireEngine: nil,
+        allowProbeFlag: true
+    )
 }
 
 private func runVerifyBundleCommand(args: [String]) -> Int32 {
@@ -216,16 +290,28 @@ private func runVerifyBundleCommand(args: [String]) -> Int32 {
         return 5
     }
 
+    let probeCands = engine.decode(rawCode: "nihk", context: TypingContext(), limit: 5)
+    let probeOK = !probeCands.isEmpty
+    if !probeOK {
+        stderrPrint("ERROR: NeuralEngine bundle loaded from \(modelsURL.path) but sanity decode probe returned empty candidates.")
+        return 5
+    }
+
+    let bundleDigest = ModelAssetManifest.bundleDigest12(in: modelsURL)
     let status = EngineStatusResponse(
         pid: getpid(),
         protocolVersion: MixedInputEngineXPC.protocolVersion,
         engineKind: "neural",
-        isReady: true
+        isReady: true,
+        hasRescorer: engine.rescorer != nil,
+        loadedModelsPath: modelsURL.path,
+        modelBundleDigest: bundleDigest,
+        probeOK: probeOK
     )
     if emitJSON {
         print(encodeStatusJSON(status))
     } else {
-        print("verified engineKind=neural isReady=true decoderBuckets=\(engine.decoderBuckets.joined(separator: ",")) rescorerBuckets=\(engine.rescorerBuckets.joined(separator: ",")) calibratorFromFile=\(engine.loadedCalibratorFromFile)")
+        print("verified engineKind=neural isReady=true hasRescorer=\(engine.rescorer != nil) bundleDigest=\(bundleDigest ?? "unknown") decoderBuckets=\(engine.decoderBuckets.joined(separator: ",")) rescorerBuckets=\(engine.rescorerBuckets.joined(separator: ",")) calibratorFromFile=\(engine.loadedCalibratorFromFile)")
     }
     return 0
 }
@@ -240,6 +326,8 @@ let rest = Array(cliArgs.dropFirst())
 switch subcommand {
 case "reload":
     exit(runReloadCommand(args: rest))
+case "status":
+    exit(runStatusCommand(args: rest))
 case "verify-bundle":
     exit(runVerifyBundleCommand(args: rest))
 case "-h", "--help":

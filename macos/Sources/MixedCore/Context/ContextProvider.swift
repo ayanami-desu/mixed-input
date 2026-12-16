@@ -112,13 +112,22 @@ public final class ContextProvider: @unchecked Sendable {
         self.nowProvider = nowProvider
     }
 
+    private func expireSessionBufferIfNeededLocked(now: TimeInterval) {
+        if lastUpdateTime > 0 && (now - lastUpdateTime) > sessionTimeoutSeconds {
+            sessionBuffer.removeAll(keepingCapacity: true)
+            lastUpdateTime = 0
+        }
+    }
+
     public func appendCommittedText(_ text: String, bundleID: String? = nil) {
         let now = nowProvider()
         let activeBundle = bundleID ?? frontmostBundleIdentifier()
         lock.lock()
         defer { lock.unlock() }
+        expireSessionBufferIfNeededLocked(now: now)
         if let activeBundle, let prev = lastBundleID, activeBundle != prev {
             sessionBuffer.removeAll(keepingCapacity: true)
+            lastUpdateTime = 0
         }
         lastBundleID = activeBundle ?? lastBundleID
         if text.contains("\n") || text.contains("\r") {
@@ -130,7 +139,7 @@ public final class ContextProvider: @unchecked Sendable {
                 sessionBuffer = String(sessionBuffer.suffix(maxLength))
             }
         }
-        lastUpdateTime = now
+        lastUpdateTime = sessionBuffer.isEmpty ? 0 : now
     }
 
     /// Synchronize local fallback buffer when the user presses Backspace outside an active composition.
@@ -139,12 +148,18 @@ public final class ContextProvider: @unchecked Sendable {
         let now = nowProvider()
         lock.lock()
         defer { lock.unlock() }
+        expireSessionBufferIfNeededLocked(now: now)
+        guard !sessionBuffer.isEmpty else {
+            lastUpdateTime = 0
+            return
+        }
         if count >= sessionBuffer.count {
             sessionBuffer.removeAll(keepingCapacity: true)
+            lastUpdateTime = 0
         } else {
             sessionBuffer.removeLast(count)
+            lastUpdateTime = now
         }
-        lastUpdateTime = now
     }
 
     public func clearSessionBuffer() {
@@ -170,11 +185,16 @@ public final class ContextProvider: @unchecked Sendable {
 
         // Level 1: IMK attributedSubstring (zero-permission read when the host app cooperates).
         // Distinguish `nil` (host does not expose range) from `""` (cursor explicitly at position 0 of empty field).
+        // Always synchronize the fallback buffer with authoritative IMK text so a later transient read failure
+        // never resurrects stale pre-move text.
         if let imkText = imkPrecedingReader?() {
             let normalized = Self.normalizePrecedingLine(imkText, maxLength: maxLength)
-            if normalized.isEmpty {
-                clearSessionBuffer()
-            }
+            let now = nowProvider()
+            lock.lock()
+            sessionBuffer = normalized
+            lastUpdateTime = normalized.isEmpty ? 0 : now
+            lastBundleID = bundleID ?? lastBundleID
+            lock.unlock()
             return TypingContext(
                 precedingText: normalized,
                 frontmostBundleID: bundleID,
@@ -190,10 +210,7 @@ public final class ContextProvider: @unchecked Sendable {
             sessionBuffer.removeAll(keepingCapacity: true)
             lastUpdateTime = 0
         }
-        if lastUpdateTime > 0 && (now - lastUpdateTime) > sessionTimeoutSeconds {
-            sessionBuffer.removeAll(keepingCapacity: true)
-            lastUpdateTime = 0
-        }
+        expireSessionBufferIfNeededLocked(now: now)
         lastBundleID = bundleID ?? lastBundleID
         let fallback = sessionBuffer
         lock.unlock()

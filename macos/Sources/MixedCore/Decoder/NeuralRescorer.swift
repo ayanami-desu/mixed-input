@@ -14,6 +14,7 @@ public struct RescorerCallStats: Sendable, Equatable {
     public let usedEdges: Int
     public let chunkCount: Int
     public let candidateCount: Int
+    public let truncatedCandidateCount: Int
 
     public init(
         generation: UInt64 = 0,
@@ -24,7 +25,8 @@ public struct RescorerCallStats: Sendable, Equatable {
         usedNodes: Int,
         usedEdges: Int,
         chunkCount: Int,
-        candidateCount: Int
+        candidateCount: Int,
+        truncatedCandidateCount: Int = 0
     ) {
         self.generation = generation
         self.bucketName = bucketName
@@ -35,6 +37,7 @@ public struct RescorerCallStats: Sendable, Equatable {
         self.usedEdges = usedEdges
         self.chunkCount = chunkCount
         self.candidateCount = candidateCount
+        self.truncatedCandidateCount = truncatedCandidateCount
     }
 }
 
@@ -627,6 +630,26 @@ public final class NeuralRescorer: @unchecked Sendable {
         #endif
     }
 
+    /// Finalize per-candidate scores by subtracting `ctxTailScore` for EVERY genuinely scored candidate
+    /// (regardless of how negative the valid log-probability is) and mapping only missing (`nil`) entries
+    /// to the fallback sentinel (`missingFallback`).
+    static func finalizeContextAdjustedScores(
+        rawScores: [Double?],
+        candidateCount: Int,
+        hasCtxTail: Bool,
+        missingFallback: Double = -100.0
+    ) -> [Double] {
+        var adjusted = rawScores
+        if hasCtxTail, candidateCount < adjusted.count, let ctxTailScore = adjusted[candidateCount] {
+            for i in 0..<candidateCount {
+                if let score = adjusted[i] {
+                    adjusted[i] = score - ctxTailScore
+                }
+            }
+        }
+        return adjusted.prefix(candidateCount).map { $0 ?? missingFallback }
+    }
+
     #if canImport(CoreML)
     private func recordCallStats(
         bucketName: String,
@@ -636,7 +659,8 @@ public final class NeuralRescorer: @unchecked Sendable {
         usedNodes: Int,
         usedEdges: Int,
         chunkCount: Int,
-        candidateCount: Int
+        candidateCount: Int,
+        truncatedCandidateCount: Int = 0
     ) -> RescorerCallStats {
         statsLock.withLock {
             _callGeneration &+= 1
@@ -649,7 +673,8 @@ public final class NeuralRescorer: @unchecked Sendable {
                 usedNodes: usedNodes,
                 usedEdges: usedEdges,
                 chunkCount: chunkCount,
-                candidateCount: candidateCount
+                candidateCount: candidateCount,
+                truncatedCandidateCount: truncatedCandidateCount
             )
             _lastCallStats = s
             return s
@@ -707,6 +732,8 @@ public final class NeuralRescorer: @unchecked Sendable {
         var candTokLists: [[Int32]] = []
         let hasCtxTail: Bool
 
+        var truncatedCandidateCount = 0
+
         if context.isEmpty {
             prefixIDs = emptyPrefixIDs
             let maxCandToks = max(1, min(maxBucket.maxEdges, maxBucket.seqLen - prefixIDs.count))
@@ -715,6 +742,7 @@ public final class NeuralRescorer: @unchecked Sendable {
                 var cids = tokenizer.encode(candidates[i])
                 if cids.count > maxCandToks {
                     cids = Array(cids.prefix(maxCandToks))
+                    truncatedCandidateCount += 1
                 }
                 candTokLists.append(cids)
             }
@@ -766,6 +794,7 @@ public final class NeuralRescorer: @unchecked Sendable {
                 var suffix = lcpLen < full.count ? Array(full[lcpLen...]) : []
                 if suffix.count > maxCandToks {
                     suffix = Array(suffix.prefix(maxCandToks))
+                    truncatedCandidateCount += 1
                 }
                 candTokLists.append(suffix)
             }
@@ -789,10 +818,10 @@ public final class NeuralRescorer: @unchecked Sendable {
             maxSeqLen: maxBucket.seqLen,
             maxEdges: maxBucket.maxEdges
         )
-        var rawScores = Array(repeating: -100.0, count: totalItems)
+        var rawScores: [Double?] = Array(repeating: nil, count: totalItems)
         guard !plans.isEmpty else {
             stats = nil
-            return Array(rawScores.prefix(count))
+            return Array(repeating: -100.0, count: count)
         }
 
         // Choose smallest bucket that fits all candidates in 1 pass; otherwise fall back to largest bucket (chunked).
@@ -944,15 +973,11 @@ public final class NeuralRescorer: @unchecked Sendable {
             if !ok { return nil }
         }
 
-        var scores = Array(rawScores.prefix(count))
-        if hasCtxTail {
-            let ctxTailScore = rawScores[count]
-            if ctxTailScore > -99.0 {
-                for i in 0..<count where scores[i] > -99.0 {
-                    scores[i] -= ctxTailScore
-                }
-            }
-        }
+        let scores = Self.finalizeContextAdjustedScores(
+            rawScores: rawScores,
+            candidateCount: count,
+            hasCtxTail: hasCtxTail
+        )
 
         stats = recordCallStats(
             bucketName: bucket.name,
@@ -962,7 +987,8 @@ public final class NeuralRescorer: @unchecked Sendable {
             usedNodes: plans.map(\.usedNodes).max() ?? P,
             usedEdges: plans.reduce(0) { $0 + $1.usedEdges },
             chunkCount: plans.count,
-            candidateCount: count
+            candidateCount: count,
+            truncatedCandidateCount: truncatedCandidateCount
         )
         return scores
     }

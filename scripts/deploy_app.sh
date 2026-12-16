@@ -79,12 +79,12 @@ if [ -x "${LSREGISTER}" ]; then
   fi
 fi
 
+pkill -x MixedInputManager >/dev/null 2>&1 || true
 if [ -d "${INSTALLED_HELPER}" ]; then
-  open -g -j -W -a "${INSTALLED_HELPER}" --args --prewarm >/dev/null 2>&1 || true
+  open -n -g -j -W -a "${INSTALLED_HELPER}" --args --prewarm >/dev/null 2>&1 || true
 fi
 
 echo "=== [5/5] 重启 IMK 外壳与独立引擎进程 ==="
-pkill -x MixedInputManager >/dev/null 2>&1 || true
 pkill -9 -x MixedInputEngine >/dev/null 2>&1 || true
 pkill -x MixedInputApp >/dev/null 2>&1 || true
 killall TextInputMenuAgent TextInputSwitcher KeyboardSettings KeyboardSettingsIntents >/dev/null 2>&1 || true
