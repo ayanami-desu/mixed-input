@@ -1,0 +1,56 @@
+MixedInput
+Copyright (C) 2026 MixedInput Contributors
+
+========================================================================
+1. Source Code License (GPL-3.0)
+========================================================================
+
+The source code, build scripts, and static configuration files in this
+repository are licensed under the GNU General Public License v3.0
+(GPL-3.0). See the LICENSE file in the repository root for full terms.
+
+========================================================================
+2. Neural Model Weights (Separate License — NOT GPL-3.0)
+========================================================================
+
+Pretrained / fine-tuned neural model weights distributed separately via
+GitHub Releases (`mixedinput-neural-models.tar.gz`) are NOT licensed
+under GPL-3.0. See MODEL_LICENSE.md for full details:
+
+- Stage-2 Contextual Rescorer (`rescorer.mlmodelc`, `rescorer_embed.bin`,
+  `rescorer_tokenizer.json`):
+  Built with Tencent Hunyuan (`tencent/Hunyuan-0.5B`).
+  Governed by the Tencent Hunyuan Community License Agreement:
+  https://huggingface.co/tencent/Hunyuan-0.5B-Pretrain/blob/main/LICENSE
+  (Note: excludes the European Union, United Kingdom, and South Korea;
+  commercial use above 100M MAU requires a separate license from Tencent;
+  outputs/weights may not be used to train competing AI models.)
+
+- Stage-1 Streaming Decoder (`decoder.mlmodelc`, `decoder_lexicon.bin`,
+  `decoder_vocab.json`, `calibrator.json`):
+  Trained from scratch for MixedInput and released under the Apache
+  License 2.0 (see MODEL_LICENSE.md).
+
+========================================================================
+3. Third-Party Lexicon & Emoji Data Attributions
+========================================================================
+
+- rime-ice (雾凇拼音)
+  Source: https://github.com/iDvel/rime-ice
+  License: GNU General Public License v3.0 (GPL-3.0)
+  Usage: Chinese emoji mappings in `config/emoji_map.tsv` are derived
+  from `opencc/emoji.txt`; installation scripts also download and compile
+  `rime-ice` dictionaries into local `lexicon.bin`.
+
+- rime-wanxiang (万象拼音)
+  Source: https://github.com/amzxyz/rime_wanxiang
+  License: Creative Commons Attribution 4.0 International (CC BY 4.0)
+  License URL: https://creativecommons.org/licenses/by/4.0/
+  Usage: Installation scripts download `rime-wanxiang-base` dictionaries
+  and transform/filter/compile them into a local binary `lexicon.bin`.
+
+- Emojibase & Emojilib
+  Sources: https://github.com/milesj/emojibase
+           https://github.com/muan/emojilib
+  License: MIT License
+  Usage: English keyword-to-emoji mappings in `config/emoji_map.tsv`.

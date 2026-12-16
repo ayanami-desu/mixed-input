@@ -10,19 +10,19 @@
 - **进程隔离与零断联热更新**：
   - `MixedInputApp`（薄外壳）仅负责 IMK 协议、7 槽位复用候选窗、快捷键与前台上下文采集，不承载任何重型词库或模型，崩溃率趋近于零；
   - `MixedInputEngine.xpc`（独立引擎进程）承载 `NeuralEngine`、零拷贝 `MmapLexicon`（`lexicon.bin`）、`UserMemory`（`user.sqlite`）与 Echo-First 异步会话状态机，支持 `bash scripts/hot_update_engine.sh` 零断联热更新、`--models-only` 同步重载校验及 `--models-staging <dir>` 版本化原子切换与失败自动回滚；
-  - `NeuralEngine` 结合一阶段流式解码器（`decoder.mlmodelc`）与二阶段语境重打分器（`NeuralRescorer`，`rescorer.mlmodelc`，底模为 80K 裁剪版 `Gemma-3-270M` CoreML Multi-Function 4 档分桶 Packed-Trie INT8 + FP16 `LogZHead`，~150 MB；自适应 Echo-First 回显 P50 < 0.2 ms / P95 < 0.6 ms，引擎流式解码 P50 ~7 ms），配合轻量 `LexiconEngine`（内部使用 `LexiconFallbackDecoder`）处理单键声母、拼写纠错、奇数前缀与深度翻页补全。
+  - `NeuralEngine` 采用两阶段端侧 CoreML ANE 架构：一阶段为双分桶（`f_64` / `f_128`）流式神经解码器（`decoder.mlmodelc` + 零拷贝 `MmapDecoderLexicon`），二阶段为裁剪版 **Hunyuan-0.5B** 纯 ANE Packed-Trie 语境重打分器（`rescorer.mlmodelc`，默认 `48:32` 单分桶，配合外置零拷贝 INT8 词向量表 `rescorer_embed.bin` 与 mmap BPE 分词器 `rescorer_tokenizer.json`），采用 Echo-First 即时回显与异步 ANE 解码；并由轻量 `LexiconEngine`（内部使用 `LexiconFallbackDecoder`）兜底单键声母、拼写纠错、奇数前缀、深度翻页补全与无模型环境下的独立运行。
 - **熟词记忆与渐进式前缀选词**：
   - `UserMemory`（`user.sqlite`）持久化记录个人词频、上下文边际与遗忘列表，单次改选即刻生效，自动记忆 2–8 字用户自造词，后台串行异步写盘零阻塞；
   - 长串输入严格按消耗编码长度降序展示候选（完整句 → 长前缀 → 短前缀 → 单字），流式单调性 100%，支持逐段选词。
 - **可展开网格候选窗**：默认每行 7 个候选（`1`–`7` 快选）并显示页码与展开按钮；按 `↓` / `Tab` 或点击 `⌄` 展开为等宽滚动网格，快选数字随当前焦点行滚动，回到首行自动收起。
-- **防污染上下文与自动排版**：免权限 IMK `attributedSubstring` → 会话缓冲二级降级，支持退格同步、切 App 清空、空输入框识别与 15 秒空闲过期，杜绝幽灵前文干扰；支持专有名词大小写还原、盘古之白、标点语境自适应与密码框安全直出。
+- **防污染上下文与自动排版**：免权限 IMK `attributedSubstring` → 会话缓冲二级降级，支持退格同步、切 App 清空、空输入框识别与 15 秒空闲过期，杜绝幽灵前文干扰；支持专有名词大小写还原、盘古之白、标点语境自适应、Emoji 表情联想与密码框安全直出。
 
 ## 目录结构
 
-- [config/](config/)：小鹤双拼键位表（`shuangpin/xiaohe.json`）、补充技术词表（`en_dicts/tech_supplement.txt`、`cn_dicts/tech_cn_supplement.txt`）及用户热词示例（`user_hotwords.example.yaml`）。
+- [config/](config/)：小鹤双拼键位表（`shuangpin/xiaohe.json`）、Emoji 映射表（`emoji_map.tsv`）、补充技术词表（`en_dicts/tech_supplement.txt`、`cn_dicts/tech_cn_supplement.txt`）及用户热词示例（`user_hotwords.example.yaml`）。
 - [macos/](macos/)：macOS 原生纯 Swift 工程，包含 `MixedCore` 核心库、`MixedBenchCLI`（`mixed-bench`）离线/真 XPC 评测 CLI、`MixedEngineControl`（`mixed-engine-control`）引擎重载校验工具、`MixedInputApp` IMK 薄外壳、`MixedInputEngine` XPC 独立解码服务、`MixedInputManager` 个人词库管理端与单元测试/属性测试（`MixedCoreTests`）。
 - [ml/](ml/)：Python 离线管线，包含词典清洗与二进制编译（`lexicon_compiler.py`、`lexicon_binary.py`）、小鹤双拼编解码（`shuangpin.py`）、核心模型导出与严格 v2 排序校准训练（`tools/`）及多维/外部双语评测套件（`eval_suite/`、`external_cs_eval.py`、`wild_noisy.py`、`data/`）。
-- [scripts/](scripts/)：一键编译安装脚本（`install_macos.sh`）、外壳全量部署脚本（`deploy_app.sh`）、引擎零断联热更新与模型原子切换脚本（`hot_update_engine.sh`）、统一 9 维评测套件（`eval_suite.py`）与输入源注册脚本（`register_input_method.swift`）。
+- [scripts/](scripts/)：一键编译安装脚本（`install_macos.sh`）、外壳全量部署脚本（`deploy_app.sh`）、引擎零断联热更新与模型原子切换脚本（`hot_update_engine.sh`）、本地签名证书脚本（`setup_dev_cert.sh`）、统一 9 维评测套件（`eval_suite.py`）与输入源注册脚本（`register_input_method.swift`）。
 
 ## 快速开始
 
@@ -52,15 +52,18 @@ python3 scripts/eval_suite.py --profile external
 python3 scripts/eval_suite.py --profile dev --compare ml/artifacts/eval/<baseline>.json
 ```
 
-### 2. 在 Apple Silicon Mac 上编译与热更新
+### 2. 在 Apple Silicon Mac 上编译与安装
 
-前置依赖：macOS 14+ (Apple Silicon)、Xcode 16+、[XcodeGen](https://github.com/yonaskolb/XcodeGen)（`brew install xcodegen`）。
+前置依赖：仅支持 **macOS 26.0+ (Apple Silicon)**、**Xcode 26.0+**、[XcodeGen](https://github.com/yonaskolb/XcodeGen)（`brew install xcodegen`）、`python3`（≥ 3.10）。
 
 ```bash
-# 首次安装：编译零拷贝 lexicon.bin、构建并安装 MixedInput.app 至 ~/Library/Input Methods/
+# （可选）创建本地代码签名证书 "MixedInput Dev"，跨构建保持稳定代码身份
+bash scripts/setup_dev_cert.sh
+
+# 首次安装：下载词库、编译 lexicon.bin、构建并安装 MixedInput.app 至 ~/Library/Input Methods/
 bash scripts/install_macos.sh
 
-# 日常更新解码引擎 / 模型（不重启外壳，不断联任何前台应用）
+# 日常更新解码引擎 / 本地模型目录（不重启外壳，不断联任何前台应用）
 bash scripts/hot_update_engine.sh
 bash scripts/hot_update_engine.sh --models-only
 bash scripts/hot_update_engine.sh --models-staging /path/to/new_neural_bundle
@@ -69,6 +72,11 @@ bash scripts/hot_update_engine.sh --models-staging /path/to/new_neural_bundle
 bash scripts/deploy_app.sh
 ```
 
+> **一键下载端侧神经模型**：安装并切换到 MixedInput 后，点击 macOS 顶部菜单栏的 MixedInput 输入法图标 → 选择 **「下载神经模型…」**，应用会自动从 GitHub Releases 下载模型包、校验 SHA-256 与 `manifest.json`、原子安装并热重载引擎（无需重启输入法，也支持在管理窗口中填写自定义镜像直链）。未下载模型前输入法会自动以 `LexiconEngine` 词典模式正常运行。
+
 ## 开源协议
 
-本仓库规划以 **GPL-3.0** 协议开源，词库构建脚本集成 [rime-wanxiang（万象拼音，CC BY 4.0）](https://github.com/amzxyz/rime_wanxiang) 与 [rime-ice（雾凇拼音）](https://github.com/iDvel/rime-ice)。
+本项目采用**代码与模型权重分层授权**：
+
+- **源代码与配置**：以 **GPL-3.0** 协议开源，详见 [LICENSE](LICENSE)；第三方词库与 Emoji 数据署名见 [NOTICE](NOTICE)（集成 [rime-ice（雾凇拼音，GPL-3.0）](https://github.com/iDvel/rime-ice)、[rime-wanxiang（万象拼音，CC BY 4.0）](https://github.com/amzxyz/rime_wanxiang) 与 Emojibase / Emojilib）。
+- **端侧神经模型权重（独立授权，不适用 GPL-3.0）**：详见 [MODEL_LICENSE.md](MODEL_LICENSE.md)。其中二阶段语境重排模型基于 `tencent/Hunyuan-0.5B` 裁剪微调（Built with Tencent Hunyuan），遵循 **Tencent Hunyuan Community License Agreement**；一阶段自研流式解码器采用 **Apache-2.0** 协议发布。
