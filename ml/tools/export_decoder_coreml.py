@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-Export G15Pass1Model (.pt) to ANE CoreML INT8 `decoder.mlmodelc`.
+Export streaming neural decoder (.pt) to ANE CoreML INT8 `decoder.mlmodelc`.
 
 Supports:
   - Tied or untied `cn_head` checkpoints (auto-detected, strict=True load)
-  - BF16 weights-only checkpoints (`pass1_best.pt` / `pass1_epoch*.pt`) as well as full FP32 checkpoints
+  - BF16 weights-only checkpoints (`decoder_best.pt` / `decoder_epoch*.pt`) as well as full FP32 checkpoints
   - CoreML Multi-Function shared-weight aligned 3-bucket export (`f_32`, `f_64`, `f_128`, macOS 15+)
   - Baked per-head calibration temperatures (`T_mode`, `T_space`, `T_cn`)
   - Post-export CoreML-vs-PyTorch numerical parity, per-layer FP16 `max|h|` check, and ANE latency benchmark
@@ -108,7 +108,7 @@ class CoreMLEncoderBlock(nn.Module):
         return h
 
 
-class CoreMLPass1Wrapper(nn.Module):
+class CoreMLDecoderWrapper(nn.Module):
     def __init__(
         self,
         cfg: dict,
@@ -277,7 +277,7 @@ def build_realistic_test_sample(
 
     active_keys = min(max_keys, max(4, min(16, max_keys)))
     for i in range(active_keys):
-        # Printable lowercase ASCII range in G15Vocab starts near token id 71 ('a')
+        # Printable lowercase ASCII range in decoder vocab starts near token id 71 ('a')
         enc_ids[0, max_ctx + 1 + i] = int(71 + (i * 5) % 26)
         shift_ids[0, max_ctx + 1 + i] = 1 if (i == 0 and active_keys >= 4) else 0
         pad_bias[0, 0, 0, max_ctx + 1 + i] = 0.0
@@ -306,7 +306,7 @@ def convert_single_bucket(
     rmsnorm_scale: float,
     weight_threshold: int,
 ) -> Tuple[ct.models.MLModel, Tuple[torch.Tensor, torch.Tensor, torch.Tensor], Tuple[torch.Tensor, torch.Tensor, torch.Tensor, int], List[float]]:
-    model = CoreMLPass1Wrapper(
+    model = CoreMLDecoderWrapper(
         cfg=cfg,
         enc_len=enc_len,
         max_ctx=max_ctx,
@@ -359,8 +359,8 @@ def convert_single_bucket(
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="Export G15Pass1Model (.pt) to ANE CoreML INT8 decoder.mlmodelc")
-    p.add_argument("--ckpt", type=Path, required=True, help="Path to Pass1 .pt checkpoint")
+    p = argparse.ArgumentParser(description="Export streaming neural decoder (.pt) to ANE CoreML INT8 decoder.mlmodelc")
+    p.add_argument("--ckpt", type=Path, required=True, help="Path to streaming decoder .pt checkpoint")
     p.add_argument("--out-dir", type=Path, required=True, help="Output directory for decoder.mlmodelc")
     p.add_argument(
         "--buckets",

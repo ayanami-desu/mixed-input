@@ -3,7 +3,7 @@
 ## 作用域与权威事实源
 
 - 本文件适用于整个 `MixedInput` 仓库（macOS Apple Silicon 原生无切换中英混输输入法：`macos/` Swift 工程、`ml/` Python 离线管线与评测套件、`config/` 静态配置、`scripts/` 构建部署脚本）。
-- 平台与模型事实以代码和清单为准，勿轻信滞后的文档描述：当前目标平台为 **macOS 26.0+ / arm64 / Swift 6.0（`swift-tools-version: 6.2`）**（见 `macos/Package.swift`、`macos/project.yml`），二阶段重打分模型为裁剪版 **Hunyuan-0.5B（`rescorer.mlmodelc` + `rescorer_embed.bin`）**（见 `ml/tools/export_hunyuan_rescorer_coreml.py`）。
+- 平台与模型事实以代码和清单为准，勿轻信滞后的文档描述：当前目标平台为 **macOS 26.0+ / arm64 / Swift 6.0（`swift-tools-version: 6.2`）**（见 `macos/Package.swift`、`macos/project.yml`），语境重打分模型为裁剪版 **Hunyuan-0.5B（`rescorer.mlmodelc` + `rescorer_embed.bin`）**（见 `ml/tools/export_hunyuan_rescorer_coreml.py`）。
 - 修改 Xcode Target、资源打包或编译设置时，仅编辑 `macos/project.yml` 后执行 `xcodegen generate`；禁止手工修改 gitignored 的 `macos/MixedInput.xcodeproj/project.pbxproj`。
 - 调整 SPM 库、CLI 或单测 Target 时，同步维护 `macos/Package.swift`。
 - 更新 Emoji 映射表时，修改 `ml/tools/build_emoji_map.py` 并重新生成 `config/emoji_map.tsv`，遵循纯 Emoji、单键最多 3 项及英文停用词过滤策略。
@@ -32,7 +32,7 @@
   - `macos/Sources/MixedInputEngine/` 托管 `EngineRuntime`，将 CoreML 神经解码/重打分、`MmapLexicon`、`UserMemory`（SQLite）、`InputSessionHost` 与 `WorkspaceHotwordService` 完全隔离在 `MixedInputEngine.xpc` 进程内。
   - `macos/Sources/MixedCore/` 承载全部可复用的跨目标核心逻辑，并通过 `MACH_O_TYPE: staticlib` 静态链接到 App、XPC 与 `MixedInputManager`。
 - **XPC 通信协议**：`macos/Sources/MixedCore/XPC/EngineXPCProtocol.swift` 采用 JSON 编码的 `Data` 载荷与 `MixedInputEngineXPC.protocolVersion` 版本号；修改线协议结构时必须同步更新调用双方并全量重装外壳。
-- **两阶段流式解码与兜底边界**：`NeuralEngine` 负责一阶段流式解码（`decoder.mlmodelc`）+ 二阶段 Packed-Trie 语境重打分（`NeuralRescorer` / `rescorer.mlmodelc`），`LexiconEngine` / `LexiconFallbackDecoder` 负责单键声母、奇数前缀、超长回退与深度翻页。
+- **流式神经解码与兜底边界**：`NeuralEngine` 负责流式神经解码（`decoder.mlmodelc`）+ Packed-Trie 语境重打分（`NeuralRescorer` / `rescorer.mlmodelc`），`LexiconEngine` / `LexiconFallbackDecoder` 负责单键声母、奇数前缀、超长回退与深度翻页。
 - **零污染记忆约束**：由超时降级产生的候选（`CandidatePresentationState.isFallbackOnly == true`）严禁写入或污染 `UserMemory`。
 
 ## 跨语言契约与实现约束

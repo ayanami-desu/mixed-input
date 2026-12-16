@@ -1,7 +1,7 @@
 # 纯中文输入精度横向评测报告：MixedInput（Hunyuan-0.5B）vs. Rime 开源生态（雾凇 / 万象 v18.4.1）
 
 > **评测日期**：2026-12-16  
-> **评测版本**：MixedInput `eb1856d`（裁剪版 Hunyuan-0.5B + 外置 `rescorer_embed.bin` + 34M Stage-1 流式解码，本地 ANE）  
+> **评测版本**：MixedInput `eb1856d`（裁剪版 Hunyuan-0.5B + 外置 `rescorer_embed.bin` + 34M 流式神经解码器，本地 ANE）  
 > **对手版本**：`rime-ice`（最新 `main`）、`rime-wanxiang-base v18.4.1`、`wanxiang-lts-zh-hans.gram`（366 MiB）  
 > **测试环境**：Apple M1 Pro / macOS 27.3 / `librime 1.18.0`（含 `librime-octagram`、`librime-lua`）
 
@@ -124,7 +124,7 @@
    - Octagram 语法模型的最大搭配窗口为 6 字，超过窗口即退化为局部高频词；本地裁剪版 `Hunyuan-0.5B` 能够看见完整句法框架与跨子句语义，在非 IT 领域（+7.4 pp）、新科技（+12.1 pp）和维基百科（+14.9 pp）上拉开显著代差。
 2. **多整句候选带来极高的 Top-5 兜底率（87.9% vs. 71.5%）**：
    - Rime 单句解码默认仅在候选 #1 给出完整整句，候选 #2–#5 多为前缀短词，一旦整句错一字往往需要分段选词；
-   - `MixedInput` 经由 Stage-1 神经解码 + Stage-2 重打分输出多条完整备选整句，Top-5 命中率比 Top-1 高出 8–10 pp，单次数字键选词即可挽回。
+   - `MixedInput` 经由流式神经解码 + 语境重打分输出多条完整备选整句，Top-5 命中率比 Top-1 高出 8–10 pp，单次数字键选词即可挽回。
 3. **跨句上下文增益**：
    - 在有前文上下文的 `sealed_ood_cn`（+2.6 pp，至 80.8%）与 `wild_blind_cn`（+2.7 pp，至 80.0%）上，前文语义进一步压低 CER（如 `non_it_domain` Top-1 达 88.9%，`wiki_encyclopedia` 达 70.7%），这是纯单句无状态 Rime 难以具备的能力。
 

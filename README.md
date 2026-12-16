@@ -1,6 +1,6 @@
 # MixedInput
 
-面向 macOS（Apple Silicon）的原生无切换中英混输输入法，默认内置**小鹤双拼**，基于 **薄外壳 + XPC 独立引擎隔离 + CoreML ANE 端侧两阶段神经流式引擎（`NeuralEngine`）+ 轻量词典兜底（`LexiconEngine` / `LexiconFallbackDecoder`）** 架构。
+面向 macOS（Apple Silicon）的原生无切换中英混输输入法，默认内置**小鹤双拼**，基于 **薄外壳 + XPC 独立引擎隔离 + CoreML ANE 端侧神经流式引擎（`NeuralEngine`）+ 轻量词典兜底（`LexiconEngine` / `LexiconFallbackDecoder`）** 架构。
 
 > 历史归档：旧版单进程词图架构（Legacy Lattice，含原词图解码器、万象 `.gram`、`en_lm.bin` 与 `CandidateReranker`）完整快照已保留在 Git Tag `v2-lattice-archive`。
 
@@ -10,7 +10,7 @@
 - **进程隔离与零断联热更新**：
   - `MixedInputApp`（薄外壳）仅负责 IMK 协议、7 槽位复用候选窗、快捷键与前台上下文采集，不承载任何重型词库或模型，崩溃率趋近于零；
   - `MixedInputEngine.xpc`（独立引擎进程）承载 `NeuralEngine`、零拷贝 `MmapLexicon`（`lexicon.bin`）、`UserMemory`（`user.sqlite`）与 Echo-First 异步会话状态机，支持 `bash scripts/hot_update_engine.sh` 零断联热更新、`--models-only` 同步重载校验及 `--models-staging <dir>` 版本化原子切换与失败自动回滚；
-  - `NeuralEngine` 采用两阶段端侧 CoreML ANE 架构：一阶段为双分桶（`f_64` / `f_128`）流式神经解码器（`decoder.mlmodelc` + 零拷贝 `MmapDecoderLexicon`），二阶段为裁剪版 **Hunyuan-0.5B** 纯 ANE Packed-Trie 语境重打分器（`rescorer.mlmodelc`，默认 `48:32` 单分桶，配合外置零拷贝 INT8 词向量表 `rescorer_embed.bin` 与 mmap BPE 分词器 `rescorer_tokenizer.json`），采用 Echo-First 即时回显与异步 ANE 解码；并由轻量 `LexiconEngine`（内部使用 `LexiconFallbackDecoder`）兜底单键声母、拼写纠错、奇数前缀、深度翻页补全与无模型环境下的独立运行。
+  - `NeuralEngine` 采用端侧 CoreML ANE 架构：由双分桶（`f_64` / `f_128`）流式神经解码器（`decoder.mlmodelc` + 零拷贝 `MmapDecoderLexicon`）与裁剪版 **Hunyuan-0.5B** 纯 ANE Packed-Trie 语境重打分器（`rescorer.mlmodelc`，默认 `48:32` 单分桶，配合外置零拷贝 INT8 词向量表 `rescorer_embed.bin` 与 mmap BPE 分词器 `rescorer_tokenizer.json`）协同完成解码与重排，采用 Echo-First 即时回显与异步 ANE 推理；并由轻量 `LexiconEngine`（内部使用 `LexiconFallbackDecoder`）兜底单键声母、拼写纠错、奇数前缀、深度翻页补全与无模型环境下的独立运行。
 - **熟词记忆与渐进式前缀选词**：
   - `UserMemory`（`user.sqlite`）持久化记录个人词频、上下文边际与遗忘列表，单次改选即刻生效，自动记忆 2–8 字用户自造词，后台串行异步写盘零阻塞；
   - 长串输入严格按消耗编码长度降序展示候选（完整句 → 长前缀 → 短前缀 → 单字），流式单调性 100%，支持逐段选词。
@@ -79,4 +79,4 @@ bash scripts/deploy_app.sh
 本项目采用**代码与模型权重分层授权**：
 
 - **源代码与配置**：以 **GPL-3.0** 协议开源，详见 [LICENSE](LICENSE)；第三方词库与 Emoji 数据署名见 [NOTICE](NOTICE)（集成 [rime-ice（雾凇拼音，GPL-3.0）](https://github.com/iDvel/rime-ice)、[rime-wanxiang（万象拼音，CC BY 4.0）](https://github.com/amzxyz/rime_wanxiang) 与 Emojibase / Emojilib）。
-- **端侧神经模型权重（独立授权，不适用 GPL-3.0）**：详见 [MODEL_LICENSE.md](MODEL_LICENSE.md)。其中二阶段语境重排模型基于 `tencent/Hunyuan-0.5B` 裁剪微调（Built with Tencent Hunyuan），遵循 **Tencent Hunyuan Community License Agreement**；一阶段自研流式解码器采用 **Apache-2.0** 协议发布。
+- **端侧神经模型权重（独立授权，不适用 GPL-3.0）**：详见 [MODEL_LICENSE.md](MODEL_LICENSE.md)。其中语境重排模型基于 `tencent/Hunyuan-0.5B` 裁剪微调（Built with Tencent Hunyuan），遵循 **Tencent Hunyuan Community License Agreement**；自研流式解码器采用 **Apache-2.0** 协议发布。

@@ -17,7 +17,7 @@ Pretrained / fine-tuned neural model weights distributed separately via
 GitHub Releases (`mixedinput-neural-models.tar.gz`) are NOT licensed
 under GPL-3.0. See MODEL_LICENSE.md for full details:
 
-- Stage-2 Contextual Rescorer (`rescorer.mlmodelc`, `rescorer_embed.bin`,
+- Contextual Rescorer (`rescorer.mlmodelc`, `rescorer_embed.bin`,
   `rescorer_tokenizer.json`):
   Built with Tencent Hunyuan (`tencent/Hunyuan-0.5B`).
   Governed by the Tencent Hunyuan Community License Agreement:
@@ -26,7 +26,7 @@ under GPL-3.0. See MODEL_LICENSE.md for full details:
   commercial use above 100M MAU requires a separate license from Tencent;
   outputs/weights may not be used to train competing AI models.)
 
-- Stage-1 Streaming Decoder (`decoder.mlmodelc`, `decoder_lexicon.bin`,
+- Streaming Decoder (`decoder.mlmodelc`, `decoder_lexicon.bin`,
   `decoder_vocab.json`, `calibrator.json`):
   Trained from scratch for MixedInput and released under the Apache
   License 2.0 (see MODEL_LICENSE.md).

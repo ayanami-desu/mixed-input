@@ -4,7 +4,7 @@ The neural model weights distributed via MixedInput GitHub Releases
 (`mixedinput-neural-models.tar.gz`) are licensed **separately** from the
 MixedInput source code repository (which is licensed under GPL-3.0).
 
-## 1. Stage-2 Contextual Rescorer (`rescorer.mlmodelc`, `rescorer_embed.bin`, `rescorer_tokenizer.json`)
+## 1. Contextual Rescorer (`rescorer.mlmodelc`, `rescorer_embed.bin`, `rescorer_tokenizer.json`)
 
 **Built with Tencent Hunyuan.**
 
@@ -22,7 +22,7 @@ Key obligations and restrictions under the Tencent Hunyuan Community License Agr
 - **Model training restriction**: You may not use the model, its derivatives, or its outputs to improve or train other competing large language models outside the Tencent Hunyuan family.
 - **Redistribution**: Any redistribution of these model files or derivatives must include this notice and a copy/link to the Tencent Hunyuan Community License Agreement.
 
-## 2. Stage-1 Streaming Decoder & Calibration Assets (`decoder.mlmodelc`, `decoder_lexicon.bin`, `decoder_vocab.json`, `calibrator.json`, `manifest.json`)
+## 2. Streaming Decoder & Calibration Assets (`decoder.mlmodelc`, `decoder_lexicon.bin`, `decoder_vocab.json`, `calibrator.json`, `manifest.json`)
 
 These assets were trained from scratch for MixedInput without any third-party pretrained LLM weights and are released under the **Apache License, Version 2.0**:
 
