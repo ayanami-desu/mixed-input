@@ -1,0 +1,33 @@
+{
+  "fill" : {
+    "linear-gradient" : [
+      "srgb:0.02000,0.58000,0.99000,1.00000",
+      "srgb:0.12500,0.16500,0.82000,1.00000"
+    ]
+  },
+  "groups" : [
+    {
+      "layers" : [
+        {
+          "image-name" : "Ribbon.svg",
+          "name" : "Ribbon"
+        }
+      ],
+      "shadow" : { "kind" : "neutral", "opacity" : 0.45 },
+      "translucency" : { "enabled" : true, "value" : 0.5 }
+    },
+    {
+      "layers" : [
+        {
+          "image-name" : "Caret.svg",
+          "name" : "Caret"
+        }
+      ],
+      "shadow" : { "kind" : "neutral", "opacity" : 0.5 },
+      "translucency" : { "enabled" : true, "value" : 0.25 }
+    }
+  ],
+  "supported-platforms" : {
+    "squares" : "shared"
+  }
+}

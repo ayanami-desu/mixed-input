@@ -63,6 +63,9 @@ targets:
           - Resources/**
       - path: Sources/MixedInputApp/Resources/icon_zh.pdf
         buildPhase: resources
+      - path: MixedInput.icon
+        buildPhase: resources
+        type: file
       - path: Sources/MixedInputApp/Resources/zh-Hans.lproj
         buildPhase: resources
         type: folder
@@ -94,6 +97,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.mixedinput.inputmethod.MixedInput
+        ASSETCATALOG_COMPILER_APPICON_NAME: MixedInput
         SWIFT_VERSION: "6.0"
         ARCHS: arm64
         INFOPLIST_FILE: Sources/MixedInputApp/Info.plist
@@ -114,12 +118,16 @@ targets:
       - path: Sources/MixedInputManager
         excludes:
           - Info.plist
+      - path: MixedInput.icon
+        buildPhase: resources
+        type: file
     dependencies:
       - target: MixedCore
         embed: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.mixedinput.inputmethod.MixedInputManager
+        ASSETCATALOG_COMPILER_APPICON_NAME: MixedInput
         SWIFT_VERSION: "6.0"
         ARCHS: arm64
         INFOPLIST_FILE: Sources/MixedInputManager/Info.plist

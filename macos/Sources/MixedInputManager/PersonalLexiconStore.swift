@@ -12,15 +12,15 @@ enum ManagerTab: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .stats: return "个人词频"
-        case .hotwords: return "自定义常用词"
+        case .hotwords: return "常用词"
         case .models: return "神经模型"
         }
     }
 
     var systemImage: String {
         switch self {
-        case .stats: return "chart.bar.xaxis"
-        case .hotwords: return "star.bubble"
+        case .stats: return "chart.bar.fill"
+        case .hotwords: return "star.fill"
         case .models: return "cpu"
         }
     }
@@ -307,14 +307,14 @@ final class PersonalLexiconStore: ObservableObject {
             let existing = hotwords[existingIdx]
             hotwords[existingIdx] = HotwordItem(id: existing.id, text: cleanedText, aliases: aliases, weight: existing.weight)
             saveHotwords()
-            showTransientBanner("已更新常用词「\(cleanedText)」，已自动生效")
+            showTransientBanner("已更新「\(cleanedText)」")
             return true
         }
 
         hotwords.insert(HotwordItem(text: cleanedText, aliases: aliases, weight: 220), at: 0)
         hotwordPageIndex = 0
         saveHotwords()
-        showTransientBanner("已添加「\(cleanedText)」，已自动生效")
+        showTransientBanner("已添加「\(cleanedText)」")
         return true
     }
 
@@ -326,14 +326,14 @@ final class PersonalLexiconStore: ObservableObject {
         hotwords[idx].text = cleanedText
         hotwords[idx].aliases = aliases
         saveHotwords()
-        showTransientBanner("已保存「\(cleanedText)」，已自动生效")
+        showTransientBanner("已保存「\(cleanedText)」")
     }
 
     func deleteHotword(_ item: HotwordItem) {
         hotwords.removeAll { $0.id == item.id }
         clampHotwordPageIndex()
         saveHotwords()
-        showTransientBanner("已删除「\(item.text)」，已自动生效")
+        showTransientBanner("已删除「\(item.text)」")
     }
 
     private func clampHotwordPageIndex() {

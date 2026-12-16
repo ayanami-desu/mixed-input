@@ -77,43 +77,34 @@ struct ModelManagerView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 14) {
                 statusCard
                 downloadActionCard
-                advancedOptionsCard
                 licenseNoteCard
             }
-            .padding(20)
-        }
-        .onAppear {
-            modelStore.refreshStatus()
+            .padding(.horizontal, 18)
+            .padding(.vertical, 14)
         }
     }
 
     private var statusCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 10) {
-                Image(systemName: modelStore.installedInfo.isInstalled ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
-                    .font(.system(size: 22))
-                    .foregroundStyle(modelStore.installedInfo.isInstalled ? .green : .orange)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(modelStore.installedInfo.isInstalled ? "端侧神经模型已安装" : "尚未安装端侧神经模型")
+        let info = modelStore.installedInfo
+        return VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                Image(systemName: info.isInstalled ? "checkmark.circle.fill" : "arrow.down.circle")
+                    .font(.title)
+                    .foregroundStyle(info.isInstalled ? Color.green : .accentColor)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(info.isInstalled ? "神经模型已安装" : "尚未安装神经模型")
                         .font(.headline)
-                    Text(
-                        modelStore.installedInfo.isInstalled
-                            ? (modelStore.installedInfo.hasRescorer
-                                ? "两阶段神经引擎（流式解码 + 语境重排）已就绪"
-                                : "一阶段神经解码已就绪（未检测到二阶段重排模型）")
-                            : "当前运行于纯词典模式；点击下方按钮即可一键从 GitHub 下载并启用完整神经引擎"
-                    )
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    Text(info.isInstalled
+                         ? (info.hasRescorer ? "已安装流式解码和语境重排模型。" : "仅安装了流式解码模型，缺少语境重排模型。")
+                         : "当前使用词典模式。安装模型后可在本机解码并按语境调整候选顺序。")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
                 }
-
                 Spacer()
-
-                if modelStore.installedInfo.isInstalled {
+                if info.isInstalled {
                     Button {
                         modelStore.revealModelsFolderInFinder()
                     } label: {
@@ -129,13 +120,13 @@ struct ModelManagerView: View {
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
                     if let dec = modelStore.installedInfo.decoderVersion {
                         GridRow {
-                            Text("一阶段解码器").foregroundStyle(.secondary)
+                            Text("流式解码").foregroundStyle(.secondary)
                             Text(dec).font(.system(.callout, design: .monospaced))
                         }
                     }
                     if let resc = modelStore.installedInfo.rescorerVersion {
                         GridRow {
-                            Text("二阶段重排器").foregroundStyle(.secondary)
+                            Text("语境重排").foregroundStyle(.secondary)
                             Text(resc).font(.system(.callout, design: .monospaced))
                         }
                     }
@@ -146,57 +137,46 @@ struct ModelManagerView: View {
                         }
                     }
                     GridRow {
-                        Text("本地占用").foregroundStyle(.secondary)
+                        Text("磁盘占用").foregroundStyle(.secondary)
                         Text(formatBytes(Int64(modelStore.installedInfo.totalSizeBytes)))
                             .font(.callout)
                     }
                 }
                 .font(.callout)
+                .textSelection(.enabled)
             }
         }
-        .padding(16)
-        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
+        .padding(20)
+        .managerCard()
     }
 
     private var downloadActionCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("一键下载与原子安装")
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 18) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Label("下载与安装", systemImage: "shippingbox")
                         .font(.headline)
-                    Text("自动从 GitHub Releases 拉取模型包，完成 SHA-256 完整性校验、原子切换并热重载引擎（无需重启输入法）。")
+                    Text("下载后自动校验模型文件并切换版本，无需重启输入法。")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-            }
-
-            stageProgressSection
-
-            HStack(spacing: 10) {
                 if modelStore.isBusy {
-                    Button(role: .destructive) {
-                        modelStore.cancelDownload()
-                    } label: {
-                        Label("取消下载", systemImage: "xmark.circle")
-                    }
-                    .buttonStyle(.bordered)
+                    Button("取消下载", systemImage: "xmark", action: modelStore.cancelDownload)
+                        .buttonStyle(.glass)
                 } else {
-                    Button {
-                        modelStore.startDownload()
-                    } label: {
-                        Label(
-                            modelStore.installedInfo.isInstalled ? "重新下载并更新模型" : "从 GitHub 一键下载并安装模型",
-                            systemImage: "arrow.down.circle.fill"
-                        )
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
+                    Button(modelStore.installedInfo.isInstalled ? "重新下载并安装" : "下载并安装",
+                           systemImage: "arrow.down.circle", action: modelStore.startDownload)
+                        .buttonStyle(.glassProminent)
+                        .controlSize(.large)
                 }
             }
+            stageProgressSection
+            Divider()
+            downloadSource
         }
-        .padding(16)
-        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
+        .padding(20)
+        .managerCard()
     }
 
     @ViewBuilder
@@ -209,7 +189,7 @@ struct ModelManagerView: View {
             VStack(alignment: .leading, spacing: 6) {
                 ProgressView()
                     .progressViewStyle(.linear)
-                Text("正在连接 GitHub Releases…")
+                Text("正在连接下载源…")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -244,13 +224,13 @@ struct ModelManagerView: View {
             indeterminateProgress("正在安全解压模型包…")
 
         case .verifyingManifest:
-            indeterminateProgress("正在校验 manifest.json 资产完整性…")
+            indeterminateProgress("正在校验模型文件…")
 
         case .installing:
-            indeterminateProgress("正在原子写入并切换版本软链…")
+            indeterminateProgress("正在切换模型版本…")
 
         case .reloadingEngine:
-            indeterminateProgress("正在热重载 MixedInputEngine（无需重启输入法）…")
+            indeterminateProgress("正在重新加载输入引擎…")
 
         case .completed(_, let liveReloaded):
             HStack(spacing: 8) {
@@ -258,8 +238,8 @@ struct ModelManagerView: View {
                     .foregroundStyle(.green)
                 Text(
                     liveReloaded
-                        ? "模型安装完成并已热重载生效，可以直接打字体验！"
-                        : "模型安装完成！下次切换至 MixedInput 打字时将自动启用端侧神经引擎。"
+                        ? "模型已安装并生效。"
+                        : "模型已安装，下次切换到 MixedInput 时生效。"
                 )
                 .font(.callout)
             }
@@ -285,7 +265,7 @@ struct ModelManagerView: View {
                         .font(.callout)
                         .textSelection(.enabled)
                 }
-                Text("提示：如果直连 GitHub 较慢或超时，可展开下方「高级选项」填入镜像直链后重试。")
+                Text("如果连接超时，可在「下载源」中更换镜像地址后重试。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -305,10 +285,10 @@ struct ModelManagerView: View {
         }
     }
 
-    private var advancedOptionsCard: some View {
-        DisclosureGroup("高级选项（自定义下载地址 / 镜像源）", isExpanded: $modelStore.showAdvancedOptions) {
+    private var downloadSource: some View {
+        DisclosureGroup(isExpanded: $modelStore.showAdvancedOptions) {
             VStack(alignment: .leading, spacing: 8) {
-                Text("模型压缩包直链（默认指向 GitHub Releases 最新版本）：")
+                Text("填写模型压缩包的直链。留空时使用 GitHub Releases 最新版本。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 HStack(spacing: 8) {
@@ -325,17 +305,25 @@ struct ModelManagerView: View {
                 }
             }
             .padding(.top, 8)
+        } label: {
+            HStack {
+                Label("下载源", systemImage: "network")
+                Spacer()
+                let url = modelStore.downloadURLText.trimmingCharacters(in: .whitespacesAndNewlines)
+                Text(url.isEmpty || url == NeuralModelInstaller.defaultLatestReleaseURLString
+                     ? "GitHub Releases" : (URL(string: url)?.host ?? "自定义地址"))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
         }
-        .padding(14)
-        .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 10))
     }
 
     private var licenseNoteCard: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("模型许可说明")
+            Label("模型许可", systemImage: "doc.text")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
-            Text("二阶段语境重排模型基于 Tencent Hunyuan-0.5B 裁剪微调（Built with Tencent Hunyuan），独立适用 Tencent Hunyuan Community License Agreement（不含欧盟、英国与韩国地区使用权）；一阶段自研解码器适用 Apache-2.0 协议。")
+            Text("流式解码器采用 Apache-2.0 许可。语境重排模型基于 Tencent Hunyuan-0.5B 裁剪微调（Built with Tencent Hunyuan），单独适用 Tencent Hunyuan Community License Agreement，不包含欧盟、英国和韩国地区的使用权。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

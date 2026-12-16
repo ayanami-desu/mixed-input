@@ -48,15 +48,17 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
         hostingController.sizingOptions = []
 
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 860, height: 660),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            contentRect: .zero,
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         win.contentViewController = hostingController
         win.title = "MixedInput 管理中心"
-        win.setContentSize(NSSize(width: 860, height: 660))
+        win.titleVisibility = .hidden
+        win.titlebarAppearsTransparent = true
         win.minSize = NSSize(width: 780, height: 580)
+        win.setContentSize(NSSize(width: 920, height: 720))
         win.center()
         win.isReleasedWhenClosed = false
         win.makeKeyAndOrderFront(nil)
@@ -122,7 +124,7 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
 
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "退出 MixedInput 个人词库", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: "退出 MixedInput 管理中心", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appMenuItem.submenu = appMenu
         mainMenu.addItem(appMenuItem)
 

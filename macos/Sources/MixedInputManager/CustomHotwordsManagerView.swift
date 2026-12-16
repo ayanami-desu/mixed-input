@@ -58,8 +58,6 @@ struct CustomHotwordsManagerView: View {
     @State private var newWordText = ""
     @State private var newAliasesText = ""
     @State private var editingItem: HotwordItem?
-    @State private var editWordText = ""
-    @State private var editAliasesText = ""
 
     private var searchBinding: Binding<String> {
         Binding(
@@ -76,70 +74,47 @@ struct CustomHotwordsManagerView: View {
         let page = store.hotwordPage
 
         VStack(spacing: 14) {
-            // Friendly intro + quick add bar
-            VStack(alignment: .leading, spacing: 10) {
-                Text("为常用的专有名词、中文短语或中英混合词条添加固定词条（如 PyTorch、小鹤双拼、Claude模型）。中文/混合词条留空触发码时会自动按小鹤双拼触发，保存后立即生效。")
+            VStack(alignment: .leading, spacing: 12) {
+                Label("添加常用词", systemImage: "star.fill")
+                    .font(.headline)
+                HStack(alignment: .bottom, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("词条").font(.callout.weight(.medium))
+                        TextField("例如：小鹤双拼", text: $newWordText)
+                    }
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("触发码（可选）").font(.callout.weight(.medium))
+                        TextField("多个触发码用逗号分隔", text: $newAliasesText)
+                    }
+                    Button("添加", systemImage: "plus", action: submitNewHotword)
+                        .buttonStyle(.glassProminent)
+                        .disabled(newWordText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.large)
+                .onSubmit { submitNewHotword() }
+                Text("留空时，中文和中英混排使用小鹤双拼，英文使用小写。添加同名词条会更新触发码。")
                     .font(.callout)
                     .foregroundStyle(.secondary)
-
-                HStack(spacing: 10) {
-                    TextField("词条（如 PyTorch、小鹤双拼、Claude模型）", text: $newWordText)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 240)
-                        .onSubmit { submitNewHotword() }
-
-                    TextField("自定义触发码（可选，留空自动按小写/小鹤双拼触发，多个用逗号分隔）", text: $newAliasesText)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit { submitNewHotword() }
-
-                    Button("添加") {
-                        submitNewHotword()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(newWordText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
             }
-            .padding(14)
-            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
+            .padding(18)
+            .managerCard()
             .padding(.horizontal, 18)
             .padding(.top, 14)
 
-            // Search + count bar
             HStack {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.secondary)
-                    TextField("搜索常用词或触发码…", text: searchBinding)
-                        .textFieldStyle(.plain)
-                    if !store.hotwordSearchText.isEmpty {
-                        Button {
-                            store.updateHotwordSearch("")
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
-                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
-                .frame(maxWidth: 260)
-
+                ManagerSearchField(prompt: "搜索常用词或触发码", text: searchBinding)
+                    .frame(maxWidth: 260)
                 Spacer()
-
-                Text("共 \(store.hotwords.count) 条 · 修改即时生效")
+                Label("保存后立即生效", systemImage: "bolt.fill")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
             .padding(.horizontal, 18)
 
-            // Clean scrollable & paginated list (without nested horizontal ScrollViews)
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
-                    Text("显示词条")
+                    Text("词条")
                         .frame(width: 220, alignment: .leading)
                     Text("触发码")
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -159,7 +134,7 @@ struct CustomHotwordsManagerView: View {
                         Image(systemName: "star.bubble")
                             .font(.title2)
                             .foregroundStyle(.tertiary)
-                        Text(store.hotwords.isEmpty ? "还没有自定义常用词，可在上方直接添加" : "没有找到匹配的常用词")
+                        Text(store.hotwords.isEmpty ? "还没有常用词，在上方添加第一条" : "没有匹配的常用词")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     }
@@ -178,8 +153,6 @@ struct CustomHotwordsManagerView: View {
                                         item: item,
                                         onEdit: {
                                             editingItem = item
-                                            editWordText = item.text
-                                            editAliasesText = item.aliases.joined(separator: ", ")
                                         },
                                         onDelete: {
                                             store.deleteHotword(item)
@@ -217,49 +190,21 @@ struct CustomHotwordsManagerView: View {
                 )
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .managerCard()
             .padding(.horizontal, 18)
             .padding(.bottom, 16)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .sheet(item: $editingItem) { item in
-            VStack(alignment: .leading, spacing: 14) {
-                Text("编辑常用词")
-                    .font(.headline)
-
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("显示词条")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    TextField("例如 PyTorch", text: $editWordText)
-                        .textFieldStyle(.roundedBorder)
+            HotwordEditSheet(
+                item: item,
+                onCancel: { editingItem = nil },
+                onSave: { word, aliasesRaw in
+                    store.updateHotword(id: item.id, text: word, aliasesRaw: aliasesRaw)
+                    editingItem = nil
                 }
-
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("触发码（可选，多个用逗号分隔）")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    TextField("例如 pytorch, torch", text: $editAliasesText)
-                        .textFieldStyle(.roundedBorder)
-                }
-
-                HStack {
-                    Spacer()
-                    Button("取消") {
-                        editingItem = nil
-                    }
-                    Button("保存") {
-                        store.updateHotword(id: item.id, text: editWordText, aliasesRaw: editAliasesText)
-                        editingItem = nil
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(editWordText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-            .padding(20)
-            .frame(width: 380)
+            )
+            .id(item.id)
         }
     }
 
@@ -268,6 +213,73 @@ struct CustomHotwordsManagerView: View {
             newWordText = ""
             newAliasesText = ""
         }
+    }
+}
+
+private struct HotwordEditSheet: View {
+    let item: HotwordItem
+    let onCancel: () -> Void
+    let onSave: (String, String) -> Void
+
+    @State private var wordText: String
+    @State private var aliasesText: String
+
+    init(
+        item: HotwordItem,
+        onCancel: @escaping () -> Void,
+        onSave: @escaping (String, String) -> Void
+    ) {
+        self.item = item
+        self.onCancel = onCancel
+        self.onSave = onSave
+        _wordText = State(initialValue: item.text)
+        _aliasesText = State(initialValue: item.aliases.joined(separator: ", "))
+    }
+
+    private var canSave: Bool {
+        !wordText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Label("编辑常用词", systemImage: "pencil")
+                .font(.headline)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("词条")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                TextField("例如 PyTorch", text: $wordText)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit(saveIfValid)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("触发码（可选，多个用逗号分隔）")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                TextField("例如 pytorch, torch", text: $aliasesText)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit(saveIfValid)
+            }
+
+            HStack {
+                Spacer()
+                Button("取消", action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+                Button("保存", action: saveIfValid)
+                    .buttonStyle(.glassProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!canSave)
+            }
+        }
+        .padding(20)
+        .frame(width: 380)
+    }
+
+    private func saveIfValid() {
+        guard canSave else { return }
+        onSave(wordText, aliasesText)
     }
 }
 
@@ -281,6 +293,7 @@ struct HotwordTableRow: View {
             Text(item.text)
                 .font(.body.weight(.medium))
                 .lineLimit(1)
+                .help(item.text)
                 .truncationMode(.tail)
                 .frame(width: 220, alignment: .leading)
 
@@ -295,6 +308,8 @@ struct HotwordTableRow: View {
                         .font(.system(size: 12, design: .monospaced))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                        .frame(maxWidth: 290)
+                        .help(alias)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
                         .background(Color.primary.opacity(0.055), in: Capsule())
@@ -303,18 +318,15 @@ struct HotwordTableRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             HStack(spacing: 10) {
-                Button("编辑", action: onEdit)
-                    .buttonStyle(.borderless)
-                    .font(.caption)
-
-                Button(action: onDelete) {
-                    Image(systemName: "trash")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.borderless)
-                .help("删除该常用词")
+                Button("编辑常用词", systemImage: "pencil", action: onEdit)
+                    .labelStyle(.iconOnly)
+                    .help("编辑常用词")
+                Button("删除常用词", systemImage: "trash", action: onDelete)
+                    .labelStyle(.iconOnly)
+                    .foregroundStyle(.secondary)
+                    .help("删除常用词")
             }
+            .buttonStyle(.borderless)
             .frame(width: 84, alignment: .trailing)
         }
     }

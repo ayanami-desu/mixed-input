@@ -33,20 +33,15 @@ struct PersonalFrequencyDashboardView: View {
     }
 
     var body: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 12) {
             kpiCardRow
-                .padding(.horizontal, 18)
-                .padding(.top, 14)
-
             if store.summary.activeWordCount > 0 {
                 chartsRow
-                    .padding(.horizontal, 18)
             }
-
             tableSection
-                .padding(.horizontal, 18)
-                .padding(.bottom, 16)
         }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 14)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .alert("清空全部个人词频？", isPresented: $showClearConfirm) {
             Button("取消", role: .cancel) {}
@@ -62,26 +57,26 @@ struct PersonalFrequencyDashboardView: View {
         HStack(spacing: 12) {
             StatCard(
                 title: "已学习词条",
-                value: "\(store.summary.activeWordCount)",
+                value: store.summary.activeWordCount,
                 icon: "text.book.closed.fill",
                 tint: .blue
             )
             StatCard(
-                title: "累计选词次数",
-                value: "\(store.summary.totalSelections)",
+                title: "累计选词",
+                value: store.summary.totalSelections,
                 icon: "hand.tap.fill",
                 tint: .indigo
             )
             StatCard(
-                title: "语境习惯记忆",
-                value: "\(store.summary.contextMemoryCount)",
-                icon: "brain.head.profile",
+                title: "语境记忆",
+                value: store.summary.contextMemoryCount,
+                icon: "text.bubble.fill",
                 tint: .teal
             )
             StatCard(
-                title: "已降权/遗忘",
-                value: "\(store.summary.demotedWordCount)",
-                icon: "eye.slash.fill",
+                title: "已降权词条",
+                value: store.summary.demotedWordCount,
+                icon: "arrow.down.circle.fill",
                 tint: .orange
             )
         }
@@ -91,10 +86,9 @@ struct PersonalFrequencyDashboardView: View {
         HStack(spacing: 12) {
             TopWordsBarChartCard(entries: store.summary.topWords)
 
-            // Right: Language composition donut chart
             VStack(alignment: .leading, spacing: 8) {
-                Text("词条语言构成")
-                    .font(.subheadline.weight(.semibold))
+                Label("语言分布", systemImage: "chart.pie.fill")
+                    .font(.headline)
 
                 HStack(spacing: 12) {
                     LanguageDonutChart(slices: store.languageDistribution)
@@ -103,6 +97,9 @@ struct PersonalFrequencyDashboardView: View {
                                 Text("\(store.summary.activeWordCount)")
                                     .font(.system(size: 16, weight: .semibold, design: .rounded))
                                     .monospacedDigit()
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.65)
+                                    .frame(width: 70)
                                 Text("词条")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
@@ -129,39 +126,20 @@ struct PersonalFrequencyDashboardView: View {
                         }
                     }
                 }
-                .frame(height: 186)
+                .frame(height: 168)
                 .frame(maxWidth: .infinity)
             }
             .padding(12)
-            .frame(width: 268)
-            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
+            .frame(width: 288)
+            .managerCard()
         }
     }
 
     private var tableSection: some View {
         VStack(spacing: 8) {
             HStack(spacing: 10) {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.secondary)
-                    TextField("搜索词条或双拼编码…", text: searchBinding)
-                        .textFieldStyle(.plain)
-                    if !store.wordSearchText.isEmpty {
-                        Button {
-                            store.updateWordSearch("")
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
-                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
-                .frame(maxWidth: 230)
+                ManagerSearchField(prompt: "搜索词条或输入码", text: searchBinding)
+                    .frame(maxWidth: 260)
 
                 Picker("筛选", selection: filterBinding) {
                     ForEach(UserWordFilterScope.allCases) { scope in
@@ -169,24 +147,26 @@ struct PersonalFrequencyDashboardView: View {
                     }
                 }
                 .labelsHidden()
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 320)
+                .pickerStyle(.menu)
+                .buttonBorderShape(.capsule)
+                .frame(width: 106)
 
-                Spacer()
-
+                Spacer(minLength: 0)
                 Picker("排序", selection: sortBinding) {
                     ForEach(UserWordSortMode.allCases) { mode in
                         Text(mode.rawValue).tag(mode)
                     }
                 }
                 .labelsHidden()
-                .frame(width: 112)
+                .buttonBorderShape(.capsule)
+                .frame(width: 128)
 
                 Button(role: .destructive) {
                     showClearConfirm = true
                 } label: {
-                    Text("清空全部…")
+                    Label("清空全部…", systemImage: "trash")
                 }
+                .buttonBorderShape(.capsule)
                 .disabled(store.summary.totalWordCount == 0 && store.summary.contextMemoryCount == 0)
             }
 
@@ -197,7 +177,7 @@ struct PersonalFrequencyDashboardView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Text("输入码")
                         .frame(width: 120, alignment: .leading)
-                    Text("使用频次")
+                    Text("选词次数")
                         .frame(width: 150, alignment: .leading)
                     Text("最近使用")
                         .frame(width: 118, alignment: .leading)
@@ -272,9 +252,7 @@ struct PersonalFrequencyDashboardView: View {
                 )
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .managerCard()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -318,9 +296,11 @@ struct WordTableRow: View {
                 Text(item.rawCode)
                     .font(.system(size: 12, design: .monospaced))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .help(item.rawCode)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 4))
+                    .background(Color.primary.opacity(0.055), in: Capsule())
                 Spacer(minLength: 0)
             }
             .frame(width: 120, alignment: .leading)
@@ -367,8 +347,8 @@ struct WordTableRow: View {
                         Text("恢复")
                             .font(.caption)
                     } else {
-                        Image(systemName: "trash")
-                            .font(.caption)
+                        Label("删除词频记录", systemImage: "trash")
+                            .labelStyle(.iconOnly)
                             .foregroundStyle(.secondary)
                     }
                 }
