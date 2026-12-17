@@ -39,6 +39,9 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
     public let loadedCalibratorFromFile: Bool
     public let loadedLexiconBinary: Bool
     public let assetManifestStatus: ModelAssetManifestStatus
+    /// True when the loaded Stage-1 decoder (`v3+`) trained `space_head` strictly on `EN -> EN`
+    /// transitions outside ASCII connectors (`-`, `_`, `.`, `:`).
+    public let usesConditionalEnSpaceHead: Bool
 
     public var rescorerBuckets: [String] {
         rescorer?.loadedBucketNames ?? []
@@ -294,6 +297,14 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
         self.loadedCalibratorFromFile = calLoaded
         self.loadedLexiconBinary = lexLoaded
         self.assetManifestStatus = manifestStatus
+        self.usesConditionalEnSpaceHead = {
+            switch manifestStatus {
+            case .verified(let manifest), .mismatch(let manifest, _):
+                return manifest.decoderVersion.lowercased().contains("v3")
+            case .missing, .invalidFormat:
+                return false
+            }
+        }()
         self.loadedDecoderBuckets = buckets
 
         self.idToTok = vocabFile.id_to_tok
@@ -339,6 +350,7 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
         self.loadedCalibratorFromFile = base.loadedCalibratorFromFile
         self.loadedLexiconBinary = base.loadedLexiconBinary
         self.assetManifestStatus = base.assetManifestStatus
+        self.usesConditionalEnSpaceHead = base.usesConditionalEnSpaceHead
         self.idToTok = base.idToTok
         self.idToFirstScalar = base.idToFirstScalar
         self.tokToID = base.tokToID

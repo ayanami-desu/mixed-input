@@ -307,10 +307,18 @@ public struct CanonicalCasingResolver: Sendable {
         // 5c: Tech proper noun / acronym (`Bun`, `Memcached`, `Slack`, `Webpack`, `Vite`, `Caddy`, `Locust`, `Nginx`, `YAML`, `JS`, `SHA256`, `UTF8`, `CLI`, `Go`, `Pro`)
         if topIsProper && topIsTech {
             // Preserve lowercase CLI / multi-word English phrases (e.g. `docker logs`, `json schema`, `let us go`)
-            // when the token itself is already lowercase and sits adjacent to another lowercase English word.
-            if isAllLowerAlpha(tok) && isAdjacentToLowercaseEnglishWord(pieceIndex: pieceIndex, pieces: pieces) {
+            // when the token itself is already lowercase and sits adjacent to a non-proper lowercase English word,
+            // while still capitalizing adjacent proper tech pairs (`debian linux` -> `Debian Linux`).
+            if isAllLowerAlpha(tok)
+                && isAdjacentToLowercaseNonProperEnglishWord(pieceIndex: pieceIndex, pieces: pieces, mmapLexicon: mmapLexicon)
+            {
                 return tok
             }
+            return canonical
+        }
+
+        // 5d: Non-tech ALL-CAPS proper acronyms (e.g. `PDF`, `DNA`, `CBA`, `NBA`, `USA`)
+        if topIsProper && isAllUpperAlpha(canonical) && canonical.count >= 2 {
             return canonical
         }
 
@@ -353,21 +361,31 @@ public struct CanonicalCasingResolver: Sendable {
         return slice.contains(where: { $0.isASCII && $0.isUppercase }) ? slice : nil
     }
 
-    private static func isAdjacentToLowercaseEnglishWord(pieceIndex: Int, pieces: [TokenPiece]) -> Bool {
-        // Check immediate next ASCII token separated only by ASCII whitespace
+    private static func isAdjacentToLowercaseNonProperEnglishWord(
+        pieceIndex: Int,
+        pieces: [TokenPiece],
+        mmapLexicon: MmapLexicon?
+    ) -> Bool {
+        func isLowerNonProper(_ token: String) -> Bool {
+            guard isAllLowerAlpha(token) else { return false }
+            if let entry = lookupExactMmapEntry(lower: token, mmapLexicon: mmapLexicon),
+               entry.flags.contains(.isProper) && entry.flags.contains(.isTech) {
+                return false
+            }
+            return true
+        }
         if pieceIndex + 2 < pieces.count,
            !pieces[pieceIndex + 1].isAsciiToken,
            pieces[pieceIndex + 1].text.allSatisfy({ $0 == " " }),
            pieces[pieceIndex + 2].isAsciiToken,
-           isAllLowerAlpha(pieces[pieceIndex + 2].text) {
+           isLowerNonProper(pieces[pieceIndex + 2].text) {
             return true
         }
-        // Check immediate previous ASCII token separated only by ASCII whitespace
         if pieceIndex >= 2,
            !pieces[pieceIndex - 1].isAsciiToken,
            pieces[pieceIndex - 1].text.allSatisfy({ $0 == " " }),
            pieces[pieceIndex - 2].isAsciiToken,
-           isAllLowerAlpha(pieces[pieceIndex - 2].text) {
+           isLowerNonProper(pieces[pieceIndex - 2].text) {
             return true
         }
         return false

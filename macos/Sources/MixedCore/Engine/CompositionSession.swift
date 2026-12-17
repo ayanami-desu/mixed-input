@@ -251,7 +251,7 @@ public struct CompositionSession: Sendable, Equatable {
         func addLearned(_ code: String, _ text: String) {
             // Explicit all-uppercase Shift commits (e.g. `JIUI` -> `JIUI`, `JG` -> `JG`) must never
             // pollute lowercase `UserMemory` keys (`jiui` -> `即使`, `jg`).
-            if SafetyPolicy.isExplicitAllUppercaseAscii(code) && text == code {
+            if InputTokenRules.isExplicitAllUppercaseAscii(code) && text == code {
                 return
             }
             let cleanCode = code.lowercased()

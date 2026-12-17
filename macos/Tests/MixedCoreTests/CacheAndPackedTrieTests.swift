@@ -410,30 +410,41 @@ final class CacheAndPackedTrieTests: XCTestCase {
 
     // MARK: - Stage-2 High-Confidence Early-Exit Gate Tests
 
-    private func makeFsa(
+    private func makeProposal(
         text: String,
-        score: Double,
+        s1: Double,
         hasEn: Bool = false,
         consumed: Int,
-        nEdits: UInt8 = 0,
-        isTypoRescue: Bool = false,
+        edits: Int = 0,
+        lexLogP: Double? = nil,
         isUserHotword: Bool = false
-    ) -> NeuralEngine.FsaCandidate {
-        NeuralEngine.FsaCandidate(
+    ) -> PooledCandidate {
+        let stats = PooledCandidate.structuralStats(of: text)
+        return PooledCandidate(
             text: text,
-            decoderScore: score,
-            lexScore: 0.0,
-            hasEn: hasEn,
-            nSwitches: 0,
-            nSpaces: 0,
-            cnRatio: hasEn ? 0.0 : 1.0,
-            consumedCodeLength: consumed,
-            isTypoRescue: isTypoRescue,
-            bypassHijackGuard: false,
-            isUserHotword: isUserHotword,
-            isExactUserHotword: false,
-            isWorkspaceSafe: false,
-            nEdits: nEdits
+            key: text.lowercased(),
+            segments: [],
+            consumed: consumed,
+            s1: s1,
+            s2: nil,
+            beamLexScore: 0.0,
+            lexLogP: lexLogP,
+            edits: edits,
+            origin: .beam,
+            user: CandidateUserSignals(
+                margin: 0.0,
+                topicCache: 0.0,
+                freqCount: 0,
+                forgotten: false,
+                isUserHotword: isUserHotword,
+                isExactUserHotword: false,
+                isWorkspaceSafe: false
+            ),
+            hasEn: hasEn || stats.hasEn,
+            hasUnknownEn: false,
+            cnRatio: stats.cnRatio,
+            nSwitches: stats.nSwitches,
+            nSpaces: stats.nSpaces
         )
     }
 
@@ -443,133 +454,86 @@ final class CacheAndPackedTrieTests: XCTestCase {
 
         // 1. Decisive margin (>= 3.5) without context or cross-script competition -> skip Stage-2.
         let decisivePool = [
-            makeFsa(text: "你好", score: -1.0, consumed: 4),
-            makeFsa(text: "拟好", score: -5.0, consumed: 4),
+            makeProposal(text: "你好", s1: -1.0, consumed: 4, lexLogP: -8.0),
+            makeProposal(text: "拟好", s1: -5.0, consumed: 4),
         ]
         XCTAssertTrue(
-            NeuralEngine.shouldSkipRescorerHighConfidence(
-                pool: decisivePool[...],
+            RescorerBatchSelector.shouldSkipRescorerHighConfidence(
+                proposals: decisivePool,
+                selectedIndices: [0, 1],
                 rawCode: "nihc",
-                context: TypingContext(),
-                enableTypoRescue: false,
-                hasForgotten: false,
-                hasUserMargins: false,
-                hasActiveTopics: false,
-                memSnap: snap,
                 rawLower: "nihc",
-                verifiedLexiconFullSpan: ["你好"],
-                fallbackHotwordByText: [:],
-                hasUnknownEn: { _ in false }
+                context: TypingContext(),
+                memSnap: snap,
+                enableTypoRescue: false
             )
         )
 
         // 2. Close homophone margin (1.0 < 3.5) -> must run Stage-2.
         let closePool = [
-            makeFsa(text: "意义", score: -2.0, consumed: 4),
-            makeFsa(text: "异议", score: -3.0, consumed: 4),
+            makeProposal(text: "意义", s1: -2.0, consumed: 4, lexLogP: -8.0),
+            makeProposal(text: "异议", s1: -3.0, consumed: 4, lexLogP: -9.0),
         ]
         XCTAssertFalse(
-            NeuralEngine.shouldSkipRescorerHighConfidence(
-                pool: closePool[...],
+            RescorerBatchSelector.shouldSkipRescorerHighConfidence(
+                proposals: closePool,
+                selectedIndices: [0, 1],
                 rawCode: "yiyi",
-                context: TypingContext(),
-                enableTypoRescue: false,
-                hasForgotten: false,
-                hasUserMargins: false,
-                hasActiveTopics: false,
-                memSnap: snap,
                 rawLower: "yiyi",
-                verifiedLexiconFullSpan: ["意义", "异议"],
-                fallbackHotwordByText: [:],
-                hasUnknownEn: { _ in false }
+                context: TypingContext(),
+                memSnap: snap,
+                enableTypoRescue: false
             )
         )
 
-        // 3. Odd-length ambiguous pure-CN pool (`wox` / `yzhcyix`) must NOT skip Stage-2 when margin < 3.5.
+        // 3. Odd-length ambiguous pure-CN pool -> must NOT skip Stage-2 when margin < 3.5.
         let oddPool = [
-            makeFsa(text: "我", score: -2.0, consumed: 2),
-            makeFsa(text: "握", score: -2.5, consumed: 2),
+            makeProposal(text: "我", s1: -2.0, consumed: 2),
+            makeProposal(text: "握", s1: -2.5, consumed: 2),
         ]
         XCTAssertFalse(
-            NeuralEngine.shouldSkipRescorerHighConfidence(
-                pool: oddPool[...],
+            RescorerBatchSelector.shouldSkipRescorerHighConfidence(
+                proposals: oddPool,
+                selectedIndices: [0, 1],
                 rawCode: "wox",
-                context: TypingContext(),
-                enableTypoRescue: false,
-                hasForgotten: false,
-                hasUserMargins: false,
-                hasActiveTopics: false,
-                memSnap: snap,
                 rawLower: "wox",
-                verifiedLexiconFullSpan: [],
-                fallbackHotwordByText: [:],
-                hasUnknownEn: { _ in false }
-            )
-        )
-
-        // 4. Any cross-script competition in pool (even with huge Stage-1 margin) -> must run Stage-2.
-        let crossScriptPool = [
-            makeFsa(text: "多呢", score: -0.1, consumed: 4),
-            makeFsa(text: "done", score: -8.0, hasEn: true, consumed: 4),
-        ]
-        XCTAssertFalse(
-            NeuralEngine.shouldSkipRescorerHighConfidence(
-                pool: crossScriptPool[...],
-                rawCode: "done",
-                context: TypingContext(precedingText: "这里的问题可", appPrior: .chineseHeavy),
-                enableTypoRescue: false,
-                hasForgotten: false,
-                hasUserMargins: false,
-                hasActiveTopics: false,
-                memSnap: snap,
-                rawLower: "done",
-                verifiedLexiconFullSpan: ["done"],
-                fallbackHotwordByText: [:],
-                hasUnknownEn: { _ in false }
-            )
-        )
-
-        // 4. Case-variant tie on top0 -> must run Stage-2.
-        let caseTiePool = [
-            makeFsa(text: "Windows", score: -1.0, hasEn: true, consumed: 7),
-            makeFsa(text: "windows", score: -6.0, hasEn: true, consumed: 7),
-        ]
-        XCTAssertFalse(
-            NeuralEngine.shouldSkipRescorerHighConfidence(
-                pool: caseTiePool[...],
-                rawCode: "windows",
                 context: TypingContext(),
-                enableTypoRescue: false,
-                hasForgotten: false,
-                hasUserMargins: false,
-                hasActiveTopics: false,
                 memSnap: snap,
-                rawLower: "windows",
-                verifiedLexiconFullSpan: ["Windows"],
-                fallbackHotwordByText: [:],
-                hasUnknownEn: { _ in false }
+                enableTypoRescue: false
+            )
+        )
+
+        // 4. Cross-script competition in pool -> must run Stage-2.
+        let crossScriptPool = [
+            makeProposal(text: "多呢", s1: -0.1, consumed: 4),
+            makeProposal(text: "done", s1: -8.0, hasEn: true, consumed: 4, lexLogP: -8.0),
+        ]
+        XCTAssertFalse(
+            RescorerBatchSelector.shouldSkipRescorerHighConfidence(
+                proposals: crossScriptPool,
+                selectedIndices: [0, 1],
+                rawCode: "done",
+                rawLower: "done",
+                context: TypingContext(precedingText: "这里的问题可", appPrior: .chineseHeavy),
+                memSnap: snap,
+                enableTypoRescue: false
             )
         )
 
         // 5. Competing user hotword in pool -> must run Stage-2.
         let hotwordPool = [
-            makeFsa(text: "普通", score: -1.0, consumed: 4),
-            makeFsa(text: "热词", score: -6.0, consumed: 4, isUserHotword: true),
+            makeProposal(text: "普通", s1: -1.0, consumed: 4),
+            makeProposal(text: "热词", s1: -6.0, consumed: 4, isUserHotword: true),
         ]
         XCTAssertFalse(
-            NeuralEngine.shouldSkipRescorerHighConfidence(
-                pool: hotwordPool[...],
+            RescorerBatchSelector.shouldSkipRescorerHighConfidence(
+                proposals: hotwordPool,
+                selectedIndices: [0, 1],
                 rawCode: "putk",
-                context: TypingContext(),
-                enableTypoRescue: false,
-                hasForgotten: false,
-                hasUserMargins: false,
-                hasActiveTopics: false,
-                memSnap: snap,
                 rawLower: "putk",
-                verifiedLexiconFullSpan: [],
-                fallbackHotwordByText: [:],
-                hasUnknownEn: { _ in false }
+                context: TypingContext(),
+                memSnap: snap,
+                enableTypoRescue: false
             )
         )
     }

@@ -87,6 +87,11 @@ extension NeuralEngine {
         }
     }
 
+    /// Clean 4-stage neural decode orchestrator:
+    /// 1. Stage-1 ANE + Beam + Lattice & parallel LexiconFallback
+    /// 2. `CandidatePoolBuilder` (single-pass Pangu, single-pass CanonicalCasing, semantic dedup, lattice alignment)
+    /// 3. `RescorerBatchSelector` + Stage-2 Hunyuan-0.5B Packed-Trie Rescoring (with Early-Exit)
+    /// 4. `CandidateRanker` (single linear formula + R1/R2/R3 hard rules)
     private func decodeCore(
         rawCode: String,
         context: TypingContext,
@@ -102,7 +107,7 @@ extension NeuralEngine {
             return decodeViaFallback(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes, timings: timings, trace: trace, stageLabel: "fallback")
         }
 
-        if SafetyPolicy.isExplicitAllUppercaseAscii(rawCode) {
+        if InputTokenRules.isExplicitAllUppercaseAscii(rawCode) {
             let out = [Candidate(
                 text: rawCode,
                 rawCode: rawCode,
@@ -112,8 +117,9 @@ extension NeuralEngine {
                 consumedCodeLength: rawCode.count
             )]
             if let trace {
-                let snaps = out.map { StageCandidateSnapshot(text: $0.text, score: $0.score, source: "explicitUpperFastPath", consumedCodeLength: $0.consumedCodeLength) }
-                trace.pointee.record(stage: "final", candidates: snaps)
+                trace.pointee.record(stage: "final", candidates: out.map {
+                    StageCandidateSnapshot(text: $0.text, score: $0.score, source: "explicitUpperFastPath", consumedCodeLength: $0.consumedCodeLength)
+                })
             }
             return out
         }
@@ -121,15 +127,16 @@ extension NeuralEngine {
         if rawCode.count == 1 {
             let out = decodeSingleKey(rawCode: rawCode, context: context, limit: limit, timings: timings, isCancelled: isCancelled)
             if let trace {
-                let snaps = out.map { StageCandidateSnapshot(text: $0.text, score: $0.score, source: "singleKey", consumedCodeLength: $0.consumedCodeLength) }
-                trace.pointee.record(stage: "final", candidates: snaps)
+                trace.pointee.record(stage: "final", candidates: out.map {
+                    StageCandidateSnapshot(text: $0.text, score: $0.score, source: "singleKey", consumedCodeLength: $0.consumedCodeLength)
+                })
             }
             return out
         }
 
         if isCancelled?() == true { return [] }
 
-        // Overlap lightweight LexiconFallbackDecoder with Stage-1 ANE inference.
+        // 1. Overlap lightweight LexiconFallbackDecoder with Stage-1 ANE + Beam + Lattice.
         final class FallbackBox: @unchecked Sendable { var result: [Candidate] = [] }
         let fbBox = FallbackBox()
         let fbGroup = DispatchGroup()
@@ -140,38 +147,29 @@ extension NeuralEngine {
             fbGroup.leave()
         }
 
-        let rawFsaCands = runDecoderAndFSA(rawCode: rawCode, context: context.precedingText, beamSize: 20, timings: timings)
+        let (rawBeamCands, lattice) = runDecoderAndFSAWithLattice(rawCode: rawCode, context: context.precedingText, beamSize: 20, timings: timings)
         let tWait0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
         fbGroup.wait()
         if let timings { timings.pointee.fallbackWaitNs = DispatchTime.now().uptimeNanoseconds &- tWait0 }
 
+        let fallbackFullSpan = fbBox.result
         if let trace {
-            trace.pointee.record(stage: "rawBeam", candidates: rawFsaCands.map {
+            trace.pointee.record(stage: "rawBeam", candidates: rawBeamCands.map {
                 StageCandidateSnapshot(text: $0.text, score: $0.decoderScore, source: $0.nEdits > 0 ? "neuralSubEdit" : "neuralDecoder", nEdits: Int($0.nEdits), consumedCodeLength: $0.consumedCodeLength)
             })
-            trace.pointee.record(stage: "fallback", candidates: fbBox.result.map {
+            trace.pointee.record(stage: "fallback", candidates: fallbackFullSpan.map {
                 StageCandidateSnapshot(text: $0.text, score: $0.score, source: "lexiconFallback", consumedCodeLength: $0.consumedCodeLength)
             })
         }
 
-        guard !rawFsaCands.isEmpty else {
+        guard !rawBeamCands.isEmpty else {
             return decodeViaFallback(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes, timings: nil, trace: trace, stageLabel: "lexiconFallback")
         }
 
-        let tSan0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
+        // 2. Collect, Pangu-normalize, canonical-case (ONCE), semantically deduplicate, and align `s1`.
+        let tCollect0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
         let memSnap = userMemory.snapshot()
-        let allSanitizedFsa = sanitizeAndDeduplicateFsaCandidates(rawFsaCands, rawCode: rawCode, userMemory: memSnap)
-        if let trace {
-            trace.pointee.record(stage: "sanitized", candidates: allSanitizedFsa.map {
-                StageCandidateSnapshot(text: $0.text, score: $0.decoderScore, source: $0.nEdits > 0 ? "neuralSubEdit" : "neuralDecoder", nEdits: Int($0.nEdits), consumedCodeLength: $0.consumedCodeLength)
-            })
-        }
-        let fsaCands = allSanitizedFsa.filter { $0.nEdits == 0 }
-        let subEditFsa = allSanitizedFsa.filter { $0.nEdits > 0 }
-        guard !fsaCands.isEmpty else {
-            return decodeViaFallback(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes, timings: nil, trace: trace, stageLabel: "lexiconFallback")
-        }
-
+        let rawLower = rawCode.lowercased()
         var unknownEnCache: [String: Bool] = [:]
         @inline(__always)
         func cachedHasUnknownEn(_ text: String) -> Bool {
@@ -181,128 +179,129 @@ extension NeuralEngine {
             return val
         }
 
-        let rawLower = rawCode.lowercased()
-        let rescorerBudget = rescorer?.batchSize ?? 8
-        let fallbackFullSpan = fbBox.result
-        let mergeResult = CandidateMerger.merge(
-            fsaCands: fsaCands,
-            subEditFsa: subEditFsa,
+        var proposals = CandidatePoolBuilder.collect(
+            rawBeamCands: rawBeamCands,
             fallbackFullSpan: fallbackFullSpan,
             rawCode: rawCode,
             rawLower: rawLower,
             context: context,
             memSnap: memSnap,
-            rescorerBudget: rescorerBudget,
+            formatter: fallback.decoder.formatter,
+            resolveCasing: { [fallback] text, segs in
+                CanonicalCasingResolver.resolve(
+                    text: text,
+                    rawCode: rawCode,
+                    lexicon: fallback.lexicon,
+                    mmapLexicon: fallback.mmapLexicon,
+                    userMemory: memSnap,
+                    segments: segs
+                )
+            },
+            isMalformedEn: { [self] text in hasMalformedEnglishCasing(text, rawCode: rawCode) },
             hasUnknownEn: cachedHasUnknownEn,
-            userContextMargin: { [self] code, text, segs in
-                userContextMargin(rawCode: code, candidateText: text, segments: segs, context: context, snapshot: memSnap)
-            }
+            alignWithLattice: { text in lattice?.scoreAligned(text) }
         )
-        if let timings { timings.pointee.sanitizeMergeNs = DispatchTime.now().uptimeNanoseconds &- tSan0 }
 
-        let mergedFsa = mergeResult.mergedFsa
+        guard !proposals.isEmpty else {
+            return decodeViaFallback(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes, timings: nil, trace: trace, stageLabel: "lexiconFallback")
+        }
+
+        if let trace {
+            trace.pointee.record(stage: "sanitized", candidates: proposals.map {
+                StageCandidateSnapshot(text: $0.text, score: $0.s1 ?? -99.0, source: $0.origin.contains(.beam) ? "neuralDecoder" : "lexicon", nEdits: $0.edits, consumedCodeLength: $0.consumed)
+            })
+        }
+
+        // 3. Select up to `rescorerBudget` proposals for Stage-2 Hunyuan-0.5B rescoring.
+        let rescorerBudget = rescorer?.batchSize ?? 8
+        let allowRescorer = rawCode.count >= 3 || (rawCode.count == 2 && !context.precedingText.isEmpty)
+        let fallbackTopIsFuzzy = (fallbackFullSpan.first?.fuzzyPenalty ?? 0.0) < -0.01
+        let selection = RescorerBatchSelector.select(
+            proposals: proposals,
+            budget: rescorerBudget,
+            rawCode: rawCode,
+            rawLower: rawLower,
+            context: context,
+            memSnap: memSnap,
+            fallbackTopIsFuzzy: fallbackTopIsFuzzy,
+            allowRescorer: allowRescorer
+        )
+        if let timings { timings.pointee.sanitizeMergeNs = DispatchTime.now().uptimeNanoseconds &- tCollect0 }
+
+        let selectedSet = Set(selection.selectedIndices)
         if let trace {
             trace.pointee.rescorerBudget = rescorerBudget
-            trace.pointee.record(stage: "mergedPool", candidates: mergedFsa.map {
-                StageCandidateSnapshot(text: $0.text, score: $0.decoderScore, source: $0.nEdits > 0 ? "neuralSubEdit" : ($0.isTypoRescue ? "typoRescue" : "merged"), nEdits: Int($0.nEdits), consumedCodeLength: $0.consumedCodeLength)
-            })
+            var orderedPool: [StageCandidateSnapshot] = []
+            orderedPool.reserveCapacity(proposals.count)
+            for idx in selection.selectedIndices {
+                let p = proposals[idx]
+                orderedPool.append(StageCandidateSnapshot(text: p.text, score: p.s1 ?? -99.0, source: p.edits > 0 ? "fuzzy" : "selected", nEdits: p.edits, consumedCodeLength: p.consumed))
+            }
+            for (idx, p) in proposals.enumerated() where !selectedSet.contains(idx) {
+                orderedPool.append(StageCandidateSnapshot(text: p.text, score: p.s1 ?? -99.0, source: "tail", nEdits: p.edits, consumedCodeLength: p.consumed))
+            }
+            trace.pointee.record(stage: "mergedPool", candidates: orderedPool)
         }
 
         if isCancelled?() == true { return [] }
 
-        let hasForgotten = memSnap.hasForgotten
-        let hasActiveTopics = memSnap.hasActiveTopics
-        let hasUserMargins = memSnap.hasUserMargins
-
-        // Stage 2 ANE Rescoring (NeuralRescorer)
-        var rescorerScores: [Double]? = nil
-        var skippedRescorerHighConfidence = false
-        let allowRescorer = rawCode.count >= 3 || (rawCode.count == 2 && !context.precedingText.isEmpty)
+        var rescorerRan = false
         let tRes0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
-        if let rescorer, allowRescorer, mergedFsa.count >= 2 {
-            let scoreN = min(mergedFsa.count, rescorer.batchSize)
-            if SafetyPolicy.shouldSkipRescorerHighConfidence(
-                pool: mergedFsa.prefix(scoreN),
-                rawCode: rawCode,
-                context: context,
-                enableTypoRescue: mergeResult.enableTypoRescue,
-                hasForgotten: hasForgotten,
-                hasUserMargins: hasUserMargins,
-                hasActiveTopics: hasActiveTopics,
-                memSnap: memSnap,
-                rawLower: rawLower,
-                verifiedLexiconFullSpan: mergeResult.verifiedLexiconFullSpan,
-                fallbackHotwordByText: mergeResult.fallbackHotwordByText,
-                hasUnknownEn: cachedHasUnknownEn
-            ) {
-                skippedRescorerHighConfidence = true
-            } else {
-                var stats: RescorerCallStats? = nil
-                rescorerScores = rescorer.scoreCandidates(
-                    context: context.precedingText,
-                    candidates: mergedFsa.prefix(scoreN).map(\.text),
-                    stats: &stats
-                )
-                if let timings {
-                    timings.pointee.rescorerStats = stats
+        if let rescorer, allowRescorer, selection.selectedIndices.count >= 2, !selection.shouldSkipRescorer {
+            var stats: RescorerCallStats? = nil
+            let textsToScore = selection.selectedIndices.map { proposals[$0].text }
+            if let rScores = rescorer.scoreCandidates(context: context.precedingText, candidates: textsToScore, stats: &stats) {
+                rescorerRan = true
+                for i in 0..<min(selection.selectedIndices.count, rScores.count) {
+                    proposals[selection.selectedIndices[i]].s2 = rScores[i]
+                }
+                if let timings { timings.pointee.rescorerStats = stats }
+                if let trace {
+                    trace.pointee.record(stage: "rescored", candidates: (0..<min(selection.selectedIndices.count, rScores.count)).map { i in
+                        let p = proposals[selection.selectedIndices[i]]
+                        return StageCandidateSnapshot(text: p.text, score: p.s1 ?? -99.0, source: "neuralRescorer", nEdits: p.edits, rescorerScore: rScores[i], consumedCodeLength: p.consumed)
+                    })
                 }
             }
         }
         if let timings { timings.pointee.rescorerNs = DispatchTime.now().uptimeNanoseconds &- tRes0 }
-        if let trace, let rScores = rescorerScores {
-            trace.pointee.record(stage: "rescored", candidates: (0..<min(mergedFsa.count, rScores.count)).map { i in
-                StageCandidateSnapshot(text: mergedFsa[i].text, score: mergedFsa[i].decoderScore, source: "neuralRescorer", nEdits: Int(mergedFsa[i].nEdits), rescorerScore: rScores[i], consumedCodeLength: mergedFsa[i].consumedCodeLength)
-            })
-        }
 
+        // 4. Unified linear scoring + R1/R2/R3 hard rules (no second casing pass needed).
         let tPost0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
-        var scored = CandidateRanker.rank(
-            mergedFsa: mergedFsa,
-            mergeResult: mergeResult,
-            rescorerScores: rescorerScores,
-            skippedRescorerHighConfidence: skippedRescorerHighConfidence,
-            fallbackFullSpan: fallbackFullSpan,
+        let ranked = CandidateRanker.rank(
+            proposals: proposals,
+            selectedSet: selectedSet,
+            rescorerRan: rescorerRan,
+            skippedEarlyExit: selection.shouldSkipRescorer,
             rawCode: rawCode,
-            rawLower: rawLower,
             context: context,
-            memSnap: memSnap,
             calibrator: calibrator,
-            rescorerBudget: rescorerBudget,
-            hasUnknownEn: cachedHasUnknownEn,
-            userContextMargin: { [self] code, text, segs in
-                userContextMargin(rawCode: code, candidateText: text, segments: segs, context: context, snapshot: memSnap)
-            },
             featureRecords: featureRecords
         )
-        SafetyPolicy.sortRankedEntries(&scored)
 
-        if let featureRecords, !featureRecords.pointee.isEmpty {
-            for i in featureRecords.pointee.indices {
-                let raw = featureRecords.pointee[i].text
-                if raw.contains(where: { $0.isASCII && $0.isLetter }) {
-                    featureRecords.pointee[i].resolvedText = CanonicalCasingResolver.resolve(
-                        text: raw,
-                        rawCode: rawCode,
-                        lexicon: fallback.lexicon,
-                        mmapLexicon: fallback.mmapLexicon,
-                        userMemory: memSnap
-                    )
-                }
-            }
+        let result: [Candidate] = ranked.prefix(limit).map { entry in
+            let p = entry.proposal
+            let source: CandidateSource = (p.s2 != nil) ? .neuralRescorer : (p.origin.contains(.beam) ? .neuralDecoder : .lexicon)
+            return Candidate(
+                text: p.text,
+                rawCode: rawCode,
+                score: entry.score,
+                source: source,
+                segments: p.segments,
+                consumedCodeLength: p.consumed,
+                fuzzyPenalty: p.edits > 0 ? -1.0 : 0.0
+            )
         }
-
-        if let trace {
-            trace.pointee.record(stage: "postRanked", candidates: scored.prefix(20).map {
-                StageCandidateSnapshot(text: $0.cand.text, score: $0.finalScore, source: "\($0.cand.source)", tier: $0.tier, consumedCodeLength: $0.cand.consumedCodeLength)
-            })
-        }
-
-        let result = resolveCanonicalCasing(scored: scored, rawCode: rawCode, memSnap: memSnap, limit: limit)
         if let timings { timings.pointee.postRankNs = DispatchTime.now().uptimeNanoseconds &- tPost0 }
+
         if let trace {
-            trace.pointee.record(stage: "casingResolved", candidates: result.prefix(20).map {
-                StageCandidateSnapshot(text: $0.text, score: $0.score, source: "\($0.source)", consumedCodeLength: $0.consumedCodeLength)
+            trace.pointee.record(stage: "postRanked", candidates: ranked.prefix(20).map {
+                StageCandidateSnapshot(text: $0.proposal.text, score: $0.score, source: $0.isRescored ? "neuralRescorer" : "neuralDecoder", tier: $0.bucket, consumedCodeLength: $0.proposal.consumed)
             })
+            let finalSnaps = result.prefix(20).map {
+                StageCandidateSnapshot(text: $0.text, score: $0.score, source: "\($0.source)", consumedCodeLength: $0.consumedCodeLength)
+            }
+            trace.pointee.record(stage: "casingResolved", candidates: finalSnaps)
         }
 
         if includePrefixes, rawCode.count >= 3 {
@@ -352,47 +351,6 @@ extension NeuralEngine {
             trace.pointee.record(stage: "final", candidates: snaps)
         }
         return out
-    }
-
-    private func resolveCanonicalCasing(
-        scored: [RankedCandidateEntry],
-        rawCode: String,
-        memSnap: UserMemorySnapshot,
-        limit: Int
-    ) -> [Candidate] {
-        var result: [Candidate] = []
-        result.reserveCapacity(min(limit, scored.count))
-        var resolvedSeen = Set<String>()
-        resolvedSeen.reserveCapacity(min(limit, scored.count))
-        for item in scored {
-            if result.count >= limit { break }
-            let orig = item.cand
-            let finalText = orig.text.contains(where: { $0.isASCII && $0.isLetter })
-                ? CanonicalCasingResolver.resolve(
-                    text: orig.text,
-                    rawCode: rawCode,
-                    lexicon: fallback.lexicon,
-                    mmapLexicon: fallback.mmapLexicon,
-                    userMemory: memSnap,
-                    segments: orig.segments
-                )
-                : orig.text
-            guard resolvedSeen.insert(finalText).inserted else { continue }
-            if finalText == orig.text {
-                result.append(orig)
-            } else {
-                result.append(Candidate(
-                    text: finalText,
-                    rawCode: orig.rawCode,
-                    score: orig.score,
-                    source: orig.source,
-                    segments: Self.buildSegments(text: finalText, rawCode: orig.rawCode),
-                    consumedCodeLength: orig.consumedCodeLength,
-                    fuzzyPenalty: orig.fuzzyPenalty
-                ))
-            }
-        }
-        return result
     }
 
     func decodeSingleKey(
@@ -470,39 +428,6 @@ extension NeuralEngine {
         }
         if let timings { timings.pointee.postRankNs = DispatchTime.now().uptimeNanoseconds &- tPost0 }
         return Array(rescored.prefix(limit).map(\.cand))
-    }
-
-    static func shouldSkipRescorerHighConfidence(
-        pool: ArraySlice<FsaCandidate>,
-        rawCode: String,
-        context: TypingContext,
-        enableTypoRescue: Bool,
-        hasForgotten: Bool,
-        hasUserMargins: Bool,
-        hasActiveTopics: Bool,
-        memSnap: UserMemorySnapshot,
-        rawLower: String,
-        verifiedLexiconFullSpan: Set<String>,
-        fallbackHotwordByText: [String: (isUserHotword: Bool, isExactUserHotword: Bool, isWorkspaceSafe: Bool)],
-        hasUnknownEn: (String) -> Bool
-    ) -> Bool {
-        let converted = fallbackHotwordByText.mapValues {
-            CandidateHotwordFlags(isUserHotword: $0.isUserHotword, isExactUserHotword: $0.isExactUserHotword, isWorkspaceSafe: $0.isWorkspaceSafe)
-        }
-        return SafetyPolicy.shouldSkipRescorerHighConfidence(
-            pool: pool,
-            rawCode: rawCode,
-            context: context,
-            enableTypoRescue: enableTypoRescue,
-            hasForgotten: hasForgotten,
-            hasUserMargins: hasUserMargins,
-            hasActiveTopics: hasActiveTopics,
-            memSnap: memSnap,
-            rawLower: rawLower,
-            verifiedLexiconFullSpan: verifiedLexiconFullSpan,
-            fallbackHotwordByText: converted,
-            hasUnknownEn: hasUnknownEn
-        )
     }
     #endif
 }

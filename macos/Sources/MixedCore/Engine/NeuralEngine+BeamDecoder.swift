@@ -6,6 +6,17 @@ import CoreML
 // MARK: - Neural Decoder ANE Forward + Bigram-Coupled Beam Search
 
 extension NeuralEngine {
+    @inline(__always)
+    static func logAddExp(_ a: Double, _ b: Double) -> Double {
+        let m = max(a, b)
+        return m + log(exp(a - m) + exp(b - m))
+    }
+
+    @inline(__always)
+    static func isSpaceConnector(_ b: UInt8) -> Bool {
+        b == UInt8(ascii: "-") || b == UInt8(ascii: "_") || b == UInt8(ascii: ".") || b == UInt8(ascii: ":")
+    }
+
     /// Route strictly by key count into the smallest loaded bucket whose `maxKeys >= keyCount`
     /// (`<=5 -> f_32`, `<=32 -> f_64`, `<=64 -> f_128`).
     @inline(__always)
@@ -125,6 +136,15 @@ extension NeuralEngine {
         beamSize: Int,
         timings: UnsafeMutablePointer<DecodeStageTimings>? = nil
     ) -> [FsaCandidate] {
+        runDecoderAndFSAWithLattice(rawCode: rawCode, context: context, beamSize: beamSize, timings: timings).candidates
+    }
+
+    func runDecoderAndFSAWithLattice(
+        rawCode: String,
+        context: String,
+        beamSize: Int,
+        timings: UnsafeMutablePointer<DecodeStageTimings>? = nil
+    ) -> (candidates: [FsaCandidate], lattice: DecoderLattice?) {
         let tAne0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
         let rawChars = Array(rawCode.prefix(Self.maxKeys))
         let L = rawChars.count
@@ -158,6 +178,8 @@ extension NeuralEngine {
 
         var lowerBytes = [UInt8]()
         lowerBytes.reserveCapacity(L)
+        var shiftFlags = [Bool]()
+        shiftFlags.reserveCapacity(L)
         for i in 0..<maxKeys {
             let slot = maxCtx + 1 + i
             if i < L {
@@ -168,6 +190,7 @@ extension NeuralEngine {
                 shPtr[slot] = isUpper ? 1 : 0
                 pbPtr[slot] = 0.0
                 lowerBytes.append(lowCh.asciiValue ?? UInt8(ascii: "?"))
+                shiftFlags.append(isUpper)
             } else {
                 encPtr[slot] = Self.padID
                 shPtr[slot] = 0
@@ -204,7 +227,7 @@ extension NeuralEngine {
             timings.pointee.stage1AneNs = DispatchTime.now().uptimeNanoseconds &- tAne0
         }
 
-        guard let copied else { return [] }
+        guard let copied else { return ([], nil) }
         let modeBuf = copied.modeBuf
         let spaceBuf = copied.spaceBuf
         let cnIsFP16 = copied.cnIsFP16
@@ -220,6 +243,7 @@ extension NeuralEngine {
         let tBeam0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
         let out = fsaBeamDecode(
             lowerBytes: lowerBytes,
+            shiftFlags: shiftFlags,
             modeBuf: modeBuf,
             spaceBuf: spaceBuf,
             cnDelta: cnDelta,
@@ -229,11 +253,29 @@ extension NeuralEngine {
             timings.pointee.stage1BeamNs = DispatchTime.now().uptimeNanoseconds &- tBeam0
             timings.pointee.dpNs = timings.pointee.stage1AneNs &+ timings.pointee.stage1BeamNs
         }
-        return out
+        let lattice = DecoderLattice(
+            lowerBytes: lowerBytes,
+            modeBuf: modeBuf,
+            spaceBuf: spaceBuf,
+            cnIsFP16: cnIsFP16,
+            cnFP16Buf: cnFP16Buf,
+            cnFP32Buf: cnFP32Buf,
+            vocabSize: vocabSize,
+            tokToID: tokToID,
+            idToFirstScalar: idToFirstScalar,
+            spToIDsByKey: spToIDsByKey,
+            initToIDs: initToIDs,
+            softNeighborsByKey: softNeighborsByKey,
+            decoderLexicon: decoderLexicon,
+            defaultBgLP: defaultBgLP,
+            usesConditionalEnSpaceHead: usesConditionalEnSpaceHead
+        )
+        return (out, lattice)
     }
 
     private func fsaBeamDecode(
         lowerBytes: [UInt8],
+        shiftFlags: [Bool],
         modeBuf: [Float32],
         spaceBuf: [Float32],
         cnDelta: (Int, Int) -> Double,
@@ -451,7 +493,17 @@ extension NeuralEngine {
                         continue
                     }
 
-                    for (spFlag, spLP) in spOptions {
+                    let cnSpOptions: [(Int, Double)] = usesConditionalEnSpaceHead ? [(0, 0.0)] : spOptions
+                    let enSpOptions: [(Int, Double)]
+                    if usesConditionalEnSpaceHead {
+                        let prevConnector = eb.text.utf8.last.map(Self.isSpaceConnector) ?? false
+                        let allowEnSpace = (t > 0 && eb.lastScript == 2 && !Self.isSpaceConnector(bCh) && !prevConnector)
+                        enSpOptions = allowEnSpace ? spOptions : [(0, 0.0)]
+                    } else {
+                        enSpOptions = spOptions
+                    }
+
+                    for (spFlag, spLP) in cnSpOptions {
                         let addSpace = (spFlag == 1 && !eb.text.isEmpty)
                         let prefixText = addSpace ? (eb.text + " ") : eb.text
                         let nextSpaces = eb.nSpaces + (addSpace ? 1 : 0)
@@ -474,41 +526,6 @@ extension NeuralEngine {
                             ))
                         }
 
-                        let swEn = eb.nSwitches + (eb.lastScript == 1 ? 1 : 0)
-                        let lowChar = String(UnicodeScalar(bCh))
-                        nextEditBeams.append(BeamHyp(
-                            score: eb.score + mEnLower + spLP,
-                            text: prefixText + lowChar,
-                            inCnCont: false,
-                            pendingInit: 0,
-                            lastCjkID: 0,
-                            tailCjk: TailScalars(),
-                            hasEn: true,
-                            nSwitches: swEn,
-                            nSpaces: nextSpaces,
-                            lexScore: eb.lexScore,
-                            lastScript: 2,
-                            nEdits: 1
-                        ))
-
-                        if isAlpha, mEnUpper > -5.0 {
-                            let upChar = String(UnicodeScalar(bCh - 32))
-                            nextEditBeams.append(BeamHyp(
-                                score: eb.score + mEnUpper + spLP,
-                                text: prefixText + upChar,
-                                inCnCont: false,
-                                pendingInit: 0,
-                                lastCjkID: 0,
-                                tailCjk: TailScalars(),
-                                hasEn: true,
-                                nSwitches: swEn,
-                                nSpaces: nextSpaces,
-                                lexScore: eb.lexScore,
-                                lastScript: 2,
-                                nEdits: 1
-                            ))
-                        }
-
                         if let cnP = Self.asciiToCnPunct[bCh], mCnPunct > -4.5 {
                             nextEditBeams.append(BeamHyp(
                                 score: eb.score + mCnPunct + spLP,
@@ -525,6 +542,33 @@ extension NeuralEngine {
                                 nEdits: 1
                             ))
                         }
+                    }
+
+                    // Unified EN mode (logaddexp of EN_LOWER + EN_UPPER); surface casing follows user Shift
+                    // and single-pass `CanonicalCasingResolver`, eliminating case-permutation beam bloat.
+                    let swEn = eb.nSwitches + (eb.lastScript == 1 ? 1 : 0)
+                    let enLP = isAlpha ? Self.logAddExp(mEnLower, mEnUpper) : mEnLower
+                    let enChar = (isAlpha && shiftFlags[t])
+                        ? String(UnicodeScalar(bCh - 32))
+                        : String(UnicodeScalar(bCh))
+                    for (spFlag, spLP) in enSpOptions {
+                        let addSpace = (spFlag == 1 && !eb.text.isEmpty)
+                        let prefixText = addSpace ? (eb.text + " ") : eb.text
+                        let nextSpaces = eb.nSpaces + (addSpace ? 1 : 0)
+                        nextEditBeams.append(BeamHyp(
+                            score: eb.score + enLP + spLP,
+                            text: prefixText + enChar,
+                            inCnCont: false,
+                            pendingInit: 0,
+                            lastCjkID: 0,
+                            tailCjk: TailScalars(),
+                            hasEn: true,
+                            nSwitches: swEn,
+                            nSpaces: nextSpaces,
+                            lexScore: eb.lexScore,
+                            lastScript: 2,
+                            nEdits: 1
+                        ))
                     }
                 }
             }
@@ -600,7 +644,17 @@ extension NeuralEngine {
                     continue
                 }
 
-                for (spFlag, spLP) in spOptions {
+                let cnSpOptions: [(Int, Double)] = usesConditionalEnSpaceHead ? [(0, 0.0)] : spOptions
+                let enSpOptions: [(Int, Double)]
+                if usesConditionalEnSpaceHead {
+                    let prevConnector = b.text.utf8.last.map(Self.isSpaceConnector) ?? false
+                    let allowEnSpace = (t > 0 && b.lastScript == 2 && !Self.isSpaceConnector(bCh) && !prevConnector)
+                    enSpOptions = allowEnSpace ? spOptions : [(0, 0.0)]
+                } else {
+                    enSpOptions = spOptions
+                }
+
+                for (spFlag, spLP) in cnSpOptions {
                     let addSpace = (spFlag == 1 && !b.text.isEmpty)
                     let prefixText = addSpace ? (b.text + " ") : b.text
                     let nextSpaces = b.nSpaces + (addSpace ? 1 : 0)
@@ -719,41 +773,6 @@ extension NeuralEngine {
                         }
                     }
 
-                    // 2. EN_LOWER (exact hard copy)
-                    let swEn = b.nSwitches + (b.lastScript == 1 ? 1 : 0)
-                    let lowChar = String(UnicodeScalar(bCh))
-                    nextBeams.append(BeamHyp(
-                        score: b.score + mEnLower + spLP,
-                        text: prefixText + lowChar,
-                        inCnCont: false,
-                        pendingInit: 0,
-                        lastCjkID: 0,
-                        tailCjk: TailScalars(),
-                        hasEn: true,
-                        nSwitches: swEn,
-                        nSpaces: nextSpaces,
-                        lexScore: b.lexScore,
-                        lastScript: 2
-                    ))
-
-                    // 3. EN_UPPER (exact hard copy uppercase)
-                    if isAlpha, mEnUpper > -5.0 {
-                        let upChar = String(UnicodeScalar(bCh - 32))
-                        nextBeams.append(BeamHyp(
-                            score: b.score + mEnUpper + spLP,
-                            text: prefixText + upChar,
-                            inCnCont: false,
-                            pendingInit: 0,
-                            lastCjkID: 0,
-                            tailCjk: TailScalars(),
-                            hasEn: true,
-                            nSwitches: swEn,
-                            nSpaces: nextSpaces,
-                            lexScore: b.lexScore,
-                            lastScript: 2
-                        ))
-                    }
-
                     // 4. CN_PUNCT
                     if let cnP = Self.asciiToCnPunct[bCh], mCnPunct > -4.5 {
                         nextBeams.append(BeamHyp(
@@ -770,9 +789,53 @@ extension NeuralEngine {
                             lastScript: 1
                         ))
                     }
+                }
 
-                    // 5. SKIP
-                    if mSkip > -2.5 {
+                // 2. Unified EN (logaddexp of EN_LOWER + EN_UPPER; preserves explicit Shift verbatim)
+                let swEn = b.nSwitches + (b.lastScript == 1 ? 1 : 0)
+                let enLP = isAlpha ? Self.logAddExp(mEnLower, mEnUpper) : mEnLower
+                let enChar = (isAlpha && shiftFlags[t])
+                    ? String(UnicodeScalar(bCh - 32))
+                    : String(UnicodeScalar(bCh))
+                for (spFlag, spLP) in enSpOptions {
+                    let addSpace = (spFlag == 1 && !b.text.isEmpty)
+                    let prefixText = addSpace ? (b.text + " ") : b.text
+                    let nextSpaces = b.nSpaces + (addSpace ? 1 : 0)
+                    nextBeams.append(BeamHyp(
+                        score: b.score + enLP + spLP,
+                        text: prefixText + enChar,
+                        inCnCont: false,
+                        pendingInit: 0,
+                        lastCjkID: 0,
+                        tailCjk: TailScalars(),
+                        hasEn: true,
+                        nSwitches: swEn,
+                        nSpaces: nextSpaces,
+                        lexScore: b.lexScore,
+                        lastScript: 2
+                    ))
+                }
+
+                // 5. SKIP (isolated to `nEdits == 1` sub-beam on v3+ models where MODE_SKIP is untrained)
+                if mSkip > -2.5 {
+                    if usesConditionalEnSpaceHead {
+                        if enableSubEditBeam {
+                            nextEditBeams.append(BeamHyp(
+                                score: b.score + mSkip,
+                                text: b.text,
+                                inCnCont: false,
+                                pendingInit: 0,
+                                lastCjkID: b.lastCjkID,
+                                tailCjk: b.tailCjk,
+                                hasEn: b.hasEn,
+                                nSwitches: b.nSwitches,
+                                nSpaces: b.nSpaces,
+                                lexScore: b.lexScore,
+                                lastScript: b.lastScript,
+                                nEdits: 1
+                            ))
+                        }
+                    } else {
                         nextBeams.append(BeamHyp(
                             score: b.score + mSkip,
                             text: b.text,

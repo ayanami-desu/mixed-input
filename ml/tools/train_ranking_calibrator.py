@@ -430,6 +430,10 @@ def get_trainable_indices(mode: str) -> list[int]:
         return [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
     if mode == "joint_with_app":
         return list(range(16))
+    if mode == "pipeline_v2":
+        # Clean Pipeline v2 subset: drops dead `lex_score` (2) and `lang_prior_*` (8, 9),
+        # allowing `has_en` (3) and `cn_ratio` (7) to balance freely without legacy patch bias.
+        return [0, 1, 3, 4, 5, 6, 7, 10, 11, 12, 14]
     raise ValueError(f"Unknown training mode: {mode}")
 
 
@@ -489,6 +493,16 @@ def fit_calibrator(
 
     trainable = set(get_trainable_indices(mode))
     theta = list(baseline_theta)
+    if mode == "pipeline_v2":
+        # Zero dead features (`lex_score`, `lang_prior_*`) and center structural L2 anchor at 0.0
+        # so legacy pro-EN bias (+0.54 has_en / -0.75 cn_ratio) is not artificially preserved.
+        theta[2] = 0.0
+        theta[8] = 0.0
+        theta[9] = 0.0
+    l2_targets = list(baseline_theta)
+    if mode == "pipeline_v2":
+        for j in (3, 4, 5, 6, 7, 10, 11, 12):
+            l2_targets[j] = 0.0
     dim = len(theta)
     m = [0.0] * dim
     v = [0.0] * dim
@@ -561,7 +575,7 @@ def fit_calibrator(
         b1_corr = 1.0 - (beta1 ** step)
         b2_corr = 1.0 - (beta2 ** step)
         for j in trainable:
-            g = grad_sum[j] * inv_n + l2_anchor * (theta[j] - baseline_theta[j])
+            g = grad_sum[j] * inv_n + l2_anchor * (theta[j] - l2_targets[j])
             m[j] = beta1 * m[j] + (1.0 - beta1) * g
             v[j] = beta2 * v[j] + (1.0 - beta2) * (g * g)
             m_hat = m[j] / b1_corr
@@ -684,7 +698,7 @@ def main() -> int:
     parser.add_argument("--val-features", nargs="*", default=[], help="Optional heldout Dev validation feature JSONL files.")
     parser.add_argument("--guard-features", nargs="*", default=[], help="Optional CN-hijack guard feature JSONL files.")
     parser.add_argument("--base-calibrator", required=True, help="Baseline calibrator.json path.")
-    parser.add_argument("--mode", choices=["base8", "extra_only", "anchored_structural", "joint", "joint_with_app"], default="joint")
+    parser.add_argument("--mode", choices=["base8", "extra_only", "anchored_structural", "joint", "joint_with_app", "pipeline_v2"], default="joint")
     parser.add_argument("--l2", type=float, default=0.08, help="Proximal L2 regularization toward baseline.")
     parser.add_argument("--hijack-weight", type=float, default=10.0, help="Pairwise weight multiplier for CN-hijack negatives.")
     parser.add_argument("--margin", type=float, default=0.35, help="Pairwise target margin.")

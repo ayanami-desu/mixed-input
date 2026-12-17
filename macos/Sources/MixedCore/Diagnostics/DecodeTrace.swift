@@ -179,7 +179,7 @@ public struct DecodeTrace: Codable, Sendable, Equatable {
             outcome = "top1_exact"
         } else if finalTop1.lowercased() == expLower {
             outcome = "casing_only_at_top1"
-        } else if rawBeamPos?.ciRank == nil && fallbackPos?.ciRank == nil {
+        } else if rawBeamPos?.ciRank == nil && sanitizedPos?.ciRank == nil && fallbackPos?.ciRank == nil {
             outcome = "never_recalled"
         } else if rawBeamPos?.ciRank != nil && sanitizedPos?.ciRank == nil && fallbackPos?.ciRank == nil {
             outcome = "dropped_at_sanitize"

@@ -338,7 +338,7 @@ public enum PreeditFormatter {
 
     public static func format(rawCode: String, candidate: Candidate?) -> String {
         guard !rawCode.isEmpty else { return "" }
-        if SafetyPolicy.isExplicitAllUppercaseAscii(rawCode) {
+        if InputTokenRules.isExplicitAllUppercaseAscii(rawCode) {
             return rawCode
         }
         guard let candidate, !candidate.segments.isEmpty else {
