@@ -237,12 +237,14 @@ func runParagraphMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
                 }
             }
 
-            // Advance rolling context (trailing 64 chars) & TopicCache for each chain.
-            realPreceding = String((realPreceding + realPredicted).suffix(64))
+            // Advance rolling context & TopicCache for each chain.
+            realPreceding = String((realPreceding + realPredicted).suffix(ContextProvider.defaultMaxPrecedingLength))
             realEngine.observeTopicText(realPredicted)
+            realEngine.prewarmContext(realPreceding)
 
-            oraclePreceding = String((oraclePreceding + sent.expected).suffix(64))
+            oraclePreceding = String((oraclePreceding + sent.expected).suffix(ContextProvider.defaultMaxPrecedingLength))
             oracleEngine.observeTopicText(sent.expected)
+            oracleEngine.prewarmContext(oraclePreceding)
         }
 
         byDomain[domain] = domainStats

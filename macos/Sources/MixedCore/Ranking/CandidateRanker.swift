@@ -72,12 +72,13 @@ enum Personalization {
     }
 }
 
-/// Stage 3 of the clean pipeline: zero-fit log-probability sum (`s1 + s2`) + explicit
-/// personalization + exactly 3 hard rules (R1 buckets, R2 cap-below-bestCN language gate, R3 edit gate).
+/// Zero-fit candidate ranker: log-probability sum (`s1 + s2`) + explicit
+/// personalization + 3 hard rules (R1 buckets, R2 cap-below-bestCN language gate, R3 edit gate).
 enum CandidateRanker {
-    /// Maximum Stage-1 log-prob lag below `s1Best` for unalignable (`s1 == nil`) or deeply trailing proposals.
+    /// Maximum decoder log-prob lag below `s1Best` for unalignable (`s1 == nil`) or deeply trailing proposals.
     static let s1MaxLag: Double = 7.5
     static let oovEnPenalty: Double = -3.2
+    static let cnHijackMargin: Double = -1.0
     static let editAutoMargin: Double = 7.5
     static let editSuggestMargin: Double = 1.5
     static let gateCapEpsilon: Double = 0.05
@@ -105,9 +106,7 @@ enum CandidateRanker {
         rescorerRan: Bool,
         skippedEarlyExit: Bool,
         rawCode: String,
-        context: TypingContext,
-        calibrator: CalibratorConfig,
-        featureRecords: UnsafeMutablePointer<[CandidateFeatureRecord]>? = nil
+        context: TypingContext
     ) -> [ScoredEntry] {
         guard !proposals.isEmpty else { return [] }
 
@@ -226,7 +225,7 @@ enum CandidateRanker {
                 let p = entries[i].proposal
                 let isKnownCleanEn = !p.hasUnknownEn
                 let s1Gap = (p.s1 ?? (refCnS1 - s1MaxLag)) - refCnS1
-                guard s1Gap < calibrator.cnHijackMargin || p.hasUnknownEn else { continue }
+                guard s1Gap < cnHijackMargin || p.hasUnknownEn else { continue }
 
                 let explicitEnEvidence = hasExplicitEnEvidence(
                     proposal: p,
@@ -287,63 +286,6 @@ enum CandidateRanker {
             if $0.bucket != $1.bucket { return $0.bucket < $1.bucket }
             if $0.score != $1.score { return $0.score > $1.score }
             return $0.origIdx < $1.origIdx
-        }
-
-        // Optional feature dump for offline calibration / diagnostics (zero train/serve skew).
-        if let featureRecords {
-            for e in entries {
-                let p = e.proposal
-                let isNeuralSubEdit = (p.edits > 0 && p.origin.contains(.beam))
-                let modeName: String
-                if isNeuralSubEdit {
-                    modeName = "deferred_edit"
-                } else if e.isRescored {
-                    modeName = "rescored"
-                } else if e.isEarlyExitHead {
-                    modeName = "early_exit"
-                } else {
-                    modeName = "tail"
-                }
-                let s1Margin: Double? = bestCnS1.flatMap { cn in p.s1.map { $0 - cn } }
-                let appDelta = Personalization.appPriorDelta(
-                    for: p,
-                    rawCodeLength: rawCode.count,
-                    context: context,
-                    precedingEndsWithCJK: precedingEndsWithCJK
-                )
-                let fixedPers = Personalization.fixedDelta(for: p, context: context) + e.oovPenalty
-                featureRecords.pointee.append(CandidateFeatureRecord(
-                    text: p.text,
-                    resolvedText: p.text,
-                    tier: e.bucket,
-                    origIdx: e.origIdx,
-                    forgotten: p.user.forgotten,
-                    incompleteTail: hasFullSpan && p.consumed < rawCode.count,
-                    scoreMode: modeName,
-                    emptyCtxUnigramActive: false,
-                    p1Score: e.effS1,
-                    p2Score: p.s2 ?? 0.0,
-                    lexScore: p.beamLexScore,
-                    lexiconPrior: p.lexLogP,
-                    hasEn: p.hasEn,
-                    nSwitches: p.nSwitches,
-                    nSpaces: p.nSpaces,
-                    charLen: p.text.count,
-                    cnRatio: p.cnRatio,
-                    languagePrior: 0.5,
-                    isVerifiedLex: p.isVerifiedLex,
-                    isKnownCleanEn: p.hasEn && !p.hasUnknownEn,
-                    precedingEndsWithCJK: precedingEndsWithCJK,
-                    appPriorDelta: appDelta,
-                    fixedPersonalizationDelta: fixedPers,
-                    safetyPenalty: e.safetyDelta,
-                    unverifiedSplicePenaltyActive: false,
-                    cjkShortEnNeutralizeActive: false,
-                    cjkShortEnLenDelta: 0,
-                    stage1EnMargin: s1Margin,
-                    currentFinalScore: e.score
-                ))
-            }
         }
 
         return entries

@@ -41,7 +41,7 @@ enum RescorerBatchSelector {
             return Selection(selectedIndices: [], shouldSkipRescorer: false, enableTypoRescue: false)
         }
 
-        // Keep `f_48_32` single-pass on long clauses: 8 completely distinct long sentences overflow 32 BPE edges.
+        // Cap rescorer candidate count on long clauses to avoid unnecessary multi-chunk Trie splits.
         let effectiveBudget = (rawCode.count >= 16) ? min(budget, 6) : budget
 
         let hasFullSpan = proposals.contains(where: { !$0.user.forgotten && $0.consumed >= rawCode.count })
@@ -53,7 +53,7 @@ enum RescorerBatchSelector {
             return Selection(selectedIndices: [], shouldSkipRescorer: false, enableTypoRescue: false)
         }
 
-        // Order clean candidates strictly by honest Stage-1 score (beam/lattice), then verified lexicon prior.
+        // Order clean candidates strictly by decoder score (beam/lattice), then verified lexicon prior.
         let cleanSorted = eligibleIndices
             .filter { proposals[$0].edits == 0 }
             .sorted { a, b in

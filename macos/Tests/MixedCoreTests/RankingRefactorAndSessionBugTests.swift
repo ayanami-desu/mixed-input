@@ -86,7 +86,6 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
     }
 
     func testCandidateRankerPureLogProbSumAndPersonalizationAppPrior() {
-        let cal = CalibratorConfig()
         let zhidao = PooledCandidate(
             text: "知道", key: "知道", segments: [], consumed: 4,
             s1: 1.44, s2: -15.52, beamLexScore: 0.0, lexLogP: -8.54, edits: 0,
@@ -103,7 +102,7 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
         let ranked = CandidateRanker.rank(
             proposals: [zhidao, zhidaoUntil], selectedSet: [0, 1],
             rescorerRan: true, skippedEarlyExit: false, rawCode: "vidc",
-            context: TypingContext(precedingText: "一直"), calibrator: cal
+            context: TypingContext(precedingText: "一直")
         )
         XCTAssertEqual(ranked.first?.proposal.text, "直到")
         XCTAssertEqual(ranked.first?.score ?? 0.0, 1.48 - 12.48, accuracy: 1e-9)
@@ -211,7 +210,7 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
         XCTAssertNotNil(latV3.scoreExact("用KV-c"))
     }
 
-    // MARK: - 3. ModelAssetManifest & CalibratorConfig Strict v2 Contracts
+    // MARK: - 3. ModelAssetManifest Verification Contracts
 
     func testModelAssetManifestVerificationAndStrictModeBehavior() throws {
         let tmpDir = FileManager.default.temporaryDirectory
@@ -233,16 +232,15 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
             schemaVersion: 1,
             decoderVersion: "decoder-v1",
             rescorerVersion: "hunyuan-16l-v1",
-            featureSchemaVersion: 2,
             checksums: checksums
         )
         try JSONEncoder().encode(manifest).write(to: tmpDir.appendingPathComponent(ModelAssetManifest.fileName))
         XCTAssertEqual(ModelAssetManifest.loadAndVerify(in: tmpDir), .verified(manifest))
 
-        try Data("tampered".utf8).write(to: tmpDir.appendingPathComponent("calibrator.json"))
+        try Data("tampered".utf8).write(to: tmpDir.appendingPathComponent("decoder_vocab.json"))
         let mismatchStatus = ModelAssetManifest.loadAndVerify(in: tmpDir)
         if case .mismatch(_, let issues) = mismatchStatus {
-            XCTAssertTrue(issues.contains(where: { $0.contains("calibrator.json") }))
+            XCTAssertTrue(issues.contains(where: { $0.contains("decoder_vocab.json") }))
         } else {
             XCTFail("Expected .mismatch, got \(mismatchStatus)")
         }
@@ -273,21 +271,6 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
         }
     }
 
-    func testCalibratorConfigStrictV2Decoding() throws {
-        let v1JSON = #"{"weights":[0.65,0.75,0,0.6,0,-0.12,0.02,-0.8],"cn_hijack_margin":-1.0}"#
-        XCTAssertThrowsError(try JSONDecoder().decode(CalibratorConfig.self, from: Data(v1JSON.utf8)))
-
-        let partialJSON = #"{"weights":[0.65,0.75,0,0.6,0,-0.12,0.02,-0.8],"cn_hijack_margin":-1.0,"extra_weights":{"lang_prior_en":0.5}}"#
-        XCTAssertThrowsError(try JSONDecoder().decode(CalibratorConfig.self, from: Data(partialJSON.utf8)))
-
-        let v2JSON = #"{"weights":[0.65,0.75,0,0.6,0,-0.12,0.02,-0.8],"cn_hijack_margin":-1.0,"extra_weights":{"lang_prior_en":1.6,"lang_prior_non_cn":0,"verified_lex":0.4,"known_clean_en":0,"cjk_ctx_en":-0.5,"empty_ctx_rescorer_scale":0.2,"empty_ctx_lex_prior_weight":0.7,"app_prior_scale":0.8}}"#
-        let v2 = try JSONDecoder().decode(CalibratorConfig.self, from: Data(v2JSON.utf8))
-        XCTAssertEqual(v2.langPriorEnWeight, 1.6, accuracy: 1e-9)
-        XCTAssertEqual(v2.verifiedLexWeight, 0.4, accuracy: 1e-9)
-        XCTAssertEqual(v2.cjkCtxEnWeight, -0.5, accuracy: 1e-9)
-        XCTAssertEqual(v2.appPriorScale, 0.8, accuracy: 1e-9)
-    }
-
     // MARK: - 4. Live NeuralEngine Cooperative Cancellation & Real Session Bug Tests
 
     func testLiveNeuralEngineAssetManifestStrictAndProductionModes() throws {
@@ -310,8 +293,8 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
             badChecksums[tracked] = String(repeating: "0", count: 64)
         }
         let badManifest = ModelAssetManifest(
-            schemaVersion: 1, decoderVersion: "stage1-live", rescorerVersion: "hunyuan-16l-live",
-            featureSchemaVersion: 2, checksums: badChecksums
+            schemaVersion: 1, decoderVersion: "decoder-live", rescorerVersion: "hunyuan-16l-live",
+            checksums: badChecksums
         )
         try JSONEncoder().encode(badManifest).write(to: tmpDir.appendingPathComponent(ModelAssetManifest.fileName))
 

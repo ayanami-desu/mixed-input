@@ -38,6 +38,7 @@ public protocol InputEngine: Sendable {
         appPrior: AppLanguagePrior
     )
     func observeTopicText(_ text: String)
+    func prewarmContext(_ precedingText: String)
 }
 
 public extension InputEngine {
@@ -54,6 +55,7 @@ public extension InputEngine {
         revertSelection(rawCode: rawCode, selectedText: chosenText)
     }
     func observeTopicText(_ text: String) {}
+    func prewarmContext(_ precedingText: String) {}
 }
 
 public struct DecodeStageTimings: Sendable {

@@ -78,7 +78,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--interaction-gap-ms", type=int, default=0, help="Inter-keystroke delay in ms for --with-interaction ANE DVFS sweep (default: 0)")
     parser.add_argument("--no-trace", action="store_true", help="Disable automatic DecodeTrace stage drop-off capture on benchmark_heldout")
     parser.add_argument("--trace-all", action="store_true", help="Capture DecodeTrace stage drop-off on all Core static datasets (benchmark_all, benchmark_heldout, benchmark_real_pain)")
-    parser.add_argument("--strict-assets", action="store_true", help="Abort if neural calibrator/lexicon/rescorer fail to load instead of silently degrading (auto-enabled by --strict)")
+    parser.add_argument("--strict-assets", action="store_true", help="Abort if neural lexicon/rescorer fail to load instead of silently degrading (auto-enabled by --strict)")
     parser.add_argument("--stream-limit", type=int, default=210, help="Candidate budget for streaming evaluation (default: 210, matching production InputSessionCoordinator)")
     parser.add_argument("--sealed-with-env", action="store_true", help="Pass global hotwords & workspace noise into Dim 6/8 sealed runs (default: clean zero-hotword/zero-noise sealed runs)")
     parser.add_argument("--with-rime", action="store_true", help="Also run Rime Single-Shot / Oracle-Seg baselines")

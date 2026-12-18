@@ -6,7 +6,7 @@ import CoreML
 /// End-to-end Streaming Neural IME Engine (Neural Decoder ANE + Bigram-Coupled 4-State FSA + Neural Rescorer ANE).
 ///
 /// Conforms to `InputEngine` as a drop-in neural decoder, reusing `NeuralRescorer`
-/// for Stage 2 rescoring and `UserMemory` / `LexiconEngine` for 1-shot user adaptation and >64-char fallback.
+/// for Packed-Trie rescoring and `UserMemory` / `LexiconEngine` for 1-shot user adaptation and >64-char fallback.
 public final class NeuralEngine: InputEngine, @unchecked Sendable {
     static let maxKeys = 64
     static let padID: Int32 = 0
@@ -36,10 +36,9 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
     public let userMemory: UserMemory
     public let rescorer: NeuralRescorer?
     public let enableSubEditBeam: Bool
-    public let loadedCalibratorFromFile: Bool
     public let loadedLexiconBinary: Bool
     public let assetManifestStatus: ModelAssetManifestStatus
-    /// True when the loaded Stage-1 decoder (`v3+`) trained `space_head` strictly on `EN -> EN`
+    /// True when the loaded neural decoder (`v3+`) trained `space_head` strictly on `EN -> EN`
     /// transitions outside ASCII connectors (`-`, `_`, `.`, `:`).
     public let usesConditionalEnSpaceHead: Bool
 
@@ -74,8 +73,11 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
     let defaultBgLP: Double
     let decoderLexicon: MmapDecoderLexicon?
 
-    let calibrator: CalibratorConfig
     let parallelFallbackQueue = DispatchQueue(label: "io.mixedinput.neural.fallback", qos: .userInteractive)
+    private let prewarmQueue = DispatchQueue(label: "io.mixedinput.neural.rescorer.prewarm", qos: .utility)
+    private let prewarmStateLock = NSLock()
+    private var pendingPrewarmContext: String? = nil
+    private var prewarmScheduled: Bool = false
 
     #if canImport(CoreML)
     final class DecoderBucket {
@@ -159,14 +161,12 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
         userMemory: UserMemory,
         enableSubEditBeam: Bool = true,
         strictAssets: Bool = false,
-        calibratorOverrideURL: URL? = nil,
         loadRescorer: Bool = true
     ) {
         #if canImport(CoreML)
         let decoderURL = modelDirectory.appendingPathComponent("decoder.mlmodelc")
         let vocabURL = modelDirectory.appendingPathComponent("decoder_vocab.json")
         let lexURL = modelDirectory.appendingPathComponent("decoder_lexicon.bin")
-        let calURL = calibratorOverrideURL ?? modelDirectory.appendingPathComponent("calibrator.json")
 
         let manifestStatus = ModelAssetManifest.loadAndVerify(in: modelDirectory)
         ModelAssetManifest.logIfDegraded(manifestStatus, directory: modelDirectory)
@@ -181,8 +181,6 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
             // Fast pre-flight asset validation BEFORE loading CoreML models so incomplete directories fail
             // immediately without compiling `.mlmodelc` buckets or polluting CoreML E5 bundle caches.
             guard FileManager.default.fileExists(atPath: lexURL.path),
-                  FileManager.default.fileExists(atPath: calURL.path),
-                  (try? Data(contentsOf: calURL)).flatMap({ try? JSONDecoder().decode(CalibratorConfig.self, from: $0) }) != nil,
                   (!loadRescorer || (
                       FileManager.default.fileExists(atPath: rescorerModelURL.path)
                       && FileManager.default.fileExists(atPath: rescorerEmbedURL.path)
@@ -279,14 +277,12 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
         let mappedLex = MmapDecoderLexicon.load(from: lexURL)
         let lexLoaded = (mappedLex != nil)
         let defBg = mappedLex?.defaultBgLP ?? -8.5
-        let calConfig = (try? Data(contentsOf: calURL)).flatMap { try? JSONDecoder().decode(CalibratorConfig.self, from: $0) }
-        let calLoaded = (calConfig != nil)
         let loadedRescorer: NeuralRescorer? = loadRescorer
             ? NeuralRescorer(modelURL: rescorerModelURL, tokenizerURL: rescorerTokenizerURL, embedURL: rescorerEmbedURL)
             : nil
 
         if strictAssets {
-            guard lexLoaded, calLoaded, (!loadRescorer || loadedRescorer != nil) else {
+            guard lexLoaded, (!loadRescorer || loadedRescorer != nil) else {
                 return nil
             }
         }
@@ -294,7 +290,6 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
         self.fallback = fallback
         self.userMemory = userMemory
         self.enableSubEditBeam = enableSubEditBeam
-        self.loadedCalibratorFromFile = calLoaded
         self.loadedLexiconBinary = lexLoaded
         self.assetManifestStatus = manifestStatus
         self.usesConditionalEnSpaceHead = {
@@ -317,13 +312,6 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
 
         self.defaultBgLP = defBg
         self.decoderLexicon = mappedLex
-
-        if let calConfig {
-            self.calibrator = calConfig
-        } else {
-            self.calibrator = CalibratorConfig()
-        }
-
         self.rescorer = loadedRescorer
 
         warmup()
@@ -347,7 +335,6 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
         self.userMemory = userMemory
         self.rescorer = rescorerOverride
         self.enableSubEditBeam = enableSubEditBeam
-        self.loadedCalibratorFromFile = base.loadedCalibratorFromFile
         self.loadedLexiconBinary = base.loadedLexiconBinary
         self.assetManifestStatus = base.assetManifestStatus
         self.usesConditionalEnSpaceHead = base.usesConditionalEnSpaceHead
@@ -360,7 +347,6 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
         self.vocabSize = base.vocabSize
         self.defaultBgLP = base.defaultBgLP
         self.decoderLexicon = base.decoderLexicon
-        self.calibrator = base.calibrator
         self.loadedDecoderBuckets = sharedBuckets
     }
     #endif
@@ -380,7 +366,7 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
         #endif
     }
 
-    /// Atomically attach a newly compiled Stage-2 rescorer onto an already-live Stage-1 `NeuralEngine`.
+    /// Atomically attach a newly compiled `NeuralRescorer` onto an already-live `NeuralEngine`.
     public func attaching(rescorer: NeuralRescorer?) -> NeuralEngine {
         #if canImport(CoreML)
         return NeuralEngine(
@@ -443,5 +429,37 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
 
     public func observeTopicText(_ text: String) {
         fallback.observeTopicText(text)
+    }
+
+    /// Asynchronously pre-compute rescorer Prefix KV-Cache for `precedingText` off the keystroke critical path.
+    /// Rapid consecutive commits coalesce so only the latest preceding text is prefilled.
+    public func prewarmContext(_ precedingText: String) {
+        guard let rescorer, !precedingText.isEmpty else { return }
+        prewarmStateLock.lock()
+        pendingPrewarmContext = precedingText
+        if prewarmScheduled {
+            prewarmStateLock.unlock()
+            return
+        }
+        prewarmScheduled = true
+        prewarmStateLock.unlock()
+
+        prewarmQueue.async { [weak self, rescorer] in
+            while true {
+                guard let self else { return }
+                self.prewarmStateLock.lock()
+                let nextCtx = self.pendingPrewarmContext
+                self.pendingPrewarmContext = nil
+                if nextCtx == nil {
+                    self.prewarmScheduled = false
+                    self.prewarmStateLock.unlock()
+                    return
+                }
+                self.prewarmStateLock.unlock()
+                if let ctx = nextCtx {
+                    rescorer.prewarmContext(ctx)
+                }
+            }
+        }
     }
 }

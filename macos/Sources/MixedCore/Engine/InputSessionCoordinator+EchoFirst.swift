@@ -1196,6 +1196,7 @@ extension InputSessionHost {
         )
         builder.commits.append(CommitTextAction(text: punct))
         builder.contextBufferCommands.append(.append(punct))
+        engineProvider()?.prewarmContext(postCommitContext.appendingPrecedingText(punct).precedingText)
         if settings.enablePunctuationTapFlip {
             let expectedSelectionLoc: Int? = (!wasComposing && selectionLocation != nil)
                 ? selectionLocation.map { $0 + punct.utf16.count }

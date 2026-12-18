@@ -24,7 +24,7 @@ MANAGED_MARKER=".mixedinput-managed-bundle"
 
 MODE="binary"
 STAGING_DIR=""
-RELOAD_TIMEOUT="20"
+RELOAD_TIMEOUT="90"
 
 usage() {
   cat >&2 <<'EOF'

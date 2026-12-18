@@ -36,7 +36,7 @@ final class SharedRuntime: @unchecked Sendable {
     static let shared = SharedRuntime()
 
     let settings = SettingsStore.shared
-    let contextProvider = ContextProvider(maxLength: 64)
+    let contextProvider = ContextProvider(maxLength: ContextProvider.defaultMaxPrecedingLength)
     let engineClient = EngineXPCClient()
     private var latencyActivity: NSObjectProtocol?
 

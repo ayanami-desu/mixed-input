@@ -6,7 +6,7 @@ extension NeuralEngine {
     }
 
     public func decode(rawCode: String, context: TypingContext, limit: Int = 15, includePrefixes: Bool) -> [Candidate] {
-        decodeCore(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes, timings: nil, trace: nil, featureRecords: nil, isCancelled: nil)
+        decodeCore(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes, timings: nil, trace: nil, isCancelled: nil)
     }
 
     public func decodeWithTimings(
@@ -17,7 +17,7 @@ extension NeuralEngine {
         isCancelled: (@Sendable () -> Bool)? = nil
     ) -> (candidates: [Candidate], timings: DecodeStageTimings) {
         var timings = DecodeStageTimings()
-        let cands = decodeCore(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes, timings: &timings, trace: nil, featureRecords: nil, isCancelled: isCancelled)
+        let cands = decodeCore(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes, timings: &timings, trace: nil, isCancelled: isCancelled)
         return (cands, timings)
     }
 
@@ -40,58 +40,16 @@ extension NeuralEngine {
             includePrefixes: includePrefixes,
             timings: &timings,
             trace: &trace,
-            featureRecords: nil,
             isCancelled: nil
         )
         return (cands, timings, trace)
     }
 
-    public func decodeWithFeatures(
-        rawCode: String,
-        context: TypingContext,
-        limit: Int = 15,
-        includePrefixes: Bool = false,
-        captureTrace: Bool = false
-    ) -> (candidates: [Candidate], timings: DecodeStageTimings, trace: DecodeTrace?, features: [CandidateFeatureRecord]) {
-        var timings = DecodeStageTimings()
-        var records: [CandidateFeatureRecord] = []
-        if captureTrace {
-            var trace = DecodeTrace(
-                rawCode: rawCode,
-                precedingContext: context.precedingText,
-                rescorerBudget: rescorer?.batchSize ?? 8
-            )
-            let cands = decodeCore(
-                rawCode: rawCode,
-                context: context,
-                limit: limit,
-                includePrefixes: includePrefixes,
-                timings: &timings,
-                trace: &trace,
-                featureRecords: &records,
-                isCancelled: nil
-            )
-            return (cands, timings, trace, records)
-        } else {
-            let cands = decodeCore(
-                rawCode: rawCode,
-                context: context,
-                limit: limit,
-                includePrefixes: includePrefixes,
-                timings: &timings,
-                trace: nil,
-                featureRecords: &records,
-                isCancelled: nil
-            )
-            return (cands, timings, nil, records)
-        }
-    }
-
-    /// Clean 4-stage neural decode orchestrator:
-    /// 1. Stage-1 ANE + Beam + Lattice & parallel LexiconFallback
-    /// 2. `CandidatePoolBuilder` (single-pass Pangu, single-pass CanonicalCasing, semantic dedup, lattice alignment)
-    /// 3. `RescorerBatchSelector` + Stage-2 Hunyuan-0.5B Packed-Trie Rescoring (with Early-Exit)
-    /// 4. `CandidateRanker` (single linear formula + R1/R2/R3 hard rules)
+    /// Neural decode orchestrator:
+    /// 1. Neural decoder ANE + beam + lattice & parallel `LexiconFallbackDecoder`
+    /// 2. `CandidatePoolBuilder` (Pangu spacing, `CanonicalCasingResolver`, semantic dedup, lattice alignment)
+    /// 3. `RescorerBatchSelector` + Hunyuan-0.5B Packed-Trie rescoring (with early-exit)
+    /// 4. `CandidateRanker` (zero-fit log-prob sum + R1/R2/R3 hard rules)
     private func decodeCore(
         rawCode: String,
         context: TypingContext,
@@ -99,7 +57,6 @@ extension NeuralEngine {
         includePrefixes: Bool,
         timings: UnsafeMutablePointer<DecodeStageTimings>?,
         trace: UnsafeMutablePointer<DecodeTrace>?,
-        featureRecords: UnsafeMutablePointer<[CandidateFeatureRecord]>?,
         isCancelled: (@Sendable () -> Bool)?
     ) -> [Candidate] {
         #if canImport(CoreML)
@@ -266,7 +223,7 @@ extension NeuralEngine {
         }
         if let timings { timings.pointee.rescorerNs = DispatchTime.now().uptimeNanoseconds &- tRes0 }
 
-        // 4. Unified linear scoring + R1/R2/R3 hard rules (no second casing pass needed).
+        // 4. Zero-fit log-probability ranking + R1/R2/R3 hard rules.
         let tPost0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
         let ranked = CandidateRanker.rank(
             proposals: proposals,
@@ -274,9 +231,7 @@ extension NeuralEngine {
             rescorerRan: rescorerRan,
             skippedEarlyExit: selection.shouldSkipRescorer,
             rawCode: rawCode,
-            context: context,
-            calibrator: calibrator,
-            featureRecords: featureRecords
+            context: context
         )
 
         let result: [Candidate] = ranked.prefix(limit).map { entry in

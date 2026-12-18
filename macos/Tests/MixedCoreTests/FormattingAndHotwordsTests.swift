@@ -389,7 +389,6 @@ final class FormattingAndHotwordsTests: XCTestCase {
         }
 
         // 1. Strict asset loading succeeded on complete production directory and reports diagnostics
-        XCTAssertTrue(neuralNoFuzzy.loadedCalibratorFromFile)
         XCTAssertTrue(neuralNoFuzzy.loadedLexiconBinary)
         XCTAssertFalse(neuralNoFuzzy.rescorerBuckets.isEmpty)
         XCTAssertFalse(neuralNoFuzzy.enableSubEditBeam)
@@ -420,7 +419,7 @@ final class FormattingAndHotwordsTests: XCTestCase {
         let recovered = neuralWithSubEdit.decode(rawCode: "jbtntmqivfhc", context: TypingContext(), limit: 5)
         XCTAssertEqual(recovered.first?.text, "今天天气真好")
 
-        // 3. strictAssets=true must reject a directory missing calibrator.json / rescorer immediately
+        // 3. strictAssets=true must reject a directory missing lexicon / rescorer immediately
         //    BEFORE loading CoreML (zero E5 cache pollution).
         let tmpDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("mixed-strict-assets-\(UUID().uuidString)", isDirectory: true)
@@ -439,6 +438,6 @@ final class FormattingAndHotwordsTests: XCTestCase {
             enableSubEditBeam: true,
             strictAssets: true
         )
-        XCTAssertNil(strictFail, "strictAssets=true must fail when calibrator/lexicon/rescorer are missing")
+        XCTAssertNil(strictFail, "strictAssets=true must fail when lexicon/rescorer are missing")
     }
 }

@@ -122,7 +122,6 @@ def collect_fingerprint(
             "rescorer_embed.bin",
             "decoder_vocab.json",
             "decoder_lexicon.bin",
-            "calibrator.json",
             "rescorer_tokenizer.json",
         ):
             fp = fingerprint_path(models_dir / name)

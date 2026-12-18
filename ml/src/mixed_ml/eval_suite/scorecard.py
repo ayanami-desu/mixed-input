@@ -395,7 +395,6 @@ def _render_fingerprint_lines(fingerprint: Optional[Dict[str, Any]]) -> List[str
         buckets = ", ".join(diag.get("rescorer_buckets") or []) or "none"
         lines.append(
             f"- Engine diagnostics: `kind={diag.get('engine_kind', 'N/A')}`, "
-            f"`calibrator_from_file={diag.get('calibrator_from_file')}`, "
             f"`lexicon_binary_loaded={diag.get('lexicon_binary_loaded')}`, "
             f"`rescorer_loaded={diag.get('rescorer_loaded')}`, "
             f"`buckets=[{buckets}]`, "

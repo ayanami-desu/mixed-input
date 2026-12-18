@@ -311,7 +311,7 @@ private func runVerifyBundleCommand(args: [String]) -> Int32 {
     if emitJSON {
         print(encodeStatusJSON(status))
     } else {
-        print("verified engineKind=neural isReady=true hasRescorer=\(engine.rescorer != nil) bundleDigest=\(bundleDigest ?? "unknown") decoderBuckets=\(engine.decoderBuckets.joined(separator: ",")) rescorerBuckets=\(engine.rescorerBuckets.joined(separator: ",")) calibratorFromFile=\(engine.loadedCalibratorFromFile)")
+        print("verified engineKind=neural isReady=true hasRescorer=\(engine.rescorer != nil) bundleDigest=\(bundleDigest ?? "unknown") decoderBuckets=\(engine.decoderBuckets.joined(separator: ",")) rescorerBuckets=\(engine.rescorerBuckets.joined(separator: ","))")
     }
     return 0
 }
