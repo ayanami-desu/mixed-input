@@ -328,8 +328,11 @@ final class DecoderPropertyTests: XCTestCase {
                     fullCount += 1
                 }
             }
-            if raw.count >= 5 {
-                XCTAssertEqual(fullCount, 1, "Long clause '\(raw)' must keep strictly Top-1 full sentence (got \(fullCount))")
+            if raw.count >= 9 {
+                XCTAssertEqual(fullCount, 1, "Long sentence '\(raw)' (>=9 keys) must keep strictly Top-1 full sentence (got \(fullCount))")
+            } else if raw.count >= 5 {
+                XCTAssertGreaterThanOrEqual(fullCount, 1)
+                XCTAssertLessThanOrEqual(fullCount, 3, "3-4 char word '\(raw)' (5-8 keys) must keep at most 3 full-span alternatives (got \(fullCount))")
             } else {
                 for i in 0..<(cands.count - 1) {
                     XCTAssertGreaterThanOrEqual(cands[i].consumedCodeLength, cands[i + 1].consumedCodeLength)
@@ -392,8 +395,8 @@ final class DecoderPropertyTests: XCTestCase {
         XCTAssertEqual(applePanel.prefix(5).map(\.consumedCodeLength), [22, 8, 6, 4, 2])
         XCTAssertFalse(applePanel.contains(where: { $0.text == "我也没有什么好的死路了" }), "Distant same-script runner-up should not consume a Page-1 slot")
 
-        // 2. Even when a runner-up is close in score or different in script mode, >=5-key clauses keep strictly Top-1
-        // full sentence and surface Top-1 spine prefixes immediately starting at slot 2.
+        // 2. 5-8-key word-level inputs (e.g. 4-char `woyckjpr`) keep up to 3 full-span alternatives
+        // so 2nd/3rd homophone words (like `不要制服` / `乐福鞋`) remain 1-key selectable before spine prefixes.
         let mixedCode = "woyckjpr"
         let closeRunnerUpFull = [
             Candidate(
@@ -415,6 +418,22 @@ final class DecoderPropertyTests: XCTestCase {
                 ],
                 consumedCodeLength: mixedCode.count
             ),
+            Candidate(
+                text: "我要看片",
+                rawCode: mixedCode,
+                score: -11.0,
+                source: .neuralRescorer,
+                segments: [DecodedSegment(rawSlice: mixedCode, text: "我要看片", isEnglish: false)],
+                consumedCodeLength: mixedCode.count
+            ),
+            Candidate(
+                text: "我要看破",
+                rawCode: mixedCode,
+                score: -12.0,
+                source: .neuralRescorer,
+                segments: [DecodedSegment(rawSlice: mixedCode, text: "我要看破", isEnglish: false)],
+                consumedCodeLength: mixedCode.count
+            ),
         ]
         let mixedPanel = decoder.interleavePrefixCandidates(
             rawCode: mixedCode,
@@ -422,9 +441,41 @@ final class DecoderPropertyTests: XCTestCase {
             fullSpanCandidates: closeRunnerUpFull,
             limit: 12
         )
-        XCTAssertEqual(mixedPanel.prefix(4).map(\.text), ["我要看怕", "我要看", "我要", "我"])
-        XCTAssertEqual(mixedPanel.prefix(4).map(\.consumedCodeLength), [8, 6, 4, 2])
-        XCTAssertFalse(mixedPanel.contains(where: { $0.text == "我要看 PR" }))
+        XCTAssertEqual(mixedPanel.prefix(6).map(\.text), ["我要看怕", "我要看 PR", "我要看片", "我要看", "我要", "我"])
+        XCTAssertEqual(mixedPanel.prefix(6).map(\.consumedCodeLength), [8, 8, 8, 6, 4, 2])
+        XCTAssertFalse(mixedPanel.contains(where: { $0.text == "我要看破" }), "4th full-span alternative on 5-8 keys must not consume spine slots")
+
+        // 2b. >=9-key long mixed sentence still keeps strictly Top-1 full sentence even on close runner-up.
+        let longMixedCode = "woyckjvegepr"
+        let longMixedFull = [
+            Candidate(
+                text: "我要看这个怕",
+                rawCode: longMixedCode,
+                score: -10.0,
+                source: .neuralRescorer,
+                segments: [DecodedSegment(rawSlice: longMixedCode, text: "我要看这个怕", isEnglish: false)],
+                consumedCodeLength: longMixedCode.count
+            ),
+            Candidate(
+                text: "我要看这个 PR",
+                rawCode: longMixedCode,
+                score: -10.2,
+                source: .neuralRescorer,
+                segments: [
+                    DecodedSegment(rawSlice: "woyckjvege", text: "我要看这个", isEnglish: false),
+                    DecodedSegment(rawSlice: "pr", text: "PR", isEnglish: true),
+                ],
+                consumedCodeLength: longMixedCode.count
+            ),
+        ]
+        let longMixedPanel = decoder.interleavePrefixCandidates(
+            rawCode: longMixedCode,
+            context: TypingContext(),
+            fullSpanCandidates: longMixedFull,
+            limit: 12
+        )
+        XCTAssertEqual(longMixedPanel.prefix(5).map(\.text), ["我要看这个怕", "我要看这", "我要看", "我要", "我"])
+        XCTAssertFalse(longMixedPanel.contains(where: { $0.text == "我要看这个 PR" }))
 
         // 3. Mixed CN+EN atomic chunking (`PyTorch 魔法` -> `PyTorch 魔 (9)`, `PyTorch (7)`), never splitting English mid-word.
         let ptCode = "pytorchmofa"

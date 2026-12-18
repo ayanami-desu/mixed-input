@@ -331,10 +331,11 @@ extension NeuralEngine {
 
         let memSnap = userMemory.snapshot()
         let rawLower = rawCode.lowercased()
-        let userBoosts = memSnap.userFreqBoosts(for: rawLower)
         let hasForgotten = memSnap.hasForgotten
-        let hasUserPref = !userBoosts.isEmpty || memSnap.mayHaveMarginCode(length: 1)
-        if hasUserPref {
+        let hasExplicitMargin = memSnap.mayHaveMarginCode(length: 1) && base.prefix(8).contains(where: {
+            abs(memSnap.contextMarginBonus(rawCode: rawLower, text: $0.text, precedingText: trimmedCtx, appPrior: context.appPrior)) > 0.01
+        })
+        if hasExplicitMargin {
             return Array(base.prefix(limit))
         }
         if isCancelled?() == true { return [] }

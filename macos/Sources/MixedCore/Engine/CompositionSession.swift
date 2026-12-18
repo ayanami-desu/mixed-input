@@ -57,6 +57,12 @@ public enum CompositionSelectionOutcome: Sendable, Equatable {
 /// unlocking the last locked piece on Backspace, and emitting both full assembled phrases
 /// and explicitly chosen sub-phrases for `LexiconStore` user learning.
 public struct CompositionSession: Sendable, Equatable {
+    /// Maximum raw code length for persisting a full Chinese/mixed sentence into `UserMemory` (`<= 6` Hanzi).
+    /// Prevents one-off long clauses (e.g. 14-24 keys) from bloating `user_freq` while still learning phrases & segments.
+    public static let maxLearnablePhraseCodeLength = 12
+    /// Maximum raw code length for persisting a standalone single ASCII/English word into `UserMemory`.
+    public static let maxLearnableAsciiTokenCodeLength = 24
+
     public private(set) var lockedSegments: [LockedCompositionSegment] = []
     public private(set) var remainingRawCode: String = ""
     /// Character index inside `remainingRawCode` (`0...remainingRawCode.count`) where typing/backspace occurs.
@@ -168,8 +174,11 @@ public struct CompositionSession: Sendable, Equatable {
     }
 
     /// Select a candidate (either partial prefix or full remaining span).
+    /// Pass `isExplicitChoice = false` for unmodified Top-1 Spine prefixes so locking an already-correct
+    /// leading slice while editing the tail does not pollute `user_freq` with artificial prefix entries.
     public mutating func select(
         candidate: Candidate,
+        isExplicitChoice: Bool = true,
         skipLearning: Bool = false,
         formatter: MixedTextFormatter = MixedTextFormatter()
     ) -> CompositionSelectionOutcome {
@@ -183,7 +192,7 @@ public struct CompositionSession: Sendable, Equatable {
             LockedCompositionSegment(
                 rawCode: prefixCode,
                 text: candidate.text,
-                isExplicitChoice: true,
+                isExplicitChoice: isExplicitChoice,
                 skipLearning: candidate.isEmoji || candidate.fuzzyPenalty < -0.01 || skipLearning
             )
         )
@@ -264,21 +273,22 @@ public struct CompositionSession: Sendable, Equatable {
 
         let hasNonLearnablePiece = pieces.contains(where: \.skipLearning)
 
-        // 1. Record the full assembled phrase/selection unless it contains a non-learnable piece (e.g. emoji).
-        if !hasNonLearnablePiece {
+        // 1. Record the full assembled phrase unless it contains a non-learnable piece (e.g. emoji/fuzzy)
+        // or exceeds the reusable phrase length cap (one-off long sentences are skipped while their sub-words are kept).
+        if !hasNonLearnablePiece && Self.isLearnableWholePhrase(code: combinedCode, text: combinedText) {
             addLearned(combinedCode, combinedText)
         }
 
         // 2. If assembled via partial selection, also record every explicitly chosen learnable piece
-        // (e.g. `zd` -> `在`, `uuru` -> `输入`, `ihcizu` -> `长词组`), skipping emoji segments.
+        // within the reusable phrase length cap (e.g. `zd` -> `在`, `uuru` -> `输入`, `ihcizu` -> `长词组`).
         if wasIncremental {
-            for piece in pieces where piece.isExplicitChoice && !piece.skipLearning {
+            for piece in pieces where piece.isExplicitChoice && !piece.skipLearning && Self.isLearnableWholePhrase(code: piece.rawCode, text: piece.text) {
                 addLearned(piece.rawCode, piece.text)
             }
         } else if !hasNonLearnablePiece {
             // 3. For single-shot full commits, reinforce multi-character Chinese segments
             // without polluting single-char/single-initial user preferences.
-            for seg in finalCandidateSegments where !seg.isEnglish && seg.text.count >= 2 {
+            for seg in finalCandidateSegments where !seg.isEnglish && seg.text.count >= 2 && seg.rawSlice.count <= Self.maxLearnablePhraseCodeLength {
                 addLearned(seg.rawSlice, seg.text)
             }
         }
@@ -290,6 +300,15 @@ public struct CompositionSession: Sendable, Equatable {
             learnedSelections: learned,
             wasIncremental: wasIncremental
         )
+    }
+
+    private static func isLearnableWholePhrase(code: String, text: String) -> Bool {
+        guard !code.isEmpty, !text.isEmpty else { return false }
+        let isStandaloneAscii = !text.contains(where: MixedTextFormatter.isCJK) && !text.contains(" ")
+        if isStandaloneAscii {
+            return code.count <= maxLearnableAsciiTokenCodeLength
+        }
+        return code.count <= maxLearnablePhraseCodeLength
     }
 
     private static func joinTexts(_ parts: [String]) -> String {

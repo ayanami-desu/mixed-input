@@ -620,11 +620,15 @@ public final class LexiconFallbackDecoder: @unchecked Sendable {
 
     /// Interleave shorter prefix candidates into clause candidate lists for IMKit partial selection.
     ///
-    /// Layout invariants:
+    /// Layout invariants (layered by linguistic unit):
     /// - 3-key odd codes: retain up to 6 full-span completions, then leading `plen == 2` single characters.
     /// - 4-key 2-char words: retain all verified dictionary words (up to 48) + at most 3 synthetic splices,
     ///   then leading `plen == 2` single characters (strictly non-increasing `consumedCodeLength`).
-    /// - >=5-key clauses (Apple-style long-sentence layout):
+    /// - 5-8-key 3-4-char words/short phrases (word-level homophone ambiguity):
+    ///   (a) Up to 3 full-span word alternatives at front (so e.g. `不要制服`/`乐福鞋`/`大改动` remain 1-key reachable);
+    ///   (b) Top-1 spine prefix block (strictly decreasing `consumedCodeLength`);
+    ///   (c) Alternative partial prefix tail ordered by score descending.
+    /// - >=9-key clauses (5+ chars, Apple-style sentence-level layout):
     ///   (a) Strictly Top-1 full-span sentence at slot 1;
     ///   (b) Top-1 spine prefix block (up to 4 atomic chunks, strictly decreasing `consumedCodeLength`);
     ///   (c) Alternative partial prefix tail (dictionary multi-char, leading English, and all leading
@@ -641,7 +645,8 @@ public final class LexiconFallbackDecoder: @unchecked Sendable {
         let memSnap = userMemory.snapshot()
         let lower = rawCode.lowercased()
         let lowerBytes = Array(lower.utf8)
-        let isLongClause = rawCode.count >= 5
+        let usesSpineLayout = rawCode.count >= 5
+        let isLongSentence = rawCode.count >= 9
 
         var out: [Candidate] = []
         if rawCode.count == 4 {
@@ -664,13 +669,17 @@ public final class LexiconFallbackDecoder: @unchecked Sendable {
             }
         } else if rawCode.count == 3 {
             out = Array(fullSpanCandidates.prefix(min(fullSpanCandidates.count, 6)))
+        } else if !isLongSentence {
+            // 5-8 keys (3-4 char words): keep up to 3 full-span word alternatives before spine/prefix fallback.
+            out = Array(fullSpanCandidates.prefix(min(fullSpanCandidates.count, 3)))
         } else if let top1 = fullSpanCandidates.first {
+            // >=9 keys (5+ char sentences): strictly Top-1 full sentence, pure Apple style.
             out = [top1]
         }
         var seen = Set(out.map(\.text))
 
-        // Zone 2 (for >=5-key clauses): Top-1 spine prefixes in strictly decreasing length order.
-        if isLongClause, let top1 = fullSpanCandidates.first {
+        // Zone 2 (for >=5-key inputs): Top-1 spine prefixes in strictly decreasing length order.
+        if usesSpineLayout, let top1 = fullSpanCandidates.first {
             for item in buildTop1SpinePrefixes(from: top1, rawCode: rawCode) where seen.insert(item.text).inserted {
                 out.append(item)
                 if out.count >= limit { return Array(out.prefix(limit)) }
@@ -692,7 +701,7 @@ public final class LexiconFallbackDecoder: @unchecked Sendable {
             ))
         }
 
-        let maxPrefLen = min(rawCode.count - 1, isLongClause ? 8 : 4)
+        let maxPrefLen = min(rawCode.count - 1, usesSpineLayout ? 8 : 4)
         var plen = maxPrefLen - (maxPrefLen % 2)
         if plen >= rawCode.count { plen -= 2 }
         while plen >= 2 {
@@ -724,7 +733,7 @@ public final class LexiconFallbackDecoder: @unchecked Sendable {
             }
         }
 
-        if isLongClause {
+        if usesSpineLayout {
             altPrefixes.sort {
                 if $0.score != $1.score { return $0.score > $1.score }
                 return $0.consumedCodeLength > $1.consumedCodeLength
