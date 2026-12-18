@@ -1,0 +1,39 @@
+# 词库声明式黑名单：在不修改上游词库文件的前提下精准屏蔽高冲突/噪声词条
+# 格式：<kind>:<value>（支持 # 注释）
+#   en:<lower_key>   屏蔽指定小写英文键（例如易劫持双拼音节的 2 字母生僻符号/拟声词）
+#   cn:<text>        屏蔽指定中文词条
+#   mixed:<text>     屏蔽指定中英混合词条
+
+# --- 易与小鹤双拼冲突的 2 字母拟声/生僻缩写 ---
+en:aa
+en:ab
+en:ah
+en:ba
+en:ca
+en:da
+en:de
+en:di
+en:er
+en:fa
+en:ge
+en:ha
+en:ii
+en:ji
+en:ka
+en:la
+en:le
+en:li
+en:ma
+en:mm
+en:na
+en:ni
+en:oh
+en:pa
+en:qi
+en:ta
+en:wo
+en:xi
+en:ya
+en:yi
+en:yu
+en:za

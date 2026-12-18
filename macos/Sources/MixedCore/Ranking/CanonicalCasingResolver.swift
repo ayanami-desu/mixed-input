@@ -317,9 +317,15 @@ public struct CanonicalCasingResolver: Sendable {
             return canonical
         }
 
-        // 5d: Non-tech ALL-CAPS proper acronyms (e.g. `PDF`, `DNA`, `CBA`, `NBA`, `USA`)
-        if topIsProper && isAllUpperAlpha(canonical) && canonical.count >= 2 {
-            return canonical
+        // 5d: Non-tech ALL-CAPS proper acronyms (`PDF`, `DNA`, `NBA`, `JSON`) and TitleCase proper nouns
+        // (`Windows`, `Mac`, `Google`, `Microsoft`, `Android`, `Adobe`, `Debian`, `Sarah`, `Chanel`)
+        // when not inside a lowercase multi-word English phrase (e.g. `json schema`).
+        if topIsProper && canonical.count >= 2 {
+            let inLowerPhrase = isAllLowerAlpha(tok)
+                && isAdjacentToLowercaseNonProperEnglishWord(pieceIndex: pieceIndex, pieces: pieces, mmapLexicon: mmapLexicon)
+            if !inLowerPhrase && (isAllUpperAlpha(canonical) || (canonical.count >= 3 && isTitleCaseAlpha(canonical))) {
+                return canonical
+            }
         }
 
         return tok
@@ -369,7 +375,7 @@ public struct CanonicalCasingResolver: Sendable {
         func isLowerNonProper(_ token: String) -> Bool {
             guard isAllLowerAlpha(token) else { return false }
             if let entry = lookupExactMmapEntry(lower: token, mmapLexicon: mmapLexicon),
-               entry.flags.contains(.isProper) && entry.flags.contains(.isTech) {
+               entry.flags.contains(.isProper) {
                 return false
             }
             return true
@@ -467,6 +473,21 @@ public struct CanonicalCasingResolver: Sendable {
             if !ch.isUppercase { return false }
         }
         return sawAlpha
+    }
+
+    @inline(__always)
+    private static func isTitleCaseAlpha(_ s: String) -> Bool {
+        var idx = 0
+        for ch in s {
+            guard ch.isASCII && ch.isLetter else { return false }
+            if idx == 0 {
+                if !ch.isUppercase { return false }
+            } else {
+                if !ch.isLowercase { return false }
+            }
+            idx += 1
+        }
+        return idx >= 2
     }
 
     @inline(__always)
