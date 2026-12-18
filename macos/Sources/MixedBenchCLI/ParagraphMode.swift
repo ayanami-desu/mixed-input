@@ -10,7 +10,6 @@ private struct ParagraphSentenceInput: Codable {
 
 private struct ParagraphInputCase: Codable {
     let id: String
-    let source: String?
     let domain: String?
     let app_prior: String?
     let sentences: [ParagraphSentenceInput]
@@ -137,7 +136,6 @@ func runParagraphMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
         )
         if sharedNeuralTemplate == nil { sharedNeuralTemplate = realBuilt.neural }
         let realEngine = realBuilt.engine
-        realBuilt.base.decoder.invalidateCache()
 
         let oracleMemory = UserMemory(sqliteURL: nil, hanziToCodes: sharedPhoneticMap)
         let oracleBuilt = config.makeInputEngine(
@@ -147,7 +145,6 @@ func runParagraphMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
             sharedNeuralTemplate: sharedNeuralTemplate
         )
         let oracleEngine = oracleBuilt.engine
-        oracleBuilt.base.decoder.invalidateCache()
 
         var realPreceding = ""
         var oraclePreceding = ""

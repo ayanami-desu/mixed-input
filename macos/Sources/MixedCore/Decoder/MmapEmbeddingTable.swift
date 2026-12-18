@@ -115,18 +115,51 @@ final class MmapEmbeddingTable: @unchecked Sendable {
     }
 
     @inline(__always)
-    func computeTargetLogits(
-        hSelArray: MLMultiArray,
+    private static func dotFP16(
+        _ hRow: UnsafePointer<Float16>,
+        _ wRow: UnsafePointer<Int8>,
+        dim: Int,
+        stride: Int
+    ) -> Float {
+        var acc0: Float = 0, acc1: Float = 0, acc2: Float = 0, acc3: Float = 0
+        if stride == 1 {
+            var d = 0
+            let limit = dim & ~3
+            while d < limit {
+                acc0 += Float(hRow[d]) * Float(wRow[d])
+                acc1 += Float(hRow[d &+ 1]) * Float(wRow[d &+ 1])
+                acc2 += Float(hRow[d &+ 2]) * Float(wRow[d &+ 2])
+                acc3 += Float(hRow[d &+ 3]) * Float(wRow[d &+ 3])
+                d &+= 4
+            }
+            while d < dim {
+                acc0 += Float(hRow[d]) * Float(wRow[d])
+                d &+= 1
+            }
+        } else {
+            for d in 0..<dim {
+                acc0 += Float(hRow[d * stride]) * Float(wRow[d])
+            }
+        }
+        return acc0 + acc1 + acc2 + acc3
+    }
+
+    @inline(__always)
+    private func computeLogitsInternal(
+        array: MLMultiArray,
+        firstRowOffset: Int,
+        perTargetRowStride: Int,
+        requiredRows: Int,
         targetIDs: UnsafePointer<Int32>,
-        usedEdges: Int,
+        count: Int,
         outLogits: UnsafeMutablePointer<Double>
     ) -> Bool {
-        let strides = hSelArray.strides
+        let strides = array.strides
         guard strides.count >= 2 else { return false }
         let s0 = strides[0].intValue
         let s1 = strides[1].intValue
         let dim = hiddenDim
-        let capacity = max(1, usedEdges) * s0
+        let capacity = max(1, requiredRows) * s0
         guard capacity > 0 else { return false }
 
         return data.withUnsafeBytes { raw -> Bool in
@@ -134,55 +167,27 @@ final class MmapEmbeddingTable: @unchecked Sendable {
             let scalesPtr = base.advanced(by: scalesOffset).assumingMemoryBound(to: Float16.self)
             let weightsPtr = base.advanced(by: weightsOffset).assumingMemoryBound(to: Int8.self)
 
-            if hSelArray.dataType == .float16 {
-                let hPtr = hSelArray.dataPointer.bindMemory(to: Float16.self, capacity: capacity)
-                for e in 0..<usedEdges {
+            if array.dataType == .float16 {
+                let hPtr = array.dataPointer.bindMemory(to: Float16.self, capacity: capacity)
+                for e in 0..<count {
                     let rawID = Int(targetIDs[e])
                     let tid = (rawID >= 0 && rawID < vocabSize) ? rawID : 0
-                    let scale = Float(scalesPtr[tid])
-                    let wRow = weightsPtr.advanced(by: tid * dim)
-                    let hRow = hPtr.advanced(by: e * s0)
-                    var acc0: Float = 0
-                    var acc1: Float = 0
-                    var acc2: Float = 0
-                    var acc3: Float = 0
-                    if s1 == 1 {
-                        var d = 0
-                        let limit = dim & ~3
-                        while d < limit {
-                            acc0 += Float(hRow[d]) * Float(wRow[d])
-                            acc1 += Float(hRow[d &+ 1]) * Float(wRow[d &+ 1])
-                            acc2 += Float(hRow[d &+ 2]) * Float(wRow[d &+ 2])
-                            acc3 += Float(hRow[d &+ 3]) * Float(wRow[d &+ 3])
-                            d &+= 4
-                        }
-                        while d < dim {
-                            acc0 += Float(hRow[d]) * Float(wRow[d])
-                            d &+= 1
-                        }
-                    } else {
-                        for d in 0..<dim {
-                            acc0 += Float(hRow[d * s1]) * Float(wRow[d])
-                        }
-                    }
-                    let val = Double((acc0 + acc1 + acc2 + acc3) * scale)
+                    let hRow = hPtr.advanced(by: (firstRowOffset + e * perTargetRowStride) * s0)
+                    let val = Double(Self.dotFP16(hRow, weightsPtr.advanced(by: tid * dim), dim: dim, stride: s1) * Float(scalesPtr[tid]))
                     if !val.isFinite { return false }
                     outLogits[e] = val
                 }
                 return true
-            } else if hSelArray.dataType == .float32 {
-                let hPtr = hSelArray.dataPointer.bindMemory(to: Float32.self, capacity: capacity)
-                for e in 0..<usedEdges {
+            } else if array.dataType == .float32 {
+                let hPtr = array.dataPointer.bindMemory(to: Float32.self, capacity: capacity)
+                for e in 0..<count {
                     let rawID = Int(targetIDs[e])
                     let tid = (rawID >= 0 && rawID < vocabSize) ? rawID : 0
-                    let scale = Float(scalesPtr[tid])
                     let wRow = weightsPtr.advanced(by: tid * dim)
-                    let hRow = hPtr.advanced(by: e * s0)
+                    let hRow = hPtr.advanced(by: (firstRowOffset + e * perTargetRowStride) * s0)
                     var acc: Float = 0
-                    for d in 0..<dim {
-                        acc += hRow[d * s1] * Float(wRow[d])
-                    }
-                    let val = Double(acc * scale)
+                    for d in 0..<dim { acc += hRow[d * s1] * Float(wRow[d]) }
+                    let val = Double(acc * Float(scalesPtr[tid]))
                     if !val.isFinite { return false }
                     outLogits[e] = val
                 }
@@ -190,6 +195,24 @@ final class MmapEmbeddingTable: @unchecked Sendable {
             }
             return false
         }
+    }
+
+    @inline(__always)
+    func computeTargetLogits(
+        hSelArray: MLMultiArray,
+        targetIDs: UnsafePointer<Int32>,
+        usedEdges: Int,
+        outLogits: UnsafeMutablePointer<Double>
+    ) -> Bool {
+        computeLogitsInternal(
+            array: hSelArray,
+            firstRowOffset: 0,
+            perTargetRowStride: 1,
+            requiredRows: usedEdges,
+            targetIDs: targetIDs,
+            count: usedEdges,
+            outLogits: outLogits
+        )
     }
 
     /// Compute target logits for `count` target token IDs against a single row (`rowIndex`) of `prefixHArray [CAP, D]`.
@@ -202,74 +225,18 @@ final class MmapEmbeddingTable: @unchecked Sendable {
     ) -> Bool {
         let count = targetIDs.count
         guard count > 0 else { return true }
-        let strides = prefixHArray.strides
-        guard strides.count >= 2 else { return false }
-        let s0 = strides[0].intValue
-        let s1 = strides[1].intValue
-        let dim = hiddenDim
-        let capacity = (rowIndex + 1) * s0
-        guard rowIndex >= 0, capacity > 0 else { return false }
-
-        return data.withUnsafeBytes { raw -> Bool in
-            guard let base = raw.baseAddress else { return false }
-            let scalesPtr = base.advanced(by: scalesOffset).assumingMemoryBound(to: Float16.self)
-            let weightsPtr = base.advanced(by: weightsOffset).assumingMemoryBound(to: Int8.self)
-
-            if prefixHArray.dataType == .float16 {
-                let hPtr = prefixHArray.dataPointer.bindMemory(to: Float16.self, capacity: capacity)
-                let hRow = hPtr.advanced(by: rowIndex * s0)
-                for e in 0..<count {
-                    let rawID = Int(targetIDs[e])
-                    let tid = (rawID >= 0 && rawID < vocabSize) ? rawID : 0
-                    let scale = Float(scalesPtr[tid])
-                    let wRow = weightsPtr.advanced(by: tid * dim)
-                    var acc0: Float = 0
-                    var acc1: Float = 0
-                    var acc2: Float = 0
-                    var acc3: Float = 0
-                    if s1 == 1 {
-                        var d = 0
-                        let limit = dim & ~3
-                        while d < limit {
-                            acc0 += Float(hRow[d]) * Float(wRow[d])
-                            acc1 += Float(hRow[d &+ 1]) * Float(wRow[d &+ 1])
-                            acc2 += Float(hRow[d &+ 2]) * Float(wRow[d &+ 2])
-                            acc3 += Float(hRow[d &+ 3]) * Float(wRow[d &+ 3])
-                            d &+= 4
-                        }
-                        while d < dim {
-                            acc0 += Float(hRow[d]) * Float(wRow[d])
-                            d &+= 1
-                        }
-                    } else {
-                        for d in 0..<dim {
-                            acc0 += Float(hRow[d * s1]) * Float(wRow[d])
-                        }
-                    }
-                    let val = Double((acc0 + acc1 + acc2 + acc3) * scale)
-                    if !val.isFinite { return false }
-                    outLogits[e] = val
-                }
-                return true
-            } else if prefixHArray.dataType == .float32 {
-                let hPtr = prefixHArray.dataPointer.bindMemory(to: Float32.self, capacity: capacity)
-                let hRow = hPtr.advanced(by: rowIndex * s0)
-                for e in 0..<count {
-                    let rawID = Int(targetIDs[e])
-                    let tid = (rawID >= 0 && rawID < vocabSize) ? rawID : 0
-                    let scale = Float(scalesPtr[tid])
-                    let wRow = weightsPtr.advanced(by: tid * dim)
-                    var acc: Float = 0
-                    for d in 0..<dim {
-                        acc += hRow[d * s1] * Float(wRow[d])
-                    }
-                    let val = Double(acc * scale)
-                    if !val.isFinite { return false }
-                    outLogits[e] = val
-                }
-                return true
-            }
-            return false
+        guard rowIndex >= 0 else { return false }
+        return targetIDs.withUnsafeBufferPointer { buf in
+            guard let ptr = buf.baseAddress else { return false }
+            return computeLogitsInternal(
+                array: prefixHArray,
+                firstRowOffset: rowIndex,
+                perTargetRowStride: 0,
+                requiredRows: rowIndex + 1,
+                targetIDs: ptr,
+                count: count,
+                outLogits: outLogits
+            )
         }
     }
     #endif

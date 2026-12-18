@@ -54,14 +54,6 @@ public struct ModelAssetManifest: Codable, Sendable, Equatable {
         self.checksums = normalized
     }
 
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(schemaVersion, forKey: .schemaVersion)
-        try c.encode(decoderVersion, forKey: .decoderVersion)
-        try c.encode(rescorerVersion, forKey: .rescorerVersion)
-        try c.encode(checksums, forKey: .checksums)
-    }
-
     /// Compute lowercase hex SHA-256 digest of a local file without loading large binaries into a mutable copy.
     public static func sha256Hex(of fileURL: URL) -> String? {
         guard let data = try? Data(contentsOf: fileURL, options: .mappedIfSafe) else {

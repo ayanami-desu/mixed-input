@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from mixed_ml.build_wild_blind import (
+    extract_clauses_with_limit,
     CLAUSE_SPLIT_RE,
     CJK_RE,
     EDGE_STRIP_RE,
@@ -179,62 +180,20 @@ WEIBO_TOPIC_RE = re.compile(r"#([^#\n]{1,30})#")
 WIKI_REF_RE = re.compile(r"\[\s*(?:注\s*)?\d+\s*\]")
 
 
-def _add_exclusion(
-    val: str,
-    exact_set: Set[str],
-    norm_set: Set[str],
-    is_raw: bool,
-) -> None:
-    if not val:
-        return
-    exact_set.add(val)
-    norm = normalize_raw_for_dedup(val) if is_raw else normalize_expected_for_dedup(val)
-    if norm:
-        norm_set.add(norm)
+from mixed_ml.corpus_fetch import fetch_github_repo_blobs, load_jsonl_exclusions
 
 
 def load_all_leak_exclusions(
     paths: Sequence[Path] = ALL_EXISTING_DATASETS,
 ) -> Tuple[Set[str], Set[str], Set[str], Set[str]]:
     """Load exact & normalized expected and raw_code exclusion sets from all 9 datasets."""
-    exact_exp: Set[str] = set()
-    norm_exp: Set[str] = set()
-    exact_raw: Set[str] = set()
-    norm_raw: Set[str] = set()
-
-    for p in paths:
-        if not p.exists():
-            continue
-        with p.open("r", encoding="utf-8") as fh:
-            for line in fh:
-                s = line.strip()
-                if not s:
-                    continue
-                obj = json.loads(s)
-                if not isinstance(obj, dict):
-                    continue
-                for key in ("expected", "expect_top1", "chosen", "text"):
-                    v = obj.get(key)
-                    if isinstance(v, str) and v.strip():
-                        _add_exclusion(v, exact_exp, norm_exp, is_raw=False)
-                raw = obj.get("raw_code")
-                if isinstance(raw, str) and raw.strip():
-                    _add_exclusion(raw, exact_raw, norm_raw, is_raw=True)
-
-                # Handle session benchmarks with nested steps
-                steps = obj.get("steps")
-                if isinstance(steps, list):
-                    for step in steps:
-                        if not isinstance(step, dict):
-                            continue
-                        for key in ("expected", "expect_top1", "expect_in_top5", "chosen", "text"):
-                            v = step.get(key)
-                            if isinstance(v, str) and v.strip():
-                                _add_exclusion(v, exact_exp, norm_exp, is_raw=False)
-                        s_raw = step.get("raw_code")
-                        if isinstance(s_raw, str) and s_raw.strip():
-                            _add_exclusion(s_raw, exact_raw, norm_raw, is_raw=True)
-    return exact_exp, norm_exp, exact_raw, norm_raw
+    return load_jsonl_exclusions(
+        paths,
+        top_text_keys=("expected", "expect_top1", "chosen", "text"),
+        step_text_keys=("expected", "expect_top1", "expect_in_top5", "chosen", "text"),
+        norm_text_fn=normalize_expected_for_dedup,
+        norm_raw_fn=normalize_raw_for_dedup,
+    )
 
 
 def http_get_text(url: str, timeout: float = 25.0, retries: int = 3) -> Optional[str]:
@@ -313,39 +272,9 @@ def fetch_hf_rows_pages(
 def fetch_github_2025_2026(repos: Sequence[str] = REPOS_2025_2026, pages: int = 2) -> List[str]:
     blobs: List[str] = []
     for repo in repos:
-        fetched = 0
-        for page in range(1, pages + 1):
-            proc = subprocess.run(
-                [
-                    "gh", "api",
-                    f"repos/{repo}/issues?state=all&per_page=100&page={page}",
-                    "--jq",
-                    '.[] | select(.pull_request == null and (.created_at // "") >= "2025-06-01") '
-                    '| [(.title // ""), (.body // "")] | join("\n")',
-                ],
-                capture_output=True,
-                text=True,
-            )
-            if proc.returncode != 0:
-                break
-            if proc.stdout.strip():
-                blobs.append(proc.stdout)
-                fetched += 1
-
-            proc_c = subprocess.run(
-                [
-                    "gh", "api",
-                    f"repos/{repo}/issues/comments?sort=updated&direction=desc&per_page=100&page={page}",
-                    "--jq",
-                    '.[] | select((.created_at // "") >= "2025-06-01") | (.body // "")',
-                ],
-                capture_output=True,
-                text=True,
-            )
-            if proc_c.returncode == 0 and proc_c.stdout.strip():
-                blobs.append(proc_c.stdout)
-                fetched += 1
-        print(f"  [tech_2025_2026:github] {repo}: {fetched} page(s)", file=sys.stderr)
+        repo_blobs = fetch_github_repo_blobs(repo, pages=pages, since="2025-06-01")
+        blobs.extend(repo_blobs)
+        print(f"  [tech_2025_2026:github] {repo}: {len(repo_blobs)} page(s)", file=sys.stderr)
     return blobs
 
 
@@ -603,63 +532,9 @@ def extract_ood_clauses(
     en_canonical: Dict[str, str],
 ) -> List[Tuple[str, str]]:
     """Extract clean (context, clause) pairs valid for single-burst Xiaohe + EN typing."""
-    cleaned_doc = strip_markdown_noise(blob)
-    if not cleaned_doc:
-        return []
-
-    results: List[Tuple[str, str]] = []
-    prev_clean = ""
-
-    for seg in CLAUSE_SPLIT_RE.split(cleaned_doc):
-        s = EDGE_STRIP_RE.sub("", seg)
-        s = re.sub(r"\s+", " ", s).strip()
-        if not s:
-            prev_clean = ""
-            continue
-        if not STRICT_CLAUSE_RE.fullmatch(s):
-            prev_clean = ""
-            continue
-
-        s = normalize_pangu(s)
-        if not s or not STRICT_CLAUSE_RE.fullmatch(s):
-            prev_clean = ""
-            continue
-
-        cjk_count = len(CJK_RE.findall(s))
-        if cjk_count < 3 or len(s) < 4 or len(s) > 28:
-            prev_clean = s[-28:] if cjk_count >= 3 and len(s) <= 32 else ""
-            continue
-        if s[-1] in TRAILING_DANGLING_CHARS:
-            prev_clean = ""
-            continue
-        if len(s) >= 4 and s[0] in ("但", "因", "虽", "若", "如") and s[-1] == "的":
-            prev_clean = ""
-            continue
-        if REPEAT_CHAR_RE.search(s):
-            prev_clean = ""
-            continue
-        if (
-            any(bp in s for bp in TEMPLATE_BOILERPLATE_SUBSTRINGS)
-            or any(bp in s for bp in EXTRA_BOILERPLATE_SUBSTRINGS)
-            or any(bp in s for bp in OOD_BOILERPLATE_SUBSTRINGS)
-        ):
-            prev_clean = ""
-            continue
-
-        canon_s = canonicalize_english_tokens(s, en_known, en_canonical)
-        if canon_s is None:
-            prev_clean = ""
-            continue
-        canon_s = normalize_pangu(canon_s)
-        if len(canon_s) < 4 or len(canon_s) > 28:
-            prev_clean = ""
-            continue
-
-        ctx = prev_clean[-28:] if prev_clean else ""
-        results.append((ctx, canon_s))
-        prev_clean = canon_s[-28:]
-
-    return results
+    return extract_clauses_with_limit(
+        blob, en_known, en_canonical, max_len=28, extra_boilerplates=OOD_BOILERPLATE_SUBSTRINGS
+    )
 
 
 # ---------------------------------------------------------------------------

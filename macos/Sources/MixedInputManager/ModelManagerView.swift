@@ -30,11 +30,6 @@ final class ModelManagerStore: ObservableObject {
         }
     }
 
-    func startDownloadIfIdle() {
-        guard !isBusy else { return }
-        startDownload()
-    }
-
     func startDownload() {
         guard !isBusy else { return }
         let targetURL = downloadURLText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -115,32 +110,13 @@ struct ModelManagerView: View {
                 }
             }
 
-            if modelStore.installedInfo.isInstalled {
+            if info.isInstalled {
                 Divider()
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
-                    if let dec = modelStore.installedInfo.decoderVersion {
-                        GridRow {
-                            Text("流式解码").foregroundStyle(.secondary)
-                            Text(dec).font(.system(.callout, design: .monospaced))
-                        }
-                    }
-                    if let resc = modelStore.installedInfo.rescorerVersion {
-                        GridRow {
-                            Text("语境重排").foregroundStyle(.secondary)
-                            Text(resc).font(.system(.callout, design: .monospaced))
-                        }
-                    }
-                    if let digest = modelStore.installedInfo.bundleDigest {
-                        GridRow {
-                            Text("模型包摘要").foregroundStyle(.secondary)
-                            Text(digest).font(.system(.callout, design: .monospaced))
-                        }
-                    }
-                    GridRow {
-                        Text("磁盘占用").foregroundStyle(.secondary)
-                        Text(formatBytes(Int64(modelStore.installedInfo.totalSizeBytes)))
-                            .font(.callout)
-                    }
+                    if let dec = info.decoderVersion { infoRow("流式解码", dec) }
+                    if let resc = info.rescorerVersion { infoRow("语境重排", resc) }
+                    if let digest = info.bundleDigest { infoRow("模型包摘要", digest) }
+                    infoRow("磁盘占用", formatBytes(Int64(info.totalSizeBytes)), monospaced: false)
                 }
                 .font(.callout)
                 .textSelection(.enabled)
@@ -186,17 +162,11 @@ struct ModelManagerView: View {
             EmptyView()
 
         case .connecting:
-            VStack(alignment: .leading, spacing: 6) {
-                ProgressView()
-                    .progressViewStyle(.linear)
-                Text("正在连接下载源…")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
+            indeterminateProgress("正在连接下载源…")
 
         case .downloading(let downloaded, let total):
-            VStack(alignment: .leading, spacing: 6) {
-                if total > 0 {
+            if total > 0 {
+                VStack(alignment: .leading, spacing: 6) {
                     let fraction = min(1.0, max(0.0, Double(downloaded) / Double(total)))
                     ProgressView(value: fraction)
                         .progressViewStyle(.linear)
@@ -208,13 +178,9 @@ struct ModelManagerView: View {
                             .font(.system(.callout, design: .monospaced))
                             .foregroundStyle(.secondary)
                     }
-                } else {
-                    ProgressView()
-                        .progressViewStyle(.linear)
-                    Text("正在下载神经模型包… 已下载 \(formatBytes(downloaded))")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
                 }
+            } else {
+                indeterminateProgress("正在下载神经模型包… 已下载 \(formatBytes(downloaded))")
             }
 
         case .verifyingArchive:
@@ -272,6 +238,13 @@ struct ModelManagerView: View {
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.red.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
+    private func infoRow(_ label: String, _ value: String, monospaced: Bool = true) -> some View {
+        GridRow {
+            Text(label).foregroundStyle(.secondary)
+            Text(value).font(monospaced ? .system(.callout, design: .monospaced) : .callout)
         }
     }
 

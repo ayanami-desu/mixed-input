@@ -55,93 +55,32 @@ HF_COIG_SOURCES: Sequence[Tuple[str, str, int]] = (
 )
 
 
+from mixed_ml.corpus_fetch import (
+    fetch_hf_coig_rows,
+    fetch_v2ex_posts,
+    http_get_json as _shared_http_get_json,
+)
+
+
 def http_get_json(url: str, timeout: float = 15.0) -> Optional[object]:
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8", errors="ignore"))
-    except Exception as exc:
-        print(f"  [warn] GET failed {url[:80]}: {exc}", file=sys.stderr)
-        return None
+    return _shared_http_get_json(url, user_agent=USER_AGENT, timeout=timeout, warn_url_limit=80)
 
 
 def fetch_v2ex_texts(max_reply_topics: int = 25) -> List[str]:
-    texts: List[str] = []
-    seen_ids: Set[int] = set()
-    hot_topic_ids: List[int] = []
-
-    endpoints = [
-        "https://www.v2ex.com/api/topics/hot.json",
-        "https://www.v2ex.com/api/topics/latest.json",
-    ] + [f"https://www.v2ex.com/api/topics/show.json?node_name={n}" for n in V2EX_NODES]
-
-    for url in endpoints:
-        data = http_get_json(url, timeout=12.0)
-        if not isinstance(data, list):
-            continue
-        for item in data:
-            if not isinstance(item, dict):
-                continue
-            tid = item.get("id")
-            if isinstance(tid, int):
-                if tid in seen_ids:
-                    continue
-                seen_ids.add(tid)
-                if len(hot_topic_ids) < max_reply_topics and (item.get("replies", 0) or 0) >= 8:
-                    hot_topic_ids.append(tid)
-            title = str(item.get("title") or "")
-            content = str(item.get("content") or "")
-            if title or content:
-                texts.append(f"{title}\n{content}")
-        time.sleep(0.15)
-
-    # Pull conversational replies from active topics
-    for tid in hot_topic_ids:
-        data = http_get_json(f"https://www.v2ex.com/api/replies/show.json?topic_id={tid}", timeout=10.0)
-        if isinstance(data, list):
-            for rep in data:
-                if isinstance(rep, dict):
-                    c = str(rep.get("content") or "")
-                    if c:
-                        texts.append(c)
-        time.sleep(0.12)
-
+    texts, _ = fetch_v2ex_posts(
+        V2EX_NODES,
+        user_agent=USER_AGENT,
+        max_reply_topics=max_reply_topics,
+        min_replies=8,
+        node_sleep=0.15,
+        reply_sleep=0.12,
+    )
     return texts
 
 
 def fetch_hf_coig_texts(config: str, max_rows: int) -> List[str]:
     """Fetch rows from m-a-p/COIG-CQIA via HuggingFace datasets-server paginated JSON API."""
-    texts: List[str] = []
-    offset = 0
-    page_size = 100
-    while offset < max_rows:
-        length = min(page_size, max_rows - offset)
-        url = (
-            "https://datasets-server.huggingface.co/rows"
-            f"?dataset={urllib.parse.quote('m-a-p/COIG-CQIA')}"
-            f"&config={urllib.parse.quote(config)}&split=train"
-            f"&offset={offset}&length={length}"
-        )
-        data = http_get_json(url, timeout=20.0)
-        if not isinstance(data, dict):
-            break
-        rows = data.get("rows")
-        if not isinstance(rows, list) or not rows:
-            break
-        for entry in rows:
-            row = entry.get("row") if isinstance(entry, dict) else None
-            if not isinstance(row, dict):
-                continue
-            instr = str(row.get("instruction") or "")
-            inp = str(row.get("input") or "")
-            out = str(row.get("output") or "")
-            combined = "\n".join(p for p in (instr, inp, out) if p.strip())
-            if combined:
-                texts.append(combined)
-        offset += len(rows)
-        if len(rows) < length:
-            break
-        time.sleep(0.08)
+    texts, _ = fetch_hf_coig_rows(config, start_offset=0, end_offset=max_rows, user_agent=USER_AGENT, delay=0.08)
     return texts
 
 

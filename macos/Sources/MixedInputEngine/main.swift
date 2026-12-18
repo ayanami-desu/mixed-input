@@ -44,24 +44,32 @@ private let latencyCriticalActivity: NSObjectProtocol = {
 final class EngineXPCServiceHandler: NSObject, MixedInputEngineXPCProtocol, @unchecked Sendable {
     private let runtime = EngineRuntime.shared
 
+    private func replyEncoded<Resp: Encodable>(_ value: Resp, reply: @escaping @Sendable (Data) -> Void) {
+        reply((try? JSONEncoder().encode(value)) ?? Data())
+    }
+
+    private func handleSyncRPC<Req: Decodable, Resp: Encodable>(
+        _ requestData: Data,
+        reply: @escaping @Sendable (Data) -> Void,
+        body: (Req) -> Resp
+    ) {
+        ensureInteractiveProcessPriority()
+        guard let req = try? JSONDecoder().decode(Req.self, from: requestData) else {
+            reply(Data())
+            return
+        }
+        replyEncoded(body(req), reply: reply)
+    }
+
     func ping(reply: @escaping @Sendable (Data) -> Void) {
         ensureInteractiveProcessPriority()
-        let status = runtime.status()
-        let data = (try? JSONEncoder().encode(status)) ?? Data()
-        reply(data)
+        replyEncoded(runtime.status(), reply: reply)
     }
 
     func handleKeyEvent(requestData: Data, reply: @escaping @Sendable (Data) -> Void) {
         // Re-assert foreground task policy after xpc_main() initialization and run inline on the
         // NSXPCConnection delivery thread to preserve the client's Mach IPC importance voucher.
-        ensureInteractiveProcessPriority()
-        guard let req = try? JSONDecoder().decode(ShellKeyEvent.self, from: requestData) else {
-            reply(Data())
-            return
-        }
-        let resp = runtime.handleKeyEvent(req)
-        let data = (try? JSONEncoder().encode(resp)) ?? Data()
-        reply(data)
+        handleSyncRPC(requestData, reply: reply) { runtime.handleKeyEvent($0) }
     }
 
     func awaitCandidates(requestData: Data, reply: @escaping @Sendable (Data) -> Void) {
@@ -71,20 +79,12 @@ final class EngineXPCServiceHandler: NSObject, MixedInputEngineXPCProtocol, @unc
             return
         }
         runtime.awaitCandidatesAsync(req) { resp in
-            let data = (try? JSONEncoder().encode(resp)) ?? Data()
-            reply(data)
+            reply((try? JSONEncoder().encode(resp)) ?? Data())
         }
     }
 
     func handleSessionCommand(requestData: Data, reply: @escaping @Sendable (Data) -> Void) {
-        ensureInteractiveProcessPriority()
-        guard let req = try? JSONDecoder().decode(SessionCommandRequest.self, from: requestData) else {
-            reply(Data())
-            return
-        }
-        let resp = runtime.handleSessionCommand(req)
-        let data = (try? JSONEncoder().encode(resp)) ?? Data()
-        reply(data)
+        handleSyncRPC(requestData, reply: reply) { runtime.handleSessionCommand($0) }
     }
 
     func notifySessionLifecycle(requestData: Data) {
@@ -101,9 +101,7 @@ final class EngineXPCServiceHandler: NSObject, MixedInputEngineXPCProtocol, @unc
     func reloadEngine(reply: @escaping @Sendable (Data) -> Void) {
         let runtime = self.runtime
         DispatchQueue.global(qos: .userInitiated).async {
-            let status = runtime.reloadEngineSync()
-            let data = (try? JSONEncoder().encode(status)) ?? Data()
-            reply(data)
+            reply((try? JSONEncoder().encode(runtime.reloadEngineSync())) ?? Data())
         }
     }
 }

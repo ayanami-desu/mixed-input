@@ -27,8 +27,6 @@ public struct CanonicalCasingResolver: Sendable {
         let isAsciiToken: Bool
     }
 
-    public init() {}
-
     /// Resolve canonical English casing for `text` without altering non-ASCII characters or token boundaries.
     public static func resolve(
         text: String,

@@ -185,3 +185,83 @@ struct StatCard: View {
         .managerCard()
     }
 }
+
+struct ManagerPagedTable<Item: Identifiable & Sendable, ResetToken: Equatable, Header: View, Row: View>: View {
+    let page: PageResult<Item>
+    let pageSize: Int
+    let emptyIcon: String
+    let emptyMessage: String
+    let scrollResetToken: ResetToken
+    var rowVerticalPadding: CGFloat = 6
+    let onChangePageSize: (Int) -> Void
+    let onSelectPage: (Int) -> Void
+    @ViewBuilder let header: () -> Header
+    @ViewBuilder let rowContent: (Item) -> Row
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header()
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(Color.primary.opacity(0.035))
+
+            Divider()
+
+            if page.items.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: emptyIcon)
+                        .font(.title2)
+                        .foregroundStyle(.tertiary)
+                    Text(emptyMessage)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(24)
+            } else {
+                ScrollViewReader { scrollProxy in
+                    ScrollView(.vertical, showsIndicators: true) {
+                        LazyVStack(spacing: 0) {
+                            Color.clear
+                                .frame(height: 0)
+                                .id("pagedTableTop")
+
+                            ForEach(Array(page.items.enumerated()), id: \.element.id) { idx, item in
+                                rowContent(item)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, rowVerticalPadding)
+
+                                if idx < page.items.count - 1 {
+                                    Divider()
+                                        .padding(.leading, 12)
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .onChange(of: scrollResetToken) { _, _ in
+                        scrollProxy.scrollTo("pagedTableTop", anchor: .top)
+                    }
+                }
+            }
+
+            Divider()
+
+            PaginationFooterBar(
+                displayRange: page.displayRange,
+                totalItems: page.totalItems,
+                pageIndex: page.pageIndex,
+                totalPages: page.totalPages,
+                pageSize: pageSize,
+                pageSizeOptions: PersonalLexiconStore.pageSizeOptions,
+                onChangePageSize: onChangePageSize,
+                onSelectPage: onSelectPage
+            )
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .managerCard()
+    }
+}

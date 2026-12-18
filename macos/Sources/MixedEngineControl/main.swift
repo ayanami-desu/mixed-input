@@ -82,51 +82,14 @@ private func runNotificationCommand(
 
     #if os(macOS)
     let requestID = UUID().uuidString
-    let receivedStatusLock = OSAllocatedUnfairLock<EngineStatusResponse?>(initialState: nil)
-    let semaphore = DispatchSemaphore(value: 0)
-
-    let center = DistributedNotificationCenter.default()
-    let observer = center.addObserver(
-        forName: Notification.Name(resultNotificationName),
-        object: nil,
-        queue: nil
-    ) { note in
-        guard let payload = note.object as? String,
-              let data = payload.data(using: .utf8),
-              let reply = try? JSONDecoder().decode(EngineReloadNotificationReply.self, from: data),
-              reply.requestID == requestID else {
-            return
-        }
-        let shouldSignal = receivedStatusLock.withLock { current -> Bool in
-            guard current == nil else { return false }
-            current = reply.status
-            return true
-        }
-        if shouldSignal {
-            semaphore.signal()
-        }
-    }
-    defer {
-        center.removeObserver(observer)
-    }
-
     let outgoingObject = runProbe ? "\(requestID):probe" : requestID
-    center.postNotificationName(
-        Notification.Name(requestNotificationName),
-        object: outgoingObject,
-        userInfo: nil,
-        deliverImmediately: true
+    let status = EngineXPCClient.requestStatusViaNotification(
+        requestNotificationName: requestNotificationName,
+        resultNotificationName: resultNotificationName,
+        requestID: requestID,
+        outgoingObject: outgoingObject,
+        timeoutSeconds: timeoutSeconds
     )
-
-    let deadline = Date().addingTimeInterval(timeoutSeconds)
-    while semaphore.wait(timeout: .now()) != .success {
-        if Date() >= deadline {
-            break
-        }
-        RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
-    }
-
-    let status = receivedStatusLock.withLock { $0 }
     guard let status else {
         stderrPrint("ERROR: timed out after \(String(format: "%.1f", timeoutSeconds))s waiting for MixedInputEngine confirmation (requestID=\(requestID)).")
         stderrPrint("HINT: Ensure the running MixedInputEngine.xpc supports synchronous replies (run `bash scripts/hot_update_engine.sh` once to update the XPC binary).")
@@ -171,12 +134,8 @@ private func runNotificationCommand(
             return 3
         }
     }
-    if runProbe && status.probeOK != true {
+    if (runProbe && status.probeOK != true) || status.probeOK == false {
         stderrPrint("ERROR: MixedInputEngine candidate/commit probe failed (probeOK=\(String(describing: status.probeOK)), pid=\(status.pid)).")
-        return 3
-    }
-    if let probeOK = status.probeOK, !probeOK {
-        stderrPrint("ERROR: MixedInputEngine candidate/commit probe failed (pid=\(status.pid)).")
         return 3
     }
     return 0

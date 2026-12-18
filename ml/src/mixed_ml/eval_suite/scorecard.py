@@ -646,80 +646,27 @@ def build_scorecard_markdown(
     if streaming_results or wild_streaming_results or interaction_summary:
         lines.extend(["## Dimension 2 — Streaming Keystroke Replay", ""])
     if streaming_results:
-        lines.extend([
+        lines.extend(_render_streaming_block(
             f"### Heldout Streaming (`{streaming_dataset_name}`)",
-            "",
-            "| System | Cases | Keystrokes | Preedit Fidelity | Prefix Stability | Even→Odd Stability | Monotonicity | KS P50 / P95 / P99 |",
-            "|---|---:|---:|---:|---:|---:|---:|---:|",
-        ])
-        for sys_name in system_order:
-            s = streaming_results.get(sys_name)
-            if not s:
-                continue
-            p50, p95, p99 = _streaming_latency_ms(s)
-            lines.append(
-                f"| `{sys_name}` | {s.get('total_cases', 0)} | {s.get('total_keystrokes', 0)} "
-                f"| {pct_val(s.get('preedit_fidelity'))} "
-                f"| {pct_val(s.get('prefix_stability'))} "
-                f"| {pct_val(s.get('even_to_odd_stability'))} "
-                f"| {pct_val(s.get('candidate_monotonicity'))} "
-                f"| {p50:.3f} / {p95:.3f} / {p99:.3f} ms ({p50 * 1000.0:.0f} / {p95 * 1000.0:.0f} / {p99 * 1000.0:.0f} us) |"
-            )
-        full_stream = streaming_results.get("MixedInput (Full)")
-        lines.extend(_render_4class_stability_lines(streaming_results, system_order, "4-Class Prefix Stability (Heldout Streaming)"))
-        lines.extend(_render_neural_stage_timings_lines(full_stream, "Neural Stage Latency Breakdown"))
-        if full_stream and full_stream.get("worst_flickers"):
-            lines.extend(["", "### Worst Streaming Flickers (`MixedInput (Full)`)", ""])
-            lines.extend([
-                "| ID | Category | k | Prefix | Prev Top-1 | Curr Top-1 | Flickers |",
-                "|---|---|---:|---|---|---|---:|",
-            ])
-            for ev in full_stream["worst_flickers"][:8]:
-                lines.append(
-                    f"| `{ev['id']}` | `{ev.get('category', '')}` | {ev['k']} | `{esc_md(ev['prefix'])}` "
-                    f"| {esc_md(ev['prev_top1'])} | {esc_md(ev['curr_top1'])} | {ev['case_flickers']}/{ev['case_transitions']} |"
-                )
-        lines.append("")
+            streaming_results,
+            system_order,
+            include_kspc=False,
+            stability_title="4-Class Prefix Stability (Heldout Streaming)",
+            stage_title="Neural Stage Latency Breakdown",
+            flicker_heading="### Worst Streaming Flickers (`MixedInput (Full)`)",
+        ))
 
     if wild_streaming_results and wild_dataset_name:
         limit_note = f", limit {wild_streaming_limit} stratified/longest clauses" if wild_streaming_limit else ""
-        lines.extend([
+        lines.extend(_render_streaming_block(
             f"### Large-Scale Wild Streaming (`{wild_dataset_name}`{limit_note})",
-            "",
-            "| System | Cases | Keystrokes | Preedit Fidelity | Prefix Stability | Even→Odd Stability | Monotonicity | KSPC | KS P50 / P95 / P99 |",
-            "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
-        ])
-        for sys_name in system_order:
-            s = wild_streaming_results.get(sys_name)
-            if not s:
-                continue
-            p50, p95, p99 = _streaming_latency_ms(s)
-            kspc_val = s.get("kspc")
-            kspc_s = f"{float(kspc_val):.3f}" if kspc_val is not None else "N/A"
-            lines.append(
-                f"| `{sys_name}` | {s.get('total_cases', 0)} | {s.get('total_keystrokes', 0)} "
-                f"| {pct_val(s.get('preedit_fidelity'))} "
-                f"| {pct_val(s.get('prefix_stability'))} "
-                f"| {pct_val(s.get('even_to_odd_stability'))} "
-                f"| {pct_val(s.get('candidate_monotonicity'))} "
-                f"| {kspc_s} "
-                f"| {p50:.3f} / {p95:.3f} / {p99:.3f} ms ({p50 * 1000.0:.0f} / {p95 * 1000.0:.0f} / {p99 * 1000.0:.0f} us) |"
-            )
-        wild_full_stream = wild_streaming_results.get("MixedInput (Full)")
-        lines.extend(_render_4class_stability_lines(wild_streaming_results, system_order, "4-Class Prefix Stability (Wild Streaming)"))
-        lines.extend(_render_neural_stage_timings_lines(wild_full_stream, "Wild Streaming Neural Stage Breakdown"))
-        if wild_full_stream and wild_full_stream.get("worst_flickers"):
-            lines.extend(["", "#### Worst Wild Streaming Flickers (`MixedInput (Full)`)", ""])
-            lines.extend([
-                "| ID | Category | k | Prefix | Prev Top-1 | Curr Top-1 | Flickers |",
-                "|---|---|---:|---|---|---|---:|",
-            ])
-            for ev in wild_full_stream["worst_flickers"][:8]:
-                lines.append(
-                    f"| `{ev['id']}` | `{ev.get('category', '')}` | {ev['k']} | `{esc_md(ev['prefix'])}` "
-                    f"| {esc_md(ev['prev_top1'])} | {esc_md(ev['curr_top1'])} | {ev['case_flickers']}/{ev['case_transitions']} |"
-                )
-        lines.append("")
+            wild_streaming_results,
+            system_order,
+            include_kspc=True,
+            stability_title="4-Class Prefix Stability (Wild Streaming)",
+            stage_title="Wild Streaming Neural Stage Breakdown",
+            flicker_heading="#### Worst Wild Streaming Flickers (`MixedInput (Full)`)",
+        ))
 
     if interaction_summary:
         lines.extend(_render_interaction_lines(interaction_summary))
@@ -1090,34 +1037,69 @@ def build_scorecard_markdown(
     return "\n".join(lines).rstrip() + "\n"
 
 
+def _render_streaming_block(
+    title: str,
+    results: Dict[str, Dict[str, Any]],
+    system_order: Sequence[str],
+    *,
+    include_kspc: bool,
+    stability_title: str,
+    stage_title: str,
+    flicker_heading: str,
+) -> List[str]:
+    kspc_hdr = " KSPC |" if include_kspc else ""
+    kspc_sep = "---:|" if include_kspc else ""
+    out: List[str] = [
+        title,
+        "",
+        f"| System | Cases | Keystrokes | Preedit Fidelity | Prefix Stability | Even→Odd Stability | Monotonicity |{kspc_hdr} KS P50 / P95 / P99 |",
+        f"|---|---:|---:|---:|---:|---:|---:|{kspc_sep}---:|",
+    ]
+    for sys_name in system_order:
+        s = results.get(sys_name)
+        if not s:
+            continue
+        p50, p95, p99 = _streaming_latency_ms(s)
+        kspc_col = ""
+        if include_kspc:
+            kv = s.get("kspc")
+            kspc_col = f" {f'{float(kv):.3f}' if kv is not None else 'N/A'} |"
+        out.append(
+            f"| `{sys_name}` | {s.get('total_cases', 0)} | {s.get('total_keystrokes', 0)} "
+            f"| {pct_val(s.get('preedit_fidelity'))} "
+            f"| {pct_val(s.get('prefix_stability'))} "
+            f"| {pct_val(s.get('even_to_odd_stability'))} "
+            f"| {pct_val(s.get('candidate_monotonicity'))} |{kspc_col} "
+            f"{p50:.3f} / {p95:.3f} / {p99:.3f} ms ({p50 * 1000.0:.0f} / {p95 * 1000.0:.0f} / {p99 * 1000.0:.0f} us) |"
+        )
+    full_stream = results.get("MixedInput (Full)")
+    out.extend(_render_4class_stability_lines(results, system_order, stability_title))
+    out.extend(_render_neural_stage_timings_lines(full_stream, stage_title))
+    if full_stream and full_stream.get("worst_flickers"):
+        out.extend([
+            "",
+            flicker_heading,
+            "",
+            "| ID | Category | k | Prefix | Prev Top-1 | Curr Top-1 | Flickers |",
+            "|---|---|---:|---|---|---|---:|",
+        ])
+        for ev in full_stream["worst_flickers"][:8]:
+            out.append(
+                f"| `{ev['id']}` | `{ev.get('category', '')}` | {ev['k']} | `{esc_md(ev['prefix'])}` "
+                f"| {esc_md(ev['prev_top1'])} | {esc_md(ev['curr_top1'])} | {ev['case_flickers']}/{ev['case_transitions']} |"
+            )
+    out.append("")
+    return out
+
+
 def _static_metric_to_dict(m: StaticSystemMetrics) -> Dict[str, Any]:
-    return {
-        "total": m.total,
-        "top1": m.top1,
-        "case_insensitive_top1": m.case_insensitive_top1,
-        "top5": m.top5,
-        "first_page_hits": m.first_page_hits,
-        "first_page_success_rate": m.first_page_success_rate,
-        "reachable_at_1": m.reachable_at_1,
-        "reachable_at_2": m.reachable_at_2,
-        "reachable_at_3": m.reachable_at_3,
-        "mean_extra_actions": m.mean_extra_actions,
-        "catastrophic_errors": m.catastrophic_errors,
-        "catastrophic_error_rate": m.catastrophic_error_rate,
-        "cer": m.cer,
-        "cer_edits": m.cer_edits,
-        "cer_ref_chars": m.cer_ref_chars,
-        "cn_target_total": m.cn_target_total,
-        "cn_hijack_fp": m.cn_hijack_fp,
-        "cn_hijack_ucb95_pct": m.cn_hijack_ucb95_pct,
-        "p50_ms": m.p50_ms,
-        "p95_ms": m.p95_ms,
-        "kspc": m.kspc,
-        "prefix_reach_hits": m.prefix_reach_hits,
-        "prefix_reach_total": m.prefix_reach_total,
-        "by_category": m.by_category,
-        "skipped_reason": m.skipped_reason,
-    }
+    from dataclasses import asdict
+
+    d = asdict(m)
+    for k in ("system", "dataset", "predictions"):
+        d.pop(k, None)
+    d["cn_hijack_ucb95_pct"] = m.cn_hijack_ucb95_pct
+    return d
 
 
 def build_json_payload(

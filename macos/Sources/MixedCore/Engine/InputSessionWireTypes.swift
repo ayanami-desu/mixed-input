@@ -25,18 +25,6 @@ public enum ShellEventKind: String, Sendable, Equatable, Codable {
     case keyDown
 }
 
-public struct RequestIdentity: Sendable, Equatable, Codable {
-    public let sessionID: String
-    public let generation: UInt64
-    public let sequence: UInt64
-
-    public init(sessionID: String, generation: UInt64, sequence: UInt64) {
-        self.sessionID = sessionID
-        self.generation = generation
-        self.sequence = sequence
-    }
-}
-
 public struct EngineHandleTimings: Sendable, Equatable, Codable {
     public let totalUs: Double
     public let lockWaitUs: Double

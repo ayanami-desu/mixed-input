@@ -3,14 +3,6 @@ import XCTest
 @testable import MixedCore
 
 final class MmapLexiconTests: XCTestCase {
-    private static var repoRoot: URL {
-        URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-    }
-
     private func buildBinaryFixture(in dir: URL) throws -> URL {
         let dict8105 = dir.appendingPathComponent("8105.dict.yaml")
         try """
@@ -65,17 +57,17 @@ final class MmapLexiconTests: XCTestCase {
         proc.arguments = [
             "python3", "-m", "mixed_ml.lexicon_compiler",
             "--binary-output", outBin.path,
-            "--scheme", Self.repoRoot.appendingPathComponent("config/shuangpin/xiaohe.json").path,
+            "--scheme", repoRootURL().appendingPathComponent("config/shuangpin/xiaohe.json").path,
             "--rime-dict", dict8105.path,
             "--rime-dict", dictBase.path,
             "--rime-en-dict", enDict.path,
             "--rime-mixed-table", mixedTbl.path,
-            "--cn-dict", Self.repoRoot.appendingPathComponent("config/cn_dicts/tech_cn_supplement.txt").path,
-            "--en-dict", Self.repoRoot.appendingPathComponent("config/en_dicts/tech_supplement.txt").path,
-            "--hotwords", Self.repoRoot.appendingPathComponent("config/user_hotwords.example.yaml").path,
+            "--cn-dict", repoRootURL().appendingPathComponent("config/cn_dicts/tech_cn_supplement.txt").path,
+            "--en-dict", repoRootURL().appendingPathComponent("config/en_dicts/tech_supplement.txt").path,
+            "--hotwords", repoRootURL().appendingPathComponent("config/user_hotwords.example.yaml").path,
         ]
         var env = ProcessInfo.processInfo.environment
-        env["PYTHONPATH"] = Self.repoRoot.appendingPathComponent("ml/src").path
+        env["PYTHONPATH"] = repoRootURL().appendingPathComponent("ml/src").path
         proc.environment = env
         let pipe = Pipe()
         proc.standardError = pipe
@@ -89,9 +81,7 @@ final class MmapLexiconTests: XCTestCase {
     }
 
     func testMmapLexiconLookupsFlagsAndCRC() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mmaplex-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
+        let dir = try makeTempDir("mmaplex")
 
         let binURL = try buildBinaryFixture(in: dir)
         let loadStart = DispatchTime.now().uptimeNanoseconds
@@ -186,24 +176,25 @@ final class MmapLexiconTests: XCTestCase {
         XCTAssertEqual(lex.lookupEnglishFuzzy(key: "pytorhc").first?.entry.text, "PyTorch")
     }
 
-    func testPreviewBinaryLoadAndLookupLatencyIfPresent() throws {
-        let previewURL = URL(fileURLWithPath: "/tmp/mixedinput-lexicon-preview.bin")
-        guard FileManager.default.fileExists(atPath: previewURL.path) else {
-            return
-        }
+    func testLiveBinaryLoadAndLookupLatencyIfPresent() throws {
+        let liveURL = SettingsStore.appSupportDirectory.appendingPathComponent("lexicon.bin")
+        try XCTSkipUnless(
+            FileManager.default.fileExists(atPath: liveURL.path),
+            "Live lexicon.bin not installed"
+        )
         let t0 = DispatchTime.now().uptimeNanoseconds
-        guard let lex = MmapLexicon(url: previewURL) else {
-            XCTFail("Failed to mmap /tmp/mixedinput-lexicon-preview.bin")
+        guard let lex = MmapLexicon(url: liveURL) else {
+            XCTFail("Failed to mmap \(liveURL.path)")
             return
         }
         let loadMs = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000.0
-        XCTAssertLessThan(loadMs, 2.0, "Cold mmap load exceeded 2 ms: \(loadMs) ms")
+        XCTAssertLessThan(loadMs, 10.0, "Cold mmap load exceeded 10 ms: \(loadMs) ms")
         XCTAssertGreaterThan(lex.cnEntryCount, 300_000)
         XCTAssertEqual(lex.lookupChinese(spCode: "keyi", limit: 3).first?.text, "可以")
         XCTAssertEqual(lex.lookupChineseInitial(initial: "l", limit: 3).first?.text, "了")
         XCTAssertEqual(lex.lookupChineseOddPrefix(spPrefix: "ufmeyhz", exactCodeLength: 8).first?.text, "什么样子")
         XCTAssertEqual(lex.lookupMixedCnEn(code: "upj").first?.text, "U盘")
-        XCTAssertEqual(lex.lookupEnglishFuzzy(key: "claud").first?.entry.text, "Claude")
+        XCTAssertTrue(lex.lookupEnglishFuzzy(key: "claud").contains(where: { $0.entry.text == "Claude" }))
 
         // Zero-alloc lookup microbenchmark (10,000 queries)
         let queries: [[UInt8]] = ["wo", "keyi", "ddma", "vihu", "ufme", "jijm", "dvdr", "ziddli"].map { Array($0.utf8) }

@@ -43,6 +43,7 @@ from mixed_ml.build_wild_blind import (
     canonicalize_english_tokens,
     load_canonical_english_map,
     normalize_expected_for_dedup,
+    validate_and_canonicalize_clause,
     strip_markdown_noise,
 )
 from mixed_ml.collect_github_corpus import (
@@ -131,40 +132,22 @@ WIKI_FOOTNOTE_RE = re.compile(r"\[\d+\]")
 WIKI_PAREN_NOISE_RE = re.compile(r"（[^）]{1,40}）|\([^)]{1,40}\)")
 
 
+from mixed_ml.corpus_fetch import http_get_json as _shared_http_get_json, load_jsonl_exclusions
+
+
 def load_all_existing_normalized_expected(
     paths: Sequence[Path] = EXISTING_NINE_DATASETS,
     extra_optional: Sequence[Path] = (REPO_ROOT / "ml" / "data" / "benchmark_sealed_ood.jsonl",),
 ) -> Set[str]:
     """Load normalized expected strings from all 9 existing datasets (plus optional sealed set)."""
-    excluded: Set[str] = set()
     all_paths = list(paths) + [p for p in extra_optional if p.exists()]
-    for path in all_paths:
-        if not path.exists():
-            continue
-        with path.open("r", encoding="utf-8") as fh:
-            for line in fh:
-                s = line.strip()
-                if not s:
-                    continue
-                obj = json.loads(s)
-                exp = obj.get("expected")
-                if isinstance(exp, str) and exp.strip():
-                    norm = normalize_expected_for_dedup(exp)
-                    if norm:
-                        excluded.add(norm)
-                # Also extract session step targets from benchmark_sessions.jsonl
-                steps = obj.get("steps")
-                if isinstance(steps, list):
-                    for step in steps:
-                        if not isinstance(step, dict):
-                            continue
-                        for field in ("expect_top1", "expect_in_top5", "chosen", "text"):
-                            val = step.get(field)
-                            if isinstance(val, str) and val.strip():
-                                norm = normalize_expected_for_dedup(val)
-                                if norm:
-                                    excluded.add(norm)
-    return excluded
+    _, norm_exp, _, _ = load_jsonl_exclusions(
+        all_paths,
+        top_text_keys=("expected",),
+        step_text_keys=("expect_top1", "expect_in_top5", "chosen", "text"),
+        norm_text_fn=normalize_expected_for_dedup,
+    )
+    return norm_exp
 
 
 def clean_and_encode_clause(
@@ -176,48 +159,15 @@ def clean_and_encode_clause(
     max_raw_len: int = 44,
 ) -> Optional[Dict[str, str]]:
     """Validate, normalize, and encode a single real clause into {raw_code, expected}."""
-    s = EDGE_STRIP_RE.sub("", raw_seg)
-    s = re.sub(r"\s+", " ", s).strip()
-    if not s or not STRICT_CLAUSE_RE.fullmatch(s):
-        return None
-
-    s = normalize_pangu(s)
-    if not s or not STRICT_CLAUSE_RE.fullmatch(s):
-        return None
-
-    cjk_count = len(CJK_RE.findall(s))
-    if cjk_count < 3 or len(s) < 4 or len(s) > 24:
-        return None
-    if s[-1] in TRAILING_DANGLING_CHARS:
-        return None
-    if len(s) >= 4 and s[0] in ("但", "因", "虽", "若", "如") and s[-1] == "的":
-        return None
-    if REPEAT_CHAR_RE.search(s):
-        return None
-    if any(bp in s for bp in TEMPLATE_BOILERPLATE_SUBSTRINGS) or any(
-        bp in s for bp in EXTRA_BOILERPLATE_SUBSTRINGS
-    ):
-        return None
-
-    canon_s = canonicalize_english_tokens(s, encoder.en_known, en_canonical)
+    canon_s, _ = validate_and_canonicalize_clause(raw_seg, encoder.en_known, en_canonical, max_len=24)
     if canon_s is None:
         return None
-    canon_s = normalize_pangu(canon_s)
-    if len(canon_s) < 4 or len(canon_s) > 24:
-        return None
-
     norm = normalize_expected_for_dedup(canon_s)
     if not norm or norm in excluded_norm:
         return None
-
     raw_code = encoder.encode_clause(canon_s)
-    if raw_code is None:
+    if raw_code is None or not (min_raw_len <= len(raw_code) <= max_raw_len) or not STRICT_RAW_CODE_RE.fullmatch(raw_code):
         return None
-    if not (min_raw_len <= len(raw_code) <= max_raw_len):
-        return None
-    if not STRICT_RAW_CODE_RE.fullmatch(raw_code):
-        return None
-
     return {"raw_code": raw_code, "expected": canon_s}
 
 
@@ -277,13 +227,7 @@ def extract_consecutive_runs_from_paragraph(
 
 
 def _http_get_json(url: str, timeout: float = 15.0) -> Optional[Any]:
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8", errors="ignore"))
-    except Exception as exc:
-        print(f"  [warn] HTTP GET failed: {type(exc).__name__}", file=sys.stderr)
-        return None
+    return _shared_http_get_json(url, user_agent=USER_AGENT, timeout=timeout, warn_url_limit=0)
 
 
 def _has_en(sentences: Sequence[Dict[str, str]]) -> bool:

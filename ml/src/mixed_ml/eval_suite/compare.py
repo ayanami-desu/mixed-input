@@ -52,15 +52,7 @@ def _fmt_ms_delta(base: Optional[float], curr: Optional[float]) -> str:
     return f"{base:.2f} → {curr:.2f} ms (`{delta:+.2f} ms`)"
 
 
-def _extract_primary_variant(container: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    if not isinstance(container, dict):
-        return None
-    if PRIMARY_SYS in container:
-        return container[PRIMARY_SYS]
-    for fallback in ("Neural (Full)", "Lexicon (Full)"):
-        if fallback in container:
-            return container[fallback]
-    return None
+from .gates import pick_primary_variant as _extract_primary_variant
 
 
 def build_comparison(

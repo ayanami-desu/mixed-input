@@ -13,18 +13,6 @@ import XCTest
 ///    tech 3-letter tokens (`bug`, `api`, `git`, `log`, `tcp`, `dns`, `sql`, `llm`, `gpu`, `cpu`, `ssh`)
 ///    beating incomplete 2+1 Chinese splits (`eexkbug` -> `恶性 bug`).
 final class AdaptiveMemoryGuardTests: XCTestCase {
-    private func repoRootURL() -> URL {
-        URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent() // MixedCoreTests
-            .deletingLastPathComponent() // Tests
-            .deletingLastPathComponent() // macos
-            .deletingLastPathComponent() // repo root
-    }
-
-    private func loadXiaoheScheme() throws -> ShuangpinScheme {
-        try ShuangpinScheme.load(from: repoRootURL().appendingPathComponent("config/shuangpin/xiaohe.json"))
-    }
-
     private func makeRealisticLexiconAndMemory(dbURL: URL? = nil) -> (LexiconStore, UserMemory) {
         let lexicon = LexiconStore()
         let cnEntries: [(String, String, Int)] = [
@@ -75,9 +63,7 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
 
     func testRepeatedSingleCharSelectionsNeverShatterTwoCharWords() throws {
         let scheme = try loadXiaoheScheme()
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("mixed-guard-p01-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let tempDir = try makeTempDir("mixed-guard-p01")
 
         let dbURL = tempDir.appendingPathComponent("user.sqlite")
         let (lexicon, memory) = makeRealisticLexiconAndMemory(dbURL: dbURL)
@@ -112,13 +98,7 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
         ]
         for item in singleCharHabits {
             for _ in 0..<item.count {
-                engine.recordSelectionWithFeedback(
-                    rawCode: item.code,
-                    chosenText: item.chosen,
-                    skippedTopTexts: item.skipped,
-                    precedingText: "",
-                    appPrior: .balanced
-                )
+                engine.recordSelectionWithFeedback(rawCode: item.code, chosenText: item.chosen, skippedTopTexts: item.skipped)
             }
         }
 
@@ -151,28 +131,17 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
 
     func testStaleLegacySingleCharUnconditionedMarginsAreCappedAndIgnoredInMultiSyllableDecode() throws {
         let scheme = try loadXiaoheScheme()
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("mixed-guard-stale-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let tempDir = try makeTempDir("mixed-guard-stale")
 
         let dbURL = tempDir.appendingPathComponent("user.sqlite")
         let (lexicon, _) = makeRealisticLexiconAndMemory()
+        do { UserMemory(sqliteURL: dbURL).flushSync() }
 
         // Inject stale +6.0 unconditioned single-char margins directly into SQLite (simulating pre-fix DB).
         var db: OpaquePointer?
         XCTAssertEqual(sqlite3_open(dbURL.path, &db), SQLITE_OK)
         let nowTs = Int64(Date().timeIntervalSince1970)
         let injectSQL = """
-        CREATE TABLE IF NOT EXISTS user_context_margin (
-            app_scope TEXT NOT NULL,
-            prev_token TEXT NOT NULL,
-            raw_code TEXT NOT NULL,
-            text TEXT NOT NULL,
-            margin REAL NOT NULL,
-            count INTEGER NOT NULL,
-            last_used_ts INTEGER NOT NULL,
-            PRIMARY KEY (app_scope, prev_token, raw_code, text)
-        );
         INSERT INTO user_context_margin VALUES ('balanced', '', 'ui', '是', 6.0, 14, \(nowTs));
         INSERT INTO user_context_margin VALUES ('global', '', 'ui', '是', 2.4, 14, \(nowTs));
         INSERT INTO user_context_margin VALUES ('balanced', '', 'de', '的', 6.0, 23, \(nowTs));
@@ -290,31 +259,13 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
         XCTAssertFalse(trailingL.hasSuffix("来"), "Trailing-l odd code must not misfire as '来', got '\(trailingL)'")
 
         // User correction on single char (`l` -> `来` -> `了`, and `ba` -> `吧`) works cleanly across contexts.
-        engine.recordSelectionWithFeedback(
-            rawCode: "l",
-            chosenText: "来",
-            skippedTopTexts: ["了"],
-            precedingText: "",
-            appPrior: .balanced
-        )
+        engine.recordSelectionWithFeedback(rawCode: "l", chosenText: "来", skippedTopTexts: ["了"])
         XCTAssertEqual(engine.decode(rawCode: "l", context: TypingContext(), limit: 5).first?.text, "来")
-        engine.recordSelectionWithFeedback(
-            rawCode: "l",
-            chosenText: "了",
-            skippedTopTexts: ["来"],
-            precedingText: "",
-            appPrior: .balanced
-        )
+        engine.recordSelectionWithFeedback(rawCode: "l", chosenText: "了", skippedTopTexts: ["来"])
         XCTAssertEqual(engine.decode(rawCode: "l", context: TypingContext(), limit: 5).first?.text, "了")
 
         // `ba` with context correction to `吧` beats `把`.
-        engine.recordSelectionWithFeedback(
-            rawCode: "ba",
-            chosenText: "吧",
-            skippedTopTexts: ["把"],
-            precedingText: "我们走",
-            appPrior: .balanced
-        )
+        engine.recordSelectionWithFeedback(rawCode: "ba", chosenText: "吧", skippedTopTexts: ["把"], precedingText: "我们走")
         XCTAssertEqual(
             engine.decode(rawCode: "ba", context: TypingContext(precedingText: "我们走"), limit: 5).first?.text,
             "吧"
@@ -566,17 +517,10 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
         // 1. Unmodified digits 1..7 ALWAYS select candidates regardless of English/Chinese tail
         //    (e.g. `pro` + `1` selects candidate #1; `make` + `2` selects candidate #2).
         for (digit, expectedIdx) in [("1", 0), ("2", 1), ("7", 6)] {
-            let action = CompositionKeyRouter.route(
-                keyCode: 18,
-                characters: digit,
-                hasCommandControlOption: false,
-                isComposing: true,
-                rawBufferLastChar: "o",
-                candidateCount: 10,
-                selectedIndex: 0,
-                pageSize: 7
+            XCTAssertEqual(
+                routeKey(keyCode: 18, characters: digit, rawBufferLastChar: "o", candidateCount: 10, pageSize: 7),
+                .selectCandidate(index: expectedIdx)
             )
-            XCTAssertEqual(action, .selectCandidate(index: expectedIdx))
         }
 
         // 2. Option + 0..9 while composing ALWAYS appends the literal ASCII digit even when macOS
@@ -596,51 +540,17 @@ final class AdaptiveMemoryGuardTests: XCTestCase {
             (85, "3", "", "3"),   // Numpad 3
         ]
         for (keyCode, optChar, unmod, expectedDigit) in optionSamples {
-            let action = CompositionKeyRouter.route(
-                keyCode: keyCode,
-                characters: optChar,
-                hasCommandControlOption: false,
-                isComposing: true,
-                rawBufferLastChar: "n",
-                candidateCount: 10,
-                selectedIndex: 0,
-                pageSize: 7,
-                hasOption: true,
-                charactersIgnoringModifiers: unmod
-            )
+            let action = routeKey(keyCode: keyCode, characters: optChar, rawBufferLastChar: "n", candidateCount: 10, pageSize: 7, hasOption: true, charactersIgnoringModifiers: unmod)
             XCTAssertEqual(action, .appendRawChar(expectedDigit), "Option+\(expectedDigit) must append literal digit")
         }
 
         // 3. Option + digit outside composition or combined with Command/Control/Shift passes through.
         XCTAssertEqual(
-            CompositionKeyRouter.route(
-                keyCode: 20,
-                characters: "£",
-                hasCommandControlOption: true,
-                isComposing: false,
-                rawBufferLastChar: nil,
-                candidateCount: 0,
-                selectedIndex: 0,
-                pageSize: 7,
-                hasOption: true,
-                charactersIgnoringModifiers: "3"
-            ),
+            routeKey(keyCode: 20, characters: "£", hasCommandControlOption: true, isComposing: false, rawBufferLastChar: nil, candidateCount: 0, pageSize: 7, hasOption: true, charactersIgnoringModifiers: "3"),
             .passThrough
         )
         XCTAssertEqual(
-            CompositionKeyRouter.route(
-                keyCode: 20,
-                characters: "£",
-                hasCommandControlOption: false,
-                isComposing: true,
-                rawBufferLastChar: "n",
-                candidateCount: 10,
-                selectedIndex: 0,
-                pageSize: 7,
-                hasShift: true,
-                hasOption: true,
-                charactersIgnoringModifiers: "3"
-            ),
+            routeKey(keyCode: 20, characters: "£", rawBufferLastChar: "n", candidateCount: 10, pageSize: 7, hasShift: true, hasOption: true, charactersIgnoringModifiers: "3"),
             .passThrough
         )
 

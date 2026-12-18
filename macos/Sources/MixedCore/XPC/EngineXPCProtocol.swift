@@ -52,23 +52,6 @@ public struct EngineStatusResponse: Sendable, Codable, Equatable {
         self.modelBundleDigest = modelBundleDigest
         self.probeOK = probeOK
     }
-
-    private enum CodingKeys: String, CodingKey {
-        case pid, protocolVersion, engineKind, isReady
-        case hasRescorer, loadedModelsPath, modelBundleDigest, probeOK
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        pid = try c.decode(Int32.self, forKey: .pid)
-        protocolVersion = try c.decode(Int.self, forKey: .protocolVersion)
-        engineKind = try c.decode(String.self, forKey: .engineKind)
-        isReady = try c.decode(Bool.self, forKey: .isReady)
-        hasRescorer = try c.decodeIfPresent(Bool.self, forKey: .hasRescorer)
-        loadedModelsPath = try c.decodeIfPresent(String.self, forKey: .loadedModelsPath)
-        modelBundleDigest = try c.decodeIfPresent(String.self, forKey: .modelBundleDigest)
-        probeOK = try c.decodeIfPresent(Bool.self, forKey: .probeOK)
-    }
 }
 
 /// XPC wire protocol between the ultra-thin `IMKServer` shell (`MixedInputApp`) and the isolated
@@ -159,41 +142,15 @@ public final class EngineXPCClient: @unchecked Sendable {
     }
 
     public func fetchStatus(timeout: TimeInterval = 1.0) -> EngineStatusResponse? {
-        let conn = activeConnection()
-        let box = ReplyBox<EngineStatusResponse>()
-        let proxy = conn.remoteObjectProxyWithErrorHandler { [weak self] _ in
-            self?.handleConnectionError()
-            box.complete(nil)
-        } as? MixedInputEngineXPCProtocol
-
-        guard let proxy else { return nil }
-        proxy.ping { [weak self] data in
-            let parsed = try? JSONDecoder().decode(EngineStatusResponse.self, from: data)
-            if parsed != nil {
-                self?.markHandshakeComplete()
-            }
-            box.complete(parsed)
+        roundTrip(timeout: timeout) { proxy, reply in
+            proxy.ping(reply: reply)
         }
-        return box.wait(timeout: timeout)
     }
 
     public func reloadEngineSync(timeout: TimeInterval = 15.0) -> EngineStatusResponse? {
-        let conn = activeConnection()
-        let box = ReplyBox<EngineStatusResponse>()
-        let proxy = conn.remoteObjectProxyWithErrorHandler { [weak self] _ in
-            self?.handleConnectionError()
-            box.complete(nil)
-        } as? MixedInputEngineXPCProtocol
-
-        guard let proxy else { return nil }
-        proxy.reloadEngine { [weak self] data in
-            let parsed = try? JSONDecoder().decode(EngineStatusResponse.self, from: data)
-            if parsed != nil {
-                self?.markHandshakeComplete()
-            }
-            box.complete(parsed)
+        roundTrip(timeout: timeout) { proxy, reply in
+            proxy.reloadEngine(reply: reply)
         }
-        return box.wait(timeout: timeout)
     }
 
     public func reloadEngineAsync(completion: (@Sendable (EngineStatusResponse?) -> Void)? = nil) {
@@ -208,85 +165,60 @@ public final class EngineXPCClient: @unchecked Sendable {
     }
 
     public func updateSettings(_ settings: AppSettingsSnapshot) {
-        lock.lock()
-        latestSettings = settings
-        lock.unlock()
+        lock.withLock { latestSettings = settings }
         backgroundQueue.async { [weak self] in
             self?.pushSettings(settings)
         }
     }
 
     public func handleKeyEvent(_ event: ShellKeyEvent) -> ShellActionResponse? {
-        guard let reqData = try? JSONEncoder().encode(event) else { return nil }
-        let conn = activeConnection()
-        let timeout: TimeInterval = lock.withLock {
-            hasCompletedHandshake ? requestTimeoutSeconds : coldStartTimeoutSeconds
+        roundTripEncodable(event) { proxy, data, reply in
+            proxy.handleKeyEvent(requestData: data, reply: reply)
         }
-
-        let box = ReplyBox<ShellActionResponse>()
-        let proxy = conn.remoteObjectProxyWithErrorHandler { [weak self] _ in
-            self?.handleConnectionError()
-            box.complete(nil)
-        } as? MixedInputEngineXPCProtocol
-
-        guard let proxy else { return nil }
-        proxy.handleKeyEvent(requestData: reqData) { [weak self] data in
-            if let resp = try? JSONDecoder().decode(ShellActionResponse.self, from: data) {
-                self?.markHandshakeComplete()
-                box.complete(resp)
-            } else {
-                box.complete(nil)
-            }
-        }
-        return box.wait(timeout: timeout)
     }
 
     public func awaitCandidates(_ request: AwaitCandidatesRequest) -> ShellActionResponse? {
-        guard let reqData = try? JSONEncoder().encode(request) else { return nil }
-        let conn = activeConnection()
-        let timeout: TimeInterval = lock.withLock {
-            hasCompletedHandshake ? requestTimeoutSeconds : coldStartTimeoutSeconds
+        roundTripEncodable(request) { proxy, data, reply in
+            proxy.awaitCandidates(requestData: data, reply: reply)
         }
-
-        let box = ReplyBox<ShellActionResponse>()
-        let proxy = conn.remoteObjectProxyWithErrorHandler { [weak self] _ in
-            self?.handleConnectionError()
-            box.complete(nil)
-        } as? MixedInputEngineXPCProtocol
-
-        guard let proxy else { return nil }
-        proxy.awaitCandidates(requestData: reqData) { [weak self] data in
-            if let resp = try? JSONDecoder().decode(ShellActionResponse.self, from: data) {
-                self?.markHandshakeComplete()
-                box.complete(resp)
-            } else {
-                box.complete(nil)
-            }
-        }
-        return box.wait(timeout: timeout)
     }
 
     public func handleSessionCommand(_ request: SessionCommandRequest) -> ShellActionResponse? {
+        roundTripEncodable(request) { proxy, data, reply in
+            proxy.handleSessionCommand(requestData: data, reply: reply)
+        }
+    }
+
+    private func roundTripEncodable<Req: Encodable, Resp: Decodable & Sendable>(
+        _ request: Req,
+        invoke: (MixedInputEngineXPCProtocol, Data, @escaping @Sendable (Data) -> Void) -> Void
+    ) -> Resp? {
         guard let reqData = try? JSONEncoder().encode(request) else { return nil }
-        let conn = activeConnection()
         let timeout: TimeInterval = lock.withLock {
             hasCompletedHandshake ? requestTimeoutSeconds : coldStartTimeoutSeconds
         }
+        return roundTrip(timeout: timeout) { proxy, reply in
+            invoke(proxy, reqData, reply)
+        }
+    }
 
-        let box = ReplyBox<ShellActionResponse>()
+    private func roundTrip<Resp: Decodable & Sendable>(
+        timeout: TimeInterval,
+        invoke: (MixedInputEngineXPCProtocol, @escaping @Sendable (Data) -> Void) -> Void
+    ) -> Resp? {
+        let conn = activeConnection()
+        let box = ReplyBox<Resp>()
         let proxy = conn.remoteObjectProxyWithErrorHandler { [weak self] _ in
             self?.handleConnectionError()
             box.complete(nil)
         } as? MixedInputEngineXPCProtocol
-
         guard let proxy else { return nil }
-        proxy.handleSessionCommand(requestData: reqData) { [weak self] data in
-            if let resp = try? JSONDecoder().decode(ShellActionResponse.self, from: data) {
+        invoke(proxy) { [weak self] data in
+            let parsed = try? JSONDecoder().decode(Resp.self, from: data)
+            if parsed != nil {
                 self?.markHandshakeComplete()
-                box.complete(resp)
-            } else {
-                box.complete(nil)
             }
+            box.complete(parsed)
         }
         return box.wait(timeout: timeout)
     }
@@ -354,24 +286,20 @@ public final class EngineXPCClient: @unchecked Sendable {
     }
 
     private func handleConnectionInvalidated(_ invalidated: NSXPCConnection) {
-        lock.lock()
-        if connection === invalidated {
-            connection = nil
-            hasCompletedHandshake = false
+        lock.withLock {
+            if connection === invalidated {
+                connection = nil
+                hasCompletedHandshake = false
+            }
         }
-        lock.unlock()
     }
 
     private func handleConnectionError() {
-        lock.lock()
-        hasCompletedHandshake = false
-        lock.unlock()
+        lock.withLock { hasCompletedHandshake = false }
     }
 
     private func markHandshakeComplete() {
-        lock.lock()
-        hasCompletedHandshake = true
-        lock.unlock()
+        lock.withLock { hasCompletedHandshake = true }
     }
 
     private func pushSettings(_ settings: AppSettingsSnapshot) {
@@ -383,21 +311,44 @@ public final class EngineXPCClient: @unchecked Sendable {
         proxy?.updateSettings(settingsData: data)
     }
 
-    private func sendEncodable<T: Encodable>(
-        _ payload: T,
-        send: @escaping @Sendable (MixedInputEngineXPCProtocol, Data) -> Void
-    ) {
-        guard let data = try? JSONEncoder().encode(payload) else { return }
-        backgroundQueue.async { [weak self] in
-            guard let self else { return }
-            let conn = self.activeConnection()
-            let proxy = conn.remoteObjectProxyWithErrorHandler { [weak self] _ in
-                self?.handleConnectionError()
-            } as? MixedInputEngineXPCProtocol
-            if let proxy {
-                send(proxy, data)
+    /// Synchronous request-reply helper over `DistributedNotificationCenter` shared by CLI control and model installer.
+    public static func requestStatusViaNotification(
+        requestNotificationName: String,
+        resultNotificationName: String,
+        requestID: String = UUID().uuidString,
+        outgoingObject: String? = nil,
+        timeoutSeconds: TimeInterval
+    ) -> EngineStatusResponse? {
+        let received = ReplyBox<EngineStatusResponse>()
+        let center = DistributedNotificationCenter.default()
+        let observer = center.addObserver(
+            forName: Notification.Name(resultNotificationName),
+            object: nil,
+            queue: nil
+        ) { note in
+            guard let payload = note.object as? String,
+                  let data = payload.data(using: .utf8),
+                  let reply = try? JSONDecoder().decode(EngineReloadNotificationReply.self, from: data),
+                  reply.requestID == requestID else {
+                return
             }
+            received.complete(reply.status)
         }
+        defer { center.removeObserver(observer) }
+
+        center.postNotificationName(
+            Notification.Name(requestNotificationName),
+            object: outgoingObject ?? requestID,
+            userInfo: nil,
+            deliverImmediately: true
+        )
+
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        while !received.isCompleted {
+            if Date() >= deadline { break }
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
+        }
+        return received.currentValue
     }
 }
 
@@ -408,16 +359,19 @@ private final class ReplyBox<Value>: @unchecked Sendable {
     private var completed = false
     private var value: Value?
 
+    var isCompleted: Bool { lock.withLock { completed } }
+    var currentValue: Value? { lock.withLock { value } }
+
     func complete(_ val: Value?) {
-        lock.lock()
-        if completed {
-            lock.unlock()
-            return
+        let shouldSignal = lock.withLock { () -> Bool in
+            guard !completed else { return false }
+            completed = true
+            value = val
+            return true
         }
-        completed = true
-        value = val
-        lock.unlock()
-        sem.signal()
+        if shouldSignal {
+            sem.signal()
+        }
     }
 
     func wait(timeout: TimeInterval) -> Value? {

@@ -60,43 +60,29 @@ public final class HotwordsFileWatcher: @unchecked Sendable {
         armFileSourceLocked()
     }
 
-    private func armDirSourceLocked() {
-        cancelDirSourceLocked()
-        let fd = open(parentURL.path, O_EVTONLY)
-        guard fd >= 0 else { return }
+    private func makeWatchSourceLocked(path: String) -> DispatchSourceFileSystemObject? {
+        let fd = open(path, O_EVTONLY)
+        guard fd >= 0 else { return nil }
         let source = DispatchSource.makeFileSystemObjectSource(
             fileDescriptor: fd,
             eventMask: [.write, .extend, .rename, .delete, .attrib],
             queue: queue
         )
-        source.setEventHandler { [weak self] in
-            self?.scheduleCheckLocked()
-        }
-        source.setCancelHandler {
-            close(fd)
-        }
+        source.setEventHandler { [weak self] in self?.scheduleCheckLocked() }
+        source.setCancelHandler { close(fd) }
         source.resume()
-        dirSource = source
+        return source
+    }
+
+    private func armDirSourceLocked() {
+        cancelDirSourceLocked()
+        dirSource = makeWatchSourceLocked(path: parentURL.path)
     }
 
     private func armFileSourceLocked() {
         cancelFileSourceLocked()
         guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
-        let fd = open(fileURL.path, O_EVTONLY)
-        guard fd >= 0 else { return }
-        let source = DispatchSource.makeFileSystemObjectSource(
-            fileDescriptor: fd,
-            eventMask: [.write, .extend, .rename, .delete, .attrib],
-            queue: queue
-        )
-        source.setEventHandler { [weak self] in
-            self?.scheduleCheckLocked()
-        }
-        source.setCancelHandler {
-            close(fd)
-        }
-        source.resume()
-        fileSource = source
+        fileSource = makeWatchSourceLocked(path: fileURL.path)
     }
 
     private func cancelDirSourceLocked() {

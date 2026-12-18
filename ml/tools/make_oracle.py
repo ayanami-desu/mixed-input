@@ -41,7 +41,7 @@ except ImportError:
     _PYPINYIN_PHRASES_LOADED = False
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from mixed_ml.lexicon_binary import LOG_NORM, SCORE_Q_SCALE, LexiconBinaryReader
+from mixed_ml.lexicon_binary import LexiconBinaryReader, score_q_to_weight
 
 try:
     from mixed_ml.shuangpin import load_xiaohe
@@ -81,7 +81,7 @@ class OracleLexicon:
         for ch, code_map in char_scores.items():
             self.char_codes[ch] = [c for c, _ in sorted(code_map.items(), key=lambda kv: -kv[1])]
         for text, (sp_code, score_q) in phrase_best_q.items():
-            weight = max(1, int(round(math.exp(score_q / SCORE_Q_SCALE + LOG_NORM) - 1.0)))
+            weight = max(1, int(round(score_q_to_weight(score_q))))
             self.phrase_codes[text] = (sp_code, weight)
 
     def codes_for_char(self, ch: str) -> List[str]:

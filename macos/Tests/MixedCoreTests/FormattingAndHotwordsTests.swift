@@ -3,16 +3,6 @@ import XCTest
 @testable import MixedCore
 
 final class FormattingAndHotwordsTests: XCTestCase {
-    private func loadXiaoheScheme() throws -> ShuangpinScheme {
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let url = root.appendingPathComponent("config/shuangpin/xiaohe.json")
-        return try ShuangpinScheme.load(from: url)
-    }
-
     // MARK: - 1. Pass-through symbols, slash paths & sessionBuffer synchronization
 
     func testPassThroughPrintableSymbolsClearAutoSpaceAndUpdateSessionBuffer() {

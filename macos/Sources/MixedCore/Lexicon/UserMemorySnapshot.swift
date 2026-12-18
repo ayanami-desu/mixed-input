@@ -116,11 +116,6 @@ public final class UserMemorySnapshot: @unchecked Sendable {
     }
 
     @inline(__always)
-    public func mayHaveUserCode(length: Int) -> Bool {
-        (hasUserFreqOrPhrases || hasForgotten) && (userCodeLengthMask & (1 &<< UInt32(min(max(length, 0), 31)))) != 0
-    }
-
-    @inline(__always)
     public func mayHaveMarginCode(length: Int) -> Bool {
         hasUserMargins && (marginCodeLengthMask & (1 &<< UInt32(min(max(length, 0), 31)))) != 0
     }

@@ -39,6 +39,15 @@ private final class SelectionPillView: NSView {
     }
 }
 
+private func addSyncFade(to layer: CALayer?, duration: TimeInterval) {
+    guard let layer else { return }
+    let fade = CATransition()
+    fade.type = .fade
+    fade.duration = duration
+    fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+    layer.add(fade, forKey: "syncLabelFade")
+}
+
 /// Candidate item with a fixed-width leading number slot and crisp high-contrast labels.
 /// Selection background is rendered by a dedicated floating spring-animated pill layer behind the cells,
 /// while each cell updates its text, tag, and contrast in-place with zero AutoLayout or view rebuilds.
@@ -49,9 +58,6 @@ private final class CandidateCellView: NSView {
     private let numberLabel: NSTextField
     private let textLabel: NSTextField
     private let clickButton: NSButton
-    private let horizontalInset: CGFloat
-    private let numberSlotWidth: CGFloat
-    private let numberTextGap: CGFloat
     private var isSelectedState: Bool
 
     override var isFlipped: Bool { true }
@@ -62,15 +68,9 @@ private final class CandidateCellView: NSView {
         number: Int?,
         globalIndex: Int,
         isSelected: Bool,
-        horizontalInset: CGFloat,
-        numberSlotWidth: CGFloat,
-        numberTextGap: CGFloat,
         target: AnyObject?,
         action: Selector
     ) {
-        self.horizontalInset = horizontalInset
-        self.numberSlotWidth = numberSlotWidth
-        self.numberTextGap = numberTextGap
         self.isSelectedState = isSelected
         self.numberLabel = NSTextField(labelWithString: number.map(String.init) ?? "")
         self.textLabel = NSTextField(labelWithString: text)
@@ -114,9 +114,11 @@ private final class CandidateCellView: NSView {
     override func layout() {
         super.layout()
         let h = bounds.height
-        let textX = horizontalInset + numberSlotWidth + numberTextGap
-        let textW = max(0, bounds.width - textX - horizontalInset)
-        numberLabel.frame = NSRect(x: horizontalInset, y: floor((h - 14) / 2) + 1.5, width: numberSlotWidth, height: 14)
+        let inset = CandidateWindowController.cellHorizontalInset
+        let numW = CandidateWindowController.numberSlotWidth
+        let textX = inset + numW + CandidateWindowController.numberTextGap
+        let textW = max(0, bounds.width - textX - inset)
+        numberLabel.frame = NSRect(x: inset, y: floor((h - 14) / 2) + 1.5, width: numW, height: 14)
         textLabel.frame = NSRect(x: textX, y: floor((h - 20) / 2), width: textW, height: 20)
         clickButton.frame = bounds
     }
@@ -134,10 +136,6 @@ private final class CandidateCellView: NSView {
             isSelectedState = isSelected
             applySelectionAppearance()
         }
-    }
-
-    func refreshAppearanceColors() {
-        applySelectionAppearance()
     }
 
     func setSelected(_ selected: Bool, animated: Bool = false) {
@@ -159,16 +157,7 @@ private final class CandidateCellView: NSView {
         numberLabel.stringValue = newText
     }
 
-    private func addSyncFade(to layer: CALayer?, duration: TimeInterval) {
-        guard let layer else { return }
-        let fade = CATransition()
-        fade.type = .fade
-        fade.duration = duration
-        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        layer.add(fade, forKey: "syncLabelFade")
-    }
-
-    private func applySelectionAppearance() {
+    func applySelectionAppearance() {
         numberLabel.textColor = isSelectedState
             ? NSColor.white.withAlphaComponent(0.90)
             : CandidateWindowController.secondaryTextColor
@@ -244,9 +233,9 @@ final class CandidateWindowController {
     private static let topRowHeight: CGFloat = 32
     private static let gridRowHeight: CGFloat = 28
     private static let cellPillHeight: CGFloat = 24
-    private static let cellHorizontalInset: CGFloat = 5
-    private static let numberSlotWidth: CGFloat = 8
-    private static let numberTextGap: CGFloat = 2
+    fileprivate static let cellHorizontalInset: CGFloat = 5
+    fileprivate static let numberSlotWidth: CGFloat = 8
+    fileprivate static let numberTextGap: CGFloat = 2
     /// `NSTextFieldCell` reserves 2pt of internal line-fragment padding on both left and right edges (4pt total).
     private static let labelHorizontalPadding: CGFloat = 4
     private static let labelSafetyMargin: CGFloat = 2
@@ -350,7 +339,7 @@ final class CandidateWindowController {
             let accent = resolvedCGColor(.controlAccentColor)
             collapsedPillView?.layer?.backgroundColor = accent
             for cell in collapsedCellPool {
-                cell.refreshAppearanceColors()
+                cell.applySelectionAppearance()
             }
             collapsedPageLabel?.textColor = Self.secondaryTextColor
             collapsedChevronButton?.contentTintColor = Self.secondaryTextColor
@@ -375,7 +364,7 @@ final class CandidateWindowController {
                 previousPillRect: previousSelectedRectInPanel
             )
         } else {
-            detachCollapsedHierarchy()
+            collapsedContainer?.removeFromSuperview()
             clearExpandedHierarchy()
             renderExpandedScrollableGrid(
                 candidates: candidates,
@@ -405,10 +394,6 @@ final class CandidateWindowController {
         effectView.layer?.opacity = 1
         effectView.layer?.transform = CATransform3DIdentity
         panel.orderOut(nil)
-    }
-
-    private func detachCollapsedHierarchy() {
-        collapsedContainer?.removeFromSuperview()
     }
 
     private func clearExpandedHierarchy() {
@@ -450,17 +435,7 @@ final class CandidateWindowController {
             var pool: [CandidateCellView] = []
             pool.reserveCapacity(Self.pageSize)
             for slot in 0..<Self.pageSize {
-                let cell = CandidateCellView(
-                    text: "",
-                    number: slot + 1,
-                    globalIndex: slot,
-                    isSelected: false,
-                    horizontalInset: Self.cellHorizontalInset,
-                    numberSlotWidth: Self.numberSlotWidth,
-                    numberTextGap: Self.numberTextGap,
-                    target: self,
-                    action: #selector(handleCandidateButton(_:))
-                )
+                let cell = makeUniformGridCell(text: "", number: slot + 1, globalIndex: slot, frame: .zero, isSelected: false)
                 cell.isHidden = true
                 container.addSubview(cell)
                 pool.append(cell)
@@ -520,6 +495,18 @@ final class CandidateWindowController {
 
     // MARK: - In-Place Spring Selection Updates
 
+    private func updatePageLabel(_ label: NSTextField?, row: Int, totalRows: Int, animated: Bool) {
+        guard let label else { return }
+        let nextText = "\(row + 1)/\(totalRows)"
+        guard label.stringValue != nextText else { return }
+        if animated { addSyncFade(to: label.layer, duration: 0.18) }
+        label.stringValue = nextText
+    }
+
+    private func expandedCell(at index: Int, firstRowSize: Int) -> CandidateCellView? {
+        index < firstRowSize ? expandedTopCells[index] : expandedGridCells[index]
+    }
+
     private func updateCollapsedSelectionInPlace(to newSelected: Int, pagination: CandidateRowPagination) {
         let oldSelected = renderedSelectedIndex
         guard oldSelected != newSelected else { return }
@@ -531,17 +518,7 @@ final class CandidateWindowController {
         CATransaction.begin()
         collapsedCells[oldSelected]?.setSelected(false, animated: shouldAnimate)
         collapsedCells[newSelected]?.setSelected(true, animated: shouldAnimate)
-
-        if let label = collapsedPageLabel {
-            let currentRow = pagination.rowIndex(for: newSelected)
-            let nextText = "\(currentRow + 1)/\(pagination.totalRows)"
-            if label.stringValue != nextText {
-                if shouldAnimate {
-                    addSyncFade(to: label.layer, duration: 0.18)
-                }
-                label.stringValue = nextText
-            }
-        }
+        updatePageLabel(collapsedPageLabel, row: pagination.rowIndex(for: newSelected), totalRows: pagination.totalRows, animated: shouldAnimate)
 
         if let pillView = collapsedPillView,
            let targetCell = collapsedCells[newSelected] {
@@ -562,41 +539,21 @@ final class CandidateWindowController {
         CATransaction.begin()
 
         // Update cell selection appearance in sync with the sliding pill
-        if oldSelected < firstRowSize {
-            expandedTopCells[oldSelected]?.setSelected(false, animated: shouldAnimate)
-        } else {
-            expandedGridCells[oldSelected]?.setSelected(false, animated: shouldAnimate)
-        }
-        if newSelected < firstRowSize {
-            expandedTopCells[newSelected]?.setSelected(true, animated: shouldAnimate)
-        } else {
-            expandedGridCells[newSelected]?.setSelected(true, animated: shouldAnimate)
-        }
+        expandedCell(at: oldSelected, firstRowSize: firstRowSize)?.setSelected(false, animated: shouldAnimate)
+        expandedCell(at: newSelected, firstRowSize: firstRowSize)?.setSelected(true, animated: shouldAnimate)
 
         // Update displayed leading numbers in sync when active row changes
         if oldRow != newRow {
             for row in [oldRow, newRow] {
                 for idx in pagination.rowRange(forRow: row) {
                     let num = pagination.displayNumber(forCandidateIndex: idx, selectedIndex: newSelected)
-                    if idx < firstRowSize {
-                        expandedTopCells[idx]?.setNumber(num, animated: shouldAnimate)
-                    } else {
-                        expandedGridCells[idx]?.setNumber(num, animated: shouldAnimate)
-                    }
+                    expandedCell(at: idx, firstRowSize: firstRowSize)?.setNumber(num, animated: shouldAnimate)
                 }
             }
         }
 
         renderedSelectedIndex = newSelected
-        if let label = expandedPageLabel {
-            let nextText = "\(newRow + 1)/\(pagination.totalRows)"
-            if label.stringValue != nextText {
-                if shouldAnimate {
-                    addSyncFade(to: label.layer, duration: 0.18)
-                }
-                label.stringValue = nextText
-            }
-        }
+        updatePageLabel(expandedPageLabel, row: newRow, totalRows: pagination.totalRows, animated: shouldAnimate)
 
         let wasInTop = oldSelected < firstRowSize
         let nowInTop = newSelected < firstRowSize
@@ -674,30 +631,24 @@ final class CandidateWindowController {
                 + Self.interColumnGap + 2 + 2 + 16
         )
 
-        if candidates.count <= cols {
-            let singleRow = CollapsedBarLayout.compute(
+        let computeLayout: (Double) -> CollapsedBarLayout = { accessoryWidth in
+            CollapsedBarLayout.compute(
                 cellNaturalWidths: naturalWidths,
                 maxBarWidth: maxBar,
                 horizontalPadding: Double(Self.horizontalPadding),
                 interColumnGap: Double(Self.interColumnGap),
-                accessoryWidth: 0,
+                accessoryWidth: accessoryWidth,
                 minCellWidth: 30,
                 minPanelWidth: 96
             )
+        }
+        if candidates.count <= cols {
+            let singleRow = computeLayout(0)
             if singleRow.visibleCount == candidates.count {
                 return singleRow
             }
         }
-
-        return CollapsedBarLayout.compute(
-            cellNaturalWidths: naturalWidths,
-            maxBarWidth: maxBar,
-            horizontalPadding: Double(Self.horizontalPadding),
-            interColumnGap: Double(Self.interColumnGap),
-            accessoryWidth: estAccessoryWidth,
-            minCellWidth: 30,
-            minPanelWidth: 96
-        )
+        return computeLayout(estAccessoryWidth)
     }
 
     // MARK: - Collapsed Single-Row Bar (Zero-Rebuild Persistent Pool)
@@ -855,9 +806,8 @@ final class CandidateWindowController {
         let topDividerCGColor = resolvedCGColor(NSColor.separatorColor.withAlphaComponent(0.45))
 
         // 1. Reserve a dedicated right-side accessory gutter for `currentRow/totalRows` + collapse chevron.
-        let indicatorFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         let maxIndicatorWidth = ("\(totalRows)/\(totalRows)" as NSString)
-            .size(withAttributes: [.font: indicatorFont]).width
+            .size(withAttributes: Self.indicatorMeasureAttrs).width
         let rightAccessoryWidth = Double(max(ceil(maxIndicatorWidth) + Self.labelHorizontalPadding + 20, 44))
 
         // 2. Decide between aligned short-word grid vs Apple-style free-flow Row 0 (for long sentences
@@ -1128,37 +1078,36 @@ final class CandidateWindowController {
         let targetPosition = layer.position
         let targetBounds = layer.bounds
 
-        let posAnim = CASpringAnimation(keyPath: "position")
-        posAnim.fromValue = NSValue(point: fromPosition)
-        posAnim.toValue = NSValue(point: targetPosition)
-        posAnim.mass = 1.0
-        posAnim.stiffness = 260
-        posAnim.damping = 25
-        posAnim.initialVelocity = 0
-        posAnim.duration = posAnim.settlingDuration
-        posAnim.isRemovedOnCompletion = true
-
-        let boundsAnim = CASpringAnimation(keyPath: "bounds")
-        boundsAnim.fromValue = NSValue(rect: fromBounds)
-        boundsAnim.toValue = NSValue(rect: targetBounds)
-        boundsAnim.mass = 1.0
-        boundsAnim.stiffness = 260
-        boundsAnim.damping = 25
-        boundsAnim.initialVelocity = 0
-        boundsAnim.duration = boundsAnim.settlingDuration
-        boundsAnim.isRemovedOnCompletion = true
-
-        layer.add(posAnim, forKey: "pillSpringPosition")
-        layer.add(boundsAnim, forKey: "pillSpringBounds")
+        layer.add(makeSpring("position", from: NSValue(point: fromPosition), to: NSValue(point: targetPosition), stiffness: 260, damping: 25), forKey: "pillSpringPosition")
+        layer.add(makeSpring("bounds", from: NSValue(rect: fromBounds), to: NSValue(rect: targetBounds), stiffness: 260, damping: 25), forKey: "pillSpringBounds")
     }
 
-    private func addSyncFade(to layer: CALayer?, duration: TimeInterval) {
-        guard let layer else { return }
-        let fade = CATransition()
-        fade.type = .fade
+    private func makeSpring(
+        _ keyPath: String,
+        from: Any,
+        to: Any,
+        stiffness: CGFloat,
+        damping: CGFloat
+    ) -> CASpringAnimation {
+        let anim = CASpringAnimation(keyPath: keyPath)
+        anim.fromValue = from
+        anim.toValue = to
+        anim.mass = 1.0
+        anim.stiffness = stiffness
+        anim.damping = damping
+        anim.initialVelocity = 0
+        anim.duration = anim.settlingDuration
+        anim.isRemovedOnCompletion = true
+        return anim
+    }
+
+    private func makeOpacityFade(from: Double, duration: TimeInterval, easeOut: Bool = false) -> CABasicAnimation {
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = from
+        fade.toValue = 1.0
         fade.duration = duration
-        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        layer.add(fade, forKey: "syncLabelFade")
+        if easeOut { fade.timingFunction = CAMediaTimingFunction(name: .easeOut) }
+        return fade
     }
 
     private func animatePanelFrame(to targetFrame: NSRect, duration: TimeInterval) {
@@ -1172,64 +1121,25 @@ final class CandidateWindowController {
     }
 
     private func animateGridReveal(divider: NSView, scrollView: NSScrollView) {
-        if let divLayer = divider.layer {
-            let fade = CABasicAnimation(keyPath: "opacity")
-            fade.fromValue = 0.0
-            fade.toValue = 1.0
-            fade.duration = 0.24
-            divLayer.add(fade, forKey: "dividerFade")
-        }
-
+        divider.layer?.add(makeOpacityFade(from: 0.0, duration: 0.24), forKey: "dividerFade")
         // `scrollView` uses non-flipped AppKit coordinates (+y is up), so +10 -> 0 drops smoothly down from the divider.
         if let gridLayer = scrollView.layer {
-            let fade = CABasicAnimation(keyPath: "opacity")
-            fade.fromValue = 0.0
-            fade.toValue = 1.0
-            fade.duration = 0.24
-            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            gridLayer.add(fade, forKey: "gridFade")
-
-            let slide = CASpringAnimation(keyPath: "transform.translation.y")
-            slide.fromValue = 10.0
-            slide.toValue = 0.0
-            slide.mass = 1.0
-            slide.stiffness = 230
-            slide.damping = 23
-            slide.duration = slide.settlingDuration
-            gridLayer.add(slide, forKey: "gridSpringSlide")
+            gridLayer.add(makeOpacityFade(from: 0.0, duration: 0.24, easeOut: true), forKey: "gridFade")
+            gridLayer.add(makeSpring("transform.translation.y", from: 10.0, to: 0.0, stiffness: 230, damping: 23), forKey: "gridSpringSlide")
         }
     }
 
     private func animateChevronPop(_ button: NSButton) {
         button.wantsLayer = true
-        guard let layer = button.layer else { return }
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 0.35
-        fade.toValue = 1.0
-        fade.duration = 0.20
-        layer.add(fade, forKey: "chevronFade")
+        button.layer?.add(makeOpacityFade(from: 0.35, duration: 0.20), forKey: "chevronFade")
     }
 
     private func presentPanelWithPopIn(animated: Bool) {
         panel.orderFront(nil)
         guard animated, let layer = effectView.layer else { return }
-
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 0.0
-        fade.toValue = 1.0
-        fade.duration = 0.16
-        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        layer.add(fade, forKey: "panelFadeIn")
-
+        layer.add(makeOpacityFade(from: 0.0, duration: 0.16, easeOut: true), forKey: "panelFadeIn")
         // `effectView` is non-flipped (+y is up), so +6 -> 0 softly settles downward from the cursor line.
-        let slide = CASpringAnimation(keyPath: "transform.translation.y")
-        slide.fromValue = 6.0
-        slide.toValue = 0.0
-        slide.mass = 1.0
-        slide.stiffness = 320
-        slide.damping = 27
-        slide.duration = slide.settlingDuration
-        layer.add(slide, forKey: "panelPopSlide")
+        layer.add(makeSpring("transform.translation.y", from: 6.0, to: 0.0, stiffness: 320, damping: 27), forKey: "panelPopSlide")
     }
 
     private func smoothScrollGridToVisible(_ targetRect: NSRect, animated: Bool) {
@@ -1281,13 +1191,9 @@ final class CandidateWindowController {
             number: number,
             globalIndex: globalIndex,
             isSelected: isSelected,
-            horizontalInset: Self.cellHorizontalInset,
-            numberSlotWidth: Self.numberSlotWidth,
-            numberTextGap: Self.numberTextGap,
             target: self,
             action: #selector(handleCandidateButton(_:))
         )
-        cell.translatesAutoresizingMaskIntoConstraints = true
         cell.frame = frame
         return cell
     }

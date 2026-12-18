@@ -67,9 +67,6 @@ public final class LexiconFallbackDecoder: @unchecked Sendable {
         }
     }
 
-    /// Lightweight hook kept for API compatibility with user-memory/hotword mutations.
-    public func invalidateCache() {}
-
     public func decode(rawCode: String, context: TypingContext, topK: Int = 15) -> [Candidate] {
         let activeLattice = latticeLock.withLock { latticeDecoder }
         return activeLattice.decode(rawCode: rawCode, context: context, topK: topK)

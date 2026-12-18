@@ -3,78 +3,8 @@ import XCTest
 @testable import MixedCore
 
 final class EchoAdaptiveBudgetTests: XCTestCase {
-    private final class ConfigurableDelayEngine: InputEngine, @unchecked Sendable {
-        let lock = NSLock()
-        private var delayByBucket: [InputSessionHost.DecodeLengthBucket: Int]
-        private var defaultDelayMs: Int
-        private let map: [String: [Candidate]]
-        private let enableCacheVersion: Bool
-        var decodedCodes: [String] = []
-
-        init(
-            defaultDelayMs: Int = 0,
-            delayByBucket: [InputSessionHost.DecodeLengthBucket: Int] = [:],
-            map: [String: [Candidate]] = [:],
-            enableCacheVersion: Bool = false
-        ) {
-            self.defaultDelayMs = defaultDelayMs
-            self.delayByBucket = delayByBucket
-            self.map = map
-            self.enableCacheVersion = enableCacheVersion
-        }
-
-        var cacheVersion: EngineCacheVersion? {
-            enableCacheVersion
-                ? EngineCacheVersion(engineIdentity: 99, memoryVersion: 1, lexiconVersion: 1)
-                : nil
-        }
-
-        func setDelay(ms: Int, for bucket: InputSessionHost.DecodeLengthBucket) {
-            lock.withLock {
-                delayByBucket[bucket] = ms
-            }
-        }
-
-        func decode(rawCode: String, context: TypingContext, limit: Int) -> [Candidate] {
-            decode(rawCode: rawCode, context: context, limit: limit, includePrefixes: false)
-        }
-
-        func decode(rawCode: String, context: TypingContext, limit: Int, includePrefixes: Bool) -> [Candidate] {
-            let bucket = InputSessionHost.DecodeLengthBucket.bucket(forLength: rawCode.count)
-            let delayMs: Int = lock.withLock {
-                decodedCodes.append(rawCode)
-                return delayByBucket[bucket] ?? defaultDelayMs
-            }
-            if delayMs > 0 {
-                Thread.sleep(forTimeInterval: Double(delayMs) / 1000.0)
-            }
-            if let cands = map[rawCode] {
-                return Array(cands.prefix(limit))
-            }
-            return [
-                Candidate(
-                    text: rawCode,
-                    rawCode: rawCode,
-                    score: 0.0,
-                    source: .lexicon,
-                    segments: [DecodedSegment(rawSlice: rawCode, text: rawCode, isEnglish: true)],
-                    consumedCodeLength: rawCode.count
-                )
-            ]
-        }
-
-        func recordSelection(rawCode: String, selectedText: String) {}
-    }
-
-    private func makeCandidate(_ text: String, rawCode: String) -> Candidate {
-        Candidate(
-            text: text,
-            rawCode: rawCode,
-            score: 0.0,
-            source: .lexicon,
-            segments: [DecodedSegment(rawSlice: rawCode, text: text, isEnglish: false)],
-            consumedCodeLength: rawCode.count
-        )
+    private func assertFastBudget(_ host: InputSessionHost, codeLength: Int, _ message: String = "", file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(host.adaptiveSyncWaitBudgetSeconds(forCodeLength: codeLength), InputSessionHost.fastSyncWaitBudgetSeconds, accuracy: 1e-9, message, file: file, line: line)
     }
 
     private func keyEvent(
@@ -111,18 +41,14 @@ final class EchoAdaptiveBudgetTests: XCTestCase {
     }
 
     func testPerBucketEWMAInitializationUpdatesAndReset() {
-        let engine = ConfigurableDelayEngine(defaultDelayMs: 0)
+        let engine = StubInputEngine(delayMs: 0)
         let host = InputSessionHost(settings: AppSettingsSnapshot(), engineProvider: { engine })
 
         // Initially no stats -> all buckets use fastSyncWaitBudgetSeconds (4ms)
         for bucket in InputSessionHost.DecodeLengthBucket.allCases {
             XCTAssertNil(host.adaptiveDecodeBucketStats(for: bucket))
         }
-        XCTAssertEqual(
-            host.adaptiveSyncWaitBudgetSeconds(forCodeLength: 2),
-            InputSessionHost.fastSyncWaitBudgetSeconds,
-            accuracy: 1e-9
-        )
+        assertFastBudget(host, codeLength: 2)
 
         // 1st sample (10ms) in bucket 2: initializes EWMA to 10ms, still below warmup count (2) -> retains 4ms budget
         host.lock.withLock {
@@ -131,12 +57,7 @@ final class EchoAdaptiveBudgetTests: XCTestCase {
         let s1 = host.adaptiveDecodeBucketStats(for: .len2)
         XCTAssertEqual(s1?.sampleCount, 1)
         XCTAssertEqual(s1?.ewmaDecodeMs ?? 0.0, 10.0, accuracy: 1e-6)
-        XCTAssertEqual(
-            host.adaptiveSyncWaitBudgetSeconds(forCodeLength: 2),
-            InputSessionHost.fastSyncWaitBudgetSeconds,
-            accuracy: 1e-9,
-            "Warmup requires at least 2 samples before disabling sync-wait budget"
-        )
+        assertFastBudget(host, codeLength: 2, "Warmup requires at least 2 samples before disabling sync-wait budget")
 
         // Fast 1-key samples must stay isolated in `.len1` and never dilute `.len2` EWMA!
         host.lock.withLock {
@@ -145,11 +66,7 @@ final class EchoAdaptiveBudgetTests: XCTestCase {
         }
         XCTAssertEqual(host.adaptiveDecodeBucketStats(for: .len1)?.sampleCount, 2)
         XCTAssertEqual(host.adaptiveDecodeBucketStats(for: .len2)?.sampleCount, 1)
-        XCTAssertEqual(
-            host.adaptiveSyncWaitBudgetSeconds(forCodeLength: 1),
-            InputSessionHost.fastSyncWaitBudgetSeconds,
-            accuracy: 1e-9
-        )
+        assertFastBudget(host, codeLength: 1)
 
         // 2nd sample (6ms) in bucket 2: EWMA = 0.3 * 6.0 + 0.7 * 10.0 = 8.8ms (> 3.0ms) -> switches to 0.0 for len=2 only
         host.lock.withLock {
@@ -161,20 +78,11 @@ final class EchoAdaptiveBudgetTests: XCTestCase {
             + (1.0 - InputSessionHost.adaptiveSyncWaitEWMAAlpha) * 10.0
         XCTAssertEqual(s2?.ewmaDecodeMs ?? 0.0, expectedEWMA, accuracy: 1e-6)
         XCTAssertEqual(host.adaptiveSyncWaitBudgetSeconds(forCodeLength: 2), 0.0, accuracy: 1e-9)
-        XCTAssertEqual(
-            host.adaptiveSyncWaitBudgetSeconds(forCodeLength: 1),
-            InputSessionHost.fastSyncWaitBudgetSeconds,
-            accuracy: 1e-9,
-            "Slow 2-key Stage-1 EWMA must not disable 1-key fast lexicon sync-wait budget"
-        )
+        assertFastBudget(host, codeLength: 1, "Slow 2-key Stage-1 EWMA must not disable 1-key fast lexicon sync-wait budget")
 
         // Other buckets remain independent and retain 4ms budget
         XCTAssertNil(host.adaptiveDecodeBucketStats(for: .len3to4))
-        XCTAssertEqual(
-            host.adaptiveSyncWaitBudgetSeconds(forCodeLength: 3),
-            InputSessionHost.fastSyncWaitBudgetSeconds,
-            accuracy: 1e-9
-        )
+        assertFastBudget(host, codeLength: 3)
 
         // Bucket 5-8 with fast samples (1.5ms, 2.5ms -> EWMA = 1.8ms <= 3.0ms) keeps 4ms budget
         host.lock.withLock {
@@ -184,26 +92,18 @@ final class EchoAdaptiveBudgetTests: XCTestCase {
         let s58 = host.adaptiveDecodeBucketStats(for: .len5to8)
         XCTAssertEqual(s58?.sampleCount, 2)
         XCTAssertLessThanOrEqual(s58?.ewmaDecodeMs ?? 99.0, 3.0)
-        XCTAssertEqual(
-            host.adaptiveSyncWaitBudgetSeconds(forCodeLength: 6),
-            InputSessionHost.fastSyncWaitBudgetSeconds,
-            accuracy: 1e-9
-        )
+        assertFastBudget(host, codeLength: 6)
 
         // invalidateCache() resets adaptive bucket stats so a newly loaded engine starts fresh
         host.invalidateCache()
         XCTAssertNil(host.adaptiveDecodeBucketStats(for: .len1))
         XCTAssertNil(host.adaptiveDecodeBucketStats(for: .len2))
-        XCTAssertEqual(
-            host.adaptiveSyncWaitBudgetSeconds(forCodeLength: 2),
-            InputSessionHost.fastSyncWaitBudgetSeconds,
-            accuracy: 1e-9
-        )
+        assertFastBudget(host, codeLength: 2)
     }
 
     func testSlowBucketSwitchesToZeroSyncWaitAndEliminates4msStall() {
-        let engine = ConfigurableDelayEngine(
-            defaultDelayMs: 0,
+        let engine = StubInputEngine(
+            delayMs: 0,
             delayByBucket: [.len1: 18],
             map: [
                 "n": [makeCandidate("你", rawCode: "n")],
@@ -249,8 +149,8 @@ final class EchoAdaptiveBudgetTests: XCTestCase {
     }
 
     func testFastBucketRetainsSyncWaitBudgetAndGetsSyncHits() {
-        let engine = ConfigurableDelayEngine(
-            defaultDelayMs: 0,
+        let engine = StubInputEngine(
+            delayMs: 0,
             map: [
                 "n": [makeCandidate("你", rawCode: "n")],
                 "ni": [makeCandidate("你", rawCode: "ni")],
@@ -279,28 +179,11 @@ final class EchoAdaptiveBudgetTests: XCTestCase {
         XCTAssertLessThanOrEqual(stats1?.ewmaDecodeMs ?? 99.0, InputSessionHost.adaptiveSyncWaitThresholdMs)
         XCTAssertLessThanOrEqual(stats2?.ewmaDecodeMs ?? 99.0, InputSessionHost.adaptiveSyncWaitThresholdMs)
         XCTAssertLessThanOrEqual(stats34?.ewmaDecodeMs ?? 99.0, InputSessionHost.adaptiveSyncWaitThresholdMs)
-        XCTAssertEqual(
-            host.adaptiveSyncWaitBudgetSeconds(forCodeLength: 1),
-            InputSessionHost.fastSyncWaitBudgetSeconds,
-            accuracy: 1e-9
-        )
-        XCTAssertEqual(
-            host.adaptiveSyncWaitBudgetSeconds(forCodeLength: 2),
-            InputSessionHost.fastSyncWaitBudgetSeconds,
-            accuracy: 1e-9
-        )
-        XCTAssertEqual(
-            host.adaptiveSyncWaitBudgetSeconds(forCodeLength: 4),
-            InputSessionHost.fastSyncWaitBudgetSeconds,
-            accuracy: 1e-9
-        )
+        for len in [1, 2, 4] { assertFastBudget(host, codeLength: len) }
     }
 
     func testAdaptiveBudgetRecoversWhenBucketSpeedsUpAgain() {
-        let engine = ConfigurableDelayEngine(
-            defaultDelayMs: 0,
-            delayByBucket: [.len1: 12]
-        )
+        let engine = StubInputEngine(delayMs: 0, delayByBucket: [.len1: 12])
         let host = InputSessionHost(settings: AppSettingsSnapshot(), engineProvider: { engine })
         let sid = "recover-bucket"
 
@@ -325,17 +208,13 @@ final class EchoAdaptiveBudgetTests: XCTestCase {
             host.adaptiveDecodeBucketStats(for: .len1)?.ewmaDecodeMs ?? 99.0,
             InputSessionHost.adaptiveSyncWaitThresholdMs
         )
-        XCTAssertEqual(
-            host.adaptiveSyncWaitBudgetSeconds(forCodeLength: 1),
-            InputSessionHost.fastSyncWaitBudgetSeconds,
-            accuracy: 1e-9,
-            "EWMA must recover and re-enable 4ms sync-wait budget once decodes become fast again"
-        )
+        assertFastBudget(host, codeLength: 1, "EWMA must recover and re-enable 4ms sync-wait budget once decodes become fast again")
     }
 
     func testEchoFirstInvariantsRemainIntactUnderZeroSyncWait() {
-        let engine = ConfigurableDelayEngine(
-            defaultDelayMs: 20,
+        let engine = StubInputEngine(
+            identity: 99,
+            delayMs: 20,
             map: [
                 "n": [makeCandidate("你", rawCode: "n")],
                 "ni": [makeCandidate("拟", rawCode: "ni")],
@@ -344,8 +223,7 @@ final class EchoAdaptiveBudgetTests: XCTestCase {
                     makeCandidate("你好", rawCode: "nihc"),
                     makeCandidate("拟好", rawCode: "nihc"),
                 ],
-            ],
-            enableCacheVersion: true
+            ]
         )
         let host = InputSessionHost(
             settings: AppSettingsSnapshot(),

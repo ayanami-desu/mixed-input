@@ -3,9 +3,9 @@ import MixedCore
 import SwiftUI
 
 enum ManagerTab: String, CaseIterable, Identifiable {
-    case stats = "stats"
-    case hotwords = "hotwords"
-    case models = "models"
+    case stats
+    case hotwords
+    case models
 
     var id: String { rawValue }
 
@@ -90,10 +90,6 @@ final class PersonalLexiconStore: ObservableObject {
     private var hasLoadedStats = false
     private var hasLoadedHotwords = false
 
-    private var activeUserDatabaseURL: URL {
-        SettingsStore.userDatabaseURL
-    }
-
     var languageDistribution: [LanguageShareItem] {
         UserWordLanguageCategory.allCases.compactMap { cat in
             let n = summary.languageCounts[cat] ?? 0
@@ -141,45 +137,30 @@ final class PersonalLexiconStore: ObservableObject {
 
     // MARK: - Word Query & Pagination
 
-    func updateWordSearch(_ text: String) {
-        guard wordSearchText != text else { return }
-        wordSearchText = text
+    private func updateWordQuery<T: Equatable>(
+        _ keyPath: ReferenceWritableKeyPath<PersonalLexiconStore, T>,
+        to value: T
+    ) {
+        guard self[keyPath: keyPath] != value else { return }
+        self[keyPath: keyPath] = value
         wordPageIndex = 0
         loadWordPage()
     }
 
-    func updateWordFilter(_ scope: UserWordFilterScope) {
-        guard wordFilterScope != scope else { return }
-        wordFilterScope = scope
-        wordPageIndex = 0
-        loadWordPage()
-    }
-
-    func updateWordSort(_ mode: UserWordSortMode) {
-        guard wordSortMode != mode else { return }
-        wordSortMode = mode
-        wordPageIndex = 0
-        loadWordPage()
-    }
-
-    func updateWordPageSize(_ size: Int) {
-        let clamped = max(1, size)
-        guard wordPageSize != clamped else { return }
-        wordPageSize = clamped
-        wordPageIndex = 0
-        loadWordPage()
-    }
+    func updateWordSearch(_ text: String) { updateWordQuery(\.wordSearchText, to: text) }
+    func updateWordFilter(_ scope: UserWordFilterScope) { updateWordQuery(\.wordFilterScope, to: scope) }
+    func updateWordSort(_ mode: UserWordSortMode) { updateWordQuery(\.wordSortMode, to: mode) }
+    func updateWordPageSize(_ size: Int) { updateWordQuery(\.wordPageSize, to: max(1, size)) }
 
     func goToWordPage(_ pageIndex: Int) {
-        let target = max(0, pageIndex)
-        wordPageIndex = target
+        wordPageIndex = max(0, pageIndex)
         loadWordPage()
     }
 
     func loadSQLiteStats() {
         refreshDayBoundaries()
         let dashboard = PersonalLexiconQuery.fetchDashboard(
-            fromDatabaseAt: activeUserDatabaseURL,
+            fromDatabaseAt: SettingsStore.userDatabaseURL,
             query: wordSearchText,
             filter: wordFilterScope,
             sort: wordSortMode,
@@ -208,7 +189,7 @@ final class PersonalLexiconStore: ObservableObject {
 
     func loadWordPage() {
         let page = PersonalLexiconQuery.fetchPage(
-            fromDatabaseAt: activeUserDatabaseURL,
+            fromDatabaseAt: SettingsStore.userDatabaseURL,
             query: wordSearchText,
             filter: wordFilterScope,
             sort: wordSortMode,
@@ -221,28 +202,25 @@ final class PersonalLexiconStore: ObservableObject {
         }
     }
 
-    func deleteWord(_ item: UserWordRecord) {
-        let dbURL = activeUserDatabaseURL
+    private func mutateUserMemory(_ operation: (UserMemory) -> Void) {
+        let dbURL = SettingsStore.userDatabaseURL
         if FileManager.default.fileExists(atPath: dbURL.path) {
             let mem = UserMemory(sqliteURL: dbURL)
-            mem.deleteEntry(rawCode: item.rawCode, text: item.text)
+            operation(mem)
             mem.flushSync()
         }
         loadSQLiteStats()
         notifyInputMethodMemoryChanged()
+    }
+
+    func deleteWord(_ item: UserWordRecord) {
+        mutateUserMemory { $0.deleteEntry(rawCode: item.rawCode, text: item.text) }
         showTransientBanner(item.isDemoted ? "已恢复「\(item.text)」的默认排序" : "已移除「\(item.text)」的个人词频")
     }
 
     func clearAllUserMemory() {
-        let dbURL = activeUserDatabaseURL
-        if FileManager.default.fileExists(atPath: dbURL.path) {
-            let mem = UserMemory(sqliteURL: dbURL)
-            mem.clearAll()
-            mem.flushSync()
-        }
         wordPageIndex = 0
-        loadSQLiteStats()
-        notifyInputMethodMemoryChanged()
+        mutateUserMemory { $0.clearAll() }
         showTransientBanner("已清空全部个人词频与语境记忆")
     }
 
@@ -271,8 +249,8 @@ final class PersonalLexiconStore: ObservableObject {
     }
 
     func goToHotwordPage(_ pageIndex: Int) {
-        let totalPages = max(1, (filteredHotwords.count + max(1, hotwordPageSize) - 1) / max(1, hotwordPageSize))
-        hotwordPageIndex = min(max(0, pageIndex), totalPages - 1)
+        hotwordPageIndex = pageIndex
+        clampHotwordPageIndex()
     }
 
     func loadHotwords() {

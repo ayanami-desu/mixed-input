@@ -103,8 +103,8 @@ def strip_pinyin_tones(syllable: str) -> str:
     return "".join(out)
 
 
-def parse_rime_dict_yaml(path: Path) -> Iterable[Tuple[str, List[str], int]]:
-    """Stream (text, full_pinyin_syllables, weight) rows from a Rime .dict.yaml file (plain or tone-marked)."""
+def _iter_rime_body(path: Path) -> Iterable[str]:
+    """Yield non-empty, non-comment body lines after a Rime `.dict.yaml` header (`...`)."""
     in_body = False
     with path.open("r", encoding="utf-8") as fh:
         for raw_line in fh:
@@ -113,21 +113,30 @@ def parse_rime_dict_yaml(path: Path) -> Iterable[Tuple[str, List[str], int]]:
                 if line == "...":
                     in_body = True
                 continue
-            if not line or line.startswith("#"):
-                continue
-            parts = line.split("\t")
-            if len(parts) < 2:
-                continue
-            text = parts[0].strip()
-            syllables = [strip_pinyin_tones(s) for s in parts[1].strip().split() if s]
-            weight = 100
-            if len(parts) >= 3:
-                try:
-                    weight = int(parts[2].strip())
-                except ValueError:
-                    weight = 100
-            if text and syllables:
-                yield text, syllables, weight
+            if line and not line.startswith("#"):
+                yield line
+
+
+def _parse_int(parts: Sequence[str], idx: int, default: int) -> int:
+    if len(parts) <= idx:
+        return default
+    try:
+        return int(parts[idx].strip())
+    except ValueError:
+        return default
+
+
+def parse_rime_dict_yaml(path: Path) -> Iterable[Tuple[str, List[str], int]]:
+    """Stream (text, full_pinyin_syllables, weight) rows from a Rime .dict.yaml file (plain or tone-marked)."""
+    for line in _iter_rime_body(path):
+        parts = line.split("\t")
+        if len(parts) < 2:
+            continue
+        text = parts[0].strip()
+        syllables = [strip_pinyin_tones(s) for s in parts[1].strip().split() if s]
+        weight = _parse_int(parts, 2, 100)
+        if text and syllables:
+            yield text, syllables, weight
 
 
 def parse_rime_unannotated_dict_yaml(
@@ -156,92 +165,64 @@ def parse_rime_unannotated_dict_yaml(
                 chosen.append(py)
         eligible[ch] = chosen
 
-    in_body = False
-    with path.open("r", encoding="utf-8") as fh:
-        for raw_line in fh:
-            line = raw_line.strip()
-            if not in_body:
-                if line == "...":
-                    in_body = True
-                continue
-            if not line or line.startswith("#"):
-                continue
-            parts = line.split("\t")
-            text = parts[0].strip()
-            if not text or len(text) < 2 or len(text) > max_chars:
-                continue
-            weight = default_weight
-            if len(parts) >= 2:
-                try:
-                    weight = int(parts[1].strip())
-                except ValueError:
-                    weight = default_weight
+    for line in _iter_rime_body(path):
+        parts = line.split("\t")
+        text = parts[0].strip()
+        if not text or len(text) < 2 or len(text) > max_chars:
+            continue
+        weight = _parse_int(parts, 1, default_weight)
 
-            per_char: List[List[str]] = []
-            ok = True
-            for ch in text:
-                pys = eligible.get(ch)
-                if not pys:
-                    ok = False
-                    break
-                per_char.append(pys)
-            if not ok:
-                continue
+        per_char: List[List[str]] = []
+        ok = True
+        for ch in text:
+            pys = eligible.get(ch)
+            if not pys:
+                ok = False
+                break
+            per_char.append(pys)
+        if not ok:
+            continue
 
-            # Expand up to max_polyphone_combos combinations (always includes primary reading first)
-            combos: List[List[str]] = [[]]
-            for pys in per_char:
-                next_combos: List[List[str]] = []
-                for prefix in combos:
-                    for py in pys:
-                        next_combos.append(prefix + [py])
-                        if len(next_combos) >= max_polyphone_combos:
-                            break
+        # Expand up to max_polyphone_combos combinations (always includes primary reading first)
+        combos: List[List[str]] = [[]]
+        for pys in per_char:
+            next_combos: List[List[str]] = []
+            for prefix in combos:
+                for py in pys:
+                    next_combos.append(prefix + [py])
                     if len(next_combos) >= max_polyphone_combos:
                         break
-                combos = next_combos
+                if len(next_combos) >= max_polyphone_combos:
+                    break
+            combos = next_combos
 
-            for syllables in combos:
-                yield text, syllables, weight
+        for syllables in combos:
+            yield text, syllables, weight
 
 
 def parse_rime_en_dict_yaml(
     path: Path, default_weight: int = 5000
 ) -> Iterable[Tuple[str, str, int, int]]:
     """Stream (lower_key, canonical, weight, is_proper_noun) from Rime en.dict.yaml / en_ext.dict.yaml."""
-    in_body = False
-    with path.open("r", encoding="utf-8") as fh:
-        for raw_line in fh:
-            line = raw_line.strip()
-            if not in_body:
-                if line == "...":
-                    in_body = True
-                continue
-            if not line or line.startswith("#"):
-                continue
-            parts = line.split("\t")
-            canonical = parts[0].strip()
-            if not canonical:
-                continue
-            code = parts[1].strip() if len(parts) >= 2 and parts[1].strip() else canonical
-            weight = default_weight
-            if len(parts) >= 3:
-                try:
-                    weight = int(parts[2].strip())
-                except ValueError:
-                    weight = default_weight
-            is_proper = 1 if any(c.isupper() or c.isdigit() or c in "-." for c in canonical) else 0
-            lower_key = code.lower()
-            # Drop verbose multi-word dictionary/acronym expansions on short keys (e.g.
-            # `ip -> internet protocol`, `dns -> Domain Name System`, `hk -> Hong Kong`)
-            # while keeping compact branded 2-token names such as `osx -> OS X`.
-            if len(lower_key) <= 4 and " " in canonical and len(canonical) > len(lower_key) + 3:
-                continue
-            # Demote remaining verbose abbreviation expansions (e.g. `cs -> Counter-Strike`,
-            # `yaml -> YAML Ain't Markup Language`) below direct spellings.
-            if canonical.lower() != lower_key and len(canonical) > len(code) + 2:
-                weight = min(weight, 500)
-            yield lower_key, canonical, weight, is_proper
+    for line in _iter_rime_body(path):
+        parts = line.split("\t")
+        canonical = parts[0].strip()
+        if not canonical:
+            continue
+        code = parts[1].strip() if len(parts) >= 2 and parts[1].strip() else canonical
+        weight = _parse_int(parts, 2, default_weight)
+        is_proper = 1 if any(c.isupper() or c.isdigit() or c in "-." for c in canonical) else 0
+        lower_key = code.lower()
+        # Drop verbose multi-word dictionary/acronym expansions on short keys (e.g.
+        # `ip -> internet protocol`, `dns -> Domain Name System`, `hk -> Hong Kong`)
+        # while keeping compact branded 2-token names such as `osx -> OS X`.
+        if len(lower_key) <= 4 and " " in canonical and len(canonical) > len(lower_key) + 3:
+            continue
+        # Demote remaining verbose abbreviation expansions (e.g. `cs -> Counter-Strike`,
+        # `yaml -> YAML Ain't Markup Language`) below direct spellings.
+        if canonical.lower() != lower_key and len(canonical) > len(code) + 2:
+            weight = min(weight, 500)
+        yield lower_key, canonical, weight, is_proper
 
 
 def parse_chinese_tsv(path: Path, default_weight: int = 10000) -> Iterable[Tuple[str, List[str], int]]:
@@ -256,12 +237,7 @@ def parse_chinese_tsv(path: Path, default_weight: int = 10000) -> Iterable[Tuple
                 continue
             text = parts[0].strip()
             syllables = [s for s in parts[1].strip().split() if s]
-            weight = default_weight
-            if len(parts) >= 3:
-                try:
-                    weight = int(parts[2].strip())
-                except ValueError:
-                    weight = default_weight
+            weight = _parse_int(parts, 2, default_weight)
             if text and syllables:
                 yield text, syllables, weight
 
@@ -275,63 +251,49 @@ def parse_rime_mixed_dict_yaml(
     path: Path, scheme: ShuangpinScheme, default_weight: int = 12000
 ) -> Iterable[Tuple[str, str, str, int]]:
     """Stream (sp_code, sp_code, text, weight) from Wanxiang mixed.dict.yaml (`AB胶\\tAB'jiāo`)."""
-    in_body = False
-    with path.open("r", encoding="utf-8") as fh:
-        for raw_line in fh:
-            line = raw_line.strip()
-            if not in_body:
-                if line == "...":
-                    in_body = True
-                continue
-            if not line or line.startswith("#"):
-                continue
-            parts = line.split("\t")
-            if len(parts) < 2:
-                continue
-            text = parts[0].strip()
-            raw_code = parts[1].strip()
-            if not text or not raw_code or len(text) > 8:
-                continue
-            if any(ch in text for ch in " ·（）()"):
-                continue
-            # Skip 2-char province license plates (`京A`, `沪B`, `鄂C`) to prevent 3-key CN prefix hijacking.
-            if len(text) == 2 and text[0] in PROVINCE_PLATE_PREFIXES and text[1].isascii() and text[1].isalpha():
-                continue
-            cjk_count = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
-            has_ascii = any(ch.isascii() and ch.isalnum() for ch in text)
-            if cjk_count == 0 or not has_ascii or "'" not in raw_code:
-                continue
-            weight = default_weight
-            if len(parts) >= 3:
-                try:
-                    weight = int(parts[2].strip())
-                except ValueError:
-                    weight = default_weight
+    for line in _iter_rime_body(path):
+        parts = line.split("\t")
+        if len(parts) < 2:
+            continue
+        text = parts[0].strip()
+        raw_code = parts[1].strip()
+        if not text or not raw_code or len(text) > 8:
+            continue
+        if any(ch in text for ch in " ·（）()"):
+            continue
+        # Skip 2-char province license plates (`京A`, `沪B`, `鄂C`) to prevent 3-key CN prefix hijacking.
+        if len(text) == 2 and text[0] in PROVINCE_PLATE_PREFIXES and text[1].isascii() and text[1].isalpha():
+            continue
+        cjk_count = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
+        has_ascii = any(ch.isascii() and ch.isalnum() for ch in text)
+        if cjk_count == 0 or not has_ascii or "'" not in raw_code:
+            continue
+        weight = _parse_int(parts, 2, default_weight)
 
-            tokens = [tok for tok in raw_code.split("'") if tok]
-            sp_parts: List[str] = []
-            syl_count = 0
-            ok = True
-            text_lower = text.lower()
-            for tok in tokens:
-                if tok.isascii() and tok.lower() in text_lower:
-                    sp_parts.append(tok.lower())
-                    continue
-                py = strip_pinyin_tones(tok)
-                sp = scheme.encode_syllables([py]) if py else None
-                if sp is not None:
-                    sp_parts.append(sp)
-                    syl_count += 1
-                elif tok.isascii():
-                    sp_parts.append(tok.lower())
-                else:
-                    ok = False
-                    break
-            if not ok or syl_count != cjk_count:
+        tokens = [tok for tok in raw_code.split("'") if tok]
+        sp_parts: List[str] = []
+        syl_count = 0
+        ok = True
+        text_lower = text.lower()
+        for tok in tokens:
+            if tok.isascii() and tok.lower() in text_lower:
+                sp_parts.append(tok.lower())
                 continue
-            sp_code = "".join(sp_parts)
-            if sp_code and sp_code.isascii() and len(sp_code) <= MAX_CN_CODE_LEN:
-                yield sp_code, sp_code, text, weight
+            py = strip_pinyin_tones(tok)
+            sp = scheme.encode_syllables([py]) if py else None
+            if sp is not None:
+                sp_parts.append(sp)
+                syl_count += 1
+            elif tok.isascii():
+                sp_parts.append(tok.lower())
+            else:
+                ok = False
+                break
+        if not ok or syl_count != cjk_count:
+            continue
+        sp_code = "".join(sp_parts)
+        if sp_code and sp_code.isascii() and len(sp_code) <= MAX_CN_CODE_LEN:
+            yield sp_code, sp_code, text, weight
 
 
 def parse_rime_mixed_table(
@@ -348,12 +310,7 @@ def parse_rime_mixed_table(
                 continue
             text = parts[0].strip()
             sp_code = parts[1].strip().lower()
-            weight = default_weight
-            if len(parts) >= 3:
-                try:
-                    weight = int(parts[2].strip())
-                except ValueError:
-                    weight = default_weight
+            weight = _parse_int(parts, 2, default_weight)
             if text and sp_code:
                 yield sp_code, sp_code, text, weight
 
@@ -373,12 +330,7 @@ def parse_english_tsv(path: Path) -> Iterable[Tuple[str, str, int, int]]:
             canonical = parts[0].strip()
             if not canonical:
                 continue
-            weight = 100
-            if len(parts) >= 2:
-                try:
-                    weight = int(parts[1].strip())
-                except ValueError:
-                    weight = 100
+            weight = _parse_int(parts, 1, 100)
             is_proper = 1 if any(c.isupper() or c.isdigit() or c in "-." for c in canonical) else 0
             yield canonical.lower(), canonical, weight, is_proper
 
@@ -478,15 +430,6 @@ def _should_keep_cleaned_cn_entry(
     if source_kind == "tencent":
         return False
 
-    return True
-
-
-def _is_all_valid_shuangpin_pairs(code: str, valid_pairs: set[str]) -> bool:
-    if len(code) < 2 or (len(code) & 1) != 0:
-        return False
-    for idx in range(0, len(code), 2):
-        if code[idx : idx + 2] not in valid_pairs:
-            return False
     return True
 
 

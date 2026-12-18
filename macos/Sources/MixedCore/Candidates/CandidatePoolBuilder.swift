@@ -69,7 +69,6 @@ struct PooledCandidate: Sendable, Equatable {
 
     var isVerifiedLex: Bool { lexLogP != nil }
     var isPureCn: Bool { !hasEn && cnRatio == 1.0 }
-    var isClean: Bool { edits == 0 }
 
     static func structuralStats(of text: String) -> (hasEn: Bool, cnRatio: Double, nSwitches: Int, nSpaces: Int) {
         var cjk = 0
@@ -160,20 +159,13 @@ enum CandidatePoolBuilder {
                 if let newRank = latticeRank {
                     existing.latticeRank = existing.latticeRank.map { min($0, newRank) } ?? newRank
                 }
-                // Prefer the surface form with the higher honest Stage-1 score when deduplicating
+                // Prefer the surface form with the higher honest decoder score when deduplicating
                 // case-equivalent proposals (preserves `PDF`/`RAM`/`DOM`/`App Store` over low-score lowercase).
-                if let newS1 = s1 {
-                    if let curS1 = existing.s1 {
-                        if edits < existing.edits || (edits == existing.edits && newS1 > curS1) {
-                            existing.text = surface
-                            existing.s1 = newS1
-                            existing.beamLexScore = max(existing.beamLexScore, beamLexScore)
-                        }
-                    } else {
-                        existing.text = surface
-                        existing.s1 = newS1
-                        existing.beamLexScore = max(existing.beamLexScore, beamLexScore)
-                    }
+                if let newS1 = s1,
+                   existing.s1 == nil || edits < existing.edits || (edits == existing.edits && newS1 > existing.s1!) {
+                    existing.text = surface
+                    existing.s1 = newS1
+                    existing.beamLexScore = max(existing.beamLexScore, beamLexScore)
                 }
                 if edits < existing.edits {
                     existing.edits = edits
@@ -247,54 +239,32 @@ enum CandidatePoolBuilder {
             proposals.append(proposal)
         }
 
-        // 1. Stage-1 neural beam candidates (clean first, then 1-edit sub-beam).
-        for fc in rawBeamCands where fc.nEdits == 0 {
-            if fc.hasEn && isMalformedEn(fc.text) { continue }
-            if fc.hasEn && !rawHasUpper && fc.text.contains(where: MixedTextFormatter.isCJK) {
-                if NeuralEngine.endsWithIsolatedSingleAsciiLetter(fc.text) { continue }
-                if let tailAscii = NeuralEngine.trailingAsciiAlphaRun(fc.text),
-                   tailAscii.count == 2,
-                   hasUnknownEn(tailAscii) {
-                    continue
+        // 1. Neural beam candidates (clean first, then 1-edit sub-beam).
+        for wantClean in [true, false] {
+            for fc in rawBeamCands where (fc.nEdits == 0) == wantClean {
+                if fc.hasEn && isMalformedEn(fc.text) { continue }
+                if fc.hasEn && !rawHasUpper && fc.text.contains(where: MixedTextFormatter.isCJK) {
+                    if NeuralEngine.endsWithIsolatedSingleAsciiLetter(fc.text) { continue }
+                    if let tailAscii = NeuralEngine.trailingAsciiAlphaRun(fc.text),
+                       tailAscii.count == 2,
+                       hasUnknownEn(tailAscii) {
+                        continue
+                    }
                 }
+                upsert(
+                    rawText: fc.text,
+                    segmentsHint: nil,
+                    consumed: fc.consumedCodeLength,
+                    s1: fc.decoderScore,
+                    beamLexScore: fc.lexScore,
+                    lexLogP: nil,
+                    edits: Int(fc.nEdits),
+                    origin: wantClean ? .beam : [.beam, .fuzzy],
+                    isUserHotword: fc.isUserHotword,
+                    isExactUserHotword: fc.isExactUserHotword,
+                    isWorkspaceSafe: fc.isWorkspaceSafe
+                )
             }
-            upsert(
-                rawText: fc.text,
-                segmentsHint: nil,
-                consumed: fc.consumedCodeLength,
-                s1: fc.decoderScore,
-                beamLexScore: fc.lexScore,
-                lexLogP: nil,
-                edits: 0,
-                origin: .beam,
-                isUserHotword: fc.isUserHotword,
-                isExactUserHotword: fc.isExactUserHotword,
-                isWorkspaceSafe: fc.isWorkspaceSafe
-            )
-        }
-        for fc in rawBeamCands where fc.nEdits > 0 {
-            if fc.hasEn && isMalformedEn(fc.text) { continue }
-            if fc.hasEn && !rawHasUpper && fc.text.contains(where: MixedTextFormatter.isCJK) {
-                if NeuralEngine.endsWithIsolatedSingleAsciiLetter(fc.text) { continue }
-                if let tailAscii = NeuralEngine.trailingAsciiAlphaRun(fc.text),
-                   tailAscii.count == 2,
-                   hasUnknownEn(tailAscii) {
-                    continue
-                }
-            }
-            upsert(
-                rawText: fc.text,
-                segmentsHint: nil,
-                consumed: fc.consumedCodeLength,
-                s1: fc.decoderScore,
-                beamLexScore: fc.lexScore,
-                lexLogP: nil,
-                edits: Int(fc.nEdits),
-                origin: [.beam, .fuzzy],
-                isUserHotword: fc.isUserHotword,
-                isExactUserHotword: fc.isExactUserHotword,
-                isWorkspaceSafe: fc.isWorkspaceSafe
-            )
         }
 
         // 2. WordLatticeDecoder full-span entries (verified lexicon, hotwords, safe workspace, fuzzy rescues).

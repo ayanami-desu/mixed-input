@@ -22,16 +22,7 @@ final class InputRoutingPropertyTests: XCTestCase {
 
                 // Every '=' / '+' press while composing MUST paginate, stay in bounds, and NEVER append a character.
                 for (code, ch) in nextKeys {
-                    let act = CompositionKeyRouter.route(
-                        keyCode: code,
-                        characters: ch,
-                        hasCommandControlOption: false,
-                        isComposing: true,
-                        rawBufferLastChar: "e",
-                        candidateCount: count,
-                        selectedIndex: sel,
-                        pageSize: pageSize
-                    )
+                    let act = routeKey(keyCode: code, characters: ch, rawBufferLastChar: "e", candidateCount: count, selectedIndex: sel, pageSize: pageSize)
                     guard case .paginate(let nextIdx) = act else {
                         XCTFail("Next-page key (\(code), '\(ch)') must paginate, got \(act)")
                         continue
@@ -44,32 +35,14 @@ final class InputRoutingPropertyTests: XCTestCase {
 
                     // Round-trip invariant: on any non-last page, next -> prev returns to the starting page.
                     if currentPage + 1 < totalPages {
-                        let back = CompositionKeyRouter.route(
-                            keyCode: 27,
-                            characters: "-",
-                            hasCommandControlOption: false,
-                            isComposing: true,
-                            rawBufferLastChar: "e",
-                            candidateCount: count,
-                            selectedIndex: nextIdx,
-                            pageSize: pageSize
-                        )
+                        let back = routeKey(keyCode: 27, characters: "-", rawBufferLastChar: "e", candidateCount: count, selectedIndex: nextIdx, pageSize: pageSize)
                         XCTAssertEqual(back, .paginate(newSelectedIndex: currentPage * pageSize))
                     }
                 }
 
                 // Every '-' press while composing MUST paginate (never append '-' to rawBuffer!), even on page 1!
                 for (code, ch) in prevKeys {
-                    let act = CompositionKeyRouter.route(
-                        keyCode: code,
-                        characters: ch,
-                        hasCommandControlOption: false,
-                        isComposing: true,
-                        rawBufferLastChar: "e",
-                        candidateCount: count,
-                        selectedIndex: sel,
-                        pageSize: pageSize
-                    )
+                    let act = routeKey(keyCode: code, characters: ch, rawBufferLastChar: "e", candidateCount: count, selectedIndex: sel, pageSize: pageSize)
                     guard case .paginate(let prevIdx) = act else {
                         XCTFail("Prev-page key (\(code), '\(ch)') must paginate (never append '-'), got \(act)")
                         continue
@@ -83,16 +56,7 @@ final class InputRoutingPropertyTests: XCTestCase {
 
                 // Last page next-page idempotency.
                 if currentPage == totalPages - 1 {
-                    let stay = CompositionKeyRouter.route(
-                        keyCode: 24,
-                        characters: "=",
-                        hasCommandControlOption: false,
-                        isComposing: true,
-                        rawBufferLastChar: "e",
-                        candidateCount: count,
-                        selectedIndex: sel,
-                        pageSize: pageSize
-                    )
+                    let stay = routeKey(keyCode: 24, characters: "=", rawBufferLastChar: "e", candidateCount: count, selectedIndex: sel, pageSize: pageSize)
                     XCTAssertEqual(stay, .paginate(newSelectedIndex: lastPageStart))
                 }
             }
@@ -100,63 +64,29 @@ final class InputRoutingPropertyTests: XCTestCase {
 
         // When NOT composing, '-', '=', '+' pass through untouched so normal typing is unaffected.
         for (code, ch) in (nextKeys + prevKeys) {
-            let act = CompositionKeyRouter.route(
-                keyCode: code,
-                characters: ch,
-                hasCommandControlOption: false,
-                isComposing: false,
-                rawBufferLastChar: nil,
-                candidateCount: 0,
-                selectedIndex: 0,
-                pageSize: pageSize
+            XCTAssertEqual(
+                routeKey(keyCode: code, characters: ch, isComposing: false, rawBufferLastChar: nil, candidateCount: 0, pageSize: pageSize),
+                .passThrough
             )
-            XCTAssertEqual(act, .passThrough)
         }
 
         // Even if candidateCount == 0 while composing, '-' must never append into rawBuffer.
-        let zeroCandHyphen = CompositionKeyRouter.route(
-            keyCode: 27,
-            characters: "-",
-            hasCommandControlOption: false,
-            isComposing: true,
-            rawBufferLastChar: "a",
-            candidateCount: 0,
-            selectedIndex: 0,
-            pageSize: pageSize
+        XCTAssertNotEqual(
+            routeKey(keyCode: 27, characters: "-", rawBufferLastChar: "a", candidateCount: 0, pageSize: pageSize),
+            .appendRawChar("-")
         )
-        XCTAssertNotEqual(zeroCandHyphen, .appendRawChar("-"))
     }
 
     // MARK: - Prop 10: Native Caps Lock Pass-Through Invariant
 
     func testProp10_CapsLockPassThroughInvariant() {
         // Caps Lock ON when not composing passes letters and punctuation straight through.
-        XCTAssertEqual(
-            CompositionKeyRouter.route(
-                keyCode: 0,
-                characters: "A",
-                hasCommandControlOption: false,
-                isComposing: false,
-                rawBufferLastChar: nil,
-                candidateCount: 0,
-                selectedIndex: 0,
-                isCapsLockOn: true
-            ),
-            .passThrough
-        )
-        XCTAssertEqual(
-            CompositionKeyRouter.route(
-                keyCode: 43,
-                characters: ",",
-                hasCommandControlOption: false,
-                isComposing: false,
-                rawBufferLastChar: nil,
-                candidateCount: 0,
-                selectedIndex: 0,
-                isCapsLockOn: true
-            ),
-            .passThrough
-        )
+        for (code, ch): (UInt16, String) in [(0, "A"), (43, ",")] {
+            XCTAssertEqual(
+                routeKey(keyCode: code, characters: ch, isComposing: false, rawBufferLastChar: nil, candidateCount: 0, isCapsLockOn: true),
+                .passThrough
+            )
+        }
     }
 
     // MARK: - Prop 14: Expandable macOS-Style Candidate Grid Navigation & Windowing Invariants
@@ -203,115 +133,35 @@ final class InputRoutingPropertyTests: XCTestCase {
 
         // 2. Down arrow (125) and Tab (48) expand collapsed multi-row candidates and land on Row 2.
         for keyCode: UInt16 in [125, 48] {
-            let expand = CompositionKeyRouter.route(
-                keyCode: keyCode,
-                characters: "",
-                hasCommandControlOption: false,
-                isComposing: true,
-                rawBufferLastChar: "u",
-                candidateCount: 23,
-                selectedIndex: 1,
-                pageSize: pageSize,
-                isExpanded: false
+            XCTAssertEqual(
+                routeKey(keyCode: keyCode, selectedIndex: 1, pageSize: pageSize),
+                .setExpanded(expanded: true, newSelectedIndex: 6)
             )
-            XCTAssertEqual(expand, .setExpanded(expanded: true, newSelectedIndex: 6))
         }
 
-        // 3. In expanded mode: Down moves by +pageSize, Up from Row 2+ moves up staying expanded,
-        //    Up from Row 1 -> Row 0 collapses immediately (exact symmetric inverse of Down!),
-        //    Up on Row 0 collapses, and Left across Row 1 -> Row 0 boundary collapses too!
-        let downInGrid = CompositionKeyRouter.route(
-            keyCode: 125,
-            characters: "",
-            hasCommandControlOption: false,
-            isComposing: true,
-            rawBufferLastChar: "u",
-            candidateCount: 23,
-            selectedIndex: 6,
-            pageSize: pageSize,
-            isExpanded: true
-        )
-        XCTAssertEqual(downInGrid, .moveSelection(newSelectedIndex: 11))
-
-        let upFromRow2 = CompositionKeyRouter.route(
-            keyCode: 126,
-            characters: "",
-            hasCommandControlOption: false,
-            isComposing: true,
-            rawBufferLastChar: "u",
-            candidateCount: 23,
-            selectedIndex: 11,
-            pageSize: pageSize,
-            isExpanded: true
-        )
-        XCTAssertEqual(upFromRow2, .moveSelection(newSelectedIndex: 6))
-
-        let collapseFromRow1 = CompositionKeyRouter.route(
-            keyCode: 126,
-            characters: "",
-            hasCommandControlOption: false,
-            isComposing: true,
-            rawBufferLastChar: "u",
-            candidateCount: 23,
-            selectedIndex: 6,
-            pageSize: pageSize,
-            isExpanded: true
-        )
-        XCTAssertEqual(collapseFromRow1, .setExpanded(expanded: false, newSelectedIndex: 1))
-
-        let collapseFromRow0 = CompositionKeyRouter.route(
-            keyCode: 126,
-            characters: "",
-            hasCommandControlOption: false,
-            isComposing: true,
-            rawBufferLastChar: "u",
-            candidateCount: 23,
-            selectedIndex: 2,
-            pageSize: pageSize,
-            isExpanded: true
-        )
-        XCTAssertEqual(collapseFromRow0, .setExpanded(expanded: false, newSelectedIndex: 2))
-
-        let collapseViaLeft = CompositionKeyRouter.route(
-            keyCode: 123,
-            characters: "",
-            hasCommandControlOption: false,
-            isComposing: true,
-            rawBufferLastChar: "u",
-            candidateCount: 23,
-            selectedIndex: 5,
-            pageSize: pageSize,
-            isExpanded: true
-        )
-        XCTAssertEqual(collapseViaLeft, .setExpanded(expanded: false, newSelectedIndex: 4))
+        // 3. Expanded grid navigation: Down (+pageSize), Up from Row 2+, Up from Row 1/0 collapses, Left across Row 1->0 collapses.
+        let gridCases: [(UInt16, Int, CompositionKeyAction)] = [
+            (125, 6, .moveSelection(newSelectedIndex: 11)),
+            (126, 11, .moveSelection(newSelectedIndex: 6)),
+            (126, 6, .setExpanded(expanded: false, newSelectedIndex: 1)),
+            (126, 2, .setExpanded(expanded: false, newSelectedIndex: 2)),
+            (123, 5, .setExpanded(expanded: false, newSelectedIndex: 4)),
+        ]
+        for (code, sel, expected) in gridCases {
+            XCTAssertEqual(routeKey(keyCode: code, selectedIndex: sel, pageSize: pageSize, isExpanded: true), expected)
+        }
 
         // 4. Number key `3` while focused on Row 2 (index 6) selects item #3 on Row 2 (index 7).
-        let pickOnRow2 = CompositionKeyRouter.route(
-            keyCode: 20,
-            characters: "3",
-            hasCommandControlOption: false,
-            isComposing: true,
-            rawBufferLastChar: "u",
-            candidateCount: 23,
-            selectedIndex: 6,
-            pageSize: pageSize,
-            isExpanded: true
+        XCTAssertEqual(
+            routeKey(keyCode: 20, characters: "3", selectedIndex: 6, pageSize: pageSize, isExpanded: true),
+            .selectCandidate(index: 7)
         )
-        XCTAssertEqual(pickOnRow2, .selectCandidate(index: 7))
 
         // 5. Single-row candidate lists (<= pageSize) never enter expanded mode on Down arrow.
-        let singleRowDown = CompositionKeyRouter.route(
-            keyCode: 125,
-            characters: "",
-            hasCommandControlOption: false,
-            isComposing: true,
-            rawBufferLastChar: "a",
-            candidateCount: 4,
-            selectedIndex: 0,
-            pageSize: pageSize,
-            isExpanded: false
+        XCTAssertEqual(
+            routeKey(keyCode: 125, rawBufferLastChar: "a", candidateCount: 4, pageSize: pageSize),
+            .moveSelection(newSelectedIndex: 1)
         )
-        XCTAssertEqual(singleRowDown, .moveSelection(newSelectedIndex: 1))
 
         // 6. Uniform-column scrollable grid geometry invariants: every row has identical width & equal-width columns,
         //    and vertical scroll document height covers all remaining rows while viewport caps at `maxVisibleGridRows`.
@@ -357,18 +207,10 @@ final class InputRoutingPropertyTests: XCTestCase {
 
         // 8. 7-per-row grid invariants + row indicator presence in CandidateWindowController.
         let sevenPage = 7
-        let pickSevenRow2 = CompositionKeyRouter.route(
-            keyCode: 26,
-            characters: "7",
-            hasCommandControlOption: false,
-            isComposing: true,
-            rawBufferLastChar: "u",
-            candidateCount: 30,
-            selectedIndex: 8, // Row 1 (indices 7...13)
-            pageSize: sevenPage,
-            isExpanded: true
+        XCTAssertEqual(
+            routeKey(keyCode: 26, characters: "7", candidateCount: 30, selectedIndex: 8, pageSize: sevenPage, isExpanded: true),
+            .selectCandidate(index: 13)
         )
-        XCTAssertEqual(pickSevenRow2, .selectCandidate(index: 13))
         XCTAssertEqual(CandidateGridMetrics.displayNumber(forCandidateIndex: 13, selectedIndex: 8, pageSize: sevenPage), 7)
         XCTAssertNil(CandidateGridMetrics.displayNumber(forCandidateIndex: 0, selectedIndex: 8, pageSize: sevenPage))
 
@@ -530,18 +372,14 @@ final class InputRoutingPropertyTests: XCTestCase {
         XCTAssertNil(compactPaging.displayNumber(forCandidateIndex: 0, selectedIndex: 2))
 
         // Digit '3' on a 2-slot Row 0 must NOT select invisible index 2; '=' jumps cleanly to index 2.
-        let digit3On2SlotRow0 = CompositionKeyRouter.route(
-            keyCode: 20, characters: "3", hasCommandControlOption: false,
-            isComposing: true, rawBufferLastChar: "a",
-            candidateCount: 16, selectedIndex: 0, pageSize: 7, firstRowSize: 2
+        XCTAssertEqual(
+            routeKey(keyCode: 20, characters: "3", rawBufferLastChar: "a", candidateCount: 16, pageSize: 7, firstRowSize: 2),
+            .appendRawChar("3")
         )
-        XCTAssertEqual(digit3On2SlotRow0, .appendRawChar("3"))
-        let nextPageFrom2SlotRow0 = CompositionKeyRouter.route(
-            keyCode: 24, characters: "=", hasCommandControlOption: false,
-            isComposing: true, rawBufferLastChar: "a",
-            candidateCount: 16, selectedIndex: 0, pageSize: 7, firstRowSize: 2
+        XCTAssertEqual(
+            routeKey(keyCode: 24, characters: "=", rawBufferLastChar: "a", candidateCount: 16, pageSize: 7, firstRowSize: 2),
+            .paginate(newSelectedIndex: 2)
         )
-        XCTAssertEqual(nextPageFrom2SlotRow0, .paginate(newSelectedIndex: 2))
 
         // 9f. Expanded grid distributes extra minPanelWidth evenly across all 7 columns when Row 0 flows freely.
         let spreadGrid = CandidateGridMetrics.computeAdaptiveColumns(
@@ -571,17 +409,7 @@ final class InputRoutingPropertyTests: XCTestCase {
             for count in [1, 3, 7, 15] {
                 for selected in [0, min(1, count - 1), min(7, count - 1)] {
                     for (keyCode, ch): (UInt16, Character) in [(41, ";"), (39, "'")] {
-                        let act = CompositionKeyRouter.route(
-                            keyCode: keyCode,
-                            characters: String(ch),
-                            hasCommandControlOption: false,
-                            isComposing: true,
-                            rawBufferLastChar: "a",
-                            candidateCount: count,
-                            selectedIndex: selected,
-                            pageSize: 7,
-                            isExpanded: expanded
-                        )
+                        let act = routeKey(keyCode: keyCode, characters: String(ch), rawBufferLastChar: "a", candidateCount: count, selectedIndex: selected, pageSize: 7, isExpanded: expanded)
                         XCTAssertEqual(
                             act,
                             .handlePunctuation(ch),
@@ -597,47 +425,17 @@ final class InputRoutingPropertyTests: XCTestCase {
 
     func testProp20_ShiftDeleteOnlyForgetShortcut() {
         // Shift+Delete while composing forgets/demotes the highlighted candidate.
-        let shiftDelete = CompositionKeyRouter.route(
-            keyCode: 51,
-            characters: "\u{7F}",
-            hasCommandControlOption: false,
-            isComposing: true,
-            rawBufferLastChar: "a",
-            candidateCount: 5,
-            selectedIndex: 0,
-            pageSize: 7,
-            hasShift: true,
-            hasControl: false
+        XCTAssertEqual(
+            routeKey(keyCode: 51, characters: "\u{7F}", rawBufferLastChar: "a", candidateCount: 5, pageSize: 7, hasShift: true),
+            .deleteHighlightedCandidate
         )
-        XCTAssertEqual(shiftDelete, .deleteHighlightedCandidate)
 
-        // Control+Delete must NOT forget/demote candidates (passes through when blocked or Control-modified).
-        let controlDeleteBlocked = CompositionKeyRouter.route(
-            keyCode: 51,
-            characters: "\u{7F}",
-            hasCommandControlOption: true,
-            isComposing: true,
-            rawBufferLastChar: "a",
-            candidateCount: 5,
-            selectedIndex: 0,
-            pageSize: 7,
-            hasShift: false,
-            hasControl: true
-        )
-        XCTAssertEqual(controlDeleteBlocked, .passThrough)
-
-        let controlShiftDelete = CompositionKeyRouter.route(
-            keyCode: 51,
-            characters: "\u{7F}",
-            hasCommandControlOption: true,
-            isComposing: true,
-            rawBufferLastChar: "a",
-            candidateCount: 5,
-            selectedIndex: 0,
-            pageSize: 7,
-            hasShift: true,
-            hasControl: true
-        )
-        XCTAssertEqual(controlShiftDelete, .passThrough)
+        // Control+Delete / Control+Shift+Delete must NOT forget/demote candidates.
+        for hasShift in [false, true] {
+            XCTAssertEqual(
+                routeKey(keyCode: 51, characters: "\u{7F}", hasCommandControlOption: true, rawBufferLastChar: "a", candidateCount: 5, pageSize: 7, hasShift: hasShift, hasControl: true),
+                .passThrough
+            )
+        }
     }
 }

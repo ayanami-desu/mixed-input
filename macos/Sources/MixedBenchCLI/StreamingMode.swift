@@ -85,7 +85,6 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
     let userMemory = UserMemory(sqliteURL: nil, hanziToCodes: mmapLexicon.buildSingleCharPhoneticMap())
     let built = config.makeInputEngine(lexicon: lexicon, mmapLexicon: mmapLexicon, userMemory: userMemory)
     let activeEngine = built.engine
-    let engine = built.base
 
     let rawText = try String(contentsOfFile: opts.datasetPath, encoding: .utf8)
     let jsonDecoder = JSONDecoder()
@@ -127,7 +126,6 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
             preceding: preceding,
             appPrior: appPrior,
             userMemory: userMemory,
-            decoder: engine.decoder,
             memoryDirty: &memoryDirty
         )
 
@@ -157,8 +155,7 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
         var caseFlickerCount = 0
         var firstFlickerInCase: StreamingFlickerEvent?
 
-        for k in 1...max(0, chars.count) {
-            guard k <= chars.count else { break }
+        for k in stride(from: 1, through: chars.count, by: 1) {
             let prefix = String(chars[0..<k])
             let t0 = DispatchTime.now().uptimeNanoseconds
             let cands: [Candidate]

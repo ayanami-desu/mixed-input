@@ -651,42 +651,28 @@ public final class InputSessionHost: @unchecked Sendable {
         case .commitRawBuffer:
             let result = state.session.commitRawAll(formatter: currentFormatterLocked())
             finalizeCommitResultLocked(result, state: &state, fallbackContext: event.context, recordLearning: false, builder: &builder)
-            state.latestDecodeSequence = event.sequence
-            state.latestRenderedSequence = event.sequence
-            builder.panelVersion = event.sequence
+            markPanelRenderedLocked(state: &state, builder: &builder, sequence: event.sequence)
             builder.consumed = true
 
         case .moveSelection(let newIndex):
-            let changed = state.normalPanel.applyMove(to: newIndex, pageSize: pageSize, firstRowSize: firstRowSize)
-            if changed || barrierWaited || state.hasUnpresentedPanelUpdate {
-                state.latestDecodeSequence = event.sequence
-                state.latestRenderedSequence = event.sequence
-                builder.panelVersion = event.sequence
-                presentActivePanelLocked(state: state, builder: &builder)
-                state.hasUnpresentedPanelUpdate = false
-            }
+            refreshPanelIfNeededLocked(
+                changed: state.normalPanel.applyMove(to: newIndex, pageSize: pageSize, firstRowSize: firstRowSize),
+                barrierWaited: barrierWaited, sequence: event.sequence, state: &state, builder: &builder
+            )
             builder.consumed = true
 
         case .paginate(let newIndex):
-            let changed = state.normalPanel.applyPaginate(to: newIndex, pageSize: pageSize, firstRowSize: firstRowSize)
-            if changed || barrierWaited || state.hasUnpresentedPanelUpdate {
-                state.latestDecodeSequence = event.sequence
-                state.latestRenderedSequence = event.sequence
-                builder.panelVersion = event.sequence
-                presentActivePanelLocked(state: state, builder: &builder)
-                state.hasUnpresentedPanelUpdate = false
-            }
+            refreshPanelIfNeededLocked(
+                changed: state.normalPanel.applyPaginate(to: newIndex, pageSize: pageSize, firstRowSize: firstRowSize),
+                barrierWaited: barrierWaited, sequence: event.sequence, state: &state, builder: &builder
+            )
             builder.consumed = true
 
         case .setExpanded(let expanded, let newIndex):
-            let changed = state.normalPanel.applySetExpanded(expanded, to: newIndex, pageSize: pageSize, firstRowSize: firstRowSize)
-            if changed || barrierWaited || state.hasUnpresentedPanelUpdate {
-                state.latestDecodeSequence = event.sequence
-                state.latestRenderedSequence = event.sequence
-                builder.panelVersion = event.sequence
-                presentActivePanelLocked(state: state, builder: &builder)
-                state.hasUnpresentedPanelUpdate = false
-            }
+            refreshPanelIfNeededLocked(
+                changed: state.normalPanel.applySetExpanded(expanded, to: newIndex, pageSize: pageSize, firstRowSize: firstRowSize),
+                barrierWaited: barrierWaited, sequence: event.sequence, state: &state, builder: &builder
+            )
             builder.consumed = true
 
         case .selectCandidate(let index):
@@ -710,7 +696,8 @@ public final class InputSessionHost: @unchecked Sendable {
             pendingSyncDecode = .refreshCandidates(fallbackContext: event.context)
             builder.consumed = true
 
-        case .handlePunctuation(let ch):
+        case .handlePunctuation(let ch), .handleOppositePunctuation(let ch):
+            let invertWidth: Bool = if case .handleOppositePunctuation = action { true } else { false }
             state.lastLearnedCommit = nil
             if state.session.isComposing,
                state.session.activeDecodeCode.count < state.session.remainingRawCode.count,
@@ -718,35 +705,13 @@ public final class InputSessionHost: @unchecked Sendable {
                 pendingSyncDecode = .commitAll(
                     fallbackContext: event.context,
                     trailingPunctuation: ch,
-                    invertPunctuationWidth: false
+                    invertPunctuationWidth: invertWidth
                 )
                 builder.consumed = true
             } else {
                 completePunctuationLocked(
                     ch: ch,
-                    invertWidth: false,
-                    fallbackContext: event.context,
-                    state: &state,
-                    builder: &builder,
-                    sequence: event.sequence
-                )
-            }
-
-        case .handleOppositePunctuation(let ch):
-            state.lastLearnedCommit = nil
-            if state.session.isComposing,
-               state.session.activeDecodeCode.count < state.session.remainingRawCode.count,
-               !state.session.remainingRawCode.isEmpty {
-                pendingSyncDecode = .commitAll(
-                    fallbackContext: event.context,
-                    trailingPunctuation: ch,
-                    invertPunctuationWidth: true
-                )
-                builder.consumed = true
-            } else {
-                completePunctuationLocked(
-                    ch: ch,
-                    invertWidth: true,
+                    invertWidth: invertWidth,
                     fallbackContext: event.context,
                     state: &state,
                     builder: &builder,
@@ -770,33 +735,31 @@ public final class InputSessionHost: @unchecked Sendable {
             )
         }
 
-        saveSessionLocked(state, id: event.sessionID)
-        let timings = event.collectTimings ? makeEngineTimings(
-            totalNs: DispatchTime.now().uptimeNanoseconds &- tStart,
-            lockWaitNs: tLocked &- tStart,
-            decodeNs: builder.decodeNs,
-            stageTimings: builder.stageTimings,
-            candidateCount: builder.candidateCount,
-            cacheHit: builder.cacheHit,
-            barrierWaited: builder.barrierWaited,
-            barrierWaitNs: builder.barrierWaitNs,
-            barrierTimedOut: builder.barrierTimedOut
-        ) : nil
-        let response = makeResponse(
-            from: builder,
-            state: state,
+        return finishKeyEventLocked(
+            sessionID: event.sessionID,
             generation: event.generation,
             sequence: event.sequence,
-            engineTimings: timings
+            collectTimings: event.collectTimings,
+            state: state,
+            builder: builder,
+            spState: spState,
+            tStart: tStart,
+            tLocked: tLocked,
+            signpostDetail: "consumed=\(builder.consumed) cands=\(builder.candidateCount)"
         )
-        lock.unlock()
+    }
 
-        InteractionSignposts.end(
-            "EngineHandleKeyEvent",
-            spState,
-            detail: "consumed=\(builder.consumed) cands=\(builder.candidateCount)"
-        )
-        return response
+    private func refreshPanelIfNeededLocked(
+        changed: Bool,
+        barrierWaited: Bool,
+        sequence: UInt64,
+        state: inout SessionState,
+        builder: inout ResponseBuilder
+    ) {
+        guard changed || barrierWaited || state.hasUnpresentedPanelUpdate else { return }
+        markPanelRenderedLocked(state: &state, builder: &builder, sequence: sequence)
+        presentActivePanelLocked(state: state, builder: &builder)
+        state.hasUnpresentedPanelUpdate = false
     }
 
     public func awaitCandidatesAsync(
@@ -899,14 +862,8 @@ public final class InputSessionHost: @unchecked Sendable {
 
         // Invariant I4/I7: wait on deterministic barrier (16ms for commitComposition, 120ms for others)
         let barrierTimeout: TimeInterval = {
-            if case .commitComposition = request.command {
-                return Self.commitBarrierTimeoutSeconds
-            }
+            if case .commitComposition = request.command { return Self.commitBarrierTimeoutSeconds }
             return self.barrierTimeoutSeconds
-        }()
-        let isCommitCommand: Bool = {
-            if case .commitComposition = request.command { return true }
-            return false
         }()
 
         var barrierWaited = false
@@ -970,19 +927,15 @@ public final class InputSessionHost: @unchecked Sendable {
             builder.consumed = true
 
         case .toggleExpanded(let pageSize):
-            let changed = state.normalPanel.toggleExpanded(pageSize: max(1, pageSize), firstRowSize: request.firstRowSize)
-            if changed || barrierWaited || state.hasUnpresentedPanelUpdate {
-                state.latestDecodeSequence = request.sequence
-                state.latestRenderedSequence = request.sequence
-                builder.panelVersion = request.sequence
-                presentActivePanelLocked(state: state, builder: &builder)
-                state.hasUnpresentedPanelUpdate = false
-            }
+            refreshPanelIfNeededLocked(
+                changed: state.normalPanel.toggleExpanded(pageSize: max(1, pageSize), firstRowSize: request.firstRowSize),
+                barrierWaited: barrierWaited, sequence: request.sequence, state: &state, builder: &builder
+            )
             builder.consumed = true
 
         case .commitComposition:
             if state.session.isComposing {
-                if !isCommitCommand || !barrierTimedOut,
+                if !barrierTimedOut,
                    state.session.activeDecodeCode.count < state.session.remainingRawCode.count,
                    !state.session.remainingRawCode.isEmpty {
                     pendingSyncDecode = .commitAll(

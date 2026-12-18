@@ -3,14 +3,9 @@
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Set, Tuple
-
-
-CJK_RUN_RE = re.compile(r"([\u4e00-\u9fff]+)")
-_PYPINYIN_PHRASES_LOADED = False
 
 
 DEFAULT_XIAOHE_PATH = (
@@ -138,56 +133,3 @@ def encode_annotated_segments(
         else:
             return None
     return "".join(pieces)
-
-
-def encode_mixed_text(
-    target_text: str,
-    scheme: ShuangpinScheme,
-    lowercase_english: bool = True,
-) -> Optional[str]:
-    """Convert raw mixed Chinese-English text into a Xiaohe Shuangpin stream using pypinyin."""
-    global _PYPINYIN_PHRASES_LOADED
-    try:
-        from pypinyin import Style, lazy_pinyin, load_phrases_dict  # type: ignore
-    except ImportError as exc:
-        raise RuntimeError(
-            "pypinyin is required to encode plain text corpora. "
-            "Install with: pip install pypinyin"
-        ) from exc
-
-    if not _PYPINYIN_PHRASES_LOADED:
-        load_phrases_dict(
-            {
-                "微调": [["wei"], ["tiao"]],
-                "重构": [["chong"], ["gou"]],
-                "重排": [["chong"], ["pai"]],
-                "调参": [["tiao"], ["can"]],
-                "回调": [["hui"], ["diao"]],
-                "加载": [["jia"], ["zai"]],
-            }
-        )
-        _PYPINYIN_PHRASES_LOADED = True
-
-    tokens = CJK_RUN_RE.split(target_text)
-    raw_parts: List[str] = []
-    for tok in tokens:
-        if not tok:
-            continue
-        if CJK_RUN_RE.fullmatch(tok):
-            syllables = lazy_pinyin(tok, style=Style.NORMAL, v_to_u=False)
-            sp = scheme.encode_syllables(syllables)
-            if sp is None:
-                return None
-            raw_parts.append(sp)
-        else:
-            cleaned = tok.strip()
-            if not cleaned:
-                continue
-            ascii_piece = "".join(
-                ch for ch in cleaned if ch.isascii() and (ch.isalnum() or ch in ".-_:")
-            )
-            if ascii_piece:
-                raw_parts.append(ascii_piece.lower() if lowercase_english else ascii_piece)
-
-    raw_code = "".join(raw_parts)
-    return raw_code or None
