@@ -72,6 +72,7 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
 
     let defaultBgLP: Double
     let decoderLexicon: MmapDecoderLexicon?
+    let vocabScalarMap: WordLatticeDecoder.VocabScalarMap
 
     let parallelFallbackQueue = DispatchQueue(label: "io.mixedinput.neural.fallback", qos: .userInteractive)
     private let prewarmQueue = DispatchQueue(label: "io.mixedinput.neural.rescorer.prewarm", qos: .utility)
@@ -312,7 +313,9 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
 
         self.defaultBgLP = defBg
         self.decoderLexicon = mappedLex
+        self.vocabScalarMap = WordLatticeDecoder.VocabScalarMap(idToTok: vocabFile.id_to_tok)
         self.rescorer = loadedRescorer
+        fallback.decoder.attachDecoderLexicon(mappedLex, vocabMap: self.vocabScalarMap)
 
         warmup()
         #else
@@ -347,7 +350,9 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
         self.vocabSize = base.vocabSize
         self.defaultBgLP = base.defaultBgLP
         self.decoderLexicon = base.decoderLexicon
+        self.vocabScalarMap = base.vocabScalarMap
         self.loadedDecoderBuckets = sharedBuckets
+        fallback.decoder.attachDecoderLexicon(base.decoderLexicon, vocabMap: base.vocabScalarMap)
     }
     #endif
 

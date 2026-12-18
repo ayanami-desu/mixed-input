@@ -554,4 +554,189 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
         XCTAssertTrue(learnedPairs.contains("qukj:去看"), "Explicitly corrected tail must still be learned; got \(learnedPairs)")
         XCTAssertTrue(learnedPairs.contains("womfqukj:我们去看"), "Reusable full phrase (<=12 keys) must still be learned; got \(learnedPairs)")
     }
+
+    func testRescorerBatchSelectorAdmitsCleanLatticeMixedEnglishAnchorAndBlocksEarlyExit() {
+        let raw = "xuyckjserverlogcdvidc"
+        let memSnap = UserMemory(sqliteURL: nil).snapshot()
+        // 6 neural beam proposals all gluing `serverlog` (OOV) or slight CJK variants, crowding a 6-slot long-clause budget.
+        let beamTexts = [
+            "需要看 serverlog 才知道",
+            "需要砍 serverlog 才知道",
+            "需要堪 serverlog 才知道",
+            "需要看 serverlog 才指道",
+            "需要看 serverlog 才直道",
+            "需要看 serverlog 才指导",
+        ]
+        var proposals: [PooledCandidate] = beamTexts.enumerated().map { idx, t in
+            let stats = PooledCandidate.structuralStats(of: t)
+            return PooledCandidate(
+                text: t,
+                key: t.lowercased(),
+                segments: [],
+                consumed: raw.count,
+                s1: -10.0 - Double(idx) * 0.5,
+                s2: nil,
+                beamLexScore: 0.0,
+                lexLogP: nil,
+                edits: 0,
+                origin: .beam,
+                user: .empty,
+                hasEn: stats.hasEn,
+                hasUnknownEn: true,
+                cnRatio: stats.cnRatio,
+                nSwitches: stats.nSwitches,
+                nSpaces: stats.nSpaces
+            )
+        }
+        // Clean WordLatticeDecoder proposal with proper multi-word English spacing (`server log`).
+        let cleanText = "需要看 server log 才知道"
+        let cleanStats = PooledCandidate.structuralStats(of: cleanText)
+        let cleanIdx = proposals.count
+        proposals.append(PooledCandidate(
+            text: cleanText,
+            key: cleanText.lowercased(),
+            segments: [
+                DecodedSegment(rawSlice: "xuyckj", text: "需要看", isEnglish: false),
+                DecodedSegment(rawSlice: "server", text: "server", isEnglish: true),
+                DecodedSegment(rawSlice: "log", text: "log", isEnglish: true),
+                DecodedSegment(rawSlice: "cdvidc", text: "才知道", isEnglish: false),
+            ],
+            consumed: raw.count,
+            s1: -18.0,
+            s2: nil,
+            beamLexScore: 0.0,
+            lexLogP: nil,
+            edits: 0,
+            origin: .lexicon,
+            user: .empty,
+            hasEn: cleanStats.hasEn,
+            hasUnknownEn: false,
+            cnRatio: cleanStats.cnRatio,
+            nSwitches: cleanStats.nSwitches,
+            nSpaces: cleanStats.nSpaces,
+            latticeRank: 0
+        ))
+
+        let sel = RescorerBatchSelector.select(
+            proposals: proposals,
+            budget: 8,
+            rawCode: raw,
+            rawLower: raw,
+            context: TypingContext(),
+            memSnap: memSnap,
+            fallbackTopIsFuzzy: false,
+            allowRescorer: true
+        )
+        XCTAssertTrue(sel.selectedIndices.contains(cleanIdx), "Expected clean WordLatticeDecoder mixed-EN proposal to be admitted into rescorer batch")
+        XCTAssertFalse(sel.shouldSkipRescorer, "Must not early-exit when a clean WordLatticeDecoder mixed-EN anchor competes")
+    }
+
+    func testRescorerBatchSelectorKeepsJointBeamAndLatticeTop1OnLongClauseOovBudget() {
+        let raw = "pcyibmmakebuildqtrfnggo"
+        let memSnap = UserMemory(sqliteURL: nil).snapshot()
+        func makeProposal(
+            _ text: String,
+            s1: Double,
+            origin: CandidateOrigin,
+            hasUnknownEn: Bool = false,
+            latticeRank: Int? = nil
+        ) -> PooledCandidate {
+            let stats = PooledCandidate.structuralStats(of: text)
+            return PooledCandidate(
+                text: text,
+                key: text.lowercased(),
+                segments: [],
+                consumed: raw.count,
+                s1: s1,
+                s2: nil,
+                beamLexScore: 0.0,
+                lexLogP: nil,
+                edits: 0,
+                origin: origin,
+                user: .empty,
+                hasEn: stats.hasEn,
+                hasUnknownEn: hasUnknownEn,
+                cnRatio: stats.cnRatio,
+                nSwitches: stats.nSwitches,
+                nSpaces: stats.nSpaces,
+                latticeRank: latticeRank
+            )
+        }
+        // Index 0: glued OOV neural top-1; Index 1: exact target present in BOTH beam[1] and lattice[0];
+        // Indices 2..5: lower-ranked non-beam lattice homophones (`latticeRank = 1..4`).
+        let proposals = [
+            makeProposal("跑一遍 makebuild 确认能过", s1: 3.1, origin: .beam, hasUnknownEn: true),
+            makeProposal("跑一遍 make build 确认能过", s1: 2.6, origin: [.beam, .lexicon], hasUnknownEn: false, latticeRank: 0),
+            makeProposal("跑一年 make build 确认能过", s1: -4.0, origin: .lexicon, hasUnknownEn: false, latticeRank: 1),
+            makeProposal("跑一遍 make build 缺人能过", s1: -4.2, origin: .lexicon, hasUnknownEn: false, latticeRank: 2),
+            makeProposal("跑一遍 make build 却人能过", s1: -4.4, origin: .lexicon, hasUnknownEn: false, latticeRank: 3),
+            makeProposal("跑一边马克 build 确认能过", s1: 1.5, origin: .beam, hasUnknownEn: false),
+            makeProposal("跑一遍马克 build 确认能过", s1: 1.8, origin: .beam, hasUnknownEn: false),
+        ]
+        let sel = RescorerBatchSelector.select(
+            proposals: proposals,
+            budget: 8,
+            rawCode: raw,
+            rawLower: raw,
+            context: TypingContext(),
+            memSnap: memSnap,
+            fallbackTopIsFuzzy: false,
+            allowRescorer: true
+        )
+        XCTAssertEqual(sel.selectedIndices.count, 6)
+        XCTAssertTrue(sel.selectedIndices.contains(1), "Joint beam+lattice top-1 must never be evicted by lower-ranked lattice homophones")
+    }
+
+    func testRescorerBatchSelectorAdmitsDeepBeamCandidateWhenItIsLatticeTop1() {
+        let raw = "yspromtailbarivissjbloki"
+        let memSnap = UserMemory(sqliteURL: nil).snapshot()
+        func makeProposal(_ text: String, s1: Double, origin: CandidateOrigin, latticeRank: Int? = nil) -> PooledCandidate {
+            let stats = PooledCandidate.structuralStats(of: text)
+            return PooledCandidate(
+                text: text,
+                key: text.lowercased(),
+                segments: [],
+                consumed: raw.count,
+                s1: s1,
+                s2: nil,
+                beamLexScore: 0.0,
+                lexLogP: nil,
+                edits: 0,
+                origin: origin,
+                user: .empty,
+                hasEn: stats.hasEn,
+                hasUnknownEn: false,
+                cnRatio: stats.cnRatio,
+                nSwitches: stats.nSwitches,
+                nSpaces: stats.nSpaces,
+                latticeRank: latticeRank
+            )
+        }
+        var proposals: [PooledCandidate] = [
+            makeProposal("用 Promtail 把日志送进逻辑", s1: 4.0, origin: .beam),
+            makeProposal("用 Promtail 把日志送进裸辑", s1: -1.0, origin: .beam),
+            makeProposal("用 Promtail 把日志送进螺辑", s1: -1.5, origin: .beam),
+            makeProposal("用 Promtail 把日志送进罗辑", s1: -2.0, origin: .beam),
+            makeProposal("用 Promtail 把日志送进落辑", s1: -2.5, origin: .beam),
+            makeProposal("用 Promtail 把日志送进络辑", s1: -3.0, origin: .beam),
+        ]
+        // Exact target appeared deep in neural beam (low s1) AND is WordLatticeDecoder #1 (`latticeRank = 0`).
+        let targetIdx = proposals.count
+        proposals.append(makeProposal("用 Promtail 把日志送进 Loki", s1: -4.5, origin: [.beam, .lexicon], latticeRank: 0))
+        // Lower-ranked non-beam lattice variant (`latticeRank = 1`) must NOT steal the anchor seat from `latticeRank = 0`.
+        proposals.append(makeProposal("用 Promtail 把日志松紧 Loki", s1: -5.0, origin: .lexicon, latticeRank: 1))
+
+        let sel = RescorerBatchSelector.select(
+            proposals: proposals,
+            budget: 8,
+            rawCode: raw,
+            rawLower: raw,
+            context: TypingContext(),
+            memSnap: memSnap,
+            fallbackTopIsFuzzy: false,
+            allowRescorer: true
+        )
+        XCTAssertTrue(sel.selectedIndices.contains(targetIdx), "Lattice #1 candidate must be admitted even when it also appeared deep in neural beam")
+        XCTAssertFalse(sel.shouldSkipRescorer, "Lattice #1 disagreeing with neural top-1 must block early-exit")
+    }
 }

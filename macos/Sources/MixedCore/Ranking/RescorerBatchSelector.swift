@@ -117,22 +117,20 @@ enum RescorerBatchSelector {
             }
         }
 
-        // 1b. When typo rescue is active (fuzzy fallback top or OOV Stage-1 top-1), reserve up to 3 clean
-        //     fallback rescues: prioritize genuine fallback fuzzy rescues first (transpose/EN typo),
-        //     then non-beam multi-word lexicon splits (e.g. `make build` / `Fail2ban`).
+        // 1b. When typo rescue is active, prioritize genuine fallback fuzzy rescues
+        //     (shuangpin transpose/adjacent or English typo). Clean non-fuzzy lattice rescues
+        //     are handled below via `latticeMixedEnAnchor` ordered by `latticeRank` so lower-ranked
+        //     fallback homophones never crowd out top neural beams on the 6-slot long-clause budget.
         if enableTypoRescue {
+            let maxFuzzyRescue = (effectiveBudget <= 6) ? 2 : 3
             var rescueAdded = 0
             for idx in fallbackFuzzyOrdered {
-                if rescueAdded >= 3 || selected.count >= effectiveBudget { break }
-                if tryAdd(idx) { rescueAdded += 1 }
-            }
-            for idx in eligibleIndices where proposals[idx].origin.contains(.lexicon) && !proposals[idx].origin.contains(.beam) && !proposals[idx].hasUnknownEn {
-                if rescueAdded >= 3 || selected.count >= effectiveBudget { break }
+                if rescueAdded >= maxFuzzyRescue || selected.count >= effectiveBudget { break }
                 if tryAdd(idx) { rescueAdded += 1 }
             }
         }
 
-        // Identify complement anchors so Stage-1 head filling never starves verified lexicon words
+        // Identify complement anchors so decoder head filling never starves verified lexicon words
         // or missing CN/EN/edit rescues.
         // Only reserve slots for exact single-entry verified lexicon matches (`isVerifiedLex`, typically <= 12 keys)
         // so long-clause multi-word fallback splices never displace valid long-sentence decoder beams inside the 6-slot cap.
@@ -148,13 +146,64 @@ enum RescorerBatchSelector {
             }
         let lexAnchors: [Int] = Array(verifiedLexSorted.prefix(2))
 
+        let topIsPureCn = (topClean?.isPureCn == true)
+
+        // Reserve at most 1 seat for the top clean English/mixed proposal from `WordLatticeDecoder`
+        // (ordered strictly by `latticeRank`, even if it also appeared deeper in the neural beam) when
+        // it disagrees with the neural top-1 — rescuing multi-word English spacing (`server log`,
+        // `error code`, `unit test`, `make build`), dotted code tokens (`google.ts`), or known proper
+        // nouns (`Fail2ban`, `Vitest`, `Loki`, `SwiftUI`). If `WordLatticeDecoder`'s top clean candidate
+        // already agrees with `topClean`, skip reserving a duplicate anchor to avoid wasting budget or
+        // blocking early-exit.
+        let cleanLatticeByRank = eligibleIndices
+            .filter { idx in
+                let p = proposals[idx]
+                return p.edits == 0 && p.origin.contains(.lexicon) && !p.hasUnknownEn && p.latticeRank != nil
+            }
+            .sorted { a, b in
+                let ra = proposals[a].latticeRank ?? Int.max
+                let rb = proposals[b].latticeRank ?? Int.max
+                return ra != rb ? ra < rb : a < b
+            }
+        let topLatticeAgreesWithBeamTop: Bool = {
+            guard !top1HasOovEn, let firstIdx = cleanLatticeByRank.first, let topKey = topClean?.key else {
+                return false
+            }
+            return proposals[firstIdx].latticeRank == 0 && proposals[firstIdx].key == topKey
+        }()
+        let latticeMixedEnAnchor: Int? = {
+            guard !topLatticeAgreesWithBeamTop else { return nil }
+            for idx in cleanLatticeByRank {
+                guard !picked.contains(idx) else { continue }
+                let p = proposals[idx]
+                guard let rank = p.latticeRank else { continue }
+                if p.isVerifiedLex { continue }
+                if top1HasOovEn {
+                    // When neural top-1 glued an OOV English token, admit the #1 clean lattice decode.
+                    return idx
+                }
+                guard p.hasEn else { continue }
+                if !topIsPureCn {
+                    guard rank <= 1, p.key != topClean?.key else { continue }
+                    return idx
+                }
+                // When neural top-1 is pure CN, only admit WordLatticeDecoder's #1 candidate if it
+                // carries an unambiguous >=4-char known English word or dotted code identifier.
+                guard rank == 0 else { break }
+                if p.segments.contains(where: { $0.isEnglish && ($0.text.count >= 4 || $0.text.contains(".")) }) {
+                    return idx
+                }
+                break
+            }
+            return nil
+        }()
+
         let bestPureCnIdx: Int? = hasConfidentShiftEn ? nil : cleanSorted.first(where: {
             proposals[$0].isPureCn && !picked.contains($0)
         })
-        let topIsPureCn = (topClean?.isPureCn == true)
         let bestDistinctEnIdx: Int? = cleanSorted.first(where: { idx in
             let p = proposals[idx]
-            guard p.hasEn, !p.hasUnknownEn, !picked.contains(idx) else { return false }
+            guard p.hasEn, !p.hasUnknownEn, !picked.contains(idx), idx != latticeMixedEnAnchor else { return false }
             if !topIsPureCn && p.isPureCn { return false }
             let isDistinct = topIsPureCn ? p.hasEn : ((p.cnRatio == 0.0) != (topClean?.cnRatio == 0.0))
             guard isDistinct else { return false }
@@ -171,18 +220,23 @@ enum RescorerBatchSelector {
             return nil
         }()
 
-        // 2. Clean Stage-1 head with concise single-CJK homophone cap (max 2 per template for L >= 5),
-        //    dynamically reserving only slots still needed for unpicked CN/EN/edit complements.
+        // 2. Clean decoder head with concise single-CJK homophone cap (max 2 per template for L >= 5),
+        //    dynamically reserving only slots still needed for unpicked CN/EN/edit complements while
+        //    guaranteeing that pre-selected personal/fuzzy slots never starve the top decoder beams.
+        let preStep2Count = selected.count
+        let minCleanHead = min(max(0, effectiveBudget - preStep2Count), preStep2Count == 0 ? 3 : 2)
+        let maxReservedComplements = max(0, effectiveBudget - (preStep2Count + minCleanHead))
         let capHomophones = rawCode.count >= 5
         var templateCounts: [String: Int] = [:]
         var deferred: [Int] = []
         for idx in cleanSorted {
             if picked.contains(idx) { continue }
             let needLex = lexAnchors.filter { !picked.contains($0) && $0 != idx }.count
+            let needLatEn = latticeMixedEnAnchor.map { !picked.contains($0) && $0 != idx } ?? false
             let needCn = bestPureCnIdx.map { !picked.contains($0) && $0 != idx } ?? false
             let needEn = bestDistinctEnIdx.map { !picked.contains($0) && $0 != idx } ?? false
             let needEdit = bestEditIdx.map { !picked.contains($0) } ?? false
-            let reserved = min(needLex + (needCn ? 1 : 0) + (needEn ? 1 : 0) + (needEdit ? 1 : 0), max(0, effectiveBudget - 3))
+            let reserved = min(needLex + (needLatEn ? 1 : 0) + (needCn ? 1 : 0) + (needEn ? 1 : 0) + (needEdit ? 1 : 0), maxReservedComplements)
             if selected.count >= effectiveBudget - reserved { break }
 
             let p = proposals[idx]
@@ -200,8 +254,9 @@ enum RescorerBatchSelector {
             }
         }
 
-        // 3. Complement anchors (strictly ordered: verified lexicon -> pure CN -> distinct clean EN -> neural 1-edit rescue).
+        // 3. Complement anchors (strictly ordered: verified lexicon -> clean lattice mixed-EN -> pure CN -> distinct clean EN -> neural 1-edit rescue).
         for lexIdx in lexAnchors { _ = tryAdd(lexIdx) }
+        if let latEn = latticeMixedEnAnchor { _ = tryAdd(latEn) }
         if let cn = bestPureCnIdx { _ = tryAdd(cn) }
         if let en = bestDistinctEnIdx { _ = tryAdd(en) }
         if let ed = bestEditIdx { _ = tryAdd(ed) }
@@ -268,6 +323,9 @@ enum RescorerBatchSelector {
                 return false
             }
             if p.isVerifiedLex && !p.hasUnknownEn && !top0.isVerifiedLex {
+                return false
+            }
+            if p.origin.contains(.lexicon) && (p.latticeRank == 0 || !p.origin.contains(.beam)) && p.hasEn && !p.hasUnknownEn {
                 return false
             }
             if p.hasEn != top0.hasEn {

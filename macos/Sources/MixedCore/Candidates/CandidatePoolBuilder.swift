@@ -64,6 +64,8 @@ struct PooledCandidate: Sendable, Equatable {
     let cnRatio: Double
     let nSwitches: Int
     let nSpaces: Int
+    /// Zero-based rank in `WordLatticeDecoder`'s full-span output (`nil` if not produced by the lattice).
+    var latticeRank: Int? = nil
 
     var isVerifiedLex: Bool { lexLogP != nil }
     var isPureCn: Bool { !hasEn && cnRatio == 1.0 }
@@ -144,7 +146,8 @@ enum CandidatePoolBuilder {
             origin: CandidateOrigin,
             isUserHotword: Bool,
             isExactUserHotword: Bool,
-            isWorkspaceSafe: Bool
+            isWorkspaceSafe: Bool,
+            latticeRank: Int? = nil
         ) {
             guard !rawText.isEmpty else { return }
             let surface = normalizeSurface(rawText, segments: segmentsHint)
@@ -154,6 +157,9 @@ enum CandidatePoolBuilder {
             if let idx = indexByKey[key] {
                 var existing = proposals[idx]
                 existing.origin.formUnion(origin)
+                if let newRank = latticeRank {
+                    existing.latticeRank = existing.latticeRank.map { min($0, newRank) } ?? newRank
+                }
                 // Prefer the surface form with the higher honest Stage-1 score when deduplicating
                 // case-equivalent proposals (preserves `PDF`/`RAM`/`DOM`/`App Store` over low-score lowercase).
                 if let newS1 = s1 {
@@ -234,7 +240,8 @@ enum CandidatePoolBuilder {
                 hasUnknownEn: unknownEn,
                 cnRatio: stats.cnRatio,
                 nSwitches: stats.nSwitches,
-                nSpaces: stats.nSpaces
+                nSpaces: stats.nSpaces,
+                latticeRank: latticeRank
             )
             indexByKey[key] = proposals.count
             proposals.append(proposal)
@@ -290,10 +297,13 @@ enum CandidatePoolBuilder {
             )
         }
 
-        // 2. LexiconFallback full-span entries (verified lexicon, hotwords, safe workspace, fuzzy rescues).
+        // 2. WordLatticeDecoder full-span entries (verified lexicon, hotwords, safe workspace, fuzzy rescues).
+        var fallbackRank = 0
         for fb in fallbackFullSpan where !fb.isPartial && !fb.text.isEmpty && fb.score > -500.0 {
             let isRawPassthroughOov = (fb.text == rawCode && fb.segments.first?.isEnglish == true && hasUnknownEn(fb.text))
             if isRawPassthroughOov { continue }
+            let currentLatticeRank = fallbackRank
+            fallbackRank += 1
             let isFuzzy = fb.fuzzyPenalty < -0.01
             let isExactSingleLex = fb.consumedCodeLength >= rawCode.count
                 && fb.segments.count == 1
@@ -316,7 +326,8 @@ enum CandidatePoolBuilder {
                 origin: origin,
                 isUserHotword: fb.hasUserHotword,
                 isExactUserHotword: isExactHW,
-                isWorkspaceSafe: fb.hasWorkspaceSafe
+                isWorkspaceSafe: fb.hasWorkspaceSafe,
+                latticeRank: currentLatticeRank
             )
         }
 
