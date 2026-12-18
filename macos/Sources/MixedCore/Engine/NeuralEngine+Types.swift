@@ -67,6 +67,16 @@ extension NeuralEngine {
         var lexScore: Double
         var lastScript: Int // 0=none, 1=CN, 2=EN
         var nEdits: UInt8 = 0
+
+        /// Total order for beam pruning: score descending, then `(text, inCnCont, pendingInit)` ascending.
+        /// The tie-break makes equal-score hypotheses independent of `Dictionary` iteration order.
+        @inline(__always)
+        static func ranksBefore(_ a: BeamHyp, _ b: BeamHyp) -> Bool {
+            if a.score != b.score { return a.score > b.score }
+            if a.text != b.text { return a.text < b.text }
+            if a.inCnCont != b.inCnCont { return !a.inCnCont }
+            return a.pendingInit < b.pendingInit
+        }
     }
 
     struct FsaCandidate {
