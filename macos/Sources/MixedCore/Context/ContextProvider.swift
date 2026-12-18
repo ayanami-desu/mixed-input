@@ -48,7 +48,7 @@ public struct TypingContext: Sendable, Equatable, Codable {
     public func appendingPrecedingText(_ suffix: String) -> TypingContext {
         guard !suffix.isEmpty else { return self }
         return TypingContext(
-            precedingText: String((precedingText + suffix).suffix(64)),
+            precedingText: String((precedingText + suffix).suffix(ContextProvider.defaultMaxPrecedingLength)),
             frontmostBundleID: frontmostBundleID,
             appPrior: appPrior,
             isSecureField: isSecureField,
@@ -60,9 +60,12 @@ public struct TypingContext: Sendable, Equatable, Codable {
 /// Zero-permission ContextProvider:
 /// 1. Guards against password/secure fields via Carbon `IsSecureEventInputEnabled()`.
 /// 2. Tries IMK client `attributedSubstring` (supplied via closure; empty string means cursor is explicitly at start of field).
-/// 3. Falls back to local session committed-text ring buffer (max 64 chars) with backspace tracking,
+/// 3. Falls back to local session committed-text ring buffer (default `defaultMaxPrecedingLength` chars) with backspace tracking,
 ///    app-switch invalidation, newline reset, and idle expiration so deleted/stale text never pollutes new sentences.
 public final class ContextProvider: @unchecked Sendable {
+    /// Default rolling preceding-text window (chars) matching rescorer Prefix KV-Cache capacity (`CAP=64` tokens ≈ 100–120 CJK chars).
+    public static let defaultMaxPrecedingLength = 192
+
     private let maxLength: Int
     private let sessionTimeoutSeconds: TimeInterval
     private let nowProvider: @Sendable () -> TimeInterval
@@ -103,7 +106,7 @@ public final class ContextProvider: @unchecked Sendable {
     ]
 
     public init(
-        maxLength: Int = 64,
+        maxLength: Int = ContextProvider.defaultMaxPrecedingLength,
         sessionTimeoutSeconds: TimeInterval = 15.0,
         nowProvider: @escaping @Sendable () -> TimeInterval = { Date().timeIntervalSinceReferenceDate }
     ) {
@@ -223,7 +226,7 @@ public final class ContextProvider: @unchecked Sendable {
     }
 
     /// Keep only the active trailing line (after the last newline) bounded to `maxLength` characters.
-    public static func normalizePrecedingLine(_ text: String, maxLength: Int = 64) -> String {
+    public static func normalizePrecedingLine(_ text: String, maxLength: Int = ContextProvider.defaultMaxPrecedingLength) -> String {
         guard !text.isEmpty else { return "" }
         if let lastNL = text.lastIndex(where: { $0 == "\n" || $0 == "\r" }) {
             let after = text.index(after: lastNL)

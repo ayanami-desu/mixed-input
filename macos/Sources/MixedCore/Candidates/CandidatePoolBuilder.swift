@@ -47,9 +47,9 @@ struct PooledCandidate: Sendable, Equatable {
 
     /// Honest Stage-1 log-probability from beam search or `DecoderLattice` forced alignment.
     var s1: Double?
-    /// Honest Stage-2 Hunyuan-0.5B conditional log-probability (`nil` if not rescored).
+    /// Rescorer conditional log-probability (`nil` if not rescored).
     var s2: Double?
-    /// Stage-1 beam lexicon transition score (for v2 calibrator compatibility).
+    /// Decoder beam lexicon transition score.
     var beamLexScore: Double
     /// Exact full-span dictionary unigram prior (`nil` if not a single-entry verified lexicon match).
     var lexLogP: Double?

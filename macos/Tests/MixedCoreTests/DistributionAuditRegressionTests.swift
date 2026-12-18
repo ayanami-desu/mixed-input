@@ -567,7 +567,7 @@ final class DistributionAuditRegressionTests: XCTestCase {
         try fm.createDirectory(at: rescDir, withIntermediateDirectories: true)
         try Data("dec".utf8).write(to: decDir.appendingPathComponent("model.mil"))
         try Data("resc".utf8).write(to: rescDir.appendingPathComponent("model.mil"))
-        try Data("{}".utf8).write(to: bundleRoot.appendingPathComponent("calibrator.json"))
+        try Data("{}".utf8).write(to: bundleRoot.appendingPathComponent("decoder_vocab.json"))
 
         let manifest = ModelAssetManifest(
             decoderVersion: "test-dec-v1",
@@ -575,7 +575,7 @@ final class DistributionAuditRegressionTests: XCTestCase {
             checksums: [
                 "decoder.mlmodelc": try XCTUnwrap(ModelAssetManifest.sha256Hex(ofDirectory: decDir)),
                 "rescorer.mlmodelc": try XCTUnwrap(ModelAssetManifest.sha256Hex(ofDirectory: rescDir)),
-                "calibrator.json": try XCTUnwrap(ModelAssetManifest.sha256Hex(of: bundleRoot.appendingPathComponent("calibrator.json"))),
+                "decoder_vocab.json": try XCTUnwrap(ModelAssetManifest.sha256Hex(of: bundleRoot.appendingPathComponent("decoder_vocab.json"))),
             ]
         )
         let manifestData = try JSONEncoder().encode(manifest)

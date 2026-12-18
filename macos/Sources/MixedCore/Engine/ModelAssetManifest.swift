@@ -8,11 +8,9 @@ import os
 /// of the model and vocabulary artifacts inside `models/neural/`.
 public struct ModelAssetManifest: Codable, Sendable, Equatable {
     public static let fileName = "manifest.json"
-    public static let currentFeatureSchemaVersion = 2
     public static let trackedAssetFiles = [
         "decoder_vocab.json",
         "decoder_lexicon.bin",
-        "calibrator.json",
         "rescorer_embed.bin",
         "rescorer_tokenizer.json",
     ]
@@ -20,20 +18,17 @@ public struct ModelAssetManifest: Codable, Sendable, Equatable {
     public let schemaVersion: Int
     public let decoderVersion: String
     public let rescorerVersion: String
-    public let featureSchemaVersion: Int
     public let checksums: [String: String]
 
     public init(
         schemaVersion: Int = 1,
         decoderVersion: String,
         rescorerVersion: String,
-        featureSchemaVersion: Int = ModelAssetManifest.currentFeatureSchemaVersion,
         checksums: [String: String]
     ) {
         self.schemaVersion = schemaVersion
         self.decoderVersion = decoderVersion
         self.rescorerVersion = rescorerVersion
-        self.featureSchemaVersion = featureSchemaVersion
         self.checksums = checksums.mapValues { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
     }
 
@@ -41,7 +36,6 @@ public struct ModelAssetManifest: Codable, Sendable, Equatable {
         case schemaVersion
         case decoderVersion
         case rescorerVersion
-        case featureSchemaVersion
         case checksums
     }
 
@@ -50,8 +44,6 @@ public struct ModelAssetManifest: Codable, Sendable, Equatable {
         self.schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
         self.decoderVersion = try c.decodeIfPresent(String.self, forKey: .decoderVersion) ?? "unknown"
         self.rescorerVersion = try c.decodeIfPresent(String.self, forKey: .rescorerVersion) ?? "unknown"
-        self.featureSchemaVersion = try c.decodeIfPresent(Int.self, forKey: .featureSchemaVersion)
-            ?? Self.currentFeatureSchemaVersion
 
         var normalized: [String: String] = [:]
         if let map = try c.decodeIfPresent([String: String].self, forKey: .checksums) {
@@ -67,7 +59,6 @@ public struct ModelAssetManifest: Codable, Sendable, Equatable {
         try c.encode(schemaVersion, forKey: .schemaVersion)
         try c.encode(decoderVersion, forKey: .decoderVersion)
         try c.encode(rescorerVersion, forKey: .rescorerVersion)
-        try c.encode(featureSchemaVersion, forKey: .featureSchemaVersion)
         try c.encode(checksums, forKey: .checksums)
     }
 

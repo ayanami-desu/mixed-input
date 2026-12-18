@@ -377,7 +377,7 @@ class TestEvalSuiteContract(unittest.TestCase):
             models_dir = tmp / "models" / "neural"
             (models_dir / "decoder.mlmodelc").mkdir(parents=True)
             (models_dir / "decoder.mlmodelc" / "model.mil").write_text("mil", encoding="utf-8")
-            (models_dir / "calibrator.json").write_text("{}", encoding="utf-8")
+            (models_dir / "decoder_vocab.json").write_text("{}", encoding="utf-8")
             ds = tmp / "heldout.jsonl"
             ds.write_text('{"id":"1"}\n', encoding="utf-8")
 
@@ -395,7 +395,7 @@ class TestEvalSuiteContract(unittest.TestCase):
             )
             self.assertIn("lexicon_bin", fp["assets"])
             self.assertIn("neural/decoder.mlmodelc", fp["assets"])
-            self.assertIn("neural/calibrator.json", fp["assets"])
+            self.assertIn("neural/decoder_vocab.json", fp["assets"])
             self.assertEqual(len(fp["assets"]["lexicon_bin"]["sha256"]), 64)
             self.assertEqual(fp["datasets"]["benchmark_heldout"]["cases"], 1)
 
@@ -403,7 +403,7 @@ class TestEvalSuiteContract(unittest.TestCase):
         base_payload = {
             "fingerprint": {
                 "git_commit": "aaaa1111bbbb",
-                "assets": {"neural/calibrator.json": {"sha256": "1111111111111111"}},
+                "assets": {"neural/decoder_vocab.json": {"sha256": "1111111111111111"}},
                 "config": {"stream_limit": 63},
             },
             "static": {
@@ -428,7 +428,7 @@ class TestEvalSuiteContract(unittest.TestCase):
         curr_payload = {
             "fingerprint": {
                 "git_commit": "cccc2222dddd",
-                "assets": {"neural/calibrator.json": {"sha256": "2222222222222222"}},
+                "assets": {"neural/decoder_vocab.json": {"sha256": "2222222222222222"}},
                 "config": {"stream_limit": 210},
             },
             "static": {

@@ -260,6 +260,7 @@ extension InputSessionHost {
         builder.commits.append(CommitTextAction(text: finalOutput))
         builder.contextBufferCommands.append(.append(finalOutput))
         onCommittedWorkspaceText(finalOutput)
+        engineProvider()?.prewarmContext(ctx.appendingPrecedingText(finalOutput).precedingText)
 
         if recordLearning && !result.learnedSelections.isEmpty {
             var feedbackRecords: [FeedbackRecord] = []

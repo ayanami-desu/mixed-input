@@ -64,7 +64,6 @@ struct BenchCLIOptions {
     let datasetPath: String
     let modelsDirPath: String?
     let disableRescorer: Bool
-    let calibratorPath: String?
     let topK: Int
     let streamLimit: Int
     let gapMs: Int
@@ -81,7 +80,6 @@ struct BenchCLIOptions {
     let outputPath: String?
     let summaryJSONPath: String?
     let traceJSONPath: String?
-    let dumpFeaturesPath: String?
 }
 
 struct EngineDiagnostics: Codable {
@@ -89,7 +87,6 @@ struct EngineDiagnostics: Codable {
     let enable_lexicon_fuzzy: Bool
     let enable_neural_fuzzy: Bool
     let strict_assets: Bool
-    let calibrator_from_file: Bool?
     let lexicon_binary_loaded: Bool?
     let rescorer_loaded: Bool?
     let rescorer_buckets: [String]
@@ -231,7 +228,6 @@ struct BenchEngineConfig {
     let noiseMode: String
     let modelsDirPath: String?
     let disableRescorer: Bool
-    let calibratorPath: String?
     let enableFuzzyTyping: Bool
     let enableNeuralFuzzy: Bool
     let strictAssets: Bool
@@ -273,7 +269,6 @@ struct BenchEngineConfig {
             noiseMode: opts.noiseMode,
             modelsDirPath: opts.modelsDirPath,
             disableRescorer: opts.disableRescorer,
-            calibratorPath: opts.calibratorPath,
             enableFuzzyTyping: opts.enableFuzzyTyping,
             enableNeuralFuzzy: opts.enableNeuralFuzzy,
             strictAssets: opts.strictAssets
@@ -345,14 +340,13 @@ struct BenchEngineConfig {
             userMemory: userMemory,
             enableSubEditBeam: enableNeuralFuzzy,
             strictAssets: strictAssets,
-            calibratorOverrideURL: calibratorPath.map { URL(fileURLWithPath: $0) },
             loadRescorer: !disableRescorer
         ) else {
             fputs("Error: failed to load NeuralEngine from \(modelsDirPath) (strictAssets=\(strictAssets))\n", stderr)
             exit(1)
         }
         fputs(
-            "[MixedBenchCLI] Loaded NeuralEngine from \(modelsDirPath) (calibratorFromFile=\(neural.loadedCalibratorFromFile), lexBin=\(neural.loadedLexiconBinary), decoderBuckets=\(neural.decoderBuckets), rescorerBuckets=\(neural.rescorerBuckets), lexFuzzy=\(enableFuzzyTyping), neuralFuzzy=\(enableNeuralFuzzy))\n",
+            "[MixedBenchCLI] Loaded NeuralEngine from \(modelsDirPath) (lexBin=\(neural.loadedLexiconBinary), decoderBuckets=\(neural.decoderBuckets), rescorerBuckets=\(neural.rescorerBuckets), lexFuzzy=\(enableFuzzyTyping), neuralFuzzy=\(enableNeuralFuzzy))\n",
             stderr
         )
         return (neural, base, neural)
@@ -364,7 +358,6 @@ struct BenchEngineConfig {
             enable_lexicon_fuzzy: enableFuzzyTyping,
             enable_neural_fuzzy: neural != nil ? enableNeuralFuzzy : false,
             strict_assets: strictAssets,
-            calibrator_from_file: neural?.loadedCalibratorFromFile,
             lexicon_binary_loaded: neural?.loadedLexiconBinary,
             rescorer_loaded: neural.map { $0.rescorer != nil },
             rescorer_buckets: neural?.rescorerBuckets ?? [],

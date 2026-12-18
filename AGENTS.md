@@ -11,7 +11,7 @@
 ## 运行环境与常用命令
 
 - 前置工具：Apple Silicon macOS 26+、Xcode 26+、`xcodegen`、`python3`（>= 3.10）；CoreML/PyTorch 导出脚本需额外准备含 `torch` 与 `coremltools` 的环境。
-- Python 核心工具链（`ml/src/mixed_ml`、`ml/tools/train_ranking_calibrator.py`）仅依赖 Python 标准库，测试请使用 `unittest`（系统 Python 未安装 `pytest`）：
+- Python 核心工具链（`ml/src/mixed_ml`）仅依赖 Python 标准库，测试请使用 `unittest`（系统 Python 未安装 `pytest`）：
   - Python 全量单测：`PYTHONPATH=ml/src python3 -m unittest discover -s ml/tests -v`
   - Python 定向单测：`PYTHONPATH=ml/src python3 -m unittest ml/tests/test_<module>.py -v`
 - Swift 核心库测试与 CLI 构建（在 `macos/` 下执行）：
@@ -34,13 +34,13 @@
 - **XPC 通信协议**：`macos/Sources/MixedCore/XPC/EngineXPCProtocol.swift` 采用 JSON 编码的 `Data` 载荷与 `MixedInputEngineXPC.protocolVersion` 版本号；修改线协议结构时必须同步更新调用双方并全量重装外壳。
 - **流式神经解码与兜底边界**：`NeuralEngine` 负责流式神经解码（`decoder.mlmodelc`）+ Packed-Trie 语境重打分（`NeuralRescorer` / `rescorer.mlmodelc`），`LexiconEngine` / `LexiconFallbackDecoder` 负责单键声母、奇数前缀、超长回退与深度翻页。
 - **零污染记忆约束**：由超时降级产生的候选（`CandidatePresentationState.isFallbackOnly == true`）严禁写入或污染 `UserMemory`。
+- **命名规范**：新增或修改的文件、类型、函数、变量、注释及文档均须使用明确表达职责的术语（如 `decoder`、`lattice`、`rescorer`、`ranker`、`prefixKV`、`fallback`、`formatter`）；既有历史协议或兼容字段不得沿用到新增代码中。
 
 ## 跨语言契约与实现约束
 
 - **二进制词库契约（`MXLEX01`）**：修改 `lexicon.bin` 格式、8 字节对齐布局、`EntryFlags` 位定义或 Q10 `scoreQ` 量化比例（`1024.0`）时，必须同步更新 `ml/src/mixed_ml/lexicon_binary.py` 与 `macos/Sources/MixedCore/Lexicon/MmapLexicon.swift`，并同时运行两端测试。
-- **外置词向量表契约（`MXEMB01`）**：修改 `rescorer_embed.bin`（逐行对称 INT8 + FP16 scale）布局时，必须同步更新 `ml/tools/export_hunyuan_rescorer_coreml.py` 与 `macos/Sources/MixedCore/Decoder/NeuralRescorer.swift` 中的 `MmapEmbeddingTable`。
-- **严格 v2 排序校准器契约（`calibrator.json`）**：`ModelAssetManifest.currentFeatureSchemaVersion` 为 `2`；`ml/tools/train_ranking_calibrator.py` 与 `macos/Sources/MixedCore/Ranking/CandidateFeatures.swift` 中的 `CalibratorConfig` 强校验全部 8 个基础权重、`cn_hijack_margin` 与完整 `extra_weights` 字段，缺失任意键会显式解码失败。
-- **模型资产清单与原子切换**：`models/neural/manifest.json` 校验 `decoder_vocab.json`、`decoder_lexicon.bin`、`calibrator.json`、`rescorer_embed.bin`、`rescorer_tokenizer.json` 及 `.mlmodelc` 目录递归 SHA-256（见 `macos/Sources/MixedCore/Engine/ModelAssetManifest.swift`）。使用 `scripts/hot_update_engine.sh --models-staging <dir>` 时，`~/Library/Application Support/MixedInput/models/neural` 必须是版本符号链接，脚本会先校验清单并通过 `mixed-engine-control verify-bundle` 预热 ANE 分桶，失败自动回滚。
+- **外置词向量表契约（`MXEMB01`）**：修改 `rescorer_embed.bin`（逐行对称 INT8 + FP16 scale）布局时，必须同步更新 `ml/tools/export_hunyuan_rescorer_coreml.py` 与 `macos/Sources/MixedCore/Decoder/MmapEmbeddingTable.swift` 中的 `MmapEmbeddingTable`。
+- **模型资产清单与原子切换**：`models/neural/manifest.json` 校验 `decoder_vocab.json`、`decoder_lexicon.bin`、`rescorer_embed.bin`、`rescorer_tokenizer.json` 及 `.mlmodelc` 目录递归 SHA-256（见 `macos/Sources/MixedCore/Engine/ModelAssetManifest.swift`）。使用 `scripts/hot_update_engine.sh --models-staging <dir>` 时，`~/Library/Application Support/MixedInput/models/neural` 必须是版本符号链接，脚本会先校验清单并通过 `mixed-engine-control verify-bundle` 预热 ANE 分桶，失败自动回滚。
 - **评测封箱隔离纪律**：日常开发与调参严格限定使用 `--profile quick` 或 `--profile dev`；严禁针对封箱集（`ml/data/benchmark_sealed_ood.jsonl`、Dim 7 动态带噪、Dim 8 连续段落、Dim 9 外部双语）调参或拟合权重，仅在里程碑验收时运行 `--profile milestone`。
 - **工作区与隐私卫生**：禁止提交任何本地构建与发行产物、模型权重、评测报告、数据库文件以及个人热词和摩擦日志，具体排除规则以 `.gitignore` 为准。
 

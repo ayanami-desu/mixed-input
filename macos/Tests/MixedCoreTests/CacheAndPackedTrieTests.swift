@@ -228,25 +228,27 @@ final class CacheAndPackedTrieTests: XCTestCase {
 
     // MARK: - Single-Pass Packed-Trie Equivalence & Edge-Case Tests
 
-    /// Independent reference implementation mirroring the original multi-pass dry-run algorithm.
-    private func referenceBuildPackedTriePlans(
+    /// Independent reference implementation for `buildKVPackedTriePlans` using explicit dry-run counting.
+    private func referenceBuildKVPackedTriePlans(
         prefixLength P: Int,
         candTokLists: [[Int32]],
-        maxSeqLen: Int,
+        maxTrieLen: Int,
         maxEdges: Int
-    ) -> [NeuralRescorer.PackedTrieChunkPlan] {
+    ) -> [NeuralRescorer.KVPackedTrieChunkPlan] {
         let count = candTokLists.count
-        var plans: [NeuralRescorer.PackedTrieChunkPlan] = []
+        var plans: [NeuralRescorer.KVPackedTrieChunkPlan] = []
         var startIdx = 0
 
         while startIdx < count {
-            var usedNodes = P
+            var usedNodes = 0
             var usedEdges = 0
-            var edgeMap: [UInt64: Int] = [:]
+            var rootEdgeMap: [Int32: Int] = [:]
+            var trieEdgeMap: [UInt64: Int] = [:]
             var childNodeMap: [UInt64: Int] = [:]
+            var rootTargetIDs: [Int32] = []
             var addedNodes: [NeuralRescorer.PackedTrieNodeSpec] = []
-            var edges: [NeuralRescorer.PackedTrieEdgeSpec] = []
-            var nodeDepths = (0..<P).map { Int32($0) }
+            var trieEdges: [NeuralRescorer.PackedTrieEdgeSpec] = []
+            var nodeDepths: [Int32] = []
             var chunkCandEdges: [NeuralRescorer.PackedTrieCandEdges] = []
             var endIdx = startIdx
 
@@ -259,19 +261,22 @@ final class CacheAndPackedTrieTests: XCTestCase {
 
                 var needNodes = 0
                 var needEdges = 0
-                var simNode = P - 1
+                var simNode = -1
                 var simEdgeKeys = Set<UInt64>()
                 var simChildKeys = Set<UInt64>()
                 var simChildSlot = usedNodes
                 for (j, tid) in cids.enumerated() {
-                    let key = (UInt64(UInt32(simNode)) << 32) | UInt64(UInt32(bitPattern: tid))
-                    if edgeMap[key] == nil && simEdgeKeys.insert(key).inserted {
-                        needEdges += 1
+                    if simNode >= 0 {
+                        let key = (UInt64(UInt32(simNode)) << 32) | UInt64(UInt32(bitPattern: tid))
+                        if trieEdgeMap[key] == nil && simEdgeKeys.insert(key).inserted {
+                            needEdges += 1
+                        }
                     }
                     if j < cids.count - 1 {
-                        if let existing = childNodeMap[key] {
+                        let childKey = (UInt64(UInt32(bitPattern: Int32(simNode))) << 32) | UInt64(UInt32(bitPattern: tid))
+                        if let existing = childNodeMap[childKey] {
                             simNode = existing
-                        } else if simChildKeys.insert(key).inserted {
+                        } else if simChildKeys.insert(childKey).inserted {
                             needNodes += 1
                             simNode = simChildSlot
                             simChildSlot += 1
@@ -279,36 +284,49 @@ final class CacheAndPackedTrieTests: XCTestCase {
                     }
                 }
 
-                if !chunkCandEdges.isEmpty && (usedNodes + needNodes > maxSeqLen || usedEdges + needEdges > maxEdges) {
+                if !chunkCandEdges.isEmpty && (usedNodes + needNodes > maxTrieLen || usedEdges + needEdges > maxEdges) {
                     break
                 }
 
-                var curNode = P - 1
+                var curNode = -1
                 var cEdges: [Int] = []
                 for (j, tid) in cids.enumerated() {
-                    let key = (UInt64(UInt32(curNode)) << 32) | UInt64(UInt32(bitPattern: tid))
-                    let eIdx: Int
-                    if let existingE = edgeMap[key] {
-                        eIdx = existingE
+                    if curNode == -1 {
+                        let rIdx: Int
+                        if let existingR = rootEdgeMap[tid] {
+                            rIdx = existingR
+                        } else {
+                            rIdx = rootTargetIDs.count
+                            rootEdgeMap[tid] = rIdx
+                            rootTargetIDs.append(tid)
+                        }
+                        cEdges.append(-(rIdx + 1))
                     } else {
-                        guard usedEdges < maxEdges else { break }
-                        eIdx = usedEdges
-                        edgeMap[key] = eIdx
-                        edges.append(.init(scorePos: Int32(curNode), targetID: tid))
-                        usedEdges += 1
+                        let key = (UInt64(UInt32(curNode)) << 32) | UInt64(UInt32(bitPattern: tid))
+                        let eIdx: Int
+                        if let existingE = trieEdgeMap[key] {
+                            eIdx = existingE
+                        } else {
+                            guard usedEdges < maxEdges else { break }
+                            eIdx = usedEdges
+                            trieEdgeMap[key] = eIdx
+                            trieEdges.append(.init(scorePos: Int32(curNode), targetID: tid))
+                            usedEdges += 1
+                        }
+                        cEdges.append(eIdx)
                     }
-                    cEdges.append(eIdx)
                     if j < cids.count - 1 {
-                        if let existingSlot = childNodeMap[key] {
+                        let childKey = (UInt64(UInt32(bitPattern: Int32(curNode))) << 32) | UInt64(UInt32(bitPattern: tid))
+                        if let existingSlot = childNodeMap[childKey] {
                             curNode = existingSlot
                         } else {
-                            guard usedNodes < maxSeqLen else { break }
+                            guard usedNodes < maxTrieLen else { break }
                             let newSlot = usedNodes
-                            let depth = nodeDepths[curNode] + 1
+                            let depth: Int32 = (curNode == -1) ? Int32(P) : (nodeDepths[curNode] + 1)
                             usedNodes += 1
                             addedNodes.append(.init(tokenID: tid, parentSlot: curNode, depth: depth))
                             nodeDepths.append(depth)
-                            childNodeMap[key] = newSlot
+                            childNodeMap[childKey] = newSlot
                             curNode = newSlot
                         }
                     }
@@ -322,8 +340,9 @@ final class CacheAndPackedTrieTests: XCTestCase {
                     .init(
                         usedNodes: usedNodes,
                         usedEdges: usedEdges,
+                        rootTargetIDs: rootTargetIDs,
                         addedNodes: addedNodes,
-                        edges: edges,
+                        trieEdges: trieEdges,
                         candEdges: chunkCandEdges
                     )
                 )
@@ -333,78 +352,43 @@ final class CacheAndPackedTrieTests: XCTestCase {
         return plans
     }
 
-    func testSinglePassPackedTrieSharedPrefixesAndEmptyCandidates() {
-        let cands: [[Int32]] = [
-            [],
-            [10, 20, 30],
-            [10, 20, 40],
-            [10, 50],
-            [],
-            [60],
-        ]
-        let plans = NeuralRescorer.buildPackedTriePlans(
-            prefixLength: 3,
-            candTokLists: cands,
-            maxSeqLen: 32,
-            maxEdges: 24
-        )
-        XCTAssertEqual(plans.count, 1)
-        let plan = plans[0]
-        // Prefix slots: 0, 1, 2 (root=2).
-        // Shared internal nodes: 10 (slot 3, parent 2, depth 3), 20 (slot 4, parent 3, depth 4).
-        // Leaf tokens (30, 40, 50, 60) do not allocate child slots!
-        XCTAssertEqual(plan.usedNodes, 5)
-        XCTAssertEqual(plan.addedNodes, [
-            .init(tokenID: 10, parentSlot: 2, depth: 3),
-            .init(tokenID: 20, parentSlot: 3, depth: 4),
-        ])
-        // Unique edges: (2->10), (3->20), (4->30), (4->40), (3->50), (2->60) = 6 edges.
-        XCTAssertEqual(plan.usedEdges, 6)
-        XCTAssertEqual(plan.candEdges.map(\.candIdx), [1, 2, 3, 5])
-        XCTAssertEqual(plan.candEdges[0].edges, [0, 1, 2])
-        XCTAssertEqual(plan.candEdges[1].edges, [0, 1, 3])
-        XCTAssertEqual(plan.candEdges[2].edges, [0, 4])
-        XCTAssertEqual(plan.candEdges[3].edges, [5])
-    }
-
-    func testSinglePassPackedTrieMatchesReferenceAcrossTightChunkingFuzz() {
+    func testKVPackedTrieMatchesReferenceAcrossTightChunkingFuzz() {
         var rng = UInt64(0x9E37_79B9_7F4A_7C15)
         func nextInt(_ bound: Int) -> Int {
             rng = rng &* 6364136223846793005 &+ 1442695040888963407
             return Int((rng >> 33) % UInt64(bound))
         }
 
-        // Test 120 randomized batches spanning small tight buckets (forcing rollbacks & multi-chunk splits)
-        // as well as normal buckets and repeated-token sequences.
+        // Test 120 randomized batches spanning tight trie/edge limits (forcing rollbacks & multi-chunk splits)
+        // as well as normal batches, 1-token zero-ANE candidates, and repeated-token sequences.
         for trial in 0..<120 {
-            let P = 1 + nextInt(8)
-            let maxSeqLen = P + 4 + nextInt(20)
-            let maxEdges = 4 + nextInt(24)
+            let P = 1 + nextInt(16)
+            let maxTrieLen = 3 + nextInt(16)
+            let maxEdges = 3 + nextInt(20)
             let numCands = 1 + nextInt(8)
             var cands: [[Int32]] = []
             for _ in 0..<numCands {
-                let len = nextInt(9) // includes 0 (empty) and up to 8 tokens
+                let len = nextInt(9)
                 var seq: [Int32] = []
                 for _ in 0..<len {
-                    // Small token alphabet (1...6) intentionally creates heavy prefix & branch sharing
                     seq.append(Int32(1 + nextInt(6)))
                 }
                 cands.append(seq)
             }
 
-            let actual = NeuralRescorer.buildPackedTriePlans(
+            let actual = NeuralRescorer.buildKVPackedTriePlans(
                 prefixLength: P,
                 candTokLists: cands,
-                maxSeqLen: maxSeqLen,
+                maxTrieLen: maxTrieLen,
                 maxEdges: maxEdges
             )
-            let expected = referenceBuildPackedTriePlans(
+            let expected = referenceBuildKVPackedTriePlans(
                 prefixLength: P,
                 candTokLists: cands,
-                maxSeqLen: maxSeqLen,
+                maxTrieLen: maxTrieLen,
                 maxEdges: maxEdges
             )
-            XCTAssertEqual(actual, expected, "Mismatch on fuzz trial \(trial) (P=\(P), maxL=\(maxSeqLen), maxE=\(maxEdges))")
+            XCTAssertEqual(actual, expected, "Mismatch on KV fuzz trial \(trial) (P=\(P), maxT=\(maxTrieLen), maxE=\(maxEdges))")
         }
     }
 
@@ -536,5 +520,84 @@ final class CacheAndPackedTrieTests: XCTestCase {
                 enableTypoRescue: false
             )
         )
+    }
+
+    // MARK: - Prefix KV-Cache Packed-Trie Plan Tests
+
+    func testKVPackedTrieSingleTokenZeroANEFastPath() {
+        let plans = NeuralRescorer.buildKVPackedTriePlans(
+            prefixLength: 10,
+            candTokLists: [[101], [202], [101], [303]],
+            maxTrieLen: 40,
+            maxEdges: 48
+        )
+        XCTAssertEqual(plans.count, 1)
+        let p = plans[0]
+        XCTAssertEqual(p.usedNodes, 0, "Single-token candidates need 0 ANE trie nodes (Zero-ANE fast path)")
+        XCTAssertEqual(p.usedEdges, 0, "Single-token candidates need 0 ANE trie edges")
+        XCTAssertEqual(p.rootTargetIDs, [101, 202, 303])
+        XCTAssertEqual(p.candEdges.count, 4)
+        XCTAssertEqual(p.candEdges[0].edges, [-1])
+        XCTAssertEqual(p.candEdges[1].edges, [-2])
+        XCTAssertEqual(p.candEdges[2].edges, [-1])
+        XCTAssertEqual(p.candEdges[3].edges, [-3])
+    }
+
+    func testKVPackedTrieSharedPrefixesDepthAndChunking() {
+        // Shared prefixes under virtual root (P = 12):
+        //   [10, 20, 30] -> root(10), node0(tok=10, parent=-1, depth=12), edge(0->20), node1(tok=20, parent=0, depth=13), edge(1->30)
+        //   [10, 20, 40] -> reuses root(10), node0, edge(0->20), node1; adds edge(1->40)
+        //   [10, 50]     -> reuses root(10), node0; adds edge(0->50)
+        //   [60]         -> root(60) only
+        let cands: [[Int32]] = [[10, 20, 30], [10, 20, 40], [10, 50], [60]]
+        let plans = NeuralRescorer.buildKVPackedTriePlans(
+            prefixLength: 12,
+            candTokLists: cands,
+            maxTrieLen: 40,
+            maxEdges: 48
+        )
+        XCTAssertEqual(plans.count, 1)
+        let p = plans[0]
+        XCTAssertEqual(p.rootTargetIDs, [10, 60])
+        XCTAssertEqual(p.usedNodes, 2)
+        XCTAssertEqual(p.usedEdges, 4)
+        XCTAssertEqual(p.addedNodes[0], .init(tokenID: 10, parentSlot: -1, depth: 12))
+        XCTAssertEqual(p.addedNodes[1], .init(tokenID: 20, parentSlot: 0, depth: 13))
+        XCTAssertEqual(p.trieEdges, [
+            .init(scorePos: 0, targetID: 20),
+            .init(scorePos: 1, targetID: 30),
+            .init(scorePos: 1, targetID: 40),
+            .init(scorePos: 0, targetID: 50),
+        ])
+        XCTAssertEqual(p.candEdges[0].edges, [-1, 0, 1])
+        XCTAssertEqual(p.candEdges[1].edges, [-1, 0, 2])
+        XCTAssertEqual(p.candEdges[2].edges, [-1, 3])
+        XCTAssertEqual(p.candEdges[3].edges, [-2])
+
+        // Tight chunking: maxTrieLen=2 forces distinct multi-token candidates into separate chunks cleanly without leaking rolled-back state.
+        let tight = NeuralRescorer.buildKVPackedTriePlans(
+            prefixLength: 5,
+            candTokLists: [[1, 2, 3], [4, 5, 6], [7, 8]],
+            maxTrieLen: 2,
+            maxEdges: 4
+        )
+        XCTAssertEqual(tight.count, 3)
+        XCTAssertEqual(tight[0].candEdges.map(\.candIdx), [0])
+        XCTAssertEqual(tight[1].candEdges.map(\.candIdx), [1])
+        XCTAssertEqual(tight[2].candEdges.map(\.candIdx), [2])
+        XCTAssertEqual(tight[0].usedNodes, 2)
+        XCTAssertEqual(tight[1].usedNodes, 2)
+        XCTAssertEqual(tight[2].usedNodes, 1)
+    }
+
+    func testContextProviderExpandedDefaultWindow() {
+        let longLine = String(repeating: "中", count: 220)
+        let normalized = ContextProvider.normalizePrecedingLine("上一行\n" + longLine)
+        XCTAssertEqual(normalized.count, ContextProvider.defaultMaxPrecedingLength)
+        XCTAssertEqual(ContextProvider.defaultMaxPrecedingLength, 192)
+        let ctx = TypingContext(precedingText: String(repeating: "a", count: 150))
+            .appendingPrecedingText(String(repeating: "b", count: 60))
+        XCTAssertEqual(ctx.precedingText.count, 192)
+        XCTAssertTrue(ctx.precedingText.hasSuffix(String(repeating: "b", count: 60)))
     }
 }

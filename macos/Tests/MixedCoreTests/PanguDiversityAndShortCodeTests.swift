@@ -185,7 +185,6 @@ final class PanguDiversityAndShortCodeTests: XCTestCase {
     }
 
     func testCandidateRankerR2LanguageGateExemptsInvalidXiaoheAndCapsLaggingValidEnBelowBestCn() {
-        let cal = CalibratorConfig()
         // 1. Invalid-Xiaohe 2-key clean EN (`DB`, `ML`, `PR`, `QA`, `OS`) is exempt via explicitEnEvidence.
         for text in ["DB 索引要重建", "ML 训练脚本在跑", "PR 里改了十几个文件", "QA 提了三个问题", "OS 层做了抽象", "DB"] {
             let stats = PooledCandidate.structuralStats(of: text)
@@ -223,8 +222,7 @@ final class PanguDiversityAndShortCodeTests: XCTestCase {
             rescorerRan: true,
             skippedEarlyExit: false,
             rawCode: "name",
-            context: TypingContext(precedingText: "中文", appPrior: .balanced),
-            calibrator: cal
+            context: TypingContext(precedingText: "中文", appPrior: .balanced)
         )
         XCTAssertEqual(ranked.map(\.proposal.text), ["那么", "name"])
         XCTAssertEqual(ranked[1].bucket, 1, "Capped EN stays reachable at #2 in bucket 1 instead of -100 nuking")

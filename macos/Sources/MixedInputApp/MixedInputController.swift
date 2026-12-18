@@ -548,7 +548,7 @@ final class MixedInputController: IMKInputController {
             if cachedSelectedRange.location == 0 {
                 return cachedSelectedRange.length == 0 ? "" : nil
             }
-            let length = min(64, cachedSelectedRange.location)
+            let length = min(ContextProvider.defaultMaxPrecedingLength, cachedSelectedRange.location)
             let range = NSRange(location: cachedSelectedRange.location - length, length: length)
             return client.attributedSubstring(from: range)?.string
         }
