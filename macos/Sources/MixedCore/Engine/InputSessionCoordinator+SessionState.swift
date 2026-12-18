@@ -155,7 +155,17 @@ extension InputSessionHost {
         state.lastCommitTop5 = Array(state.normalPanel.candidates.prefix(5).map(\.text))
         state.lastCommitChosenRank = index
 
-        switch state.session.select(candidate: chosen, skipLearning: isFallbackPanel, formatter: formatter) {
+        let isUnmodifiedTop1SpinePrefix = chosen.isPartial && (
+            state.normalPanel.candidates.first.map {
+                !$0.isPartial && !$0.isEmoji && $0.text.hasPrefix(chosen.text)
+            } ?? false
+        )
+        switch state.session.select(
+            candidate: chosen,
+            isExplicitChoice: !isUnmodifiedTop1SpinePrefix,
+            skipLearning: isFallbackPanel,
+            formatter: formatter
+        ) {
         case .partialLocked:
             if !chosen.isEmoji && !isFallbackPanel && !skippedTopTexts.isEmpty {
                 state.pendingPartialSkippedFeedback[feedbackKey(rawCode: stepRawCode, text: chosen.text)] = skippedTopTexts

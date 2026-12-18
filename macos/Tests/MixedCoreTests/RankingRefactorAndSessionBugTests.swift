@@ -124,6 +124,90 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
         XCTAssertFalse(sel.shouldSkipRescorer, "Must not early-exit past rescorer when an unverified beam faces a verified lexicon word")
     }
 
+    func testSingleCharHighFreqCountNeverOverridesContextualRescorer() {
+        // Real friction regression: `xp -> 写` (freqCount=10, margin=0) must NOT drown out `鞋` after "中跟乐福".
+        let xieWrite = PooledCandidate(
+            text: "写", key: "写", segments: [], consumed: 2,
+            s1: -0.8, s2: -7.15, beamLexScore: 0.0, lexLogP: -7.41, edits: 0,
+            origin: [.beam, .lexicon],
+            user: CandidateUserSignals(margin: 0.0, topicCache: 0.0, freqCount: 10, forgotten: false, isUserHotword: false, isExactUserHotword: false, isWorkspaceSafe: false),
+            hasEn: false, hasUnknownEn: false, cnRatio: 1.0, nSwitches: 0, nSpaces: 0
+        )
+        let xieShoe = PooledCandidate(
+            text: "鞋", key: "鞋", segments: [], consumed: 2,
+            s1: -2.2, s2: -3.20, beamLexScore: 0.0, lexLogP: -9.60, edits: 0,
+            origin: [.beam, .lexicon], user: .empty,
+            hasEn: false, hasUnknownEn: false, cnRatio: 1.0, nSwitches: 0, nSpaces: 0
+        )
+
+        let ranked = CandidateRanker.rank(
+            proposals: [xieWrite, xieShoe], selectedSet: [0, 1],
+            rescorerRan: true, skippedEarlyExit: false, rawCode: "xp",
+            context: TypingContext(precedingText: "改为全身，配上光面的中跟乐福")
+        )
+        XCTAssertEqual(ranked.first?.proposal.text, "鞋", "High historical single-char freqCount must not override strong contextual rescorer preference")
+
+        // Multi-char phrases (e.g. `lefuxp -> 乐福鞋`) still receive positive freqCount reinforcement.
+        let lefuShoe = PooledCandidate(
+            text: "乐福鞋", key: "乐福鞋", segments: [], consumed: 6,
+            s1: -4.0, s2: -15.0, beamLexScore: 0.0, lexLogP: -11.9, edits: 0,
+            origin: .lexicon,
+            user: CandidateUserSignals(margin: 0.0, topicCache: 0.0, freqCount: 2, forgotten: false, isUserHotword: false, isExactUserHotword: false, isWorkspaceSafe: false),
+            hasEn: false, hasUnknownEn: false, cnRatio: 1.0, nSwitches: 0, nSpaces: 0
+        )
+        XCTAssertGreaterThan(
+            Personalization.fixedDelta(for: lefuShoe, rawCodeLength: 6, context: TypingContext()),
+            5.0
+        )
+        XCTAssertEqual(
+            Personalization.fixedDelta(for: xieWrite, rawCodeLength: 2, context: TypingContext()),
+            0.0,
+            accuracy: 1e-9
+        )
+    }
+
+    func testCompositionSessionSkipsLearningOneOffLongClausesWhileKeepingReusablePhrases() {
+        // 1. One-off 14-key Chinese clause ("看上下文一样的") must not be persisted as a whole sentence,
+        // while reusable multi-char sub-segments ("上下文") are still reinforced.
+        var longSession = CompositionSession()
+        for ch in "kjuhxxwfyiyhde" { longSession.append(ch) }
+        let longCand = Candidate(
+            text: "看上下文一样的",
+            rawCode: "kjuhxxwfyiyhde",
+            score: -10.0,
+            source: .neuralRescorer,
+            segments: [
+                DecodedSegment(rawSlice: "kj", text: "看", isEnglish: false),
+                DecodedSegment(rawSlice: "uhxxwf", text: "上下文", isEnglish: false),
+                DecodedSegment(rawSlice: "yiyh", text: "一样", isEnglish: false),
+                DecodedSegment(rawSlice: "de", text: "的", isEnglish: false),
+            ],
+            consumedCodeLength: 14
+        )
+        guard case .committed(let longCommit) = longSession.select(candidate: longCand) else {
+            return XCTFail("Expected full commit")
+        }
+        XCTAssertFalse(longCommit.learnedSelections.contains(where: { $0.rawCode == "kjuhxxwfyiyhde" }))
+        XCTAssertTrue(longCommit.learnedSelections.contains(LearnedSelection(rawCode: "uhxxwf", text: "上下文")))
+        XCTAssertTrue(longCommit.learnedSelections.contains(LearnedSelection(rawCode: "yiyh", text: "一样")))
+
+        // 2. Reusable <=12-key Chinese phrase ("乐福鞋") and standalone >12-key English word ("Authentication") are still learned.
+        var enSession = CompositionSession()
+        for ch in "authentication" { enSession.append(ch) }
+        let enCand = Candidate(
+            text: "Authentication",
+            rawCode: "authentication",
+            score: -2.0,
+            source: .lexicon,
+            segments: [DecodedSegment(rawSlice: "authentication", text: "Authentication", isEnglish: true)],
+            consumedCodeLength: 14
+        )
+        guard case .committed(let enCommit) = enSession.select(candidate: enCand) else {
+            return XCTFail("Expected English full commit")
+        }
+        XCTAssertEqual(enCommit.learnedSelections, [LearnedSelection(rawCode: "authentication", text: "Authentication")])
+    }
+
     func testCandidateRankerPureLogProbSumAndPersonalizationAppPrior() {
         let zhidao = PooledCandidate(
             text: "知道", key: "知道", segments: [], consumed: 4,
@@ -430,5 +514,44 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
         XCTAssertEqual(xbjxgz.first?.text, "新架构", "Expected '新架构' at Top-1 even with heavy 'jxgz -> 架构' margin, got \(xbjxgz.map(\.text))")
         let reggxb = neural.decode(rawCode: "reggxb", context: TypingContext(precedingText: "先"), limit: 5)
         XCTAssertEqual(reggxb.first?.text, "热更新", "Expected '热更新' at Top-1 even with heavy 'ggxb -> 更新' margin, got \(reggxb.map(\.text))")
+    }
+
+    func testUnmodifiedTop1SpinePrefixNotLearnedWhileTailAndShortPhraseAreLearned() throws {
+        var session = CompositionSession()
+        for ch in "womfqukj" { session.append(ch) }
+        // User locks unmodified Top-1 Spine prefix `我们` (`isExplicitChoice: false`) to fix the tail.
+        let spinePrefix = Candidate(
+            text: "我们",
+            rawCode: "womfqukj",
+            score: 1.0,
+            source: .neuralRescorer,
+            segments: [DecodedSegment(rawSlice: "womf", text: "我们", isEnglish: false)],
+            consumedCodeLength: 4
+        )
+        let step1 = session.select(candidate: spinePrefix, isExplicitChoice: false)
+        guard case .partialLocked(let locked, let remaining) = step1 else {
+            return XCTFail("Expected partialLocked after locking Spine prefix")
+        }
+        XCTAssertEqual(locked, "我们")
+        XCTAssertEqual(remaining, "qukj")
+
+        // User then explicitly picks the corrected tail `去看` (`isExplicitChoice: true`).
+        let correctedTail = Candidate(
+            text: "去看",
+            rawCode: "qukj",
+            score: 1.0,
+            source: .neuralRescorer,
+            segments: [DecodedSegment(rawSlice: "qukj", text: "去看", isEnglish: false)],
+            consumedCodeLength: 4
+        )
+        let step2 = session.select(candidate: correctedTail, isExplicitChoice: true)
+        guard case .committed(let result) = step2 else {
+            return XCTFail("Expected committed on tail selection")
+        }
+        XCTAssertEqual(result.text, "我们去看")
+        let learnedPairs = Set(result.learnedSelections.map { "\($0.rawCode):\($0.text)" })
+        XCTAssertFalse(learnedPairs.contains("womf:我们"), "Unmodified Top-1 Spine prefix must not be learned standalone; got \(learnedPairs)")
+        XCTAssertTrue(learnedPairs.contains("qukj:去看"), "Explicitly corrected tail must still be learned; got \(learnedPairs)")
+        XCTAssertTrue(learnedPairs.contains("womfqukj:我们去看"), "Reusable full phrase (<=12 keys) must still be learned; got \(learnedPairs)")
     }
 }

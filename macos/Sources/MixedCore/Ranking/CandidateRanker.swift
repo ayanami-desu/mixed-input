@@ -40,7 +40,7 @@ enum Personalization {
         }
     }
 
-    static func fixedDelta(for p: PooledCandidate, context: TypingContext) -> Double {
+    static func fixedDelta(for p: PooledCandidate, rawCodeLength: Int, context: TypingContext) -> Double {
         guard !p.user.forgotten && p.edits == 0 else { return 0.0 }
         var delta = 0.0
         if p.user.margin != 0.0 {
@@ -49,7 +49,11 @@ enum Personalization {
         if p.user.topicCache > 0.0 {
             delta += p.user.topicCache * topicCacheScale
         }
-        if p.user.freqCount > 0 && p.user.margin >= 0.0 {
+        // Single-character Chinese codes (<= 2 keys, e.g. `xp` -> `写`, `ba` -> `把`, `zd` -> `在`)
+        // must never receive unconditional frequency boosts that override contextual rescoring;
+        // their personalization flows exclusively through bounded/bigram `user.margin`.
+        let isSingleCharChinese = (rawCodeLength <= 2 && p.isPureCn && p.text.count == 1)
+        if p.user.freqCount > 0 && p.user.margin >= 0.0 && !isSingleCharChinese {
             delta += (p.user.margin > 0.0)
                 ? (1.5 + log1p(Double(p.user.freqCount)) * 1.0)
                 : (5.5 + log1p(Double(p.user.freqCount)) * 2.2)
@@ -171,7 +175,7 @@ enum CandidateRanker {
                 context: context,
                 precedingEndsWithCJK: precedingEndsWithCJK
             )
-            let fixedPers = Personalization.fixedDelta(for: p, context: context)
+            let fixedPers = Personalization.fixedDelta(for: p, rawCodeLength: rawCode.count, context: context)
             let persTotal = fixedPers + appDelta
 
             let baseScore: Double

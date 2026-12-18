@@ -106,10 +106,11 @@ enum RescorerBatchSelector {
         for idx in eligibleIndices {
             if personalAdded >= 2 || selected.count >= effectiveBudget { break }
             let p = proposals[idx]
+            let isSingleCharCn = (rawCode.count <= 2 && p.isPureCn && p.text.count == 1)
             let isPersonal = p.user.isUserHotword
                 || p.user.isWorkspaceSafe
                 || p.user.margin > 0.25
-                || p.user.freqCount > 0
+                || (!isSingleCharCn && p.user.freqCount > 0)
                 || p.user.topicCache > 0.25
             if isPersonal && tryAdd(idx) {
                 personalAdded += 1
@@ -262,7 +263,8 @@ enum RescorerBatchSelector {
                 }
                 continue
             }
-            if p.user.isUserHotword || p.user.isWorkspaceSafe || p.user.freqCount > 0 {
+            let isSingleCharCn = (rawCode.count <= 2 && p.isPureCn && p.text.count == 1)
+            if p.user.isUserHotword || p.user.isWorkspaceSafe || (!isSingleCharCn && p.user.freqCount > 0) {
                 return false
             }
             if p.isVerifiedLex && !p.hasUnknownEn && !top0.isVerifiedLex {
