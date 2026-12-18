@@ -328,46 +328,11 @@ public enum NeuralModelInstaller {
     /// Returns `nil` if `MixedInputEngine.xpc` is not currently running (it will automatically pick up the new models on launch).
     public static func reloadLiveEngine(timeoutSeconds: TimeInterval = 20.0) -> EngineStatusResponse? {
         #if os(macOS)
-        let requestID = UUID().uuidString
-        let receivedLock = OSAllocatedUnfairLock<EngineStatusResponse?>(initialState: nil)
-        let semaphore = DispatchSemaphore(value: 0)
-
-        let center = DistributedNotificationCenter.default()
-        let observer = center.addObserver(
-            forName: Notification.Name(MixedInputEngineXPC.reloadResultNotificationName),
-            object: nil,
-            queue: nil
-        ) { note in
-            guard let payload = note.object as? String,
-                  let data = payload.data(using: .utf8),
-                  let reply = try? JSONDecoder().decode(EngineReloadNotificationReply.self, from: data),
-                  reply.requestID == requestID else {
-                return
-            }
-            let signaled = receivedLock.withLock { current -> Bool in
-                guard current == nil else { return false }
-                current = reply.status
-                return true
-            }
-            if signaled {
-                semaphore.signal()
-            }
-        }
-        defer { center.removeObserver(observer) }
-
-        center.postNotificationName(
-            Notification.Name(MixedInputEngineXPC.reloadNotificationName),
-            object: requestID,
-            userInfo: nil,
-            deliverImmediately: true
+        return EngineXPCClient.requestStatusViaNotification(
+            requestNotificationName: MixedInputEngineXPC.reloadNotificationName,
+            resultNotificationName: MixedInputEngineXPC.reloadResultNotificationName,
+            timeoutSeconds: timeoutSeconds
         )
-
-        let deadline = Date().addingTimeInterval(timeoutSeconds)
-        while semaphore.wait(timeout: .now()) != .success {
-            if Date() >= deadline { break }
-            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
-        }
-        return receivedLock.withLock { $0 }
         #else
         return nil
         #endif

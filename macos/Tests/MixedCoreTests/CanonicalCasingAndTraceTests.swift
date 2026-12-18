@@ -2,22 +2,8 @@ import XCTest
 @testable import MixedCore
 
 final class CanonicalCasingAndTraceTests: XCTestCase {
-    private func loadXiaoheScheme() throws -> ShuangpinScheme {
-        let testFile = URL(fileURLWithPath: #filePath)
-        let repoRoot = testFile
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let schemeURL = repoRoot.appendingPathComponent("config/shuangpin/xiaohe.json")
-        return try ShuangpinScheme.load(from: schemeURL)
-    }
-
     func testCanonicalCasingResolverPriorityHierarchy() throws {
-        let appSupport = SettingsStore.appSupportDirectory
-        let lexURL = appSupport.appendingPathComponent("lexicon.bin")
-        guard FileManager.default.fileExists(atPath: lexURL.path),
-              let mmap = MmapLexicon(url: lexURL) else {
+        guard let mmap = LiveNeuralTestFixtures.shared.mmapLexicon else {
             throw XCTSkip("Live production lexicon.bin not installed")
         }
 

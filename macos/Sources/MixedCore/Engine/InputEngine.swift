@@ -73,13 +73,6 @@ public struct DecodeStageTimings: Sendable {
         stage1AneNs > 0 || stage1BeamNs > 0 || rescorerNs > 0 || postRankNs > 0
     }
 
-    public var totalNs: UInt64 {
-        if isNeural {
-            return stage1AneNs &+ stage1BeamNs &+ fallbackWaitNs &+ sanitizeMergeNs &+ rescorerNs &+ postRankNs &+ prefixNs
-        }
-        return dpNs &+ prefixNs
-    }
-
     public init() {}
 }
 
@@ -162,17 +155,14 @@ public final class LexiconEngine: InputEngine, @unchecked Sendable {
 
     public func recordSelection(rawCode: String, selectedText: String) {
         userMemory.recordSelection(rawCode: rawCode, selectedText: selectedText)
-        decoder.invalidateCache()
     }
 
     public func revertSelection(rawCode: String, selectedText: String) {
         userMemory.revertSelection(rawCode: rawCode, selectedText: selectedText)
-        decoder.invalidateCache()
     }
 
     public func forgetSelection(rawCode: String, selectedText: String) {
         userMemory.forgetSelection(rawCode: rawCode, selectedText: selectedText)
-        decoder.invalidateCache()
     }
 
     public func recordSelectionWithFeedback(
@@ -189,7 +179,6 @@ public final class LexiconEngine: InputEngine, @unchecked Sendable {
             precedingText: precedingText,
             appPrior: appPrior
         )
-        decoder.invalidateCache()
     }
 
     public func revertSelectionWithFeedback(
@@ -206,11 +195,9 @@ public final class LexiconEngine: InputEngine, @unchecked Sendable {
             precedingText: precedingText,
             appPrior: appPrior
         )
-        decoder.invalidateCache()
     }
 
     public func observeTopicText(_ text: String) {
         userMemory.observeTopicText(text)
-        decoder.invalidateCache()
     }
 }

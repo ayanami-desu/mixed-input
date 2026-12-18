@@ -3,171 +3,32 @@ import XCTest
 @testable import MixedCore
 
 final class DistributionAuditRegressionTests: XCTestCase {
-    // MARK: - Helpers
-
-    private final class RecordingFeedbackEngine: InputEngine, @unchecked Sendable {
-        let lock = NSLock()
-        let identity: UInt
-        let delayMs: Int
-        let map: [String: [Candidate]]
-        var decodeGate: DispatchSemaphore?
-        var decodeEntered = DispatchSemaphore(value: 0)
-        var feedbackCalls: [(rawCode: String, chosenText: String, skipped: [String])] = []
-
-        init(identity: UInt = 1, delayMs: Int = 0, map: [String: [Candidate]]) {
-            self.identity = identity
-            self.delayMs = delayMs
-            self.map = map
-        }
-
-        var cacheVersion: EngineCacheVersion? {
-            EngineCacheVersion(engineIdentity: identity, memoryVersion: 1, lexiconVersion: 1)
-        }
-
-        func decode(rawCode: String, context: TypingContext, limit: Int) -> [Candidate] {
-            decode(rawCode: rawCode, context: context, limit: limit, includePrefixes: false)
-        }
-
-        func decode(rawCode: String, context: TypingContext, limit: Int, includePrefixes: Bool) -> [Candidate] {
-            decodeEntered.signal()
-            if let gate = decodeGate {
-                _ = gate.wait(timeout: .now() + 2.0)
-            }
-            if delayMs > 0 {
-                Thread.sleep(forTimeInterval: Double(delayMs) / 1000.0)
-            }
-            if let cands = map[rawCode] {
-                return Array(cands.prefix(limit))
-            }
-            return [
-                Candidate(
-                    text: rawCode,
-                    rawCode: rawCode,
-                    score: 0.0,
-                    source: .lexicon,
-                    segments: [DecodedSegment(rawSlice: rawCode, text: rawCode, isEnglish: true)],
-                    consumedCodeLength: rawCode.count
-                )
-            ]
-        }
-
-        func recordSelection(rawCode: String, selectedText: String) {
-            lock.withLock {
-                feedbackCalls.append((rawCode, selectedText, []))
-            }
-        }
-
-        func recordSelectionWithFeedback(
-            rawCode: String,
-            chosenText: String,
-            skippedTopTexts: [String],
-            precedingText: String,
-            appPrior: AppLanguagePrior
-        ) {
-            lock.withLock {
-                feedbackCalls.append((rawCode, chosenText, skippedTopTexts))
-            }
-        }
-    }
-
-    private func makeCand(_ text: String, rawCode: String, consumed: Int? = nil, isEnglish: Bool = false) -> Candidate {
-        Candidate(
-            text: text,
-            rawCode: rawCode,
-            score: 0.0,
-            source: .lexicon,
-            segments: [DecodedSegment(rawSlice: rawCode, text: text, isEnglish: isEnglish)],
-            consumedCodeLength: consumed ?? rawCode.count
-        )
-    }
-
-    // MARK: - 1. Punctuation Double-Tap Safety After Cursor Move
-
     // MARK: - 1. No-Op Navigation Key Publishes Fresh Candidates After Async Decode
 
     func testNoOpUpArrowAfterAsyncDecodePublishesFreshPanelForWYSIWYG() {
-        let slowEngine = RecordingFeedbackEngine(
-            delayMs: 25,
-            map: [
-                "n": [makeCand("你", rawCode: "n"), makeCand("拟", rawCode: "n")],
-            ]
-        )
-        let host = InputSessionHost(settings: AppSettingsSnapshot(), engineProvider: { slowEngine })
-        let sid = "noop-up-wysiwyg"
+        for (sid, delayMs, sleepBeforeUp) in [("noop-up-wysiwyg", 25, 0.0), ("noop-up-post-complete", 20, 0.05)] {
+            let slowEngine = StubInputEngine(
+                identity: 1,
+                delayMs: delayMs,
+                map: ["n": [makeCandidate("你", rawCode: "n"), makeCandidate("拟", rawCode: "n")]]
+            )
+            let driver = SessionDriver(host: InputSessionHost(settings: AppSettingsSnapshot(), engineProvider: { slowEngine }), sessionID: sid)
 
-        // Key 1 ('n') exceeds fast budget -> returns candidatesPending=true (no candidatePanel yet).
-        let r1 = host.handleKeyEvent(ShellKeyEvent(
-            sessionID: sid,
-            generation: 1,
-            sequence: 1,
-            kind: .keyDown,
-            keyCode: 0,
-            characters: "n",
-            charactersIgnoringModifiers: "n"
-        ))
-        XCTAssertTrue(r1.candidatesPending)
-        XCTAssertNil(r1.candidatePanel)
+            let r1 = driver.sendKey(chars: "n")
+            XCTAssertTrue(r1.candidatesPending)
+            XCTAssertNil(r1.candidatePanel)
 
-        // Key 2 (Up arrow at index 0: no selection change!) arrives before shell paints async panel.
-        let r2 = host.handleKeyEvent(ShellKeyEvent(
-            sessionID: sid,
-            generation: 1,
-            sequence: 2,
-            kind: .keyDown,
-            keyCode: 126
-        ))
-        XCTAssertTrue(r2.consumed)
-        XCTAssertEqual(r2.panelVersion, 2)
-        XCTAssertEqual(r2.candidatePanel?.candidates, ["你", "拟"])
-        XCTAssertEqual(r2.candidatePanel?.selectedIndex, 0)
+            if sleepBeforeUp > 0 { Thread.sleep(forTimeInterval: sleepBeforeUp) }
 
-        // Space commits the exact candidate shown in r2's panel.
-        let space = host.handleKeyEvent(ShellKeyEvent(
-            sessionID: sid,
-            generation: 1,
-            sequence: 3,
-            kind: .keyDown,
-            keyCode: 49,
-            characters: " ",
-            charactersIgnoringModifiers: " "
-        ))
-        XCTAssertEqual(space.commits, [CommitTextAction(text: "你")])
-    }
+            let r2 = driver.sendKey(keyCode: 126)
+            XCTAssertTrue(r2.consumed)
+            XCTAssertEqual(r2.panelVersion, 2)
+            XCTAssertEqual(r2.candidatePanel?.candidates, ["你", "拟"])
+            XCTAssertEqual(r2.candidatePanel?.selectedIndex, 0)
 
-    func testNoOpUpArrowPublishesPanelEvenIfAsyncDecodeCompletedJustBeforeKeyArrived() {
-        let slowEngine = RecordingFeedbackEngine(
-            delayMs: 20,
-            map: [
-                "n": [makeCand("你", rawCode: "n"), makeCand("拟", rawCode: "n")],
-            ]
-        )
-        let host = InputSessionHost(settings: AppSettingsSnapshot(), engineProvider: { slowEngine })
-        let sid = "noop-up-post-complete"
-
-        let r1 = host.handleKeyEvent(ShellKeyEvent(
-            sessionID: sid,
-            generation: 1,
-            sequence: 1,
-            kind: .keyDown,
-            keyCode: 0,
-            characters: "n",
-            charactersIgnoringModifiers: "n"
-        ))
-        XCTAssertTrue(r1.candidatesPending)
-
-        // Let decode finish on decodeQueue, simulating the window before shell's MainActor paints awaitCandidates.
-        Thread.sleep(forTimeInterval: 0.05)
-
-        let r2 = host.handleKeyEvent(ShellKeyEvent(
-            sessionID: sid,
-            generation: 1,
-            sequence: 2,
-            kind: .keyDown,
-            keyCode: 126
-        ))
-        XCTAssertTrue(r2.consumed)
-        XCTAssertEqual(r2.candidatePanel?.candidates, ["你", "拟"])
-        XCTAssertEqual(r2.panelVersion, 2)
+            let space = driver.sendKey(keyCode: 49, chars: " ")
+            XCTAssertEqual(space.commits, [CommitTextAction(text: "你")])
+        }
     }
 
     // MARK: - 3. Segmented Commit Never Learns Fallback Segments or Phrases Containing Them
@@ -177,8 +38,8 @@ final class DistributionAuditRegressionTests: XCTestCase {
         do {
             var session = CompositionSession()
             for ch in "nihc" { session.append(ch) }
-            let seg1 = makeCand("ni", rawCode: "ni", consumed: 2, isEnglish: true)
-            let seg2 = makeCand("好", rawCode: "hc", consumed: 2)
+            let seg1 = makeCandidate("ni", rawCode: "ni", isEnglish: true, consumedCodeLength: 2)
+            let seg2 = makeCandidate("好", rawCode: "hc", consumedCodeLength: 2)
             let p1 = session.select(candidate: seg1, skipLearning: true)
             if case .partialLocked = p1 {} else { return XCTFail("Expected partial lock") }
             guard case .committed(let result) = session.select(candidate: seg2, skipLearning: false) else {
@@ -193,8 +54,8 @@ final class DistributionAuditRegressionTests: XCTestCase {
         do {
             var session = CompositionSession()
             for ch in "nihc" { session.append(ch) }
-            let seg1 = makeCand("你", rawCode: "ni", consumed: 2)
-            let seg2 = makeCand("hc", rawCode: "hc", consumed: 2, isEnglish: true)
+            let seg1 = makeCandidate("你", rawCode: "ni", consumedCodeLength: 2)
+            let seg2 = makeCandidate("hc", rawCode: "hc", isEnglish: true, consumedCodeLength: 2)
             _ = session.select(candidate: seg1, skipLearning: false)
             guard case .committed(let result) = session.select(candidate: seg2, skipLearning: true) else {
                 return XCTFail("Expected commit")
@@ -208,8 +69,8 @@ final class DistributionAuditRegressionTests: XCTestCase {
         do {
             var session = CompositionSession()
             for ch in "nihc" { session.append(ch) }
-            let seg1 = makeCand("你", rawCode: "ni", consumed: 2)
-            let seg2 = makeCand("好", rawCode: "hc", consumed: 2)
+            let seg1 = makeCandidate("你", rawCode: "ni", consumedCodeLength: 2)
+            let seg2 = makeCandidate("好", rawCode: "hc", consumedCodeLength: 2)
             _ = session.select(candidate: seg1, skipLearning: false)
             guard case .committed(let result) = session.select(candidate: seg2, skipLearning: false) else {
                 return XCTFail("Expected commit")
@@ -223,37 +84,25 @@ final class DistributionAuditRegressionTests: XCTestCase {
         // then second segment decodes normally -> feedback recorder must NOT see fallback segment or combined phrase.
         do {
             let gate = DispatchSemaphore(value: 0)
-            let engine = RecordingFeedbackEngine(
+            let engine = StubInputEngine(
+                identity: 1,
                 map: [
-                    "nihc": [makeCand("你", rawCode: "ni", consumed: 2), makeCand("你好", rawCode: "nihc", consumed: 4)],
-                    "ni": [makeCand("你", rawCode: "ni", consumed: 2)],
-                    "hc": [makeCand("好", rawCode: "hc", consumed: 2)],
+                    "nihc": [makeCandidate("你", rawCode: "ni", consumedCodeLength: 2), makeCandidate("你好", rawCode: "nihc", consumedCodeLength: 4)],
+                    "ni": [makeCandidate("你", rawCode: "ni", consumedCodeLength: 2)],
+                    "hc": [makeCandidate("好", rawCode: "hc", consumedCodeLength: 2)],
                 ]
             )
             // First decode stalls >120ms so barrier times out into fallbackOnly; then release gate for clean 2nd step.
             engine.decodeGate = gate
-            let host = InputSessionHost(settings: AppSettingsSnapshot(), engineProvider: { engine })
-            let sid = "fallback-seg-host"
-            var seq: UInt64 = 0
-            for ch in "ni" {
-                seq += 1
-                _ = host.handleKeyEvent(ShellKeyEvent(
-                    sessionID: sid, generation: 1, sequence: seq, kind: .keyDown, keyCode: 0,
-                    characters: String(ch), charactersIgnoringModifiers: String(ch)
-                ))
-            }
+            let driver = SessionDriver(host: InputSessionHost(settings: AppSettingsSnapshot(), engineProvider: { engine }), sessionID: "fallback-seg-host")
+            for ch in "ni" { _ = driver.sendKey(chars: String(ch)) }
             XCTAssertEqual(engine.decodeEntered.wait(timeout: .now() + 1.0), .success)
             // Space waits 120ms barrier, times out -> commits raw fallback "ni" with isFallbackOnly=true!
-            seq += 1
-            let spaceResp = host.handleKeyEvent(ShellKeyEvent(
-                sessionID: sid, generation: 1, sequence: seq, kind: .keyDown, keyCode: 49,
-                characters: " ", charactersIgnoringModifiers: " "
-            ))
+            let spaceResp = driver.sendKey(keyCode: 49, chars: " ")
             gate.signal()
             gate.signal()
             XCTAssertEqual(spaceResp.commits, [CommitTextAction(text: "ni")])
-            let recorded = engine.lock.withLock { engine.feedbackCalls }
-            XCTAssertTrue(recorded.isEmpty, "Fallback-only commit must never record feedback into UserMemory")
+            XCTAssertTrue(engine.recordedFeedbacks.isEmpty, "Fallback-only commit must never record feedback into UserMemory")
         }
     }
 
@@ -261,44 +110,34 @@ final class DistributionAuditRegressionTests: XCTestCase {
 
     func testEngineSwitchEpochRejectsInFlightOldEngineResults() {
         let gateA = DispatchSemaphore(value: 0)
-        let engineA = RecordingFeedbackEngine(
+        let engineA = StubInputEngine(
             identity: 100,
             map: [
-                "n": [makeCand("旧引擎A", rawCode: "n")],
-                "ni": [makeCand("旧引擎A2", rawCode: "ni")],
+                "n": [makeCandidate("旧引擎A", rawCode: "n")],
+                "ni": [makeCandidate("旧引擎A2", rawCode: "ni")],
             ]
         )
         engineA.decodeGate = gateA
 
-        let engineB = RecordingFeedbackEngine(
+        let engineB = StubInputEngine(
             identity: 200,
             map: [
-                "n": [makeCand("新引擎B", rawCode: "n")],
-                "ni": [makeCand("新引擎B2", rawCode: "ni")],
+                "n": [makeCandidate("新引擎B", rawCode: "n")],
+                "ni": [makeCandidate("新引擎B2", rawCode: "ni")],
             ]
         )
 
-        final class EngineBox: @unchecked Sendable {
-            private let lock = NSLock()
-            private var current: any InputEngine
-            init(_ initial: any InputEngine) { current = initial }
-            func get() -> any InputEngine { lock.withLock { current } }
-            func set(_ next: any InputEngine) { lock.withLock { current = next } }
-        }
-        let box = EngineBox(engineA)
-        let host = InputSessionHost(settings: AppSettingsSnapshot(), engineProvider: { box.get() })
-        let sid = "epoch-switch"
+        let box = LockedBox<any InputEngine>(engineA)
+        let host = InputSessionHost(settings: AppSettingsSnapshot(), engineProvider: { box.value })
+        let driver = SessionDriver(host: host, sessionID: "epoch-switch")
 
         // Start decode on Engine A (blocks on gateA).
-        let r1 = host.handleKeyEvent(ShellKeyEvent(
-            sessionID: sid, generation: 1, sequence: 1, kind: .keyDown, keyCode: 0,
-            characters: "n", charactersIgnoringModifiers: "n"
-        ))
+        let r1 = driver.sendKey(chars: "n")
         XCTAssertTrue(r1.candidatesPending)
         XCTAssertEqual(engineA.decodeEntered.wait(timeout: .now() + 1.0), .success)
 
         // Switch active engine to B and invalidate cache (bumps engineEpoch).
-        box.set(engineB)
+        box.value = engineB
         host.invalidateCache()
 
         // Release Engine A -> its late completion MUST NOT populate cache, panel, or lastKnownEngine!
@@ -306,24 +145,15 @@ final class DistributionAuditRegressionTests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.03)
 
         // Type 'i' -> should decode on Engine B.
-        let r2 = host.handleKeyEvent(ShellKeyEvent(
-            sessionID: sid, generation: 1, sequence: 2, kind: .keyDown, keyCode: 0,
-            characters: "i", charactersIgnoringModifiers: "i"
-        ))
+        let r2 = driver.sendKey(chars: "i")
         XCTAssertEqual(r2.candidatePanel?.candidates, ["新引擎B2"])
 
         // Backspace back to 'n' -> must NEVER hit Engine A's stale cached "旧引擎A"!
-        let bs = host.handleKeyEvent(ShellKeyEvent(
-            sessionID: sid, generation: 1, sequence: 3, kind: .keyDown, keyCode: 51,
-            characters: "\u{7F}"
-        ))
+        let bs = driver.sendKey(keyCode: 51, chars: "\u{7F}")
         XCTAssertEqual(bs.candidatePanel?.candidates, ["新引擎B"])
 
         // Space commits Engine B's candidate.
-        let commit = host.handleKeyEvent(ShellKeyEvent(
-            sessionID: sid, generation: 1, sequence: 4, kind: .keyDown, keyCode: 49,
-            characters: " ", charactersIgnoringModifiers: " "
-        ))
+        let commit = driver.sendKey(keyCode: 49, chars: " ")
         XCTAssertEqual(commit.commits, [CommitTextAction(text: "新引擎B")])
     }
 
@@ -373,9 +203,7 @@ final class DistributionAuditRegressionTests: XCTestCase {
         XCTAssertEqual(roundTrip, full)
 
         // Verify bundleDigest12 matches manifest.json SHA-256 prefix
-        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("mixed-digest-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let tmpDir = try makeTempDir("mixed-digest")
         let manifestURL = tmpDir.appendingPathComponent("manifest.json")
         try Data("{\"schemaVersion\":1}".utf8).write(to: manifestURL)
         let expected = ModelAssetManifest.sha256Hex(of: manifestURL).map { String($0.prefix(12)) }
@@ -432,9 +260,8 @@ final class DistributionAuditRegressionTests: XCTestCase {
     // MARK: - 8. ContextProvider Authoritative IMK Sync & Expired Buffer Protection
 
     func testContextProviderSyncsAuthoritativeIMKAndDoesNotResurrectExpiredBuffer() {
-        final class FakeClock: @unchecked Sendable { var now: TimeInterval = 2_000.0 }
-        let clock = FakeClock()
-        let provider = ContextProvider(maxLength: 64, sessionTimeoutSeconds: 15.0, nowProvider: { clock.now })
+        let clock = LockedBox<TimeInterval>(2_000.0)
+        let provider = ContextProvider(maxLength: 64, sessionTimeoutSeconds: 15.0, nowProvider: { clock.value })
 
         // 1. Seed old fallback buffer, then IMK returns authoritative new context -> subsequent IMK failure must NOT bring back old text.
         provider.appendCommittedText("旧前文", bundleID: "com.test.App")
@@ -444,13 +271,13 @@ final class DistributionAuditRegressionTests: XCTestCase {
         XCTAssertEqual(afterFail.precedingText, "真实新前文")
 
         // 2. After idle timeout expires, appendCommittedText must clear expired text before appending (never resurrect).
-        clock.now += 20.0
+        clock.value += 20.0
         provider.appendCommittedText("新句", bundleID: "com.test.App")
         let afterAppend = provider.captureContext(bundleIDOverride: "com.test.App", imkPrecedingReader: { nil })
         XCTAssertEqual(afterAppend.precedingText, "新句")
 
         // 3. After idle timeout expires, deleteLastCharacters must NOT resurrect old text or refresh its timestamp.
-        clock.now += 20.0
+        clock.value += 20.0
         provider.deleteLastCharacters(1)
         let afterDelete = provider.captureContext(bundleIDOverride: "com.test.App", imkPrecedingReader: { nil })
         XCTAssertEqual(afterDelete.precedingText, "")
@@ -490,9 +317,7 @@ final class DistributionAuditRegressionTests: XCTestCase {
     #if os(macOS)
     func testNeuralModelInstallerEndToEndAtomicInstallAndDownloadController() throws {
         let fm = FileManager.default
-        let tmp = fm.temporaryDirectory.appendingPathComponent("mixed-installer-test-\(UUID().uuidString)", isDirectory: true)
-        try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
-        defer { try? fm.removeItem(at: tmp) }
+        let tmp = try makeTempDir("mixed-installer-test")
 
         // Build a synthetic valid neural bundle with real manifest.json checksums
         let bundleRoot = tmp.appendingPathComponent("stage/neural", isDirectory: true)
@@ -544,15 +369,7 @@ final class DistributionAuditRegressionTests: XCTestCase {
 
         // Full streaming download controller via file:// URL + auto .sha256 verification
         let doneSem = DispatchSemaphore(value: 0)
-        final class ResultHolder: @unchecked Sendable {
-            private let lock = NSLock()
-            private var _stage: ModelInstallStage = .idle
-            var stage: ModelInstallStage {
-                get { lock.withLock { _stage } }
-                set { lock.withLock { _stage = newValue } }
-            }
-        }
-        let holder = ResultHolder()
+        let holder = LockedBox<ModelInstallStage>(.idle)
         let controller = NeuralModelDownloadController()
         controller.start(
             urlString: archiveURL.absoluteString,
@@ -561,21 +378,21 @@ final class DistributionAuditRegressionTests: XCTestCase {
         ) { stage in
             switch stage {
             case .completed, .failed, .cancelled:
-                holder.stage = stage
+                holder.value = stage
                 doneSem.signal()
             default:
                 break
             }
         }
         XCTAssertEqual(doneSem.wait(timeout: .now() + 10.0), .success)
-        if case .completed(let info, let liveReloaded) = holder.stage {
+        if case .completed(let info, let liveReloaded) = holder.value {
             XCTAssertTrue(info.isInstalled)
             XCTAssertTrue(info.hasRescorer)
             XCTAssertFalse(liveReloaded)
             XCTAssertEqual(info.decoderVersion, "test-dec-v1")
             XCTAssertEqual(info.rescorerVersion, "test-resc-v1")
         } else {
-            XCTFail("Expected .completed, got \(holder.stage)")
+            XCTFail("Expected .completed, got \(holder.value)")
         }
 
         // Unmanaged directory must still exist untouched

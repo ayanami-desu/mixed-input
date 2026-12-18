@@ -46,7 +46,6 @@ func run() throws {
     let enableNeuralFuzzy = !noAllFuzzy && !args.contains("--no-neural-fuzzy")
 
     let opts = BenchCLIOptions(
-        mode: mode,
         lexiconBinPath: lexiconBinPath,
         schemePath: schemePath,
         datasetPath: datasetPath,

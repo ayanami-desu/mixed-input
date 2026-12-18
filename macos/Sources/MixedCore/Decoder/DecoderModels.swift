@@ -24,10 +24,6 @@ public struct DecodedSegment: Sendable, Equatable, Codable {
         self.isWorkspaceSafe = isWorkspaceSafe
     }
 
-    private enum CodingKeys: String, CodingKey {
-        case rawSlice, text, isEnglish, isProperNoun, isUserHotword, isWorkspaceSafe
-    }
-
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.rawSlice = try c.decode(String.self, forKey: .rawSlice)

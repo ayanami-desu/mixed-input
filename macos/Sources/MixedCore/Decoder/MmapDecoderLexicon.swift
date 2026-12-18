@@ -83,10 +83,6 @@ public final class MmapDecoderLexicon: @unchecked Sendable {
         return MmapDecoderLexicon(storage: builtData as NSData, expectedSourceSHA256: shaBytes)
     }
 
-    public convenience init?(mappedURL: URL) {
-        self.init(mappedURL: mappedURL, expectedSourceSHA256: nil)
-    }
-
     private convenience init?(mappedURL: URL, expectedSourceSHA256: [UInt8]?) {
         guard let nsData = try? NSData(contentsOf: mappedURL, options: .mappedIfSafe),
               nsData.length >= Self.headerSize else {

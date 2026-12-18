@@ -237,6 +237,55 @@ public final class UserMemory: @unchecked Sendable {
 
     /// Record a committed selection with implicit negative feedback, bigram/app-scope isolation,
     /// single-char anti-poisoning guards, and immediate sliding topic cache update.
+    private struct FeedbackPlan {
+        let key: String
+        let chosen: String
+        let appScope: String
+        let prevToken: String
+        let uniqueSkipped: [String]
+        let isScopedShortEnAcronym: Bool
+        let shouldUpdateUnconditioned: Bool
+        let appMax: Double
+        let appStep: Double
+        let globalMax: Double
+        let globalStep: Double
+    }
+
+    private func makeFeedbackPlan(
+        rawCode: String,
+        chosenText: String,
+        skippedTopTexts: [String],
+        precedingText: String,
+        appPrior: AppLanguagePrior
+    ) -> FeedbackPlan? {
+        guard let (key, chosen) = Self.normalizedPair(rawCode, chosenText) else { return nil }
+        let uniqueSkipped = Self.deduplicatedSkipped(skippedTopTexts, excluding: chosen)
+        let isScoped = Self.isAppScopedSelection(rawCode: key, text: chosen, skippedTexts: uniqueSkipped, appPrior: appPrior)
+        let isSingle = Self.isSingleCharChineseCode(rawCode: key, text: chosen)
+        let isTwoCharSingle = Self.isTwoCharSingleChineseCode(rawCode: key, text: chosen)
+        let appMax = isTwoCharSingle ? min(config.maxPositiveMargin, Self.maxTwoCharSingleUnconditionedAppMargin)
+            : (isSingle ? min(config.maxPositiveMargin, Self.maxSingleCharUnconditionedAppMargin) : config.maxPositiveMargin)
+        let appStep = isTwoCharSingle
+            ? min(config.positiveStepEta, 0.25)
+            : (isScoped && !uniqueSkipped.isEmpty ? min(appMax, config.positiveStepEta * 1.5) : config.positiveStepEta)
+        let globalMax = isTwoCharSingle ? min(config.maxGlobalPositiveMargin, Self.maxTwoCharSingleUnconditionedGlobalMargin)
+            : (isSingle ? min(config.maxGlobalPositiveMargin, Self.maxSingleCharUnconditionedGlobalMargin) : config.maxGlobalPositiveMargin)
+        let globalStep = isTwoCharSingle ? min(config.positiveStepEta, 0.20) : config.positiveStepEta
+        return FeedbackPlan(
+            key: key,
+            chosen: chosen,
+            appScope: Self.scopeKey(for: appPrior),
+            prevToken: Self.extractPrevToken(from: precedingText),
+            uniqueSkipped: uniqueSkipped,
+            isScopedShortEnAcronym: isScoped,
+            shouldUpdateUnconditioned: !isSingle || !uniqueSkipped.isEmpty,
+            appMax: appMax,
+            appStep: appStep,
+            globalMax: globalMax,
+            globalStep: globalStep
+        )
+    }
+
     public func recordSelectionWithFeedback(
         rawCode: String,
         chosenText: String,
@@ -245,20 +294,10 @@ public final class UserMemory: @unchecked Sendable {
         appPrior: AppLanguagePrior = .balanced,
         now: Date? = nil
     ) {
-        guard let (key, chosen) = Self.normalizedPair(rawCode, chosenText) else { return }
-        let appScope = Self.scopeKey(for: appPrior)
-        let prevToken = Self.extractPrevToken(from: precedingText)
-        let uniqueSkipped = Self.deduplicatedSkipped(skippedTopTexts, excluding: chosen)
-        let isScopedShortEnAcronym = Self.isAppScopedSelection(
-            rawCode: key,
-            text: chosen,
-            skippedTexts: uniqueSkipped,
-            appPrior: appPrior
-        )
-
-        let isSingleCharCn = Self.isSingleCharChineseCode(rawCode: key, text: chosen)
-        let isTwoCharSingleCn = Self.isTwoCharSingleChineseCode(rawCode: key, text: chosen)
-        let shouldUpdateUnconditioned = !isSingleCharCn || !uniqueSkipped.isEmpty
+        guard let plan = makeFeedbackPlan(
+            rawCode: rawCode, chosenText: chosenText, skippedTopTexts: skippedTopTexts,
+            precedingText: precedingText, appPrior: appPrior
+        ) else { return }
 
         var ops: [SQLitePersistenceEngine.WriteOp] = []
         mutationLock.withLock {
@@ -266,44 +305,33 @@ public final class UserMemory: @unchecked Sendable {
             let nowTs = Int64(effectiveNow.timeIntervalSince1970)
             let topicTs = effectiveNow.timeIntervalSince1970
 
-            if !isScopedShortEnAcronym {
-                applyUserFreqSelectionLocked(rawCode: key, text: chosen, timestamp: nowTs, ops: &ops)
+            if !plan.isScopedShortEnAcronym {
+                applyUserFreqSelectionLocked(rawCode: plan.key, text: plan.chosen, timestamp: nowTs, ops: &ops)
             }
-
-            if shouldUpdateUnconditioned {
-                let appMax = isTwoCharSingleCn ? min(config.maxPositiveMargin, Self.maxTwoCharSingleUnconditionedAppMargin)
-                    : (isSingleCharCn ? min(config.maxPositiveMargin, Self.maxSingleCharUnconditionedAppMargin) : config.maxPositiveMargin)
-                let appStep = isTwoCharSingleCn
-                    ? min(config.positiveStepEta, 0.25)
-                    : (isScopedShortEnAcronym && !uniqueSkipped.isEmpty ? min(appMax, config.positiveStepEta * 1.5) : config.positiveStepEta)
-                let appKey = UserMemorySnapshot.MarginKey(appScope: appScope, prevToken: "", rawCode: key, text: chosen)
-                ops.append(.upsertMargin(appKey, applyMarginDeltaLocked(for: appKey, delta: appStep, countDelta: 1, maxMargin: appMax, nowTs: nowTs)))
+            if plan.shouldUpdateUnconditioned {
+                let appKey = UserMemorySnapshot.MarginKey(appScope: plan.appScope, prevToken: "", rawCode: plan.key, text: plan.chosen)
+                ops.append(.upsertMargin(appKey, applyMarginDeltaLocked(for: appKey, delta: plan.appStep, countDelta: 1, maxMargin: plan.appMax, nowTs: nowTs)))
             }
-            if !prevToken.isEmpty {
-                let bigramKey = UserMemorySnapshot.MarginKey(appScope: appScope, prevToken: prevToken, rawCode: key, text: chosen)
+            if !plan.prevToken.isEmpty {
+                let bigramKey = UserMemorySnapshot.MarginKey(appScope: plan.appScope, prevToken: plan.prevToken, rawCode: plan.key, text: plan.chosen)
                 ops.append(.upsertMargin(bigramKey, applyMarginDeltaLocked(for: bigramKey, delta: config.positiveStepEta, countDelta: 1, maxMargin: config.maxPositiveMargin, nowTs: nowTs)))
             }
-            if !isScopedShortEnAcronym && shouldUpdateUnconditioned {
-                let globalMax = isTwoCharSingleCn ? min(config.maxGlobalPositiveMargin, Self.maxTwoCharSingleUnconditionedGlobalMargin)
-                    : (isSingleCharCn ? min(config.maxGlobalPositiveMargin, Self.maxSingleCharUnconditionedGlobalMargin) : config.maxGlobalPositiveMargin)
-                let globalStep = isTwoCharSingleCn ? min(config.positiveStepEta, 0.20) : config.positiveStepEta
-                let globalKey = UserMemorySnapshot.MarginKey(appScope: Self.globalScope, prevToken: "", rawCode: key, text: chosen)
-                ops.append(.upsertMargin(globalKey, applyMarginDeltaLocked(for: globalKey, delta: globalStep, countDelta: 1, maxMargin: globalMax, nowTs: nowTs)))
+            if !plan.isScopedShortEnAcronym && plan.shouldUpdateUnconditioned {
+                let globalKey = UserMemorySnapshot.MarginKey(appScope: Self.globalScope, prevToken: "", rawCode: plan.key, text: plan.chosen)
+                ops.append(.upsertMargin(globalKey, applyMarginDeltaLocked(for: globalKey, delta: plan.globalStep, countDelta: 1, maxMargin: plan.globalMax, nowTs: nowTs)))
             }
-
-            for skipped in uniqueSkipped {
-                if !Self.isTwoCharSingleChineseCode(rawCode: key, text: skipped) {
-                    let skipAppKey = UserMemorySnapshot.MarginKey(appScope: appScope, prevToken: "", rawCode: key, text: skipped)
+            for skipped in plan.uniqueSkipped {
+                if !Self.isTwoCharSingleChineseCode(rawCode: plan.key, text: skipped) {
+                    let skipAppKey = UserMemorySnapshot.MarginKey(appScope: plan.appScope, prevToken: "", rawCode: plan.key, text: skipped)
                     ops.append(.upsertMargin(skipAppKey, applyMarginDeltaLocked(for: skipAppKey, delta: -config.negativeStepEta, countDelta: 0, maxMargin: config.maxPositiveMargin, nowTs: nowTs)))
                 }
-                if !prevToken.isEmpty {
-                    let skipBigramKey = UserMemorySnapshot.MarginKey(appScope: appScope, prevToken: prevToken, rawCode: key, text: skipped)
+                if !plan.prevToken.isEmpty {
+                    let skipBigramKey = UserMemorySnapshot.MarginKey(appScope: plan.appScope, prevToken: plan.prevToken, rawCode: plan.key, text: skipped)
                     ops.append(.upsertMargin(skipBigramKey, applyMarginDeltaLocked(for: skipBigramKey, delta: -config.negativeStepEta, countDelta: 0, maxMargin: config.maxPositiveMargin, nowTs: nowTs)))
                 }
             }
-
-            if !isScopedShortEnAcronym {
-                let topicTokens = Self.extractTopicTokens(from: chosen)
+            if !plan.isScopedShortEnAcronym {
+                let topicTokens = Self.extractTopicTokens(from: plan.chosen)
                 if !topicTokens.isEmpty {
                     pruneExpiredTopicsLocked(nowTs: topicTs)
                     for token in topicTokens { appendTopicTokenLocked(key: token.key, weight: token.weight, timestamp: topicTs) }
@@ -322,49 +350,33 @@ public final class UserMemory: @unchecked Sendable {
         precedingText: String = "",
         appPrior: AppLanguagePrior = .balanced
     ) {
-        guard let (key, chosen) = Self.normalizedPair(rawCode, chosenText) else { return }
-        let appScope = Self.scopeKey(for: appPrior)
-        let prevToken = Self.extractPrevToken(from: precedingText)
-        let uniqueSkipped = Self.deduplicatedSkipped(skippedTopTexts, excluding: chosen)
-        let isScopedShortEnAcronym = Self.isAppScopedSelection(
-            rawCode: key,
-            text: chosen,
-            skippedTexts: uniqueSkipped,
-            appPrior: appPrior
-        )
-
-        let isSingleCharCn = Self.isSingleCharChineseCode(rawCode: key, text: chosen)
-        let isTwoCharSingleCn = Self.isTwoCharSingleChineseCode(rawCode: key, text: chosen)
-        let shouldRevertUnconditioned = !isSingleCharCn || !uniqueSkipped.isEmpty
+        guard let plan = makeFeedbackPlan(
+            rawCode: rawCode, chosenText: chosenText, skippedTopTexts: skippedTopTexts,
+            precedingText: precedingText, appPrior: appPrior
+        ) else { return }
 
         var ops: [SQLitePersistenceEngine.WriteOp] = []
         mutationLock.withLock {
-            if !isScopedShortEnAcronym { revertUserFreqSelectionLocked(rawCode: key, text: chosen, ops: &ops) }
-            if shouldRevertUnconditioned {
-                let appMax = isTwoCharSingleCn ? min(config.maxPositiveMargin, Self.maxTwoCharSingleUnconditionedAppMargin)
-                    : (isSingleCharCn ? min(config.maxPositiveMargin, Self.maxSingleCharUnconditionedAppMargin) : config.maxPositiveMargin)
-                let appStep = isTwoCharSingleCn
-                    ? min(config.positiveStepEta, 0.25)
-                    : (isScopedShortEnAcronym && !uniqueSkipped.isEmpty ? min(appMax, config.positiveStepEta * 1.5) : config.positiveStepEta)
-                revertMarginLocked(for: UserMemorySnapshot.MarginKey(appScope: appScope, prevToken: "", rawCode: key, text: chosen), delta: -appStep, countDelta: -1, ops: &ops)
+            if !plan.isScopedShortEnAcronym { revertUserFreqSelectionLocked(rawCode: plan.key, text: plan.chosen, ops: &ops) }
+            if plan.shouldUpdateUnconditioned {
+                revertMarginLocked(for: UserMemorySnapshot.MarginKey(appScope: plan.appScope, prevToken: "", rawCode: plan.key, text: plan.chosen), delta: -plan.appStep, countDelta: -1, ops: &ops)
             }
-            if !prevToken.isEmpty {
-                revertMarginLocked(for: UserMemorySnapshot.MarginKey(appScope: appScope, prevToken: prevToken, rawCode: key, text: chosen), delta: -config.positiveStepEta, countDelta: -1, ops: &ops)
+            if !plan.prevToken.isEmpty {
+                revertMarginLocked(for: UserMemorySnapshot.MarginKey(appScope: plan.appScope, prevToken: plan.prevToken, rawCode: plan.key, text: plan.chosen), delta: -config.positiveStepEta, countDelta: -1, ops: &ops)
             }
-            if !isScopedShortEnAcronym && shouldRevertUnconditioned {
-                let globalStep = isTwoCharSingleCn ? min(config.positiveStepEta, 0.20) : config.positiveStepEta
-                revertMarginLocked(for: UserMemorySnapshot.MarginKey(appScope: Self.globalScope, prevToken: "", rawCode: key, text: chosen), delta: -globalStep, countDelta: -1, ops: &ops)
+            if !plan.isScopedShortEnAcronym && plan.shouldUpdateUnconditioned {
+                revertMarginLocked(for: UserMemorySnapshot.MarginKey(appScope: Self.globalScope, prevToken: "", rawCode: plan.key, text: plan.chosen), delta: -plan.globalStep, countDelta: -1, ops: &ops)
             }
-            for skipped in uniqueSkipped {
-                if !Self.isTwoCharSingleChineseCode(rawCode: key, text: skipped) {
-                    revertMarginLocked(for: UserMemorySnapshot.MarginKey(appScope: appScope, prevToken: "", rawCode: key, text: skipped), delta: config.negativeStepEta, countDelta: 0, ops: &ops)
+            for skipped in plan.uniqueSkipped {
+                if !Self.isTwoCharSingleChineseCode(rawCode: plan.key, text: skipped) {
+                    revertMarginLocked(for: UserMemorySnapshot.MarginKey(appScope: plan.appScope, prevToken: "", rawCode: plan.key, text: skipped), delta: config.negativeStepEta, countDelta: 0, ops: &ops)
                 }
-                if !prevToken.isEmpty {
-                    revertMarginLocked(for: UserMemorySnapshot.MarginKey(appScope: appScope, prevToken: prevToken, rawCode: key, text: skipped), delta: config.negativeStepEta, countDelta: 0, ops: &ops)
+                if !plan.prevToken.isEmpty {
+                    revertMarginLocked(for: UserMemorySnapshot.MarginKey(appScope: plan.appScope, prevToken: plan.prevToken, rawCode: plan.key, text: skipped), delta: config.negativeStepEta, countDelta: 0, ops: &ops)
                 }
             }
-            if !isScopedShortEnAcronym {
-                for token in Self.extractTopicTokens(from: chosen) {
+            if !plan.isScopedShortEnAcronym {
+                for token in Self.extractTopicTokens(from: plan.chosen) {
                     removeLatestTopicTokenLocked(key: token.key)
                 }
             }

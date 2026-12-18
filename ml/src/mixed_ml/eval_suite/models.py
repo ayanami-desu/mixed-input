@@ -83,10 +83,6 @@ class StaticSystemMetrics:
         return (self.top1 * 100.0 / self.total) if self.total else 0.0
 
     @property
-    def top5_pct(self) -> float:
-        return (self.top5 * 100.0 / self.total) if self.total else 0.0
-
-    @property
     def fpr_pct(self) -> float:
         return (self.cn_hijack_fp * 100.0 / self.cn_target_total) if self.cn_target_total else 0.0
 
@@ -94,12 +90,6 @@ class StaticSystemMetrics:
     def cn_hijack_ucb95_pct(self) -> Optional[float]:
         ucb = clopper_pearson_upper(self.cn_hijack_fp, self.cn_target_total, alpha=0.05)
         return (ucb * 100.0) if ucb is not None else None
-
-    @property
-    def prefix_reach_pct(self) -> Optional[float]:
-        if self.prefix_reach_hits is None or not self.prefix_reach_total:
-            return None
-        return self.prefix_reach_hits * 100.0 / self.prefix_reach_total
 
 
 def clopper_pearson_upper(failures: int, total: int, alpha: float = 0.05) -> Optional[float]:

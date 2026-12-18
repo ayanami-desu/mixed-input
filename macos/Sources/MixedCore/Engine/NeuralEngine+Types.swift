@@ -78,43 +78,11 @@ extension NeuralEngine {
         let nSpaces: Int
         let cnRatio: Double
         let consumedCodeLength: Int
-        let isTypoRescue: Bool
-        let bypassHijackGuard: Bool
-        let isUserHotword: Bool
-        let isExactUserHotword: Bool
-        let isWorkspaceSafe: Bool
-        let nEdits: UInt8
-
-        init(
-            text: String,
-            decoderScore: Double,
-            lexScore: Double,
-            hasEn: Bool,
-            nSwitches: Int,
-            nSpaces: Int,
-            cnRatio: Double,
-            consumedCodeLength: Int,
-            isTypoRescue: Bool = false,
-            bypassHijackGuard: Bool = false,
-            isUserHotword: Bool = false,
-            isExactUserHotword: Bool = false,
-            isWorkspaceSafe: Bool = false,
-            nEdits: UInt8 = 0
-        ) {
-            self.text = text
-            self.decoderScore = decoderScore
-            self.lexScore = lexScore
-            self.hasEn = hasEn
-            self.nSwitches = nSwitches
-            self.nSpaces = nSpaces
-            self.cnRatio = cnRatio
-            self.consumedCodeLength = consumedCodeLength
-            self.isTypoRescue = isTypoRescue
-            self.bypassHijackGuard = bypassHijackGuard
-            self.isUserHotword = isUserHotword
-            self.isExactUserHotword = isExactUserHotword
-            self.isWorkspaceSafe = isWorkspaceSafe
-            self.nEdits = nEdits
-        }
+        var isTypoRescue: Bool = false
+        var bypassHijackGuard: Bool = false
+        var isUserHotword: Bool = false
+        var isExactUserHotword: Bool = false
+        var isWorkspaceSafe: Bool = false
+        var nEdits: UInt8 = 0
     }
 }

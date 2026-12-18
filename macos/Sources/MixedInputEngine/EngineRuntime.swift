@@ -126,16 +126,7 @@ final class EngineRuntime: @unchecked Sendable {
                 guard let self else { return }
                 let status = self.reloadEngineSync()
                 guard let requestID, !requestID.isEmpty else { return }
-                let reply = EngineReloadNotificationReply(requestID: requestID, status: status)
-                if let data = try? JSONEncoder().encode(reply),
-                   let payload = String(data: data, encoding: .utf8) {
-                    DistributedNotificationCenter.default().postNotificationName(
-                        Notification.Name(MixedInputEngineXPC.reloadResultNotificationName),
-                        object: payload,
-                        userInfo: nil,
-                        deliverImmediately: true
-                    )
-                }
+                Self.postStatusReply(name: MixedInputEngineXPC.reloadResultNotificationName, requestID: requestID, status: status)
             }
         }
 
@@ -152,23 +143,17 @@ final class EngineRuntime: @unchecked Sendable {
             guard !requestID.isEmpty else { return }
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 guard let self else { return }
-                let status = self.status(runProbe: runProbe)
-                let reply = EngineReloadNotificationReply(requestID: requestID, status: status)
-                if let data = try? JSONEncoder().encode(reply),
-                   let payload = String(data: data, encoding: .utf8) {
-                    DistributedNotificationCenter.default().postNotificationName(
-                        Notification.Name(MixedInputEngineXPC.statusResultNotificationName),
-                        object: payload,
-                        userInfo: nil,
-                        deliverImmediately: true
-                    )
-                }
+                Self.postStatusReply(
+                    name: MixedInputEngineXPC.statusResultNotificationName,
+                    requestID: requestID,
+                    status: self.status(runProbe: runProbe)
+                )
             }
         }
 
         // Progressive non-blocking bootstrap:
         // 1) Mount lightweight LexiconEngine immediately (<1 ms) so typing is never blocked even on a cold E5 compile.
-        // 2) Upgrade to Stage-1 Neural Decoder (~1-2 s cold / ~0.1 s warm), then Stage-2 Rescorer in place on lifecycleQueue.
+        // 2) Upgrade to neural decoder (~1-2 s cold / ~0.1 s warm), then rescorer in place on lifecycleQueue.
         let initialFallback = makeFallbackEngineLocked()
         stateLock.withLock {
             activeEngine = initialFallback
@@ -178,13 +163,31 @@ final class EngineRuntime: @unchecked Sendable {
         let fastMs = Double(DispatchTime.now().uptimeNanoseconds &- t0) / 1_000_000.0
         logger.notice("MixedInputEngine fast-ready (pid=\(getpid()), engine=lexicon, ms=\(fastMs, format: .fixed(precision: 1)))")
 
-        // Signal bootstrapGroup now via caller defer? Actually performInitialBootstrap returns right after
-        // scheduling the neural upgrade on lifecycleQueue so waitUntilReady() returns immediately.
+        // Schedule progressive neural upgrade asynchronously so `waitUntilReady()` returns immediately with lexicon fallback.
         lifecycleQueue.async { [weak self] in
             guard let self else { return }
             self.upgradeToNeuralProgressiveLocked(bootStartNs: t0)
             self.refreshWorkspaceAsync()
         }
+    }
+
+    private static func postStatusReply(name: String, requestID: String, status: EngineStatusResponse) {
+        let reply = EngineReloadNotificationReply(requestID: requestID, status: status)
+        guard let data = try? JSONEncoder().encode(reply),
+              let payload = String(data: data, encoding: .utf8) else { return }
+        DistributedNotificationCenter.default().postNotificationName(
+            Notification.Name(name),
+            object: payload,
+            userInfo: nil,
+            deliverImmediately: true
+        )
+    }
+
+    private static func isNeuralAvailable(at neuralDir: URL) -> Bool {
+        let prefs = UserDefaults(suiteName: "io.mixedinput.preferences")
+        let disabled = (prefs?.bool(forKey: "DisableNeuralEngine") ?? false)
+            || UserDefaults.standard.bool(forKey: "DisableNeuralEngine")
+        return !disabled && FileManager.default.fileExists(atPath: neuralDir.appendingPathComponent("decoder.mlmodelc").path)
     }
 
     private func makeFallbackEngineLocked() -> LexiconEngine? {
@@ -205,13 +208,7 @@ final class EngineRuntime: @unchecked Sendable {
         guard let userMemory, let fallbackEngine = makeFallbackEngineLocked() else { return }
         let snap = stateLock.withLock { settings }
         let neuralDir = SettingsStore.neuralModelsDirectoryURL
-        let prefs = UserDefaults(suiteName: "io.mixedinput.preferences")
-        let disableNeural = (prefs?.bool(forKey: "DisableNeuralEngine") ?? false)
-            || UserDefaults.standard.bool(forKey: "DisableNeuralEngine")
-        let hasNeuralDecoder = FileManager.default.fileExists(
-            atPath: neuralDir.appendingPathComponent("decoder.mlmodelc").path
-        )
-        guard !disableNeural, hasNeuralDecoder else {
+        guard Self.isNeuralAvailable(at: neuralDir) else {
             let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds &- bootStartNs) / 1_000_000.0
             logger.notice("MixedInputEngine bootstrapped (pid=\(getpid()), engine=lexicon, ms=\(elapsedMs, format: .fixed(precision: 1)))")
             return
@@ -317,32 +314,15 @@ final class EngineRuntime: @unchecked Sendable {
     }
 
     private func rebuildEngineLocked() {
-        guard let scheme, let lexicon, let userMemory else { return }
+        guard let userMemory, let fallbackEngine = makeFallbackEngineLocked() else { return }
         let snap = stateLock.withLock { settings }
-        let formatter = MixedTextFormatter(settings: snap.formattingSettings)
-
         let neuralDir = SettingsStore.neuralModelsDirectoryURL
-        let prefs = UserDefaults(suiteName: "io.mixedinput.preferences")
-        let disableNeural = (prefs?.bool(forKey: "DisableNeuralEngine") ?? false)
-            || UserDefaults.standard.bool(forKey: "DisableNeuralEngine")
-        let hasNeuralDecoder = FileManager.default.fileExists(
-            atPath: neuralDir.appendingPathComponent("decoder.mlmodelc").path
-        )
-
-        let fallbackEngine = LexiconEngine(
-            scheme: scheme,
-            lexicon: lexicon,
-            mmapLexicon: mmapLexicon,
-            userMemory: userMemory,
-            formatter: formatter,
-            enableFuzzyTyping: snap.enableFuzzyTyping
-        )
 
         let builtEngine: any InputEngine
         let kind: String
         let modelsPath: String?
         let bundleDigest: String?
-        if !disableNeural, hasNeuralDecoder,
+        if Self.isNeuralAvailable(at: neuralDir),
            let neural = NeuralEngine(
                modelDirectory: neuralDir,
                fallback: fallbackEngine,
@@ -429,8 +409,6 @@ final class EngineRuntime: @unchecked Sendable {
     }
 
     private func invalidateFallbackCache() {
-        let current = stateLock.withLock { activeEngine }
-        ((current as? NeuralEngine)?.fallback ?? (current as? LexiconEngine))?.decoder.invalidateCache()
         sessionHost.invalidateCache()
     }
 
@@ -460,31 +438,22 @@ final class EngineRuntime: @unchecked Sendable {
                 let probeHost = InputSessionHost(settings: AppSettingsSnapshot(), engineProvider: { engine })
                 let sid = "health-probe-\(UUID().uuidString)"
                 var seq: UInt64 = 0
-                for ch in "nihc" {
+                var lastResp: ShellActionResponse?
+                for ch in "nihc " {
                     seq += 1
-                    _ = probeHost.handleKeyEvent(ShellKeyEvent(
+                    lastResp = probeHost.handleKeyEvent(ShellKeyEvent(
                         sessionID: sid,
                         generation: 1,
                         sequence: seq,
                         kind: .keyDown,
-                        keyCode: 0,
+                        keyCode: ch == " " ? 49 : 0,
                         characters: String(ch),
                         charactersIgnoringModifiers: String(ch)
                     ))
                 }
-                seq += 1
-                let commitResp = probeHost.handleKeyEvent(ShellKeyEvent(
-                    sessionID: sid,
-                    generation: 1,
-                    sequence: seq,
-                    kind: .keyDown,
-                    keyCode: 49,
-                    characters: " ",
-                    charactersIgnoringModifiers: " "
-                ))
-                probeResult = commitResp.consumed
-                    && !commitResp.isComposing
-                    && !(commitResp.commits.first?.text.isEmpty ?? true)
+                probeResult = (lastResp?.consumed == true)
+                    && (lastResp?.isComposing == false)
+                    && !(lastResp?.commits.first?.text.isEmpty ?? true)
             } else {
                 probeResult = false
             }

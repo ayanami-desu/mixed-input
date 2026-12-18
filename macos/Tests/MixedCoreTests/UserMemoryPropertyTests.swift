@@ -14,10 +14,8 @@ final class UserMemoryPropertyTests: XCTestCase {
     // `user_freq` not being preloaded from SQLite across restarts, and user-coined phrases being ignored.
 
     func testProp12_UserFrequencyPersistenceAndImmediateCorrectionInvariants() throws {
-        let scheme = try PropertyTestHelpers.loadXiaoheScheme()
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("mixed-userfreq-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let scheme = try loadXiaoheScheme()
+        let tempDir = try makeTempDir("mixed-userfreq")
 
         let userDBURL = tempDir.appendingPathComponent("user.sqlite")
         func makeTestLexicon() -> LexiconStore {
@@ -205,11 +203,12 @@ final class UserMemoryPropertyTests: XCTestCase {
     // Guards against: loading/rendering all personal lexicon rows without pagination or dropping/duplicating rows across pages.
 
     func testProp17_PersonalLexiconSQLiteAndHotwordPaginationInvariants() throws {
-        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("mixed_prop17_\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tmpDir) }
-
+        let tmpDir = try makeTempDir("mixed-prop17")
         let dbURL = tmpDir.appendingPathComponent("user.sqlite")
+        do {
+            let initMem = UserMemory(sqliteURL: dbURL)
+            initMem.flushSync()
+        }
         var handle: OpaquePointer?
         XCTAssertEqual(sqlite3_open(dbURL.path, &handle), SQLITE_OK)
         guard let db = handle else {
@@ -217,73 +216,21 @@ final class UserMemoryPropertyTests: XCTestCase {
         }
         defer { sqlite3_close(db) }
 
-        let createSQL = """
-        CREATE TABLE user_freq (
-            raw_code TEXT NOT NULL,
-            selected_text TEXT NOT NULL,
-            count INTEGER NOT NULL,
-            last_used_ts INTEGER NOT NULL,
-            category INTEGER NOT NULL DEFAULT 0,
-            PRIMARY KEY (raw_code, selected_text)
-        );
-        CREATE TABLE user_context_margin (
-            raw_code TEXT NOT NULL,
-            text TEXT NOT NULL,
-            left_ctx TEXT NOT NULL,
-            right_ctx TEXT NOT NULL,
-            margin REAL NOT NULL,
-            updated_ts INTEGER NOT NULL
-        );
-        """
-        XCTAssertEqual(sqlite3_exec(db, createSQL, nil, nil, nil), SQLITE_OK)
-
         // Populate 145 realistic records spanning all categories + demoted entries.
-        var allRecords: [UserWordRecord] = []
-        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        var insStmt: OpaquePointer?
-        XCTAssertEqual(sqlite3_prepare_v2(db, "INSERT INTO user_freq (raw_code, selected_text, count, last_used_ts, category) VALUES (?, ?, ?, ?, ?);", -1, &insStmt, nil), SQLITE_OK)
-        for i in 0..<145 {
-            let mod = i % 5
-            let rawCode: String
-            let text: String
-            let count: Int
-            if mod == 0 {
-                rawCode = "zw\(i)"
-                text = "中文词\(i)"
-                count = (i % 19) + 1
-            } else if mod == 1 {
-                rawCode = "py\(i)"
-                text = "PyTorch\(i)"
-                count = (i % 17) + 1
-            } else if mod == 2 {
-                rawCode = "up\(i)"
-                text = "U盘\(i)"
-                count = (i % 13) + 1
-            } else if mod == 3 {
-                rawCode = "dm\(i)"
-                text = "降权\(i)"
-                count = -1
-            } else {
-                rawCode = "ts\(i)"
-                text = "测试\(i)"
-                count = (i % 23) + 1
+        let allRecords: [UserWordRecord] = (0..<145).map { i in
+            let (rawCode, text, count): (String, String, Int) = switch i % 5 {
+            case 0: ("zw\(i)", "中文词\(i)", (i % 19) + 1)
+            case 1: ("py\(i)", "PyTorch\(i)", (i % 17) + 1)
+            case 2: ("up\(i)", "U盘\(i)", (i % 13) + 1)
+            case 3: ("dm\(i)", "降权\(i)", -1)
+            default: ("ts\(i)", "测试\(i)", (i % 23) + 1)
             }
-            let ts = Int64(1_700_000_000 + (i * 37) % 1000)
-            allRecords.append(UserWordRecord(rawCode: rawCode, text: text, count: count, lastUsedTs: ts))
-
-            sqlite3_reset(insStmt)
-            sqlite3_clear_bindings(insStmt)
-            _ = rawCode.withCString { sqlite3_bind_text(insStmt, 1, $0, -1, transient) }
-            _ = text.withCString { sqlite3_bind_text(insStmt, 2, $0, -1, transient) }
-            sqlite3_bind_int64(insStmt, 3, Int64(count))
-            sqlite3_bind_int64(insStmt, 4, ts)
-            sqlite3_bind_int(insStmt, 5, UserMemoryCategory.classify(text).rawValue)
-            XCTAssertEqual(sqlite3_step(insStmt), SQLITE_DONE)
+            return UserWordRecord(rawCode: rawCode, text: text, count: count, lastUsedTs: Int64(1_700_000_000 + (i * 37) % 1000))
         }
-        sqlite3_finalize(insStmt)
+        seedUserFreqRecords(allRecords, into: db)
 
         for j in 0..<12 {
-            let sql = "INSERT INTO user_context_margin VALUES ('c\(j)', 't\(j)', 'l', 'r', 1.0, 100);"
+            let sql = "INSERT INTO user_context_margin VALUES ('balanced', '', 'c\(j)', 't\(j)', 1.0, 1, 100);"
             XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
         }
 

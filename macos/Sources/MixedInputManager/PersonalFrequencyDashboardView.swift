@@ -7,27 +7,6 @@ struct PersonalFrequencyDashboardView: View {
     @ObservedObject var store: PersonalLexiconStore
     @State private var showClearConfirm = false
 
-    private var searchBinding: Binding<String> {
-        Binding(
-            get: { store.wordSearchText },
-            set: { store.updateWordSearch($0) }
-        )
-    }
-
-    private var filterBinding: Binding<UserWordFilterScope> {
-        Binding(
-            get: { store.wordFilterScope },
-            set: { store.updateWordFilter($0) }
-        )
-    }
-
-    private var sortBinding: Binding<UserWordSortMode> {
-        Binding(
-            get: { store.wordSortMode },
-            set: { store.updateWordSort($0) }
-        )
-    }
-
     private var wordScrollResetToken: String {
         "\(store.wordPage.pageIndex)-\(store.wordPage.pageSize)-\(store.wordFilterScope.rawValue)-\(store.wordSortMode.rawValue)-\(store.wordSearchText)"
     }
@@ -54,31 +33,16 @@ struct PersonalFrequencyDashboardView: View {
     }
 
     private var kpiCardRow: some View {
-        HStack(spacing: 12) {
-            StatCard(
-                title: "已学习词条",
-                value: store.summary.activeWordCount,
-                icon: "text.book.closed.fill",
-                tint: .blue
-            )
-            StatCard(
-                title: "累计选词",
-                value: store.summary.totalSelections,
-                icon: "hand.tap.fill",
-                tint: .indigo
-            )
-            StatCard(
-                title: "语境记忆",
-                value: store.summary.contextMemoryCount,
-                icon: "text.bubble.fill",
-                tint: .teal
-            )
-            StatCard(
-                title: "已降权词条",
-                value: store.summary.demotedWordCount,
-                icon: "arrow.down.circle.fill",
-                tint: .orange
-            )
+        let cards: [(title: String, value: Int, icon: String, tint: Color)] = [
+            ("已学习词条", store.summary.activeWordCount, "text.book.closed.fill", .blue),
+            ("累计选词", store.summary.totalSelections, "hand.tap.fill", .indigo),
+            ("语境记忆", store.summary.contextMemoryCount, "text.bubble.fill", .teal),
+            ("已降权词条", store.summary.demotedWordCount, "arrow.down.circle.fill", .orange),
+        ]
+        return HStack(spacing: 12) {
+            ForEach(cards, id: \.title) { card in
+                StatCard(title: card.title, value: card.value, icon: card.icon, tint: card.tint)
+            }
         }
     }
 
@@ -138,10 +102,13 @@ struct PersonalFrequencyDashboardView: View {
     private var tableSection: some View {
         VStack(spacing: 8) {
             HStack(spacing: 10) {
-                ManagerSearchField(prompt: "搜索词条或输入码", text: searchBinding)
-                    .frame(maxWidth: 260)
+                ManagerSearchField(
+                    prompt: "搜索词条或输入码",
+                    text: Binding(get: { store.wordSearchText }, set: store.updateWordSearch)
+                )
+                .frame(maxWidth: 260)
 
-                Picker("筛选", selection: filterBinding) {
+                Picker("筛选", selection: Binding(get: { store.wordFilterScope }, set: store.updateWordFilter)) {
                     ForEach(UserWordFilterScope.allCases) { scope in
                         Text(scope.rawValue).tag(scope)
                     }
@@ -152,7 +119,7 @@ struct PersonalFrequencyDashboardView: View {
                 .frame(width: 106)
 
                 Spacer(minLength: 0)
-                Picker("排序", selection: sortBinding) {
+                Picker("排序", selection: Binding(get: { store.wordSortMode }, set: store.updateWordSort)) {
                     ForEach(UserWordSortMode.allCases) { mode in
                         Text(mode.rawValue).tag(mode)
                     }
@@ -170,89 +137,31 @@ struct PersonalFrequencyDashboardView: View {
                 .disabled(store.summary.totalWordCount == 0 && store.summary.contextMemoryCount == 0)
             }
 
-            VStack(spacing: 0) {
-                // Table header
+            ManagerPagedTable(
+                page: store.wordPage,
+                pageSize: store.wordPageSize,
+                emptyIcon: "tray",
+                emptyMessage: store.summary.totalWordCount == 0 ? "还没有个人词频记录，正常打字后会自动学习" : "没有匹配的词条",
+                scrollResetToken: wordScrollResetToken,
+                onChangePageSize: store.updateWordPageSize,
+                onSelectPage: store.goToWordPage
+            ) {
                 HStack(spacing: 10) {
-                    Text("词条")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Text("输入码")
-                        .frame(width: 120, alignment: .leading)
-                    Text("选词次数")
-                        .frame(width: 150, alignment: .leading)
-                    Text("最近使用")
-                        .frame(width: 118, alignment: .leading)
-                    Text("操作")
-                        .frame(width: 56, alignment: .trailing)
+                    Text("词条").frame(maxWidth: .infinity, alignment: .leading)
+                    Text("输入码").frame(width: 120, alignment: .leading)
+                    Text("选词次数").frame(width: 150, alignment: .leading)
+                    Text("最近使用").frame(width: 118, alignment: .leading)
+                    Text("操作").frame(width: 56, alignment: .trailing)
                 }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .background(Color.primary.opacity(0.035))
-
-                Divider()
-
-                if store.wordPage.items.isEmpty {
-                    VStack(spacing: 8) {
-                        Image(systemName: "tray")
-                            .font(.title2)
-                            .foregroundStyle(.tertiary)
-                        Text(store.summary.totalWordCount == 0 ? "还没有个人词频记录，正常打字后会自动学习" : "没有匹配的词条")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(24)
-                } else {
-                    ScrollViewReader { scrollProxy in
-                        ScrollView(.vertical, showsIndicators: true) {
-                            LazyVStack(spacing: 0) {
-                                Color.clear
-                                    .frame(height: 0)
-                                    .id("wordTableTop")
-
-                                let items = store.wordPage.items
-                                ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
-                                    WordTableRow(
-                                        item: item,
-                                        maxCount: store.summary.maxWordCount,
-                                        todayStartTs: store.todayStartTs,
-                                        yesterdayStartTs: store.yesterdayStartTs,
-                                        onDeleteOrRestore: { store.deleteWord(item) }
-                                    )
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-
-                                    if idx < items.count - 1 {
-                                        Divider()
-                                            .padding(.leading, 12)
-                                    }
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .topLeading)
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .onChange(of: wordScrollResetToken) { _, _ in
-                            scrollProxy.scrollTo("wordTableTop", anchor: .top)
-                        }
-                    }
-                }
-
-                Divider()
-
-                PaginationFooterBar(
-                    displayRange: store.wordPage.displayRange,
-                    totalItems: store.wordPage.totalItems,
-                    pageIndex: store.wordPage.pageIndex,
-                    totalPages: store.wordPage.totalPages,
-                    pageSize: store.wordPageSize,
-                    pageSizeOptions: PersonalLexiconStore.pageSizeOptions,
-                    onChangePageSize: { store.updateWordPageSize($0) },
-                    onSelectPage: { store.goToWordPage($0) }
+            } rowContent: { item in
+                WordTableRow(
+                    item: item,
+                    maxCount: store.summary.maxWordCount,
+                    todayStartTs: store.todayStartTs,
+                    yesterdayStartTs: store.yesterdayStartTs,
+                    onDeleteOrRestore: { store.deleteWord(item) }
                 )
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .managerCard()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

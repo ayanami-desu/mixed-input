@@ -1,8 +1,5 @@
 import Foundation
 
-/// Alias matching the app language prior used in `ContextProvider`.
-public typealias AppPrior = AppLanguagePrior
-
 /// Explicit language state of the current clause at the cursor, used for context-aware
 /// punctuation, auto-spacing, and visual/UX hints without hidden mode switches.
 public enum ClauseLanguageState: String, Sendable, Equatable, CaseIterable, Codable {
@@ -26,22 +23,11 @@ public struct ClauseLanguageAnalyzer: Sendable {
         case fullWidth(String)
     }
 
-    public init() {}
-
-    /// Instance convenience wrapper delegating to `Self.inferState(...)`.
-    public func inferState(
-        precedingText: String,
-        activeRawCode: String = "",
-        appPrior: AppPrior = .balanced
-    ) -> ClauseLanguageState {
-        Self.inferState(precedingText: precedingText, activeRawCode: activeRawCode, appPrior: appPrior)
-    }
-
     /// Classify the active clause into `.codeOrURL`, `.chinesePrimary`, or `.englishPrimary`.
     public static func inferState(
         precedingText: String,
         activeRawCode: String = "",
-        appPrior: AppPrior = .balanced
+        appPrior: AppLanguagePrior = .balanced
     ) -> ClauseLanguageState {
         let trimmedRaw = activeRawCode.trimmingCharacters(in: .whitespaces)
         if !trimmedRaw.isEmpty, isCodeOrURLToken(trimmedRaw, isActive: true) {

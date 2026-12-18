@@ -244,13 +244,16 @@ def evaluate_gates(
     return hard_gates, tracked_targets
 
 
-def _pick_primary_variant(container: Any) -> Optional[Dict[str, Any]]:
+def pick_primary_variant(container: Any) -> Optional[Dict[str, Any]]:
     if not isinstance(container, dict):
         return None
     for name in ("MixedInput (Full)", "Neural (Full)", "Lexicon (Full)"):
         if isinstance(container.get(name), dict):
             return container[name]
     return None
+
+
+_pick_primary_variant = pick_primary_variant
 
 
 def _positive_float(container: Any, key: str) -> Optional[float]:

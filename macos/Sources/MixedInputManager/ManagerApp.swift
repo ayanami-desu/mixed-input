@@ -38,8 +38,8 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
         store.ensureTabLoaded(store.selectedTab)
         if store.selectedTab == .models {
             modelStore.refreshStatus()
-            if shouldAutoDownloadOnLaunch() {
-                modelStore.startDownloadIfIdle()
+            if CommandLine.arguments.contains("--auto-download") {
+                modelStore.startDownload()
             }
         }
 
@@ -82,7 +82,7 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
                 if self.store.selectedTab == .models {
                     self.modelStore.refreshStatus()
                     if autoDownload {
-                        self.modelStore.startDownloadIfIdle()
+                        self.modelStore.startDownload()
                     }
                 } else {
                     self.store.reloadAll()
@@ -108,15 +108,7 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
         if let idx = args.firstIndex(of: "--tab"), idx + 1 < args.count {
             return ManagerTab(rawValue: args[idx + 1])
         }
-        if let envTab = ProcessInfo.processInfo.environment["MIXEDINPUT_MANAGER_TAB"] {
-            return ManagerTab(rawValue: envTab)
-        }
         return nil
-    }
-
-    private func shouldAutoDownloadOnLaunch() -> Bool {
-        CommandLine.arguments.contains("--auto-download")
-            || ProcessInfo.processInfo.environment["MIXEDINPUT_AUTO_DOWNLOAD"] == "1"
     }
 
     private func setupMainMenu() {

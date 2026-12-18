@@ -28,15 +28,6 @@ public struct AppSettingsSnapshot: Sendable, Equatable, Codable {
         self.enableEmojiSuggestions = enableEmojiSuggestions
     }
 
-    private enum CodingKeys: String, CodingKey {
-        case enablePanguSpacing
-        case enableSmartAutoSpace
-        case enableContextPunctuation
-        case enableFuzzyTyping
-        case enableFrictionLogging
-        case enableEmojiSuggestions
-    }
-
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.enablePanguSpacing = try c.decodeIfPresent(Bool.self, forKey: .enablePanguSpacing) ?? true

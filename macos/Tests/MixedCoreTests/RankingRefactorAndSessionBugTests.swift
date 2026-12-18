@@ -3,29 +3,7 @@ import XCTest
 @testable import MixedCore
 
 final class RankingRefactorAndSessionBugTests: XCTestCase {
-    private func makeFsa(
-        text: String,
-        score: Double,
-        lexScore: Double = 0.0,
-        hasEn: Bool = false,
-        consumed: Int,
-        nEdits: UInt8 = 0
-    ) -> NeuralEngine.FsaCandidate {
-        let stats = PooledCandidate.structuralStats(of: text)
-        return NeuralEngine.FsaCandidate(
-            text: text,
-            decoderScore: score,
-            lexScore: lexScore,
-            hasEn: hasEn || stats.hasEn,
-            nSwitches: stats.nSwitches,
-            nSpaces: stats.nSpaces,
-            cnRatio: stats.cnRatio,
-            consumedCodeLength: consumed,
-            nEdits: nEdits
-        )
-    }
-
-    // MARK: - 1. Clean 4-Stage Pipeline Contracts
+    // MARK: - 1. Clean Pipeline Contracts
 
     func testCandidatePoolBuilderAndSelectorEvictForgottenAndExcludeSyntheticPassthrough() {
         let mem = UserMemory()
@@ -33,33 +11,20 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
         let snap = mem.snapshot()
 
         let fsaCands = [
-            makeFsa(text: "那么", score: 1.4, consumed: 4),
-            makeFsa(text: "哪么", score: -7.5, consumed: 4),
-            makeFsa(text: "纳么", score: -7.6, consumed: 4),
+            makeFsaCandidate(text: "那么", score: 1.4, consumed: 4),
+            makeFsaCandidate(text: "哪么", score: -7.5, consumed: 4),
+            makeFsaCandidate(text: "纳么", score: -7.6, consumed: 4),
         ]
         let fallbackFullSpan = [
-            Candidate(
-                text: "name", rawCode: "name", score: -9.0, source: .lexicon,
-                segments: [DecodedSegment(rawSlice: "name", text: "name", isEnglish: true)],
-                consumedCodeLength: 4
-            ),
-            Candidate(
-                text: "dvl_oov", rawCode: "dvl_oov", score: -999.0, source: .lexicon,
-                segments: [DecodedSegment(rawSlice: "dvl_oov", text: "dvl_oov", isEnglish: true)],
-                consumedCodeLength: 7
-            ),
+            makeCandidate("name", rawCode: "name", score: -9.0, isEnglish: true),
+            makeCandidate("dvl_oov", rawCode: "dvl_oov", score: -999.0, isEnglish: true),
         ]
 
-        let proposals = CandidatePoolBuilder.collect(
+        let proposals = collectTestProposals(
             rawBeamCands: fsaCands,
             fallbackFullSpan: fallbackFullSpan,
             rawCode: "name",
-            rawLower: "name",
-            context: TypingContext(),
             memSnap: snap,
-            formatter: MixedTextFormatter(),
-            resolveCasing: { text, _ in text },
-            isMalformedEn: { _ in false },
             hasUnknownEn: { $0 != "name" },
             alignWithLattice: { text in text == "name" ? (-6.0, 0.0) : nil }
         )
@@ -70,54 +35,31 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
         XCTAssertEqual(nameProp?.isVerifiedLex, true)
         XCTAssertEqual(nameProp?.s1 ?? -99, -6.0, accuracy: 1e-9)
 
-        let sel = RescorerBatchSelector.select(
-            proposals: proposals,
-            budget: 8,
-            rawCode: "name",
-            rawLower: "name",
-            context: TypingContext(),
-            memSnap: snap,
-            fallbackTopIsFuzzy: false,
-            allowRescorer: true
-        )
+        let sel = selectTestRescorerBatch(proposals: proposals, rawCode: "name", memSnap: snap)
         let selectedTexts = sel.selectedIndices.map { proposals[$0].text }
         XCTAssertFalse(selectedTexts.contains("那么"), "Forgotten candidate must not consume a Stage-2 slot")
         XCTAssertTrue(selectedTexts.contains("name"), "Verified clean EN must enter Stage-2 budget")
     }
 
     func testRescorerBatchSelectorReservesVerifiedLexiconAnchorAndBlocksPrematureEarlyExit() {
-        let mem = UserMemory()
-        let snap = mem.snapshot()
+        let snap = UserMemory().snapshot()
 
         // Simulate 10 Stage-1 hallucinated beams outranking an exact verified dictionary word ("乐福鞋") in s1.
-        var proposals: [PooledCandidate] = []
         let beams = ["了腹泻", "了腹鞋", "肋腹鞋", "肋腹泻", "乐腹写", "乐腹些", "了父些", "了腹些", "乐福携", "乐福协"]
-        for (i, text) in beams.enumerated() {
-            proposals.append(PooledCandidate(
-                text: text, key: text, segments: [], consumed: 6,
-                s1: (i == 0) ? 0.3 : (-4.2 - Double(i) * 0.2),
-                s2: nil, beamLexScore: 0.0, lexLogP: nil, edits: 0,
-                origin: .beam, user: .empty,
-                hasEn: false, hasUnknownEn: false, cnRatio: 1.0, nSwitches: 0, nSpaces: 0
-            ))
+        var proposals = beams.enumerated().map { i, text in
+            makePooledCandidate(text, consumed: 6, s1: (i == 0) ? 0.3 : (-4.2 - Double(i) * 0.2))
         }
         // Exact single-entry lexicon word with poor Stage-1 forced-alignment score.
-        proposals.append(PooledCandidate(
-            text: "乐福鞋", key: "乐福鞋", segments: [DecodedSegment(rawSlice: "lefuxp", text: "乐福鞋", isEnglish: false)], consumed: 6,
-            s1: -7.35, s2: nil, beamLexScore: 0.0, lexLogP: -11.9, edits: 0,
-            origin: .lexicon, user: .empty,
-            hasEn: false, hasUnknownEn: false, cnRatio: 1.0, nSwitches: 0, nSpaces: 0
+        proposals.append(makePooledCandidate(
+            "乐福鞋", consumed: 6, s1: -7.35, lexLogP: -11.9, origin: .lexicon,
+            segments: [DecodedSegment(rawSlice: "lefuxp", text: "乐福鞋", isEnglish: false)]
         ))
 
-        let sel = RescorerBatchSelector.select(
+        let sel = selectTestRescorerBatch(
             proposals: proposals,
-            budget: 8,
             rawCode: "lefuxp",
-            rawLower: "lefuxp",
             context: TypingContext(precedingText: "改为全身，配上光面的中跟"),
-            memSnap: snap,
-            fallbackTopIsFuzzy: false,
-            allowRescorer: true
+            memSnap: snap
         )
         let selectedTexts = sel.selectedIndices.map { proposals[$0].text }
         XCTAssertTrue(selectedTexts.contains("乐福鞋"), "Exact verified lexicon word must always enter rescorer pool")
@@ -126,19 +68,11 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
 
     func testSingleCharHighFreqCountNeverOverridesContextualRescorer() {
         // Real friction regression: `xp -> 写` (freqCount=10, margin=0) must NOT drown out `鞋` after "中跟乐福".
-        let xieWrite = PooledCandidate(
-            text: "写", key: "写", segments: [], consumed: 2,
-            s1: -0.8, s2: -7.15, beamLexScore: 0.0, lexLogP: -7.41, edits: 0,
-            origin: [.beam, .lexicon],
-            user: CandidateUserSignals(margin: 0.0, topicCache: 0.0, freqCount: 10, forgotten: false, isUserHotword: false, isExactUserHotword: false, isWorkspaceSafe: false),
-            hasEn: false, hasUnknownEn: false, cnRatio: 1.0, nSwitches: 0, nSpaces: 0
+        let xieWrite = makePooledCandidate(
+            "写", consumed: 2, s1: -0.8, s2: -7.15, lexLogP: -7.41, origin: [.beam, .lexicon],
+            user: CandidateUserSignals(margin: 0.0, topicCache: 0.0, freqCount: 10, forgotten: false, isUserHotword: false, isExactUserHotword: false, isWorkspaceSafe: false)
         )
-        let xieShoe = PooledCandidate(
-            text: "鞋", key: "鞋", segments: [], consumed: 2,
-            s1: -2.2, s2: -3.20, beamLexScore: 0.0, lexLogP: -9.60, edits: 0,
-            origin: [.beam, .lexicon], user: .empty,
-            hasEn: false, hasUnknownEn: false, cnRatio: 1.0, nSwitches: 0, nSpaces: 0
-        )
+        let xieShoe = makePooledCandidate("鞋", consumed: 2, s1: -2.2, s2: -3.20, lexLogP: -9.60, origin: [.beam, .lexicon])
 
         let ranked = CandidateRanker.rank(
             proposals: [xieWrite, xieShoe], selectedSet: [0, 1],
@@ -148,12 +82,9 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
         XCTAssertEqual(ranked.first?.proposal.text, "鞋", "High historical single-char freqCount must not override strong contextual rescorer preference")
 
         // Multi-char phrases (e.g. `lefuxp -> 乐福鞋`) still receive positive freqCount reinforcement.
-        let lefuShoe = PooledCandidate(
-            text: "乐福鞋", key: "乐福鞋", segments: [], consumed: 6,
-            s1: -4.0, s2: -15.0, beamLexScore: 0.0, lexLogP: -11.9, edits: 0,
-            origin: .lexicon,
-            user: CandidateUserSignals(margin: 0.0, topicCache: 0.0, freqCount: 2, forgotten: false, isUserHotword: false, isExactUserHotword: false, isWorkspaceSafe: false),
-            hasEn: false, hasUnknownEn: false, cnRatio: 1.0, nSwitches: 0, nSpaces: 0
+        let lefuShoe = makePooledCandidate(
+            "乐福鞋", consumed: 6, s1: -4.0, s2: -15.0, lexLogP: -11.9, origin: .lexicon,
+            user: CandidateUserSignals(margin: 0.0, topicCache: 0.0, freqCount: 2, forgotten: false, isUserHotword: false, isExactUserHotword: false, isWorkspaceSafe: false)
         )
         XCTAssertGreaterThan(
             Personalization.fixedDelta(for: lefuShoe, rawCodeLength: 6, context: TypingContext()),
@@ -194,14 +125,7 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
         // 2. Reusable <=12-key Chinese phrase ("乐福鞋") and standalone >12-key English word ("Authentication") are still learned.
         var enSession = CompositionSession()
         for ch in "authentication" { enSession.append(ch) }
-        let enCand = Candidate(
-            text: "Authentication",
-            rawCode: "authentication",
-            score: -2.0,
-            source: .lexicon,
-            segments: [DecodedSegment(rawSlice: "authentication", text: "Authentication", isEnglish: true)],
-            consumedCodeLength: 14
-        )
+        let enCand = makeCandidate("Authentication", rawCode: "authentication", score: -2.0, isEnglish: true)
         guard case .committed(let enCommit) = enSession.select(candidate: enCand) else {
             return XCTFail("Expected English full commit")
         }
@@ -209,18 +133,8 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
     }
 
     func testCandidateRankerPureLogProbSumAndPersonalizationAppPrior() {
-        let zhidao = PooledCandidate(
-            text: "知道", key: "知道", segments: [], consumed: 4,
-            s1: 1.44, s2: -15.52, beamLexScore: 0.0, lexLogP: -8.54, edits: 0,
-            origin: [.beam, .lexicon], user: .empty,
-            hasEn: false, hasUnknownEn: false, cnRatio: 1.0, nSwitches: 0, nSpaces: 0
-        )
-        let zhidaoUntil = PooledCandidate(
-            text: "直到", key: "直到", segments: [], consumed: 4,
-            s1: 1.48, s2: -12.48, beamLexScore: 0.0, lexLogP: -10.14, edits: 0,
-            origin: [.beam, .lexicon], user: .empty,
-            hasEn: false, hasUnknownEn: false, cnRatio: 1.0, nSwitches: 0, nSpaces: 0
-        )
+        let zhidao = makePooledCandidate("知道", consumed: 4, s1: 1.44, s2: -15.52, lexLogP: -8.54, origin: [.beam, .lexicon])
+        let zhidaoUntil = makePooledCandidate("直到", consumed: 4, s1: 1.48, s2: -12.48, lexLogP: -10.14, origin: [.beam, .lexicon])
 
         let ranked = CandidateRanker.rank(
             proposals: [zhidao, zhidaoUntil], selectedSet: [0, 1],
@@ -232,18 +146,8 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
         XCTAssertEqual(ranked.last?.score ?? 0.0, CandidateRanker.rescoredS1Weight * 1.44 - 15.52, accuracy: 1e-9)
 
         // Explicit Shift input keeps full `effS1` weight because only Stage-1 observes `shift_ids`.
-        let shiftEn = PooledCandidate(
-            text: "我用 JIUI", key: "我用 jiui", segments: [], consumed: 8,
-            s1: 0.5, s2: -14.0, beamLexScore: 0.0, lexLogP: nil, edits: 0,
-            origin: .beam, user: .empty,
-            hasEn: true, hasUnknownEn: false, cnRatio: 0.3, nSwitches: 1, nSpaces: 1
-        )
-        let shiftCn = PooledCandidate(
-            text: "我用及时", key: "我用及时", segments: [], consumed: 8,
-            s1: -4.0, s2: -11.5, beamLexScore: 0.0, lexLogP: nil, edits: 0,
-            origin: .beam, user: .empty,
-            hasEn: false, hasUnknownEn: false, cnRatio: 1.0, nSwitches: 0, nSpaces: 0
-        )
+        let shiftEn = makePooledCandidate("我用 JIUI", consumed: 8, s1: 0.5, s2: -14.0)
+        let shiftCn = makePooledCandidate("我用及时", consumed: 8, s1: -4.0, s2: -11.5)
         let shiftRanked = CandidateRanker.rank(
             proposals: [shiftEn, shiftCn], selectedSet: [0, 1],
             rescorerRan: true, skippedEarlyExit: false, rawCode: "woysJIUI",
@@ -253,12 +157,7 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
         XCTAssertEqual(shiftRanked.first?.score ?? 0.0, 0.5 - 14.0, accuracy: 1e-9)
 
         // Personalization appPriorDelta: bare short EN after CJK in englishHeavy gets 0.0; after ASCII gets +2.1.
-        let codeProp = PooledCandidate(
-            text: "code", key: "code", segments: [], consumed: 4,
-            s1: -2.0, s2: -10.0, beamLexScore: 0.0, lexLogP: -8.0, edits: 0,
-            origin: .beam, user: .empty,
-            hasEn: true, hasUnknownEn: false, cnRatio: 0.0, nSwitches: 0, nSpaces: 0
-        )
+        let codeProp = makePooledCandidate("code", consumed: 4, s1: -2.0, s2: -10.0, lexLogP: -8.0)
         XCTAssertEqual(
             Personalization.appPriorDelta(for: codeProp, rawCodeLength: 4, context: TypingContext(precedingText: "先在本地", appPrior: .englishHeavy), precedingEndsWithCJK: true),
             0.0, accuracy: 1e-9
@@ -357,10 +256,7 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
     // MARK: - 3. ModelAssetManifest Verification Contracts
 
     func testModelAssetManifestVerificationAndStrictModeBehavior() throws {
-        let tmpDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("mixed-manifest-test-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let tmpDir = try makeTempDir("mixed-manifest-test")
 
         let missingStatus = ModelAssetManifest.loadAndVerify(in: tmpDir)
         XCTAssertEqual(missingStatus, .missing)
@@ -392,11 +288,9 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
     }
 
     func testModelAssetManifestVerifiesBundleDirectories() throws {
-        let fm = FileManager.default
-        let tmpDir = fm.temporaryDirectory.appendingPathComponent("manifest_dir_test_\(UUID().uuidString)")
+        let tmpDir = try makeTempDir("manifest_dir_test")
         let bundleDir = tmpDir.appendingPathComponent("decoder.mlmodelc")
-        try fm.createDirectory(at: bundleDir.appendingPathComponent("weights"), withIntermediateDirectories: true)
-        defer { try? fm.removeItem(at: tmpDir) }
+        try FileManager.default.createDirectory(at: bundleDir.appendingPathComponent("weights"), withIntermediateDirectories: true)
 
         let weightFile = bundleDir.appendingPathComponent("weights/weight.bin")
         try Data("v1-weights".utf8).write(to: weightFile)
@@ -426,10 +320,7 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
 
         XCTAssertTrue(sharedEngine.assetManifestStatus.isHealthyForStrictMode)
 
-        let tmpDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("mixed-bad-manifest-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let tmpDir = try makeTempDir("mixed-bad-manifest")
 
         var badChecksums: [String: String] = [:]
         for tracked in ModelAssetManifest.trackedAssetFiles {
@@ -459,13 +350,11 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
         XCTAssertEqual(preStage1Timings.stage1AneNs, 0)
         XCTAssertEqual(preStage1Timings.rescorerNs, 0)
 
-        final class Counter: @unchecked Sendable { var calls = 0 }
-        let counter = Counter()
+        let counter = LockedBox(0)
         let (preStage2Cands, preStage2Timings) = neural.decodeWithTimings(
             rawCode: "yiyi", context: TypingContext(), limit: 5,
             isCancelled: {
-                counter.calls += 1
-                return counter.calls >= 2
+                counter.withLock { $0 += 1; return $0 >= 2 }
             }
         )
         XCTAssertTrue(preStage2Cands.isEmpty)
@@ -520,14 +409,7 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
         var session = CompositionSession()
         for ch in "womfqukj" { session.append(ch) }
         // User locks unmodified Top-1 Spine prefix `我们` (`isExplicitChoice: false`) to fix the tail.
-        let spinePrefix = Candidate(
-            text: "我们",
-            rawCode: "womfqukj",
-            score: 1.0,
-            source: .neuralRescorer,
-            segments: [DecodedSegment(rawSlice: "womf", text: "我们", isEnglish: false)],
-            consumedCodeLength: 4
-        )
+        let spinePrefix = makeCandidate("我们", rawCode: "womfqukj", score: 1.0, source: .neuralRescorer, consumedCodeLength: 4, rawSlice: "womf")
         let step1 = session.select(candidate: spinePrefix, isExplicitChoice: false)
         guard case .partialLocked(let locked, let remaining) = step1 else {
             return XCTFail("Expected partialLocked after locking Spine prefix")
@@ -536,14 +418,7 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
         XCTAssertEqual(remaining, "qukj")
 
         // User then explicitly picks the corrected tail `去看` (`isExplicitChoice: true`).
-        let correctedTail = Candidate(
-            text: "去看",
-            rawCode: "qukj",
-            score: 1.0,
-            source: .neuralRescorer,
-            segments: [DecodedSegment(rawSlice: "qukj", text: "去看", isEnglish: false)],
-            consumedCodeLength: 4
-        )
+        let correctedTail = makeCandidate("去看", rawCode: "qukj", score: 1.0, source: .neuralRescorer)
         let step2 = session.select(candidate: correctedTail, isExplicitChoice: true)
         guard case .committed(let result) = step2 else {
             return XCTFail("Expected committed on tail selection")
@@ -557,8 +432,6 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
 
     func testRescorerBatchSelectorAdmitsCleanLatticeMixedEnglishAnchorAndBlocksEarlyExit() {
         let raw = "xuyckjserverlogcdvidc"
-        let memSnap = UserMemory(sqliteURL: nil).snapshot()
-        // 6 neural beam proposals all gluing `serverlog` (OOV) or slight CJK variants, crowding a 6-slot long-clause budget.
         let beamTexts = [
             "需要看 serverlog 才知道",
             "需要砍 serverlog 才知道",
@@ -567,175 +440,65 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
             "需要看 serverlog 才直道",
             "需要看 serverlog 才指导",
         ]
-        var proposals: [PooledCandidate] = beamTexts.enumerated().map { idx, t in
-            let stats = PooledCandidate.structuralStats(of: t)
-            return PooledCandidate(
-                text: t,
-                key: t.lowercased(),
-                segments: [],
-                consumed: raw.count,
-                s1: -10.0 - Double(idx) * 0.5,
-                s2: nil,
-                beamLexScore: 0.0,
-                lexLogP: nil,
-                edits: 0,
-                origin: .beam,
-                user: .empty,
-                hasEn: stats.hasEn,
-                hasUnknownEn: true,
-                cnRatio: stats.cnRatio,
-                nSwitches: stats.nSwitches,
-                nSpaces: stats.nSpaces
-            )
+        var proposals = beamTexts.enumerated().map { idx, t in
+            makePooledCandidate(t, consumed: raw.count, s1: -10.0 - Double(idx) * 0.5, hasUnknownEn: true)
         }
         // Clean WordLatticeDecoder proposal with proper multi-word English spacing (`server log`).
-        let cleanText = "需要看 server log 才知道"
-        let cleanStats = PooledCandidate.structuralStats(of: cleanText)
         let cleanIdx = proposals.count
-        proposals.append(PooledCandidate(
-            text: cleanText,
-            key: cleanText.lowercased(),
+        proposals.append(makePooledCandidate(
+            "需要看 server log 才知道",
+            consumed: raw.count,
+            s1: -18.0,
+            origin: .lexicon,
             segments: [
                 DecodedSegment(rawSlice: "xuyckj", text: "需要看", isEnglish: false),
                 DecodedSegment(rawSlice: "server", text: "server", isEnglish: true),
                 DecodedSegment(rawSlice: "log", text: "log", isEnglish: true),
                 DecodedSegment(rawSlice: "cdvidc", text: "才知道", isEnglish: false),
             ],
-            consumed: raw.count,
-            s1: -18.0,
-            s2: nil,
-            beamLexScore: 0.0,
-            lexLogP: nil,
-            edits: 0,
-            origin: .lexicon,
-            user: .empty,
-            hasEn: cleanStats.hasEn,
-            hasUnknownEn: false,
-            cnRatio: cleanStats.cnRatio,
-            nSwitches: cleanStats.nSwitches,
-            nSpaces: cleanStats.nSpaces,
             latticeRank: 0
         ))
 
-        let sel = RescorerBatchSelector.select(
-            proposals: proposals,
-            budget: 8,
-            rawCode: raw,
-            rawLower: raw,
-            context: TypingContext(),
-            memSnap: memSnap,
-            fallbackTopIsFuzzy: false,
-            allowRescorer: true
-        )
+        let sel = selectTestRescorerBatch(proposals: proposals, rawCode: raw)
         XCTAssertTrue(sel.selectedIndices.contains(cleanIdx), "Expected clean WordLatticeDecoder mixed-EN proposal to be admitted into rescorer batch")
         XCTAssertFalse(sel.shouldSkipRescorer, "Must not early-exit when a clean WordLatticeDecoder mixed-EN anchor competes")
     }
 
     func testRescorerBatchSelectorKeepsJointBeamAndLatticeTop1OnLongClauseOovBudget() {
         let raw = "pcyibmmakebuildqtrfnggo"
-        let memSnap = UserMemory(sqliteURL: nil).snapshot()
-        func makeProposal(
-            _ text: String,
-            s1: Double,
-            origin: CandidateOrigin,
-            hasUnknownEn: Bool = false,
-            latticeRank: Int? = nil
-        ) -> PooledCandidate {
-            let stats = PooledCandidate.structuralStats(of: text)
-            return PooledCandidate(
-                text: text,
-                key: text.lowercased(),
-                segments: [],
-                consumed: raw.count,
-                s1: s1,
-                s2: nil,
-                beamLexScore: 0.0,
-                lexLogP: nil,
-                edits: 0,
-                origin: origin,
-                user: .empty,
-                hasEn: stats.hasEn,
-                hasUnknownEn: hasUnknownEn,
-                cnRatio: stats.cnRatio,
-                nSwitches: stats.nSwitches,
-                nSpaces: stats.nSpaces,
-                latticeRank: latticeRank
-            )
-        }
         // Index 0: glued OOV neural top-1; Index 1: exact target present in BOTH beam[1] and lattice[0];
         // Indices 2..5: lower-ranked non-beam lattice homophones (`latticeRank = 1..4`).
         let proposals = [
-            makeProposal("跑一遍 makebuild 确认能过", s1: 3.1, origin: .beam, hasUnknownEn: true),
-            makeProposal("跑一遍 make build 确认能过", s1: 2.6, origin: [.beam, .lexicon], hasUnknownEn: false, latticeRank: 0),
-            makeProposal("跑一年 make build 确认能过", s1: -4.0, origin: .lexicon, hasUnknownEn: false, latticeRank: 1),
-            makeProposal("跑一遍 make build 缺人能过", s1: -4.2, origin: .lexicon, hasUnknownEn: false, latticeRank: 2),
-            makeProposal("跑一遍 make build 却人能过", s1: -4.4, origin: .lexicon, hasUnknownEn: false, latticeRank: 3),
-            makeProposal("跑一边马克 build 确认能过", s1: 1.5, origin: .beam, hasUnknownEn: false),
-            makeProposal("跑一遍马克 build 确认能过", s1: 1.8, origin: .beam, hasUnknownEn: false),
+            makePooledCandidate("跑一遍 makebuild 确认能过", consumed: raw.count, s1: 3.1, origin: .beam, hasUnknownEn: true),
+            makePooledCandidate("跑一遍 make build 确认能过", consumed: raw.count, s1: 2.6, origin: [.beam, .lexicon], latticeRank: 0),
+            makePooledCandidate("跑一年 make build 确认能过", consumed: raw.count, s1: -4.0, origin: .lexicon, latticeRank: 1),
+            makePooledCandidate("跑一遍 make build 缺人能过", consumed: raw.count, s1: -4.2, origin: .lexicon, latticeRank: 2),
+            makePooledCandidate("跑一遍 make build 却人能过", consumed: raw.count, s1: -4.4, origin: .lexicon, latticeRank: 3),
+            makePooledCandidate("跑一边马克 build 确认能过", consumed: raw.count, s1: 1.5, origin: .beam),
+            makePooledCandidate("跑一遍马克 build 确认能过", consumed: raw.count, s1: 1.8, origin: .beam),
         ]
-        let sel = RescorerBatchSelector.select(
-            proposals: proposals,
-            budget: 8,
-            rawCode: raw,
-            rawLower: raw,
-            context: TypingContext(),
-            memSnap: memSnap,
-            fallbackTopIsFuzzy: false,
-            allowRescorer: true
-        )
+        let sel = selectTestRescorerBatch(proposals: proposals, rawCode: raw)
         XCTAssertEqual(sel.selectedIndices.count, 6)
         XCTAssertTrue(sel.selectedIndices.contains(1), "Joint beam+lattice top-1 must never be evicted by lower-ranked lattice homophones")
     }
 
     func testRescorerBatchSelectorAdmitsDeepBeamCandidateWhenItIsLatticeTop1() {
         let raw = "yspromtailbarivissjbloki"
-        let memSnap = UserMemory(sqliteURL: nil).snapshot()
-        func makeProposal(_ text: String, s1: Double, origin: CandidateOrigin, latticeRank: Int? = nil) -> PooledCandidate {
-            let stats = PooledCandidate.structuralStats(of: text)
-            return PooledCandidate(
-                text: text,
-                key: text.lowercased(),
-                segments: [],
-                consumed: raw.count,
-                s1: s1,
-                s2: nil,
-                beamLexScore: 0.0,
-                lexLogP: nil,
-                edits: 0,
-                origin: origin,
-                user: .empty,
-                hasEn: stats.hasEn,
-                hasUnknownEn: false,
-                cnRatio: stats.cnRatio,
-                nSwitches: stats.nSwitches,
-                nSpaces: stats.nSpaces,
-                latticeRank: latticeRank
-            )
-        }
-        var proposals: [PooledCandidate] = [
-            makeProposal("用 Promtail 把日志送进逻辑", s1: 4.0, origin: .beam),
-            makeProposal("用 Promtail 把日志送进裸辑", s1: -1.0, origin: .beam),
-            makeProposal("用 Promtail 把日志送进螺辑", s1: -1.5, origin: .beam),
-            makeProposal("用 Promtail 把日志送进罗辑", s1: -2.0, origin: .beam),
-            makeProposal("用 Promtail 把日志送进落辑", s1: -2.5, origin: .beam),
-            makeProposal("用 Promtail 把日志送进络辑", s1: -3.0, origin: .beam),
+        var proposals = [
+            makePooledCandidate("用 Promtail 把日志送进逻辑", consumed: raw.count, s1: 4.0),
+            makePooledCandidate("用 Promtail 把日志送进裸辑", consumed: raw.count, s1: -1.0),
+            makePooledCandidate("用 Promtail 把日志送进螺辑", consumed: raw.count, s1: -1.5),
+            makePooledCandidate("用 Promtail 把日志送进罗辑", consumed: raw.count, s1: -2.0),
+            makePooledCandidate("用 Promtail 把日志送进落辑", consumed: raw.count, s1: -2.5),
+            makePooledCandidate("用 Promtail 把日志送进络辑", consumed: raw.count, s1: -3.0),
         ]
         // Exact target appeared deep in neural beam (low s1) AND is WordLatticeDecoder #1 (`latticeRank = 0`).
         let targetIdx = proposals.count
-        proposals.append(makeProposal("用 Promtail 把日志送进 Loki", s1: -4.5, origin: [.beam, .lexicon], latticeRank: 0))
+        proposals.append(makePooledCandidate("用 Promtail 把日志送进 Loki", consumed: raw.count, s1: -4.5, origin: [.beam, .lexicon], latticeRank: 0))
         // Lower-ranked non-beam lattice variant (`latticeRank = 1`) must NOT steal the anchor seat from `latticeRank = 0`.
-        proposals.append(makeProposal("用 Promtail 把日志松紧 Loki", s1: -5.0, origin: .lexicon, latticeRank: 1))
+        proposals.append(makePooledCandidate("用 Promtail 把日志松紧 Loki", consumed: raw.count, s1: -5.0, origin: .lexicon, latticeRank: 1))
 
-        let sel = RescorerBatchSelector.select(
-            proposals: proposals,
-            budget: 8,
-            rawCode: raw,
-            rawLower: raw,
-            context: TypingContext(),
-            memSnap: memSnap,
-            fallbackTopIsFuzzy: false,
-            allowRescorer: true
-        )
+        let sel = selectTestRescorerBatch(proposals: proposals, rawCode: raw)
         XCTAssertTrue(sel.selectedIndices.contains(targetIdx), "Lattice #1 candidate must be admitted even when it also appeared deep in neural beam")
         XCTAssertFalse(sel.shouldSkipRescorer, "Lattice #1 disagreeing with neural top-1 must block early-exit")
     }

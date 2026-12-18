@@ -3,17 +3,6 @@ import XCTest
 @testable import MixedCore
 
 final class MixedCoreTests: XCTestCase {
-    private func loadXiaoheScheme() throws -> ShuangpinScheme {
-        let thisFile = URL(fileURLWithPath: #filePath)
-        let repoRoot = thisFile
-            .deletingLastPathComponent() // MixedCoreTests
-            .deletingLastPathComponent() // Tests
-            .deletingLastPathComponent() // macos
-            .deletingLastPathComponent() // repo root
-        let jsonURL = repoRoot.appendingPathComponent("config/shuangpin/xiaohe.json")
-        return try ShuangpinScheme.load(from: jsonURL)
-    }
-
     func testXiaoheCodecRoundTrip() throws {
         let scheme = try loadXiaoheScheme()
         XCTAssertEqual(scheme.decodeCode("wo"), "wo")

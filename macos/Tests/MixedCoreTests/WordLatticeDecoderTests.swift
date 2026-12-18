@@ -3,20 +3,10 @@ import XCTest
 @testable import MixedCore
 
 final class WordLatticeDecoderTests: XCTestCase {
-    private func makeTestScheme() throws -> ShuangpinScheme {
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let schemeURL = root.appendingPathComponent("config/shuangpin/xiaohe.json")
-        return try ShuangpinScheme.load(from: schemeURL)
-    }
-
     /// Brute-force reference enumerator on a tiny in-memory lexicon to prove Backward Viterbi + Forward A*
     /// returns the exact same Top-K paths in strictly non-increasing score order.
     func testExactAStarMatchesBruteForceNBestOrdering() throws {
-        let scheme = try makeTestScheme()
+        let scheme = try loadXiaoheScheme()
         let lexicon = LexiconStore()
         lexicon.addChineseEntry(spCode: "wo", text: "我", weight: 5_000_000)
         lexicon.addChineseEntry(spCode: "wo", text: "握", weight: 200_000)
@@ -58,7 +48,7 @@ final class WordLatticeDecoderTests: XCTestCase {
 
     /// Verify fuzzy-count constraint (`fuzzyCount <= 1`) is strictly respected by `h0`/`h1` Backward Viterbi + A*.
     func testFuzzyCountAtMostOneAndFuzzyRescueRecall() throws {
-        let scheme = try makeTestScheme()
+        let scheme = try loadXiaoheScheme()
         let lexicon = LexiconStore()
         lexicon.addChineseEntry(spCode: "keyi", text: "可以", weight: 4_000_000)
         lexicon.addChineseEntry(spCode: "ke", text: "可", weight: 2_000_000)
@@ -84,7 +74,7 @@ final class WordLatticeDecoderTests: XCTestCase {
 
     /// Verify dotted code extensions (`google.ts`), glued alnum code tokens (`fn2`), and clean-CN digit boundaries (`di169`).
     func testCodeIdentifierAndDigitBoundaryEdges() throws {
-        let scheme = try makeTestScheme()
+        let scheme = try loadXiaoheScheme()
         let lexicon = LexiconStore()
         lexicon.addChineseEntry(spCode: "bugo", text: "不过", weight: 3_000_000)
         lexicon.addChineseEntry(spCode: "xp", text: "写", weight: 2_000_000)
@@ -132,7 +122,7 @@ final class WordLatticeDecoderTests: XCTestCase {
             throw XCTSkip("Live lexicon.bin or models/neural not present")
         }
 
-        let scheme = try makeTestScheme()
+        let scheme = try loadXiaoheScheme()
         guard let mmapLex = MmapLexicon(url: lexURL),
               let decLex = MmapDecoderLexicon.load(from: decLexURL),
               let vocabMap = WordLatticeDecoder.VocabScalarMap.load(from: vocabURL) else {

@@ -388,88 +388,32 @@ final class EngineXPCTests: XCTestCase {
 
     #if os(macOS)
     func testRealMachXPCTimeoutRecoveryPreventsGhostCompositionOnFirstAndMidKeystroke() throws {
-        final class FaultInjectingHandler: NSObject, MixedInputEngineXPCProtocol, @unchecked Sendable {
-            let host: InputSessionHost
+        final class FaultInjectingHandler: HostBackedXPCHandler, @unchecked Sendable {
             private let lock = NSLock()
             var delayMsForNextKey: Int = 0
             var completedDelayedKey = DispatchSemaphore(value: 0)
 
-            init(host: InputSessionHost) {
-                self.host = host
-            }
+            init(host: InputSessionHost) { super.init(host: host, engineKind: "lexicon") }
 
-            func ping(reply: @escaping @Sendable (Data) -> Void) {
-                let status = EngineStatusResponse(pid: getpid(), protocolVersion: MixedInputEngineXPC.protocolVersion, engineKind: "lexicon", isReady: true)
-                reply((try? JSONEncoder().encode(status)) ?? Data())
-            }
-
-            func handleKeyEvent(requestData: Data, reply: @escaping @Sendable (Data) -> Void) {
+            override func handleKeyEvent(requestData: Data, reply: @escaping @Sendable (Data) -> Void) {
                 guard let req = try? JSONDecoder().decode(ShellKeyEvent.self, from: requestData) else {
-                    reply(Data())
-                    return
+                    reply(Data()); return
                 }
                 let delayMs: Int = lock.withLock {
-                    let d = delayMsForNextKey
-                    delayMsForNextKey = 0
-                    return d
+                    let d = delayMsForNextKey; delayMsForNextKey = 0; return d
                 }
                 if delayMs > 0 {
                     DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .milliseconds(delayMs)) {
-                        let resp = self.host.handleKeyEvent(req)
-                        reply((try? JSONEncoder().encode(resp)) ?? Data())
+                        reply((try? JSONEncoder().encode(self.host.handleKeyEvent(req))) ?? Data())
                         self.completedDelayedKey.signal()
                     }
                     return
                 }
-                let resp = host.handleKeyEvent(req)
-                reply((try? JSONEncoder().encode(resp)) ?? Data())
-            }
-
-            func awaitCandidates(requestData: Data, reply: @escaping @Sendable (Data) -> Void) {
-                guard let req = try? JSONDecoder().decode(AwaitCandidatesRequest.self, from: requestData) else {
-                    reply(Data())
-                    return
-                }
-                host.awaitCandidatesAsync(req) { resp in
-                    reply((try? JSONEncoder().encode(resp)) ?? Data())
-                }
-            }
-
-            func handleSessionCommand(requestData: Data, reply: @escaping @Sendable (Data) -> Void) {
-                guard let req = try? JSONDecoder().decode(SessionCommandRequest.self, from: requestData) else {
-                    reply(Data())
-                    return
-                }
-                let resp = host.handleSessionCommand(req)
-                reply((try? JSONEncoder().encode(resp)) ?? Data())
-            }
-
-            func notifySessionLifecycle(requestData: Data) {
-                guard let notif = try? JSONDecoder().decode(SessionLifecycleNotification.self, from: requestData) else { return }
-                host.notifyLifecycle(notif)
-            }
-
-            func updateSettings(settingsData: Data) {
-                guard let settings = try? JSONDecoder().decode(AppSettingsSnapshot.self, from: settingsData) else { return }
-                host.updateSettings(settings)
-            }
-
-            func reloadEngine(reply: @escaping @Sendable (Data) -> Void) { ping(reply: reply) }
-        }
-
-        final class Delegate: NSObject, NSXPCListenerDelegate {
-            let handler: FaultInjectingHandler
-            init(handler: FaultInjectingHandler) { self.handler = handler }
-            func listener(_ listener: NSXPCListener, shouldAcceptNewConnection newConnection: NSXPCConnection) -> Bool {
-                newConnection.exportedInterface = NSXPCInterface(with: MixedInputEngineXPCProtocol.self)
-                newConnection.exportedObject = handler
-                newConnection.resume()
-                return true
+                reply((try? JSONEncoder().encode(host.handleKeyEvent(req))) ?? Data())
             }
         }
 
-        let root = PropertyTestHelpers.repoRootURL()
-        let scheme = try ShuangpinScheme.load(from: root.appendingPathComponent("config/shuangpin/xiaohe.json"))
+        let scheme = try loadXiaoheScheme()
         let lexicon = LexiconStore()
         lexicon.addChineseEntry(spCode: "wo", text: "我", weight: 900_000)
         lexicon.addChineseEntry(spCode: "ni", text: "你", weight: 900_000)
@@ -478,11 +422,8 @@ final class EngineXPCTests: XCTestCase {
         let host = InputSessionHost(settings: AppSettingsSnapshot(), engineProvider: { engine })
 
         let handler = FaultInjectingHandler(host: host)
-        let delegate = Delegate(handler: handler)
-        let listener = NSXPCListener.anonymous()
-        listener.delegate = delegate
-        listener.resume()
-        defer { listener.invalidate() }
+        let (listener, delegate) = makeAnonymousXPCListener(handler: handler)
+        defer { _ = delegate; listener.invalidate() }
 
         // Short 80ms normal timeout to exercise real XPC timeout recovery quickly and deterministically
         let client = EngineXPCClient(endpoint: listener.endpoint, requestTimeoutSeconds: 0.08, coldStartTimeoutSeconds: 1.0)
@@ -528,9 +469,7 @@ final class EngineXPCTests: XCTestCase {
     func testMidCompositionEngineSigkillRecoveryPreventsGhostPreeditAndRestoresFreshSession() throws {
         // Real Mach XPC handler representing one engine process generation (instance #1 before SIGKILL,
         // instance #2 after launchd respawn).
-        final class CrashableEngineHandler: NSObject, MixedInputEngineXPCProtocol, @unchecked Sendable {
-            let pidValue: Int32
-            let host: InputSessionHost
+        final class CrashableEngineHandler: HostBackedXPCHandler, @unchecked Sendable {
             private let lock = NSLock()
             private var _lastSettings: AppSettingsSnapshot?
             private var _stallNextKey = false
@@ -538,86 +477,35 @@ final class EngineXPCTests: XCTestCase {
             let stalledKeyEnteredSem = DispatchSemaphore(value: 0)
             private let releaseStalledKeySem = DispatchSemaphore(value: 0)
 
-            var lastSettings: AppSettingsSnapshot? {
-                lock.withLock { _lastSettings }
-            }
+            var lastSettings: AppSettingsSnapshot? { lock.withLock { _lastSettings } }
 
             init(pidValue: Int32, host: InputSessionHost) {
-                self.pidValue = pidValue
-                self.host = host
+                super.init(host: host, pidValue: pidValue, engineKind: "neural")
             }
 
-            func armStallOnNextKey() {
-                lock.withLock { _stallNextKey = true }
-            }
+            func armStallOnNextKey() { lock.withLock { _stallNextKey = true } }
+            func releaseStalledKey() { releaseStalledKeySem.signal() }
 
-            func releaseStalledKey() {
-                releaseStalledKeySem.signal()
-            }
-
-            func ping(reply: @escaping @Sendable (Data) -> Void) {
-                let status = EngineStatusResponse(
-                    pid: pidValue,
-                    protocolVersion: MixedInputEngineXPC.protocolVersion,
-                    engineKind: "neural",
-                    isReady: true
-                )
-                reply((try? JSONEncoder().encode(status)) ?? Data())
-            }
-
-            func handleKeyEvent(requestData: Data, reply: @escaping @Sendable (Data) -> Void) {
+            override func handleKeyEvent(requestData: Data, reply: @escaping @Sendable (Data) -> Void) {
                 guard let req = try? JSONDecoder().decode(ShellKeyEvent.self, from: requestData) else {
-                    reply(Data())
-                    return
+                    reply(Data()); return
                 }
                 let shouldStall: Bool = lock.withLock {
-                    let s = _stallNextKey
-                    _stallNextKey = false
-                    return s
+                    let s = _stallNextKey; _stallNextKey = false; return s
                 }
                 if shouldStall {
                     stalledKeyEnteredSem.signal()
-                    // Hold reply until server connection is invalidated (simulating SIGKILL mid-RPC).
                     _ = releaseStalledKeySem.wait(timeout: .now() + 2.0)
                     return
                 }
-                let resp = host.handleKeyEvent(req)
-                reply((try? JSONEncoder().encode(resp)) ?? Data())
+                reply((try? JSONEncoder().encode(host.handleKeyEvent(req))) ?? Data())
             }
 
-            func awaitCandidates(requestData: Data, reply: @escaping @Sendable (Data) -> Void) {
-                guard let req = try? JSONDecoder().decode(AwaitCandidatesRequest.self, from: requestData) else {
-                    reply(Data())
-                    return
-                }
-                host.awaitCandidatesAsync(req) { resp in
-                    reply((try? JSONEncoder().encode(resp)) ?? Data())
-                }
-            }
-
-            func handleSessionCommand(requestData: Data, reply: @escaping @Sendable (Data) -> Void) {
-                guard let req = try? JSONDecoder().decode(SessionCommandRequest.self, from: requestData) else {
-                    reply(Data())
-                    return
-                }
-                let resp = host.handleSessionCommand(req)
-                reply((try? JSONEncoder().encode(resp)) ?? Data())
-            }
-
-            func notifySessionLifecycle(requestData: Data) {
-                guard let notif = try? JSONDecoder().decode(SessionLifecycleNotification.self, from: requestData) else { return }
-                host.notifyLifecycle(notif)
-            }
-
-            func updateSettings(settingsData: Data) {
+            override func updateSettings(settingsData: Data) {
                 guard let settings = try? JSONDecoder().decode(AppSettingsSnapshot.self, from: settingsData) else { return }
                 lock.withLock { _lastSettings = settings }
                 host.updateSettings(settings)
                 settingsUpdatedSem.signal()
-            }
-
-            func reloadEngine(reply: @escaping @Sendable (Data) -> Void) {
-                ping(reply: reply)
             }
         }
 
@@ -910,29 +798,22 @@ final class EngineXPCTests: XCTestCase {
     func testConcurrentDecodeLoopDuringReloadEngineSyncRemainsRaceFreeAndNeuralReady() throws {
         // Mirrors EngineRuntime's concurrency model: `stateLock` protects `activeEngine`/`engineKind`/`isReady`,
         // `lifecycleQueue.sync` serializes `reloadEngineSync()`, while `InputSessionHost` concurrently decodes.
-        final class ReloadableXPCServiceHandler: NSObject, MixedInputEngineXPCProtocol, @unchecked Sendable {
+        final class ReloadableXPCServiceHandler: HostBackedXPCHandler, @unchecked Sendable {
             private let scheme: ShuangpinScheme
             private let lifecycleQueue = DispatchQueue(label: "io.mixedinput.test.reload.lifecycle", qos: .userInitiated)
             private let stateLock = NSLock()
             private var activeEngine: any InputEngine
-            private var engineKind: String = "neural"
-            private var isReady: Bool = true
             private var _reloadCount: Int = 0
-            private var host: InputSessionHost!
 
-            var reloadCount: Int {
-                stateLock.withLock { _reloadCount }
-            }
+            var reloadCount: Int { stateLock.withLock { _reloadCount } }
 
             init(scheme: ShuangpinScheme) {
                 self.scheme = scheme
                 self.activeEngine = Self.makeEngine(scheme: scheme, version: 0)
-                super.init()
+                super.init(engineKind: "neural")
                 self.host = InputSessionHost(
                     settings: AppSettingsSnapshot(),
-                    engineProvider: { [weak self] in
-                        self?.stateLock.withLock { self?.activeEngine }
-                    }
+                    engineProvider: { [weak self] in self?.stateLock.withLock { self?.activeEngine } }
                 )
             }
 
@@ -947,78 +828,20 @@ final class EngineXPCTests: XCTestCase {
 
             func reloadEngineSync() -> EngineStatusResponse {
                 lifecycleQueue.sync {
-                    // Simulate model reload work while concurrent decode requests run on other threads.
                     Thread.sleep(forTimeInterval: 0.008)
                     let nextVersion = stateLock.withLock { _reloadCount + 1 }
                     let rebuilt = Self.makeEngine(scheme: scheme, version: nextVersion)
-                    let status: EngineStatusResponse = stateLock.withLock {
+                    let status = stateLock.withLock {
                         activeEngine = rebuilt
-                        engineKind = "neural"
-                        isReady = true
                         _reloadCount = nextVersion
-                        return EngineStatusResponse(
-                            pid: getpid(),
-                            protocolVersion: MixedInputEngineXPC.protocolVersion,
-                            engineKind: engineKind,
-                            isReady: isReady
-                        )
+                        return self.statusResponse()
                     }
                     host.invalidateCache()
                     return status
                 }
             }
 
-            func ping(reply: @escaping @Sendable (Data) -> Void) {
-                let status: EngineStatusResponse = stateLock.withLock {
-                    EngineStatusResponse(
-                        pid: getpid(),
-                        protocolVersion: MixedInputEngineXPC.protocolVersion,
-                        engineKind: engineKind,
-                        isReady: isReady
-                    )
-                }
-                reply((try? JSONEncoder().encode(status)) ?? Data())
-            }
-
-            func handleKeyEvent(requestData: Data, reply: @escaping @Sendable (Data) -> Void) {
-                guard let req = try? JSONDecoder().decode(ShellKeyEvent.self, from: requestData) else {
-                    reply(Data())
-                    return
-                }
-                let resp = host.handleKeyEvent(req)
-                reply((try? JSONEncoder().encode(resp)) ?? Data())
-            }
-
-            func awaitCandidates(requestData: Data, reply: @escaping @Sendable (Data) -> Void) {
-                guard let req = try? JSONDecoder().decode(AwaitCandidatesRequest.self, from: requestData) else {
-                    reply(Data())
-                    return
-                }
-                host.awaitCandidatesAsync(req) { resp in
-                    reply((try? JSONEncoder().encode(resp)) ?? Data())
-                }
-            }
-
-            func handleSessionCommand(requestData: Data, reply: @escaping @Sendable (Data) -> Void) {
-                guard let req = try? JSONDecoder().decode(SessionCommandRequest.self, from: requestData) else {
-                    reply(Data())
-                    return
-                }
-                let resp = host.handleSessionCommand(req)
-                reply((try? JSONEncoder().encode(resp)) ?? Data())
-            }
-
-            func notifySessionLifecycle(requestData: Data) {
-                guard let notif = try? JSONDecoder().decode(SessionLifecycleNotification.self, from: requestData) else { return }
-                host.notifyLifecycle(notif)
-            }
-
-            func updateSettings(settingsData: Data) {
-                guard let settings = try? JSONDecoder().decode(AppSettingsSnapshot.self, from: settingsData) else { return }
-                host.updateSettings(settings)
-            }
-
-            func reloadEngine(reply: @escaping @Sendable (Data) -> Void) {
+            override func reloadEngine(reply: @escaping @Sendable (Data) -> Void) {
                 DispatchQueue.global(qos: .userInitiated).async {
                     let status = self.reloadEngineSync()
                     reply((try? JSONEncoder().encode(status)) ?? Data())
@@ -1026,25 +849,10 @@ final class EngineXPCTests: XCTestCase {
             }
         }
 
-        final class Delegate: NSObject, NSXPCListenerDelegate {
-            let handler: ReloadableXPCServiceHandler
-            init(handler: ReloadableXPCServiceHandler) { self.handler = handler }
-            func listener(_ listener: NSXPCListener, shouldAcceptNewConnection newConnection: NSXPCConnection) -> Bool {
-                newConnection.exportedInterface = NSXPCInterface(with: MixedInputEngineXPCProtocol.self)
-                newConnection.exportedObject = handler
-                newConnection.resume()
-                return true
-            }
-        }
-
-        let root = PropertyTestHelpers.repoRootURL()
-        let scheme = try ShuangpinScheme.load(from: root.appendingPathComponent("config/shuangpin/xiaohe.json"))
+        let scheme = try loadXiaoheScheme()
         let handler = ReloadableXPCServiceHandler(scheme: scheme)
-        let delegate = Delegate(handler: handler)
-        let listener = NSXPCListener.anonymous()
-        listener.delegate = delegate
-        listener.resume()
-        defer { listener.invalidate() }
+        let (listener, delegate) = makeAnonymousXPCListener(handler: handler)
+        defer { _ = delegate; listener.invalidate() }
 
         let client = EngineXPCClient(
             endpoint: listener.endpoint,

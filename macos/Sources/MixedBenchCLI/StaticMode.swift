@@ -228,7 +228,6 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
     let userMemory = UserMemory(sqliteURL: nil, hanziToCodes: mmapLexicon.buildSingleCharPhoneticMap())
     let built = config.makeInputEngine(lexicon: lexicon, mmapLexicon: mmapLexicon, userMemory: userMemory)
     let activeEngine = built.engine
-    let engine = built.base
 
     let rawText = try String(contentsOfFile: opts.datasetPath, encoding: .utf8)
     let jsonDecoder = JSONDecoder()
@@ -283,7 +282,6 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
             preceding: preceding,
             appPrior: appPrior,
             userMemory: userMemory,
-            decoder: engine.decoder,
             memoryDirty: &memoryDirty
         )
 

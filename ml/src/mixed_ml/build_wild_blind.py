@@ -211,32 +211,25 @@ def normalize_raw_for_dedup(raw_code: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", raw_code.lower())
 
 
+from mixed_ml.corpus_fetch import (
+    fetch_github_repo_blobs,
+    fetch_hf_coig_rows,
+    fetch_v2ex_posts,
+    http_get_json as _shared_http_get_json,
+    load_jsonl_exclusions,
+)
+
+
 def load_leak_exclusion_sets(
     paths: Sequence[Path] = LEAK_CHECK_FILES,
 ) -> Tuple[Set[str], Set[str], Set[str], Set[str]]:
     """Return (exact_expected, norm_expected, exact_raw, norm_raw) across all reference files."""
-    exact_exp: Set[str] = set()
-    norm_exp: Set[str] = set()
-    exact_raw: Set[str] = set()
-    norm_raw: Set[str] = set()
-    for p in paths:
-        if not p.exists():
-            continue
-        with p.open("r", encoding="utf-8") as fh:
-            for line in fh:
-                s = line.strip()
-                if not s:
-                    continue
-                obj = json.loads(s)
-                exp = str(obj.get("expected", ""))
-                raw = str(obj.get("raw_code", ""))
-                if exp:
-                    exact_exp.add(exp)
-                    norm_exp.add(normalize_expected_for_dedup(exp))
-                if raw:
-                    exact_raw.add(raw)
-                    norm_raw.add(normalize_raw_for_dedup(raw))
-    return exact_exp, norm_exp, exact_raw, norm_raw
+    return load_jsonl_exclusions(
+        paths,
+        top_text_keys=("expected",),
+        norm_text_fn=normalize_expected_for_dedup,
+        norm_raw_fn=normalize_raw_for_dedup,
+    )
 
 
 def load_canonical_english_map(lexicon_bin_path: Path) -> Dict[str, str]:
@@ -257,91 +250,28 @@ def load_canonical_english_map(lexicon_bin_path: Path) -> Dict[str, str]:
 
 
 def http_get_json(url: str, timeout: float = 15.0) -> Optional[Any]:
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8", errors="ignore"))
-    except Exception as exc:
-        print(f"  [warn] GET failed {url[:90]}: {exc}", file=sys.stderr)
-        return None
+    return _shared_http_get_json(url, user_agent=USER_AGENT, timeout=timeout)
 
 
 def fetch_github_blobs(repos: Sequence[str], pages: int = 2) -> List[str]:
     blobs: List[str] = []
     for repo in repos:
-        repo_blobs = 0
-        for page in range(1, pages + 1):
-            proc = subprocess.run(
-                [
-                    "gh", "api",
-                    f"repos/{repo}/issues?state=all&per_page=100&page={page}",
-                    "--jq", '.[] | select(.pull_request == null) | [(.title // ""), (.body // "")] | join("\n")',
-                ],
-                capture_output=True,
-                text=True,
-            )
-            if proc.returncode != 0:
-                break
-            if proc.stdout.strip():
-                blobs.append(proc.stdout)
-                repo_blobs += 1
-
-            proc_c = subprocess.run(
-                [
-                    "gh", "api",
-                    f"repos/{repo}/issues/comments?sort=updated&direction=desc&per_page=100&page={page}",
-                    "--jq", '.[] | (.body // "")',
-                ],
-                capture_output=True,
-                text=True,
-            )
-            if proc_c.returncode == 0 and proc_c.stdout.strip():
-                blobs.append(proc_c.stdout)
-                repo_blobs += 1
-        print(f"  [github] {repo}: {repo_blobs} pages fetched", file=sys.stderr)
+        repo_blobs = fetch_github_repo_blobs(repo, pages=pages)
+        blobs.extend(repo_blobs)
+        print(f"  [github] {repo}: {len(repo_blobs)} pages fetched", file=sys.stderr)
     return blobs
 
 
 def fetch_v2ex_blobs(max_reply_topics: int = 60) -> List[str]:
-    blobs: List[str] = []
-    seen_ids: Set[int] = set()
-    hot_topic_ids: List[int] = []
-
-    endpoints = [
-        "https://www.v2ex.com/api/topics/hot.json",
-        "https://www.v2ex.com/api/topics/latest.json",
-    ] + [f"https://www.v2ex.com/api/topics/show.json?node_name={n}" for n in V2EX_NODES]
-
-    for url in endpoints:
-        data = http_get_json(url, timeout=12.0)
-        if not isinstance(data, list):
-            continue
-        for item in data:
-            if not isinstance(item, dict):
-                continue
-            tid = item.get("id")
-            if isinstance(tid, int):
-                if tid in seen_ids:
-                    continue
-                seen_ids.add(tid)
-                if len(hot_topic_ids) < max_reply_topics and (item.get("replies", 0) or 0) >= 6:
-                    hot_topic_ids.append(tid)
-            title = str(item.get("title") or "")
-            content = str(item.get("content") or "")
-            if title or content:
-                blobs.append(f"{title}\n{content}")
-        time.sleep(0.12)
-
-    for tid in hot_topic_ids:
-        data = http_get_json(f"https://www.v2ex.com/api/replies/show.json?topic_id={tid}", timeout=10.0)
-        if isinstance(data, list):
-            for rep in data:
-                if isinstance(rep, dict):
-                    c = str(rep.get("content") or "")
-                    if c:
-                        blobs.append(c)
-        time.sleep(0.10)
-    print(f"  [v2ex] fetched {len(blobs)} posts/replies across {len(seen_ids)} topics", file=sys.stderr)
+    blobs, topic_count = fetch_v2ex_posts(
+        V2EX_NODES,
+        user_agent=USER_AGENT,
+        max_reply_topics=max_reply_topics,
+        min_replies=6,
+        node_sleep=0.12,
+        reply_sleep=0.10,
+    )
+    print(f"  [v2ex] fetched {len(blobs)} posts/replies across {topic_count} topics", file=sys.stderr)
     return blobs
 
 
@@ -382,37 +312,13 @@ def fetch_hf_coig_jsonl(src_tag: str, rel_paths: Sequence[str]) -> List[str]:
 
 
 def fetch_hf_coig_range(config: str, start_offset: int, end_offset: int) -> List[str]:
-    blobs: List[str] = []
-    offset = start_offset
-    page_size = 100
-    while offset < end_offset:
-        length = min(page_size, end_offset - offset)
-        url = (
-            "https://datasets-server.huggingface.co/rows"
-            f"?dataset={urllib.parse.quote('m-a-p/COIG-CQIA')}"
-            f"&config={urllib.parse.quote(config)}&split=train"
-            f"&offset={offset}&length={length}"
-        )
-        data = http_get_json(url, timeout=20.0)
-        if not isinstance(data, dict):
-            break
-        rows = data.get("rows")
-        if not isinstance(rows, list) or not rows:
-            break
-        for entry in rows:
-            row = entry.get("row") if isinstance(entry, dict) else None
-            if not isinstance(row, dict):
-                continue
-            instr = str(row.get("instruction") or "")
-            inp = str(row.get("input") or "")
-            out = str(row.get("output") or "")
-            combined = "\n".join(p for p in (instr, inp, out) if p.strip())
-            if combined:
-                blobs.append(combined)
-        offset += len(rows)
-        if len(rows) < length:
-            break
-        time.sleep(0.06)
+    blobs, offset = fetch_hf_coig_rows(
+        config,
+        start_offset=start_offset,
+        end_offset=end_offset,
+        user_agent=USER_AGENT,
+        delay=0.06,
+    )
     print(f"  [hf:{config}] fetched {len(blobs)} rows (offset {start_offset}..{offset})", file=sys.stderr)
     return blobs
 
@@ -492,67 +398,75 @@ def canonicalize_english_tokens(
     return EN_WORD_RE.sub(_replace, clause)
 
 
+def validate_and_canonicalize_clause(
+    raw_seg: str,
+    en_known: Set[str],
+    en_canonical: Dict[str, str],
+    *,
+    max_len: int = 24,
+    extra_boilerplates: Sequence[str] = (),
+) -> Tuple[Optional[str], str]:
+    """Validate and canonicalize a single segment, returning `(canon_clause, fallback_ctx)`."""
+    s = re.sub(r"\s+", " ", EDGE_STRIP_RE.sub("", raw_seg)).strip()
+    if not s or not STRICT_CLAUSE_RE.fullmatch(s):
+        return None, ""
+    s = normalize_pangu(s)
+    if not s or not STRICT_CLAUSE_RE.fullmatch(s):
+        return None, ""
+    cjk_count = len(CJK_RE.findall(s))
+    if cjk_count < 3 or len(s) < 4 or len(s) > max_len:
+        fallback_ctx = s[-max_len:] if cjk_count >= 3 and len(s) <= max_len + 4 else ""
+        return None, fallback_ctx
+    if s[-1] in TRAILING_DANGLING_CHARS:
+        return None, ""
+    if len(s) >= 4 and s[0] in ("但", "因", "虽", "若", "如") and s[-1] == "的":
+        return None, ""
+    if REPEAT_CHAR_RE.search(s):
+        return None, ""
+    for bp_list in (TEMPLATE_BOILERPLATE_SUBSTRINGS, EXTRA_BOILERPLATE_SUBSTRINGS, extra_boilerplates):
+        if any(bp in s for bp in bp_list):
+            return None, ""
+    canon_s = canonicalize_english_tokens(s, en_known, en_canonical)
+    if canon_s is None:
+        return None, ""
+    canon_s = normalize_pangu(canon_s)
+    if len(canon_s) < 4 or len(canon_s) > max_len:
+        return None, ""
+    return canon_s, canon_s[-max_len:]
+
+
+def extract_clauses_with_limit(
+    blob: str,
+    en_known: Set[str],
+    en_canonical: Dict[str, str],
+    *,
+    max_len: int = 24,
+    extra_boilerplates: Sequence[str] = (),
+) -> List[Tuple[str, str]]:
+    cleaned_doc = strip_markdown_noise(blob)
+    if not cleaned_doc:
+        return []
+    results: List[Tuple[str, str]] = []
+    prev_clean = ""
+    for seg in CLAUSE_SPLIT_RE.split(cleaned_doc):
+        canon_s, next_ctx = validate_and_canonicalize_clause(
+            seg, en_known, en_canonical, max_len=max_len, extra_boilerplates=extra_boilerplates
+        )
+        if canon_s is None:
+            prev_clean = next_ctx
+            continue
+        results.append((prev_clean[-max_len:] if prev_clean else "", canon_s))
+        prev_clean = next_ctx
+    return results
+
+
 def extract_strict_clauses(
     blob: str,
     en_known: Set[str],
     en_canonical: Dict[str, str],
 ) -> List[Tuple[str, str]]:
     """Extract (clean_context, clean_clause) pairs strictly valid for single-IME-burst typing."""
-    cleaned_doc = strip_markdown_noise(blob)
-    if not cleaned_doc:
-        return []
-
-    results: List[Tuple[str, str]] = []
-    prev_clean = ""
-
-    for seg in CLAUSE_SPLIT_RE.split(cleaned_doc):
-        s = EDGE_STRIP_RE.sub("", seg)
-        s = re.sub(r"\s+", " ", s).strip()
-        if not s:
-            prev_clean = ""
-            continue
-        if not STRICT_CLAUSE_RE.fullmatch(s):
-            prev_clean = ""
-            continue
-
-        s = normalize_pangu(s)
-        if not s or not STRICT_CLAUSE_RE.fullmatch(s):
-            prev_clean = ""
-            continue
-
-        cjk_count = len(CJK_RE.findall(s))
-        if cjk_count < 3 or len(s) < 4 or len(s) > 24:
-            prev_clean = s[-24:] if cjk_count >= 3 and len(s) <= 28 else ""
-            continue
-        if s[-1] in TRAILING_DANGLING_CHARS:
-            prev_clean = ""
-            continue
-        if len(s) >= 4 and s[0] in ("但", "因", "虽", "若", "如") and s[-1] == "的":
-            prev_clean = ""
-            continue
-        if REPEAT_CHAR_RE.search(s):
-            prev_clean = ""
-            continue
-        if any(bp in s for bp in TEMPLATE_BOILERPLATE_SUBSTRINGS) or any(
-            bp in s for bp in EXTRA_BOILERPLATE_SUBSTRINGS
-        ):
-            prev_clean = ""
-            continue
-
-        canon_s = canonicalize_english_tokens(s, en_known, en_canonical)
-        if canon_s is None:
-            prev_clean = ""
-            continue
-        canon_s = normalize_pangu(canon_s)
-        if len(canon_s) < 4 or len(canon_s) > 24:
-            prev_clean = ""
-            continue
-
-        ctx = prev_clean[-24:] if prev_clean else ""
-        results.append((ctx, canon_s))
-        prev_clean = canon_s[-24:]
-
-    return results
+    return extract_clauses_with_limit(blob, en_known, en_canonical, max_len=24)
 
 
 def classify_blind_clause(clause: str, raw_code: str) -> str:

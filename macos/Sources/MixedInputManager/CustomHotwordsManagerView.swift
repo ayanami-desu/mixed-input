@@ -7,11 +7,15 @@ struct AliasFlowLayout: Layout {
     var horizontalSpacing: CGFloat = 6
     var verticalSpacing: CGFloat = 5
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let sizes = subviews.map { subview -> (width: Double, height: Double) in
-            let s = subview.sizeThatFits(.unspecified)
+    private func measuredSizes(_ subviews: Subviews) -> [(width: Double, height: Double)] {
+        subviews.map {
+            let s = $0.sizeThatFits(.unspecified)
             return (Double(s.width), Double(s.height))
         }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let sizes = measuredSizes(subviews)
         let maxWidth: Double
         if let proposedW = proposal.width, proposedW.isFinite, proposedW > 0 {
             maxWidth = Double(proposedW)
@@ -32,12 +36,8 @@ struct AliasFlowLayout: Layout {
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let sizes = subviews.map { subview -> (width: Double, height: Double) in
-            let s = subview.sizeThatFits(.unspecified)
-            return (Double(s.width), Double(s.height))
-        }
         let result = AliasFlowGeometry.layout(
-            itemSizes: sizes,
+            itemSizes: measuredSizes(subviews),
             maxWidth: max(1, Double(bounds.width)),
             horizontalSpacing: Double(horizontalSpacing),
             verticalSpacing: Double(verticalSpacing)
@@ -58,13 +58,6 @@ struct CustomHotwordsManagerView: View {
     @State private var newWordText = ""
     @State private var newAliasesText = ""
     @State private var editingItem: HotwordItem?
-
-    private var searchBinding: Binding<String> {
-        Binding(
-            get: { store.hotwordSearchText },
-            set: { store.updateHotwordSearch($0) }
-        )
-    }
 
     private var hotwordScrollResetToken: String {
         "\(store.hotwordPage.pageIndex)-\(store.hotwordPage.pageSize)-\(store.hotwordSearchText)"
@@ -103,8 +96,11 @@ struct CustomHotwordsManagerView: View {
             .padding(.top, 14)
 
             HStack {
-                ManagerSearchField(prompt: "搜索常用词或触发码", text: searchBinding)
-                    .frame(maxWidth: 260)
+                ManagerSearchField(
+                    prompt: "搜索常用词或触发码",
+                    text: Binding(get: { store.hotwordSearchText }, set: store.updateHotwordSearch)
+                )
+                .frame(maxWidth: 260)
                 Spacer()
                 Label("保存后立即生效", systemImage: "bolt.fill")
                     .font(.caption)
@@ -112,85 +108,28 @@ struct CustomHotwordsManagerView: View {
             }
             .padding(.horizontal, 18)
 
-            VStack(spacing: 0) {
+            ManagerPagedTable(
+                page: page,
+                pageSize: store.hotwordPageSize,
+                emptyIcon: "star.bubble",
+                emptyMessage: store.hotwords.isEmpty ? "还没有常用词，在上方添加第一条" : "没有匹配的常用词",
+                scrollResetToken: hotwordScrollResetToken,
+                rowVerticalPadding: 7,
+                onChangePageSize: store.updateHotwordPageSize,
+                onSelectPage: store.goToHotwordPage
+            ) {
                 HStack(spacing: 10) {
-                    Text("词条")
-                        .frame(width: 220, alignment: .leading)
-                    Text("触发码")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Text("操作")
-                        .frame(width: 84, alignment: .trailing)
+                    Text("词条").frame(width: 220, alignment: .leading)
+                    Text("触发码").frame(maxWidth: .infinity, alignment: .leading)
+                    Text("操作").frame(width: 84, alignment: .trailing)
                 }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .background(Color.primary.opacity(0.035))
-
-                Divider()
-
-                if page.items.isEmpty {
-                    VStack(spacing: 8) {
-                        Image(systemName: "star.bubble")
-                            .font(.title2)
-                            .foregroundStyle(.tertiary)
-                        Text(store.hotwords.isEmpty ? "还没有常用词，在上方添加第一条" : "没有匹配的常用词")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(24)
-                } else {
-                    ScrollViewReader { scrollProxy in
-                        ScrollView(.vertical, showsIndicators: true) {
-                            LazyVStack(spacing: 0) {
-                                Color.clear
-                                    .frame(height: 0)
-                                    .id("hotwordTableTop")
-
-                                ForEach(Array(page.items.enumerated()), id: \.element.id) { idx, item in
-                                    HotwordTableRow(
-                                        item: item,
-                                        onEdit: {
-                                            editingItem = item
-                                        },
-                                        onDelete: {
-                                            store.deleteHotword(item)
-                                        }
-                                    )
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 7)
-
-                                    if idx < page.items.count - 1 {
-                                        Divider()
-                                            .padding(.leading, 12)
-                                    }
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .topLeading)
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .onChange(of: hotwordScrollResetToken) { _, _ in
-                            scrollProxy.scrollTo("hotwordTableTop", anchor: .top)
-                        }
-                    }
-                }
-
-                Divider()
-
-                PaginationFooterBar(
-                    displayRange: page.displayRange,
-                    totalItems: page.totalItems,
-                    pageIndex: page.pageIndex,
-                    totalPages: page.totalPages,
-                    pageSize: store.hotwordPageSize,
-                    pageSizeOptions: PersonalLexiconStore.pageSizeOptions,
-                    onChangePageSize: { store.updateHotwordPageSize($0) },
-                    onSelectPage: { store.goToHotwordPage($0) }
+            } rowContent: { item in
+                HotwordTableRow(
+                    item: item,
+                    onEdit: { editingItem = item },
+                    onDelete: { store.deleteHotword(item) }
                 )
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .managerCard()
             .padding(.horizontal, 18)
             .padding(.bottom, 16)
         }

@@ -433,7 +433,6 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
             preceding: preceding,
             appPrior: appPrior,
             userMemory: userMemory,
-            decoder: built.base.decoder,
             memoryDirty: &memoryDirty
         )
 
@@ -680,34 +679,14 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
     let (burstMsSamples, burstLockWaitUsSamples) = burstStats.withLock { $0 }
     stressHarness?.stop()
 
-    let sortedE2E = e2eMsSamples.sorted()
-    let e2eP50 = percentile(sortedE2E, 0.50)
-    let e2eP95 = percentile(sortedE2E, 0.95)
-    let e2eP99 = percentile(sortedE2E, 0.99)
-    let e2eMax = sortedE2E.last ?? 0.0
-
-    let sortedPaint = paintMsSamples.sorted()
-    let paintP50 = percentile(sortedPaint, 0.50)
-    let paintP95 = percentile(sortedPaint, 0.95)
-    let paintMax = sortedPaint.last ?? 0.0
+    let e2e = LatencyStats(e2eMsSamples)
+    let paint = LatencyStats(paintMsSamples)
     let pendingPct = totalKeystrokes > 0 ? Double(pendingCount) * 100.0 / Double(totalKeystrokes) : 0.0
-    let sortedBarrier = barrierWaitMsSamples.sorted()
     let barrierWaitCount = barrierWaitMsSamples.count
-    let barrierWaitP95 = sortedBarrier.isEmpty ? 0.0 : percentile(sortedBarrier, 0.95)
-
-    let sortedIPC = ipcCodecUsSamples.sorted()
-    let ipcP50 = percentile(sortedIPC, 0.50)
-    let ipcP95 = percentile(sortedIPC, 0.95)
-    let ipcMax = sortedIPC.last ?? 0.0
-
-    let sortedHost = hostOverheadUsSamples.sorted()
-    let hostP50 = percentile(sortedHost, 0.50)
-    let hostP95 = percentile(sortedHost, 0.95)
-
-    let sortedDec = decodeMsSamples.sorted()
-    let decP50 = percentile(sortedDec, 0.50)
-    let decP95 = percentile(sortedDec, 0.95)
-    let decP99 = percentile(sortedDec, 0.99)
+    let barrierWaitP95 = LatencyStats(barrierWaitMsSamples).p95
+    let ipc = LatencyStats(ipcCodecUsSamples)
+    let hostStats = LatencyStats(hostOverheadUsSamples)
+    let dec = LatencyStats(decodeMsSamples)
 
     let over1Frame = e2eMsSamples.filter { $0 > 16.667 }.count
     let over2Frames = e2eMsSamples.filter { $0 > 33.333 }.count
@@ -720,44 +699,29 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
     let avgBytes = byteSamples.isEmpty ? 0.0 : Double(byteSamples.reduce(0, +)) / Double(byteSamples.count)
     let maxBytes = byteSamples.max() ?? 0
 
-    let sortedBurst = burstMsSamples.sorted()
-    let burstP50 = percentile(sortedBurst, 0.50)
-    let burstP95 = percentile(sortedBurst, 0.95)
-    let burstMax = sortedBurst.last ?? 0.0
-    let burstLockP95 = percentile(burstLockWaitUsSamples.sorted(), 0.95)
-
-    let sortedBsE2E = bsE2EMsSamples.sorted()
-    let bsP50 = percentile(sortedBsE2E, 0.50)
-    let bsP95 = percentile(sortedBsE2E, 0.95)
-    let bsMax = sortedBsE2E.last ?? 0.0
-    let bsDecP50 = percentile(bsDecodeUsSamples.sorted(), 0.50)
+    let burst = LatencyStats(burstMsSamples)
+    let burstLockP95 = LatencyStats(burstLockWaitUsSamples).p95
+    let bs = LatencyStats(bsE2EMsSamples)
+    let bsDecP50 = LatencyStats(bsDecodeUsSamples).p50
     let bsHitPct = bsE2EMsSamples.isEmpty ? 0.0 : Double(bsCacheHits) * 100.0 / Double(bsE2EMsSamples.count)
 
     let orderedBuckets = ["1-2", "3-4", "5-8", "9-16", "17+"].compactMap { label -> InteractionLengthBucket? in
         guard let arr = bucketSamples[label], !arr.isEmpty else { return nil }
-        let s = arr.sorted()
+        let st = LatencyStats(arr)
         return InteractionLengthBucket(
             bucket: label,
             count: arr.count,
-            p50_ms: roundTo(percentile(s, 0.50), decimals: 3),
-            p95_ms: roundTo(percentile(s, 0.95), decimals: 3),
-            max_ms: roundTo(s.last ?? 0.0, decimals: 3),
+            p50_ms: roundTo(st.p50, decimals: 3),
+            p95_ms: roundTo(st.p95, decimals: 3),
+            max_ms: roundTo(st.max, decimals: 3),
             over_1_frame: arr.filter { $0 > 16.667 }.count
         )
     }
 
-    let sortedS1Ane = s1AneUsSamples.sorted()
-    let sortedActiveS1Ane = activeS1AneUsSamples.sorted()
-    let sortedResc = rescorerUsSamples.sorted()
-    let sortedActiveResc = activeRescorerUsSamples.sorted()
-    let s1AneP50 = percentile(sortedS1Ane, 0.50)
-    let s1AneP95 = percentile(sortedS1Ane, 0.95)
-    let activeS1AneP50 = percentile(sortedActiveS1Ane, 0.50)
-    let activeS1AneP95 = percentile(sortedActiveS1Ane, 0.95)
-    let rescP50 = percentile(sortedResc, 0.50)
-    let rescP95 = percentile(sortedResc, 0.95)
-    let activeRescP50 = percentile(sortedActiveResc, 0.50)
-    let activeRescP95 = percentile(sortedActiveResc, 0.95)
+    let s1Ane = LatencyStats(s1AneUsSamples)
+    let activeS1Ane = LatencyStats(activeS1AneUsSamples)
+    let resc = LatencyStats(rescorerUsSamples)
+    let activeResc = LatencyStats(activeRescorerUsSamples)
 
     let diagnostics = config.makeDiagnostics(neural: built.neural)
     fputs(
@@ -765,8 +729,8 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
             format: "[MixedBenchCLI] Interaction (Real Mach XPC, limit=210, gapMs=%d, stress_enabled=%@, stress_threads=%d, stress_ane_enabled=%@): cases=%d keystrokes=%d | Handshake=%.2f ms FirstKey=%.2f ms | Echo P50=%.3f ms P95=%.3f ms P99=%.3f ms Max=%.3f ms | CandPaint P50=%.3f ms P95=%.3f ms Max=%.3f ms (Pending=%.1f%%) | BarrierWait count=%d P95=%.3f ms | >16.7ms: %d (%.2f%%) >33.3ms: %d (%.2f%%)\n",
             opts.gapMs, stressEnabled ? "true" : "false", stressThreads, stressAneEnabled ? "true" : "false",
             totalCases, totalKeystrokes, coldHandshakeMs, firstKeystrokeMs,
-            e2eP50, e2eP95, e2eP99, e2eMax,
-            paintP50, paintP95, paintMax, pendingPct,
+            e2e.p50, e2e.p95, e2e.p99, e2e.max,
+            paint.p50, paint.p95, paint.max, pendingPct,
             barrierWaitCount, barrierWaitP95,
             over1Frame, over1Pct, over2Frames, over2Pct
         ),
@@ -782,8 +746,8 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
     fputs(
         String(
             format: "[MixedBenchCLI] Breakdown P50/P95: XPC+JSON=%.1f/%.1f us (max=%.1f us) | HostOverhead=%.1f/%.1f us | EngineDecode=%.3f/%.3f ms | S1_ANE(act)=%.1f/%.1f us | Resc(act)=%.1f/%.1f us (all=%.1f/%.1f us) | RescorerSkipped=%.1f%% (%d/%d) | WirePayload avg=%.0f B max=%d B (avg %.1f cands)\n",
-            ipcP50, ipcP95, ipcMax, hostP50, hostP95, decP50, decP95,
-            activeS1AneP50, activeS1AneP95, activeRescP50, activeRescP95, rescP50, rescP95,
+            ipc.p50, ipc.p95, ipc.max, hostStats.p50, hostStats.p95, dec.p50, dec.p95,
+            activeS1Ane.p50, activeS1Ane.p95, activeResc.p50, activeResc.p95, resc.p50, resc.p95,
             rescorerSkippedPct, rescorerSkippedCount, stage1FiredCount, avgBytes, maxBytes, avgCands
         ),
         stderr
@@ -799,14 +763,14 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
     fputs(
         String(
             format: "[MixedBenchCLI] Burst (2x8 concurrent): P50=%.3f ms P95=%.3f ms Max=%.3f ms | LockWait P95=%.1f us\n",
-            burstP50, burstP95, burstMax, burstLockP95
+            burst.p50, burst.p95, burst.max, burstLockP95
         ),
         stderr
     )
     fputs(
         String(
             format: "[MixedBenchCLI] Backspace Probe (n=%d): E2E P50=%.3f ms P95=%.3f ms Max=%.3f ms | Decode P50=%.1f us | CacheHit=%.1f%%\n",
-            bsE2EMsSamples.count, bsP50, bsP95, bsMax, bsDecP50, bsHitPct
+            bsE2EMsSamples.count, bs.p50, bs.p95, bs.max, bsDecP50, bsHitPct
         ),
         stderr
     )
@@ -832,42 +796,42 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
             stress_ane_enabled: stressAneEnabled,
             cold_handshake_ms: roundTo(coldHandshakeMs, decimals: 3),
             first_keystroke_ms: roundTo(firstKeystrokeMs, decimals: 3),
-            echo_p50_ms: roundTo(e2eP50, decimals: 4),
-            echo_p95_ms: roundTo(e2eP95, decimals: 4),
-            echo_max_ms: roundTo(e2eMax, decimals: 4),
-            candidate_paint_p50_ms: roundTo(paintP50, decimals: 4),
-            candidate_paint_p95_ms: roundTo(paintP95, decimals: 4),
-            candidate_paint_max_ms: roundTo(paintMax, decimals: 4),
+            echo_p50_ms: roundTo(e2e.p50, decimals: 4),
+            echo_p95_ms: roundTo(e2e.p95, decimals: 4),
+            echo_max_ms: roundTo(e2e.max, decimals: 4),
+            candidate_paint_p50_ms: roundTo(paint.p50, decimals: 4),
+            candidate_paint_p95_ms: roundTo(paint.p95, decimals: 4),
+            candidate_paint_max_ms: roundTo(paint.max, decimals: 4),
             candidates_pending_pct: roundTo(pendingPct, decimals: 2),
             barrier_wait_count: barrierWaitCount,
             barrier_wait_p95_ms: roundTo(barrierWaitP95, decimals: 4),
-            e2e_xpc_p50_ms: roundTo(e2eP50, decimals: 4),
-            e2e_xpc_p95_ms: roundTo(e2eP95, decimals: 4),
-            e2e_xpc_p99_ms: roundTo(e2eP99, decimals: 4),
-            e2e_xpc_max_ms: roundTo(e2eMax, decimals: 4),
-            xpc_ipc_codec_p50_us: roundTo(ipcP50, decimals: 2),
-            xpc_ipc_codec_p95_us: roundTo(ipcP95, decimals: 2),
-            xpc_ipc_codec_max_us: roundTo(ipcMax, decimals: 2),
-            host_overhead_p50_us: roundTo(hostP50, decimals: 2),
-            host_overhead_p95_us: roundTo(hostP95, decimals: 2),
-            engine_decode_p50_ms: roundTo(decP50, decimals: 4),
-            engine_decode_p95_ms: roundTo(decP95, decimals: 4),
-            engine_decode_p99_ms: roundTo(decP99, decimals: 4),
-            stage1_ane_p50_us: roundTo(s1AneP50, decimals: 2),
-            stage1_ane_p95_us: roundTo(s1AneP95, decimals: 2),
-            active_stage1_ane_p50_us: roundTo(activeS1AneP50, decimals: 2),
-            active_stage1_ane_p95_us: roundTo(activeS1AneP95, decimals: 2),
-            stage1_beam_p50_us: roundTo(percentile(s1BeamUsSamples.sorted(), 0.50), decimals: 2),
-            rescorer_p50_us: roundTo(rescP50, decimals: 2),
-            rescorer_p95_us: roundTo(rescP95, decimals: 2),
-            active_rescorer_p50_us: roundTo(activeRescP50, decimals: 2),
-            active_rescorer_p95_us: roundTo(activeRescP95, decimals: 2),
+            e2e_xpc_p50_ms: roundTo(e2e.p50, decimals: 4),
+            e2e_xpc_p95_ms: roundTo(e2e.p95, decimals: 4),
+            e2e_xpc_p99_ms: roundTo(e2e.p99, decimals: 4),
+            e2e_xpc_max_ms: roundTo(e2e.max, decimals: 4),
+            xpc_ipc_codec_p50_us: roundTo(ipc.p50, decimals: 2),
+            xpc_ipc_codec_p95_us: roundTo(ipc.p95, decimals: 2),
+            xpc_ipc_codec_max_us: roundTo(ipc.max, decimals: 2),
+            host_overhead_p50_us: roundTo(hostStats.p50, decimals: 2),
+            host_overhead_p95_us: roundTo(hostStats.p95, decimals: 2),
+            engine_decode_p50_ms: roundTo(dec.p50, decimals: 4),
+            engine_decode_p95_ms: roundTo(dec.p95, decimals: 4),
+            engine_decode_p99_ms: roundTo(dec.p99, decimals: 4),
+            stage1_ane_p50_us: roundTo(s1Ane.p50, decimals: 2),
+            stage1_ane_p95_us: roundTo(s1Ane.p95, decimals: 2),
+            active_stage1_ane_p50_us: roundTo(activeS1Ane.p50, decimals: 2),
+            active_stage1_ane_p95_us: roundTo(activeS1Ane.p95, decimals: 2),
+            stage1_beam_p50_us: roundTo(LatencyStats(s1BeamUsSamples).p50, decimals: 2),
+            rescorer_p50_us: roundTo(resc.p50, decimals: 2),
+            rescorer_p95_us: roundTo(resc.p95, decimals: 2),
+            active_rescorer_p50_us: roundTo(activeResc.p50, decimals: 2),
+            active_rescorer_p95_us: roundTo(activeResc.p95, decimals: 2),
             rescorer_skipped_pct: roundTo(rescorerSkippedPct, decimals: 2),
             rescorer_bucket_hits: bucketHitsAll,
             rescorer_bucket_hits_with_ctx: bucketHitsWithCtx,
             rescorer_bucket_hits_empty_ctx: bucketHitsEmptyCtx,
-            post_rank_p50_us: roundTo(percentile(postRankUsSamples.sorted(), 0.50), decimals: 2),
-            prefix_p50_us: roundTo(percentile(prefixUsSamples.sorted(), 0.50), decimals: 2),
+            post_rank_p50_us: roundTo(LatencyStats(postRankUsSamples).p50, decimals: 2),
+            prefix_p50_us: roundTo(LatencyStats(prefixUsSamples).p50, decimals: 2),
             over_1_frame_count: over1Frame,
             over_1_frame_pct: roundTo(over1Pct, decimals: 4),
             over_2_frames_count: over2Frames,
@@ -876,14 +840,14 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
             max_response_candidates: maxCands,
             avg_response_json_bytes: roundTo(avgBytes, decimals: 1),
             max_response_json_bytes: maxBytes,
-            burst_p50_ms: roundTo(burstP50, decimals: 4),
-            burst_p95_ms: roundTo(burstP95, decimals: 4),
-            burst_max_ms: roundTo(burstMax, decimals: 4),
+            burst_p50_ms: roundTo(burst.p50, decimals: 4),
+            burst_p95_ms: roundTo(burst.p95, decimals: 4),
+            burst_max_ms: roundTo(burst.max, decimals: 4),
             burst_lock_wait_p95_us: roundTo(burstLockP95, decimals: 2),
             backspace_keystrokes: bsE2EMsSamples.count,
-            backspace_e2e_p50_ms: roundTo(bsP50, decimals: 4),
-            backspace_e2e_p95_ms: roundTo(bsP95, decimals: 4),
-            backspace_e2e_max_ms: roundTo(bsMax, decimals: 4),
+            backspace_e2e_p50_ms: roundTo(bs.p50, decimals: 4),
+            backspace_e2e_p95_ms: roundTo(bs.p95, decimals: 4),
+            backspace_e2e_max_ms: roundTo(bs.max, decimals: 4),
             backspace_decode_p50_us: roundTo(bsDecP50, decimals: 2),
             backspace_cache_hit_pct: roundTo(bsHitPct, decimals: 2),
             length_buckets: orderedBuckets,

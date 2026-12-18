@@ -17,6 +17,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "ml" / "src"))
 from mixed_ml.lexicon_binary import LexiconBinaryReader
+from mixed_ml.shuangpin import ShuangpinScheme
 
 DEFAULT_DATASET = REPO_ROOT / "ml" / "data" / "benchmark_real_pain.jsonl"
 DEFAULT_SCHEME = REPO_ROOT / "config" / "shuangpin" / "xiaohe.json"
@@ -30,36 +31,14 @@ class XiaoheVerifier:
     """Minimal stdlib-only Xiaohe Shuangpin + lexicon.bin verifier."""
 
     def __init__(self, scheme_path: Path, lexicon_bin_path: Path) -> None:
-        raw = json.loads(scheme_path.read_text(encoding="utf-8"))
-        self.initials: Dict[str, str] = dict(raw["initials"])
-        self.zero_initials: Dict[str, str] = dict(raw["zero_initials"])
-        self.valid_syllables = set(raw["valid_syllables"])
-
-        self.code_to_syllable: Dict[str, str] = {}
-        for code, syl in self.zero_initials.items():
-            if syl in self.valid_syllables:
-                self.code_to_syllable[code] = syl
-        for ik, iv in self.initials.items():
-            for fk, fcands in raw["finals"].items():
-                code = ik + fk
-                if code in self.code_to_syllable:
-                    continue
-                for fv in fcands:
-                    cand = iv + fv
-                    if cand in self.valid_syllables:
-                        self.code_to_syllable[code] = cand
-                        break
-
+        self.scheme = ShuangpinScheme.from_json(scheme_path)
+        self.code_to_syllable = self.scheme.code_to_syllable
         if not lexicon_bin_path.exists():
             raise FileNotFoundError(f"Lexicon binary not found: {lexicon_bin_path}")
         self.reader = LexiconBinaryReader(lexicon_bin_path, verify_crc=False)
 
-    def close(self) -> None:
-        return None
-
     def is_valid_initial(self, ch: str) -> bool:
-        k = ch.lower()
-        return k in self.initials or k in {"a", "e", "o"}
+        return self.scheme.possible_initial_prefix(ch) is not None
 
     def has_cn_exact(self, sp_code: str, text: str) -> bool:
         code = sp_code.lower()
@@ -302,15 +281,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return 1
 
     verifier = XiaoheVerifier(args.scheme, args.lexicon_bin)
-    try:
-        ok, detail = verifier.verify(
-            args.raw_code,
-            args.expected,
-            allow_incomplete=args.allow_incomplete,
-            allow_fuzzy=args.allow_fuzzy,
-        )
-    finally:
-        verifier.close()
+    ok, detail = verifier.verify(
+        args.raw_code,
+        args.expected,
+        allow_incomplete=args.allow_incomplete,
+        allow_fuzzy=args.allow_fuzzy,
+    )
 
     if not ok:
         print(f"Xiaohe verification failed: {detail}", file=sys.stderr)

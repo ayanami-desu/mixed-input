@@ -34,12 +34,6 @@ public struct DecodeStageSnapshot: Codable, Sendable, Equatable {
     public let stage: String
     public let totalCount: Int
     public let candidates: [StageCandidateSnapshot]
-
-    public init(stage: String, totalCount: Int, candidates: [StageCandidateSnapshot]) {
-        self.stage = stage
-        self.totalCount = totalCount
-        self.candidates = candidates
-    }
 }
 
 /// Lifecycle position of an expected target string at one stage.
@@ -51,24 +45,6 @@ public struct TargetStagePosition: Codable, Sendable, Equatable {
     public let score: Double?
     public let rescorerScore: Double?
     public let tier: Int?
-
-    public init(
-        stage: String,
-        exactRank: Int?,
-        ciRank: Int?,
-        matchedText: String?,
-        score: Double?,
-        rescorerScore: Double?,
-        tier: Int?
-    ) {
-        self.stage = stage
-        self.exactRank = exactRank
-        self.ciRank = ciRank
-        self.matchedText = matchedText
-        self.score = score
-        self.rescorerScore = rescorerScore
-        self.tier = tier
-    }
 }
 
 /// Diagnoses where a target candidate succeeded, lost rank, or was dropped across the full pipeline.
@@ -79,22 +55,6 @@ public struct TargetLifecycleAnalysis: Codable, Sendable, Equatable {
     public let inRescorerBudgetExact: Bool
     public let inRescorerBudgetCI: Bool
     public let stages: [TargetStagePosition]
-
-    public init(
-        expected: String,
-        finalTop1: String,
-        outcome: String,
-        inRescorerBudgetExact: Bool,
-        inRescorerBudgetCI: Bool,
-        stages: [TargetStagePosition]
-    ) {
-        self.expected = expected
-        self.finalTop1 = finalTop1
-        self.outcome = outcome
-        self.inRescorerBudgetExact = inRescorerBudgetExact
-        self.inRescorerBudgetCI = inRescorerBudgetCI
-        self.stages = stages
-    }
 }
 
 /// Full per-query diagnostic trace captured on demand (zero overhead in production decode path).

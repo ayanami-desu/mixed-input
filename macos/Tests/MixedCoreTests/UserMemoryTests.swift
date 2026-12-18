@@ -8,18 +8,10 @@ import XCTest
 @testable import MixedCore
 
 final class UserMemoryTests: XCTestCase {
-    private func makeTempDir(_ label: String = "usermemory") throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("mixed-\(label)-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
     // MARK: - 1. Schema, WAL Mode & Batched Persistence
 
     func testSchemaWALModeAndBatchedPersistenceAcrossRestart() throws {
         let dir = try makeTempDir("wal")
-        defer { try? FileManager.default.removeItem(at: dir) }
         let dbURL = dir.appendingPathComponent("user.sqlite")
 
         do {
@@ -506,41 +498,18 @@ final class UserMemoryTests: XCTestCase {
         var db: OpaquePointer?
         XCTAssertEqual(sqlite3_open(userURL.path, &db), SQLITE_OK)
 
-        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        var insStmt: OpaquePointer?
-        XCTAssertEqual(sqlite3_prepare_v2(db, "INSERT INTO user_freq (raw_code, selected_text, count, last_used_ts, category) VALUES (?, ?, ?, ?, ?);", -1, &insStmt, nil), SQLITE_OK)
-        var expectedRecords: [UserWordRecord] = []
-        for i in 0..<65 {
+        let expectedRecords: [UserWordRecord] = (0..<65).map { i in
             let mod = i % 5
-            let rawCode: String
-            let text: String
-            let count: Int
-            switch mod {
-            case 0:
-                rawCode = "zw\(i)"; text = "中文词\(i)"; count = (i % 15) + 1
-            case 1:
-                rawCode = "py\(i)"; text = "PyTorch\(i)"; count = (i % 13) + 1
-            case 2:
-                rawCode = "up\(i)"; text = "U盘\(i)"; count = (i % 11) + 1
-            case 3:
-                rawCode = "dm\(i)"; text = "降权\(i)"; count = -1
-            default:
-                rawCode = "dz\(i)"; text = "字"; count = (i % 9) + 1
+            let (rawCode, text, count): (String, String, Int) = switch mod {
+            case 0: ("zw\(i)", "中文词\(i)", (i % 15) + 1)
+            case 1: ("py\(i)", "PyTorch\(i)", (i % 13) + 1)
+            case 2: ("up\(i)", "U盘\(i)", (i % 11) + 1)
+            case 3: ("dm\(i)", "降权\(i)", -1)
+            default: ("dz\(i)", String(UnicodeScalar(0x4E00 + i)!), (i % 9) + 1)
             }
-            let uniqueText = (mod == 4) ? String(UnicodeScalar(0x4E00 + i)!) : text
-            let ts = Int64(1_700_000_000 + i * 17)
-            expectedRecords.append(UserWordRecord(rawCode: rawCode, text: uniqueText, count: count, lastUsedTs: ts))
-
-            sqlite3_reset(insStmt)
-            sqlite3_clear_bindings(insStmt)
-            _ = rawCode.withCString { sqlite3_bind_text(insStmt, 1, $0, -1, transient) }
-            _ = uniqueText.withCString { sqlite3_bind_text(insStmt, 2, $0, -1, transient) }
-            sqlite3_bind_int64(insStmt, 3, Int64(count))
-            sqlite3_bind_int64(insStmt, 4, ts)
-            sqlite3_bind_int(insStmt, 5, UserMemoryCategory.classify(uniqueText).rawValue)
-            XCTAssertEqual(sqlite3_step(insStmt), SQLITE_DONE)
+            return UserWordRecord(rawCode: rawCode, text: text, count: count, lastUsedTs: Int64(1_700_000_000 + i * 17))
         }
-        sqlite3_finalize(insStmt)
+        seedUserFreqRecords(expectedRecords, into: db)
         XCTAssertEqual(
             sqlite3_exec(db, "INSERT INTO user_context_margin VALUES ('balanced', '', 'uixm', '实现', 2.0, 2, 1700000100);", nil, nil, nil),
             SQLITE_OK

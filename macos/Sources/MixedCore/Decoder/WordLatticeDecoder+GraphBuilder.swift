@@ -22,49 +22,17 @@ extension WordLatticeDecoder {
         let end: Int
         let text: String
         let rawSlice: String
-        let isEnglish: Bool
-        let isProperNoun: Bool
-        let isUserHotword: Bool
-        let isWorkspaceSafe: Bool
-        let isFuzzy: Bool
-        let fuzzyPenalty: Double
-        let isLiteralSymbol: Bool
         let edgeScore: Double
-        let firstCjkID: UInt16
         let endState: Int32
+        var isEnglish: Bool = false
+        var isProperNoun: Bool = false
+        var isUserHotword: Bool = false
+        var isWorkspaceSafe: Bool = false
+        var isFuzzy: Bool = false
+        var fuzzyPenalty: Double = 0.0
+        var isLiteralSymbol: Bool = false
+        var firstCjkID: UInt16 = 0
         var endStateIdx: Int32 = 0
-
-        init(
-            start: Int,
-            end: Int,
-            text: String,
-            rawSlice: String,
-            edgeScore: Double,
-            endState: Int32,
-            isEnglish: Bool = false,
-            isProperNoun: Bool = false,
-            isUserHotword: Bool = false,
-            isWorkspaceSafe: Bool = false,
-            isFuzzy: Bool = false,
-            fuzzyPenalty: Double = 0.0,
-            isLiteralSymbol: Bool = false,
-            firstCjkID: UInt16 = 0
-        ) {
-            self.start = start
-            self.end = end
-            self.text = text
-            self.rawSlice = rawSlice
-            self.isEnglish = isEnglish
-            self.isProperNoun = isProperNoun
-            self.isUserHotword = isUserHotword
-            self.isWorkspaceSafe = isWorkspaceSafe
-            self.isFuzzy = isFuzzy
-            self.fuzzyPenalty = fuzzyPenalty
-            self.isLiteralSymbol = isLiteralSymbol
-            self.edgeScore = edgeScore
-            self.firstCjkID = firstCjkID
-            self.endState = endState
-        }
     }
 
     struct LatticeGraph {
@@ -276,17 +244,7 @@ extension WordLatticeDecoder {
                 if len == 4 { hasExact4 = true }
                 let multiBonus = Double(len / 2 - 1) * config.multiCharWordBonus
                 for entry in entries {
-                    let (firstID, lastID, internalBg, suffixBonus) = analyzeChineseWord(entry.text)
-                    state.addEdge(LatticeEdge(
-                        start: pos,
-                        end: pos + len,
-                        text: entry.text,
-                        rawSlice: slice,
-                        edgeScore: entry.score + multiBonus + config.cnSegmentPenalty + internalBg + suffixBonus,
-                        endState: lastID > 0 ? Int32(lastID) : Self.stateUnknownCjk,
-                        isProperNoun: entry.isProperNoun,
-                        firstCjkID: firstID
-                    ))
+                    addChineseWordEdge(entry: entry, pos: pos, len: len, rawSlice: slice, extraScore: multiBonus + config.cnSegmentPenalty, includeInternal: true, state: &state)
                 }
             }
             len += 2
@@ -297,17 +255,7 @@ extension WordLatticeDecoder {
             let slice = asciiSlice(state.lowerStr, pos: pos, len: remaining)
             let multiBonus = Double((remaining + 1) / 2 - 1) * config.multiCharWordBonus
             for entry in lookupChineseOddMerged(prefix: slice, memSnap: state.memSnap, limit: 6) {
-                let (firstID, lastID, internalBg, suffixBonus) = analyzeChineseWord(entry.text)
-                state.addEdge(LatticeEdge(
-                    start: pos,
-                    end: pos + remaining,
-                    text: entry.text,
-                    rawSlice: slice,
-                    edgeScore: entry.score + multiBonus + config.cnSegmentPenalty - 0.10 + internalBg + suffixBonus,
-                    endState: lastID > 0 ? Int32(lastID) : Self.stateUnknownCjk,
-                    isProperNoun: entry.isProperNoun,
-                    firstCjkID: firstID
-                ))
+                addChineseWordEdge(entry: entry, pos: pos, len: remaining, rawSlice: slice, extraScore: multiBonus + config.cnSegmentPenalty - 0.10, includeInternal: true, state: &state)
             }
         }
 
@@ -316,21 +264,38 @@ extension WordLatticeDecoder {
             let ch = Character(UnicodeScalar(state.lowerBytes[pos]))
             let rawSlice = String(state.rawChars[pos])
             for entry in lookupChineseInitialMerged(initial: ch, memSnap: state.memSnap, limit: 6) {
-                let (firstID, lastID, _, _) = analyzeChineseWord(entry.text)
-                state.addEdge(LatticeEdge(
-                    start: pos,
-                    end: pos + 1,
-                    text: entry.text,
-                    rawSlice: rawSlice,
-                    edgeScore: entry.score - 2.4,
-                    endState: lastID > 0 ? Int32(lastID) : Self.stateUnknownCjk,
-                    isProperNoun: entry.isProperNoun,
-                    firstCjkID: firstID
-                ))
+                addChineseWordEdge(entry: entry, pos: pos, len: 1, rawSlice: rawSlice, extraScore: -2.4, includeInternal: false, state: &state)
             }
         }
 
         return (hasExact2, hasExact4)
+    }
+
+    @inline(__always)
+    private func addChineseWordEdge(
+        entry: LexiconEntry,
+        pos: Int,
+        len: Int,
+        rawSlice: String,
+        extraScore: Double,
+        isFuzzy: Bool = false,
+        fuzzyPenalty: Double = 0.0,
+        includeInternal: Bool,
+        state: inout GraphBuildState
+    ) {
+        let (firstID, lastID, internalBg, suffixBonus) = analyzeChineseWord(entry.text)
+        state.addEdge(LatticeEdge(
+            start: pos,
+            end: pos + len,
+            text: entry.text,
+            rawSlice: rawSlice,
+            edgeScore: entry.score + extraScore + (includeInternal ? (internalBg + suffixBonus) : 0.0),
+            endState: lastID > 0 ? Int32(lastID) : Self.stateUnknownCjk,
+            isProperNoun: isFuzzy ? false : entry.isProperNoun,
+            isFuzzy: isFuzzy,
+            fuzzyPenalty: fuzzyPenalty,
+            firstCjkID: firstID
+        ))
     }
 
     private func addFuzzyShuangpinEdges(at pos: Int, hasExact2: Bool, hasExact4: Bool, state: inout GraphBuildState) {
@@ -344,18 +309,7 @@ extension WordLatticeDecoder {
 
             for tr in KeyboardGeometry.fuzzyShuangpinTranspositions(for: sp4, scheme: scheme, hasExactPhraseMatch: false) {
                 for entry in lookupChineseMerged(code: tr.code, memSnap: state.memSnap, limit: 3) where entry.text.count == 2 {
-                    let (firstID, lastID, internalBg, suffixBonus) = analyzeChineseWord(entry.text)
-                    state.addEdge(LatticeEdge(
-                        start: pos,
-                        end: pos + 4,
-                        text: entry.text,
-                        rawSlice: sp4,
-                        edgeScore: entry.score + config.multiCharWordBonus + config.cnSegmentPenalty + tr.penalty + internalBg + suffixBonus,
-                        endState: lastID > 0 ? Int32(lastID) : Self.stateUnknownCjk,
-                        isFuzzy: true,
-                        fuzzyPenalty: abs(tr.penalty),
-                        firstCjkID: firstID
-                    ))
+                    addChineseWordEdge(entry: entry, pos: pos, len: 4, rawSlice: sp4, extraScore: config.multiCharWordBonus + config.cnSegmentPenalty + tr.penalty, isFuzzy: true, fuzzyPenalty: abs(tr.penalty), includeInternal: true, state: &state)
                 }
             }
 
@@ -371,18 +325,7 @@ extension WordLatticeDecoder {
                     let cand4 = half.replaceLeft ? (sub.code + half.fixed) : (half.fixed + sub.code)
                     guard adj4Seen.insert(cand4).inserted else { continue }
                     for entry in lookupChineseMerged(code: cand4, memSnap: state.memSnap, limit: 2) where entry.text.count == 2 {
-                        let (firstID, lastID, internalBg, suffixBonus) = analyzeChineseWord(entry.text)
-                        state.addEdge(LatticeEdge(
-                            start: pos,
-                            end: pos + 4,
-                            text: entry.text,
-                            rawSlice: sp4,
-                            edgeScore: entry.score + config.multiCharWordBonus + config.cnSegmentPenalty + sub.penalty + validExtraPen + internalBg + suffixBonus,
-                            endState: lastID > 0 ? Int32(lastID) : Self.stateUnknownCjk,
-                            isFuzzy: true,
-                            fuzzyPenalty: abs(sub.penalty),
-                            firstCjkID: firstID
-                        ))
+                        addChineseWordEdge(entry: entry, pos: pos, len: 4, rawSlice: sp4, extraScore: config.multiCharWordBonus + config.cnSegmentPenalty + sub.penalty + validExtraPen, isFuzzy: true, fuzzyPenalty: abs(sub.penalty), includeInternal: true, state: &state)
                     }
                 }
             }
@@ -403,18 +346,7 @@ extension WordLatticeDecoder {
                     + KeyboardGeometry.fuzzyShuangpinSubstitutions(for: sp2, scheme: scheme, maxNeighborsPerPosition: 3, maxResults: 4).map { ($0.code, $0.penalty) }
                 for edit in twoKeyEdits {
                     for entry in lookupChineseMerged(code: edit.code, memSnap: state.memSnap, limit: 2) {
-                        let (firstID, lastID, _, _) = analyzeChineseWord(entry.text)
-                        state.addEdge(LatticeEdge(
-                            start: pos,
-                            end: pos + 2,
-                            text: entry.text,
-                            rawSlice: sp2,
-                            edgeScore: entry.score + config.cnSegmentPenalty + edit.penalty,
-                            endState: lastID > 0 ? Int32(lastID) : Self.stateUnknownCjk,
-                            isFuzzy: true,
-                            fuzzyPenalty: abs(edit.penalty),
-                            firstCjkID: firstID
-                        ))
+                        addChineseWordEdge(entry: entry, pos: pos, len: 2, rawSlice: sp2, extraScore: config.cnSegmentPenalty + edit.penalty, isFuzzy: true, fuzzyPenalty: abs(edit.penalty), includeInternal: false, state: &state)
                     }
                 }
             }

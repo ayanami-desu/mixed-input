@@ -53,42 +53,47 @@ extension NeuralEngine {
 
         switch arr.dataType {
         case .float32:
-            let ptr = arr.dataPointer.bindMemory(to: Float32.self, capacity: capacity)
-            if s2 == 1 && s1 == cols {
-                return Array(UnsafeBufferPointer(start: ptr, count: rows * cols))
-            }
-            var out = Array(repeating: Float32(0), count: rows * cols)
-            out.withUnsafeMutableBufferPointer { dst in
-                guard let dstBase = dst.baseAddress else { return }
-                if s2 == 1 {
-                    for t in 0..<rows {
-                        dstBase.advanced(by: t * cols).update(from: ptr.advanced(by: t * s1), count: cols)
-                    }
-                } else {
-                    for t in 0..<rows {
-                        let srcRow = t * s1
-                        let dstRow = t * cols
-                        for c in 0..<cols {
-                            dstBase[dstRow + c] = ptr[srcRow + c * s2]
-                        }
-                    }
-                }
-            }
-            return out
+            return copyActiveDense(ptr: arr.dataPointer.bindMemory(to: Float32.self, capacity: capacity), rows: rows, cols: cols, s1: s1, s2: s2, zero: 0)
         case .float16:
             let ptr = arr.dataPointer.bindMemory(to: Float16.self, capacity: capacity)
             var out = Array(repeating: Float32(0), count: rows * cols)
             for t in 0..<rows {
-                let srcRow = t * s1
-                let dstRow = t * cols
-                for c in 0..<cols {
-                    out[dstRow + c] = Float32(ptr[srcRow + c * s2])
-                }
+                let srcRow = t * s1, dstRow = t * cols
+                for c in 0..<cols { out[dstRow + c] = Float32(ptr[srcRow + c * s2]) }
             }
             return out
         default:
             return nil
         }
+    }
+
+    @inline(__always)
+    private static func copyActiveDense<T>(
+        ptr: UnsafePointer<T>,
+        rows: Int,
+        cols: Int,
+        s1: Int,
+        s2: Int,
+        zero: T
+    ) -> [T] {
+        if s2 == 1 && s1 == cols {
+            return Array(UnsafeBufferPointer(start: ptr, count: rows * cols))
+        }
+        var out = Array(repeating: zero, count: rows * cols)
+        out.withUnsafeMutableBufferPointer { dst in
+            guard let dstBase = dst.baseAddress else { return }
+            if s2 == 1 {
+                for t in 0..<rows {
+                    dstBase.advanced(by: t * cols).update(from: ptr.advanced(by: t * s1), count: cols)
+                }
+            } else {
+                for t in 0..<rows {
+                    let srcRow = t * s1, dstRow = t * cols
+                    for c in 0..<cols { dstBase[dstRow + c] = ptr[srcRow + c * s2] }
+                }
+            }
+        }
+        return out
     }
 
     /// Copy active `[0..<rows, 0..<cols]` slice from a 3D CoreML `[1, K, C]` Float16 MLMultiArray into a dense
@@ -105,38 +110,31 @@ extension NeuralEngine {
         let s2 = strides[2].intValue
         let capacity = (rows - 1) * s1 + (cols - 1) * s2 + 1
         guard capacity > 0 else { return nil }
-
-        let ptr = arr.dataPointer.bindMemory(to: Float16.self, capacity: capacity)
-        if s2 == 1 && s1 == cols {
-            return Array(UnsafeBufferPointer(start: ptr, count: rows * cols))
-        }
-        var out = Array(repeating: Float16(0), count: rows * cols)
-        out.withUnsafeMutableBufferPointer { dst in
-            guard let dstBase = dst.baseAddress else { return }
-            if s2 == 1 {
-                for t in 0..<rows {
-                    dstBase.advanced(by: t * cols).update(from: ptr.advanced(by: t * s1), count: cols)
-                }
-            } else {
-                for t in 0..<rows {
-                    let srcRow = t * s1
-                    let dstRow = t * cols
-                    for c in 0..<cols {
-                        dstBase[dstRow + c] = ptr[srcRow + c * s2]
-                    }
-                }
-            }
-        }
-        return out
+        return copyActiveDense(ptr: arr.dataPointer.bindMemory(to: Float16.self, capacity: capacity), rows: rows, cols: cols, s1: s1, s2: s2, zero: 0)
     }
 
-    func runDecoderAndFSA(
-        rawCode: String,
-        context: String,
-        beamSize: Int,
-        timings: UnsafeMutablePointer<DecodeStageTimings>? = nil
-    ) -> [FsaCandidate] {
-        runDecoderAndFSAWithLattice(rawCode: rawCode, context: context, beamSize: beamSize, timings: timings).candidates
+    @inline(__always)
+    private static func insertDescendingTopK<Item>(
+        _ item: Item,
+        into list: inout [Item],
+        limit: Int,
+        score: (Item) -> Double
+    ) {
+        let sc = score(item)
+        var idx: Int
+        if list.count < limit {
+            list.append(item)
+            idx = list.count - 1
+        } else if sc > score(list[limit - 1]) {
+            list[limit - 1] = item
+            idx = limit - 1
+        } else {
+            return
+        }
+        while idx > 0 && score(list[idx]) > score(list[idx - 1]) {
+            list.swapAt(idx, idx - 1)
+            idx -= 1
+        }
     }
 
     func runDecoderAndFSAWithLattice(
@@ -364,22 +362,7 @@ extension NeuralEngine {
                 built.reserveCapacity(perSylTopK + 3)
                 if let exactIDs = spToIDsByKey[key], !exactIDs.isEmpty {
                     for tid in exactIDs {
-                        let sc = cnDelta(t, tid)
-                        if built.count < perSylTopK {
-                            built.append((tid, sc))
-                            var idx = built.count - 1
-                            while idx > 0 && built[idx].1 > built[idx - 1].1 {
-                                built.swapAt(idx, idx - 1)
-                                idx -= 1
-                            }
-                        } else if sc > built[perSylTopK - 1].1 {
-                            built[perSylTopK - 1] = (tid, sc)
-                            var idx = perSylTopK - 1
-                            while idx > 0 && built[idx].1 > built[idx - 1].1 {
-                                built.swapAt(idx, idx - 1)
-                                idx -= 1
-                            }
-                        }
+                        Self.insertDescendingTopK((tid, cnDelta(t, tid)), into: &built, limit: perSylTopK, score: \.1)
                     }
                 }
                 if built.isEmpty {
@@ -390,22 +373,7 @@ extension NeuralEngine {
                         for nb in nbs {
                             if let nbIDs = spToIDsByKey[nb.nbKey] {
                                 for tid in nbIDs where seen.insert(tid).inserted {
-                                    let sc = cnDelta(t, tid) + nb.geoPenalty
-                                    if softTop.count < 3 {
-                                        softTop.append((tid, sc))
-                                        var idx = softTop.count - 1
-                                        while idx > 0 && softTop[idx].1 > softTop[idx - 1].1 {
-                                            softTop.swapAt(idx, idx - 1)
-                                            idx -= 1
-                                        }
-                                    } else if sc > softTop[2].1 {
-                                        softTop[2] = (tid, sc)
-                                        var idx = 2
-                                        while idx > 0 && softTop[idx].1 > softTop[idx - 1].1 {
-                                            softTop.swapAt(idx, idx - 1)
-                                            idx -= 1
-                                        }
-                                    }
+                                    Self.insertDescendingTopK((tid, cnDelta(t, tid) + nb.geoPenalty), into: &softTop, limit: 3, score: \.1)
                                 }
                             }
                         }
@@ -434,25 +402,11 @@ extension NeuralEngine {
                             let tid = nbIDs[rank]
                             guard seen.insert(tid).inserted else { continue }
                             let dLP = cnDelta(t, tid)
-                            // Typo-trained Stage-1 puts strong cn_delta near 0 on mistyped syllables;
+                            // Typo-trained decoder puts strong cn_delta near 0 on mistyped syllables;
                             // prune deeply negative non-typo neighbors immediately for near-zero clean overhead.
                             guard dLP > -6.5 else { continue }
                             let prior = 0.85 * dLP - 0.10 * log1p(Double(rank)) + 0.30 * nb.geoPenalty
-                            if top.count < maxSoft {
-                                top.append((tid, dLP, rank, nb.geoPenalty, prior))
-                                var idx = top.count - 1
-                                while idx > 0 && top[idx].priorScore > top[idx - 1].priorScore {
-                                    top.swapAt(idx, idx - 1)
-                                    idx -= 1
-                                }
-                            } else if prior > top[maxSoft - 1].priorScore {
-                                top[maxSoft - 1] = (tid, dLP, rank, nb.geoPenalty, prior)
-                                var idx = maxSoft - 1
-                                while idx > 0 && top[idx].priorScore > top[idx - 1].priorScore {
-                                    top.swapAt(idx, idx - 1)
-                                    idx -= 1
-                                }
-                            }
+                            Self.insertDescendingTopK((tid, dLP, rank, nb.geoPenalty, prior), into: &top, limit: maxSoft, score: \.priorScore)
                         }
                     }
                 }
@@ -1031,7 +985,7 @@ extension NeuralEngine {
 
     func warmup() {
         // Warm primary short-key bucket + FSA path
-        _ = runDecoderAndFSA(rawCode: "nihc", context: "", beamSize: 4)
+        _ = runDecoderAndFSAWithLattice(rawCode: "nihc", context: "", beamSize: 4)
         guard loadedDecoderBuckets.count > 1 else { return }
         let warmedEncLen = selectDecoderBucket(forKeyCount: 4).encLen
         predictLock.lock()

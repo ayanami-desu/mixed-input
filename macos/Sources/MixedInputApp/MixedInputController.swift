@@ -65,19 +65,35 @@ final class MixedInputController: IMKInputController {
         return (sessionGeneration, nextSequence)
     }
 
-    private func handleEngineInterruptedNotification() {
-        _ = nextGeneration()
-        pendingCandidateSequence = 0
+    @discardableResult
+    private func resetLocalSessionState(activeClient: AnyObject? = nil) -> Bool {
         let wasComposing = cachedIsComposing
+        pendingCandidateSequence = 0
         cachedIsComposing = false
         sessionCursorRect = nil
-        activeClientObject = nil
-        if wasComposing, let textClient = client() {
-            textClient.setMarkedText(
-                "",
-                selectionRange: NSRange(location: 0, length: 0),
-                replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
-            )
+        activeClientObject = activeClient
+        return wasComposing
+    }
+
+    private func clearMarkedText(on client: IMKTextInput) {
+        client.setMarkedText(
+            "",
+            selectionRange: NSRange(location: 0, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
+        )
+    }
+
+    private func isCurrentResponse(
+        _ response: ShellActionResponse,
+        for reqID: (generation: UInt64, sequence: UInt64)
+    ) -> Bool {
+        !response.droppedStale && response.generation == reqID.generation && response.sequence == reqID.sequence
+    }
+
+    private func handleEngineInterruptedNotification() {
+        _ = nextGeneration()
+        if resetLocalSessionState(), let textClient = client() {
+            clearMarkedText(on: textClient)
         }
         runOnMainActor {
             CandidateWindowController.shared.hide()
@@ -154,9 +170,7 @@ final class MixedInputController: IMKInputController {
         }
         InteractionSignposts.end("XPCRoundTrip", xpcSp, detail: "ok")
 
-        guard !response.droppedStale,
-              response.generation == reqID.generation,
-              response.sequence == reqID.sequence else {
+        guard isCurrentResponse(response, for: reqID) else {
             InteractionSignposts.emitEvent(
                 "ShellStaleResponseIgnored",
                 detail: "expected=\(reqID.generation):\(reqID.sequence) got=\(response.generation):\(response.sequence)"
@@ -253,9 +267,7 @@ final class MixedInputController: IMKInputController {
             command: .commitComposition
         )
         if let response = SharedRuntime.shared.engineClient.handleSessionCommand(req),
-           !response.droppedStale,
-           response.generation == reqID.generation,
-           response.sequence == reqID.sequence {
+           isCurrentResponse(response, for: reqID) {
             applyResponse(response, generation: reqID.generation, sequence: reqID.sequence, client: textClient)
         } else {
             recoverFromEngineDisconnect(client: textClient)
@@ -265,10 +277,7 @@ final class MixedInputController: IMKInputController {
     override func activateServer(_ sender: Any!) {
         super.activateServer(sender)
         let gen = nextGeneration()
-        pendingCandidateSequence = 0
-        cachedIsComposing = false
-        sessionCursorRect = nil
-        activeClientObject = sender as AnyObject?
+        resetLocalSessionState(activeClient: sender as AnyObject?)
         let controllerBox = WeakControllerBox(self)
         runOnMainActor {
             Self.activeController = controllerBox.value
@@ -281,10 +290,7 @@ final class MixedInputController: IMKInputController {
 
     override func deactivateServer(_ sender: Any!) {
         let gen = nextGeneration()
-        pendingCandidateSequence = 0
-        cachedIsComposing = false
-        sessionCursorRect = nil
-        activeClientObject = nil
+        resetLocalSessionState()
         SharedRuntime.shared.contextProvider.clearSessionBuffer()
         SharedRuntime.shared.engineClient.notifySessionLifecycle(
             SessionLifecycleNotification(sessionID: sessionID, kind: .deactivate, generation: gen)
@@ -358,11 +364,7 @@ final class MixedInputController: IMKInputController {
 
     private func applyMarkedText(_ marked: MarkedTextUpdate, client: IMKTextInput) {
         if marked.text.isEmpty {
-            client.setMarkedText(
-                "",
-                selectionRange: NSRange(location: 0, length: 0),
-                replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
-            )
+            clearMarkedText(on: client)
             return
         }
 
@@ -404,18 +406,18 @@ final class MixedInputController: IMKInputController {
             }
         }
         let weakClientObj = client as AnyObject
+        let resolveClient: @MainActor () -> (any IMKTextInput)? = { [weak self, weak weakClientObj] in
+            guard let self, self === Self.activeController else { return nil }
+            return self.client() ?? (weakClientObj as? IMKTextInput) ?? (self.activeClientObject as? IMKTextInput)
+        }
         CandidateWindowController.shared.show(
             candidates: update.candidates,
             selectedIndex: update.selectedIndex,
             isExpanded: update.isExpanded,
             panelVersion: panelVersion,
             near: lineRect,
-            onSelect: { [weak self, weak weakClientObj] clickedIndex in
-                guard let self,
-                      self === Self.activeController,
-                      let textClient: any IMKTextInput = self.client() ?? (weakClientObj as? IMKTextInput) ?? (self.activeClientObject as? IMKTextInput) else {
-                    return
-                }
+            onSelect: { [weak self] clickedIndex in
+                guard let self, let textClient = resolveClient() else { return }
                 let renderedVersion = CandidateWindowController.shared.currentPanelVersion
                 self.sendCommand(
                     .selectCandidate(index: clickedIndex),
@@ -423,12 +425,8 @@ final class MixedInputController: IMKInputController {
                     client: textClient
                 )
             },
-            onToggleExpand: { [weak self, weak weakClientObj] in
-                guard let self,
-                      self === Self.activeController,
-                      let textClient: any IMKTextInput = self.client() ?? (weakClientObj as? IMKTextInput) ?? (self.activeClientObject as? IMKTextInput) else {
-                    return
-                }
+            onToggleExpand: { [weak self] in
+                guard let self, let textClient = resolveClient() else { return }
                 self.sendCommand(.toggleExpanded(pageSize: CandidateWindowController.pageSize), client: textClient)
             }
         )
@@ -449,9 +447,7 @@ final class MixedInputController: IMKInputController {
             firstRowSize: CandidateWindowController.currentFirstRowSize
         )
         if let response = SharedRuntime.shared.engineClient.handleSessionCommand(req),
-           !response.droppedStale,
-           response.generation == reqID.generation,
-           response.sequence == reqID.sequence {
+           isCurrentResponse(response, for: reqID) {
             if response.consumed || !response.isComposing {
                 pendingCandidateSequence = 0
             }
@@ -465,20 +461,11 @@ final class MixedInputController: IMKInputController {
         // Always bump generation and reset the engine-side session — EVEN when `cachedIsComposing` is false
         // (e.g. a first-keystroke timeout), so a late-completing engine request can never leave ghost composition state.
         let resetGen = nextGeneration()
-        pendingCandidateSequence = 0
         SharedRuntime.shared.engineClient.notifySessionLifecycle(
             SessionLifecycleNotification(sessionID: sessionID, kind: .reset, generation: resetGen)
         )
-        let wasComposing = cachedIsComposing
-        cachedIsComposing = false
-        sessionCursorRect = nil
-        activeClientObject = nil
-        guard wasComposing else { return }
-        client.setMarkedText(
-            "",
-            selectionRange: NSRange(location: 0, length: 0),
-            replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
-        )
+        guard resetLocalSessionState() else { return }
+        clearMarkedText(on: client)
         runOnMainActor {
             CandidateWindowController.shared.hide()
         }
@@ -517,79 +504,49 @@ final class MixedInputController: IMKInputController {
 
     // MARK: - Native macOS Input Method Menu Bar Preferences
 
-    override func menu() -> NSMenu! {
-        let menu = NSMenu(title: "MixedInput")
-        let settings = SharedRuntime.shared.settings
-
-        let panguItem = NSMenuItem(title: "中英文之间自动加空格", action: #selector(togglePanguSpacing(_:)), keyEquivalent: "")
-        panguItem.state = settings.enablePanguSpacing ? .on : .off
-        panguItem.target = self
-        menu.addItem(panguItem)
-
-        let punctItem = NSMenuItem(title: "自动匹配中/英文标点", action: #selector(toggleContextPunctuation(_:)), keyEquivalent: "")
-        punctItem.state = settings.enableContextPunctuation ? .on : .off
-        punctItem.target = self
-        menu.addItem(punctItem)
-
-        let fuzzyItem = NSMenuItem(title: "按键容错与拼写纠错", action: #selector(toggleFuzzyTyping(_:)), keyEquivalent: "")
-        fuzzyItem.state = settings.enableFuzzyTyping ? .on : .off
-        fuzzyItem.target = self
-        menu.addItem(fuzzyItem)
-
-        let emojiItem = NSMenuItem(title: "Emoji 表情联想", action: #selector(toggleEmojiSuggestions(_:)), keyEquivalent: "")
-        emojiItem.state = settings.enableEmojiSuggestions ? .on : .off
-        emojiItem.target = self
-        menu.addItem(emojiItem)
-
-        menu.addItem(.separator())
-
-        let viewStatsItem = NSMenuItem(title: "个人词库与统计", action: #selector(openUserStats(_:)), keyEquivalent: "")
-        viewStatsItem.target = self
-        menu.addItem(viewStatsItem)
-
-        let customWordsItem = NSMenuItem(title: "自定义常用词", action: #selector(openCustomHotwords(_:)), keyEquivalent: "")
-        customWordsItem.target = self
-        menu.addItem(customWordsItem)
-
-        let hasNeuralModel = FileManager.default.fileExists(
+    private var hasNeuralModel: Bool {
+        FileManager.default.fileExists(
             atPath: SettingsStore.neuralModelsDirectoryURL.appendingPathComponent("decoder.mlmodelc").path
         )
-        let modelItemTitle = hasNeuralModel ? "神经模型管理与更新…" : "下载神经模型…"
-        let modelsItem = NSMenuItem(title: modelItemTitle, action: #selector(openNeuralModels(_:)), keyEquivalent: "")
-        modelsItem.target = self
-        menu.addItem(modelsItem)
+    }
 
-        let reloadEngineItem = NSMenuItem(title: "重载输入法", action: #selector(reloadEngine(_:)), keyEquivalent: "")
-        reloadEngineItem.target = self
-        menu.addItem(reloadEngineItem)
+    private func addToggleItem(
+        _ title: String,
+        keyPath: ReferenceWritableKeyPath<SettingsStore, Bool>,
+        to menu: NSMenu
+    ) {
+        let item = NSMenuItem(title: title, action: #selector(toggleSetting(_:)), keyEquivalent: "")
+        item.state = SharedRuntime.shared.settings[keyPath: keyPath] ? .on : .off
+        item.representedObject = keyPath
+        item.target = self
+        menu.addItem(item)
+    }
 
+    private func addActionItem(_ title: String, action: Selector, to menu: NSMenu) {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        menu.addItem(item)
+    }
+
+    override func menu() -> NSMenu! {
+        let menu = NSMenu(title: "MixedInput")
+        addToggleItem("中英文之间自动加空格", keyPath: \.enablePanguSpacing, to: menu)
+        addToggleItem("自动匹配中/英文标点", keyPath: \.enableContextPunctuation, to: menu)
+        addToggleItem("按键容错与拼写纠错", keyPath: \.enableFuzzyTyping, to: menu)
+        addToggleItem("Emoji 表情联想", keyPath: \.enableEmojiSuggestions, to: menu)
         menu.addItem(.separator())
-
-        let frictionItem = NSMenuItem(title: "记录本地纠错日志", action: #selector(toggleFrictionLogging(_:)), keyEquivalent: "")
-        frictionItem.state = settings.enableFrictionLogging ? .on : .off
-        frictionItem.target = self
-        menu.addItem(frictionItem)
-
+        addActionItem("个人词库与统计", action: #selector(openUserStats(_:)), to: menu)
+        addActionItem("自定义常用词", action: #selector(openCustomHotwords(_:)), to: menu)
+        addActionItem(hasNeuralModel ? "神经模型管理与更新…" : "下载神经模型…", action: #selector(openNeuralModels(_:)), to: menu)
+        addActionItem("重载输入法", action: #selector(reloadEngine(_:)), to: menu)
+        menu.addItem(.separator())
+        addToggleItem("记录本地纠错日志", keyPath: \.enableFrictionLogging, to: menu)
         return menu
     }
 
-    @objc private func togglePanguSpacing(_ sender: Any?) {
-        SharedRuntime.shared.settings.enablePanguSpacing.toggle()
-        SharedRuntime.shared.syncEngineSettings()
-    }
-
-    @objc private func toggleContextPunctuation(_ sender: Any?) {
-        SharedRuntime.shared.settings.enableContextPunctuation.toggle()
-        SharedRuntime.shared.syncEngineSettings()
-    }
-
-    @objc private func toggleFuzzyTyping(_ sender: Any?) {
-        SharedRuntime.shared.settings.enableFuzzyTyping.toggle()
-        SharedRuntime.shared.syncEngineSettings()
-    }
-
-    @objc private func toggleEmojiSuggestions(_ sender: Any?) {
-        SharedRuntime.shared.settings.enableEmojiSuggestions.toggle()
+    @objc private func toggleSetting(_ sender: NSMenuItem) {
+        guard let keyPath = sender.representedObject as? ReferenceWritableKeyPath<SettingsStore, Bool> else { return }
+        SharedRuntime.shared.settings[keyPath: keyPath].toggle()
         SharedRuntime.shared.syncEngineSettings()
     }
 
@@ -602,18 +559,10 @@ final class MixedInputController: IMKInputController {
     }
 
     @objc private func openNeuralModels(_ sender: Any?) {
-        let hasNeuralModel = FileManager.default.fileExists(
-            atPath: SettingsStore.neuralModelsDirectoryURL.appendingPathComponent("decoder.mlmodelc").path
-        )
         SharedRuntime.shared.openManagerApp(tab: "models", autoDownload: !hasNeuralModel)
     }
 
     @objc private func reloadEngine(_ sender: Any?) {
-        SharedRuntime.shared.reloadEngineAsync()
-    }
-
-    @objc private func toggleFrictionLogging(_ sender: Any?) {
-        SharedRuntime.shared.settings.enableFrictionLogging.toggle()
-        SharedRuntime.shared.syncEngineSettings()
+        SharedRuntime.shared.engineClient.reloadEngineAsync()
     }
 }

@@ -3,16 +3,6 @@ import XCTest
 @testable import MixedCore
 
 final class MmapNeuralAssetsTests: XCTestCase {
-    private func makeTempDir(prefix: String) throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        addTeardownBlock {
-            try? FileManager.default.removeItem(at: dir)
-        }
-        return dir
-    }
-
     private func buildSyntheticG15L(
         defaultBgLP: Float,
         bigrams: [(UInt32, Float)],
@@ -44,7 +34,7 @@ final class MmapNeuralAssetsTests: XCTestCase {
     }
 
     func testMmapDecoderLexiconSyntheticParityAndCacheLifecycle() throws {
-        let dir = try makeTempDir(prefix: "mxdl-test")
+        let dir = try makeTempDir("mxdl-test")
         let cacheDir = dir.appendingPathComponent("cache", isDirectory: true)
         let g15lURL = dir.appendingPathComponent("decoder_lexicon.bin")
 
@@ -119,7 +109,7 @@ final class MmapNeuralAssetsTests: XCTestCase {
     }
 
     func testByteLevelBPETokenizerMmapCacheAndParity() throws {
-        let dir = try makeTempDir(prefix: "mxbpe-test")
+        let dir = try makeTempDir("mxbpe-test")
         let cacheDir = dir.appendingPathComponent("cache", isDirectory: true)
         let tokURL = dir.appendingPathComponent("rescorer_tokenizer.json")
 

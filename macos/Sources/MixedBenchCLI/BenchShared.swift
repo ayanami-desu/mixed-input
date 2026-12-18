@@ -22,7 +22,6 @@ struct BenchInputCase: Codable {
     let id: String
     let category: String?
     let context: String?
-    let hotwords: [String]?
     let raw_code: String
     let expected: String
     let app_prior: String?
@@ -58,7 +57,6 @@ struct CategoryStats {
 }
 
 struct BenchCLIOptions {
-    let mode: BenchMode
     let lexiconBinPath: String?
     let schemePath: String?
     let datasetPath: String
@@ -194,11 +192,23 @@ func parseAppPrior(_ raw: String?) -> AppLanguagePrior {
 
 func percentile(_ sorted: [Double], _ q: Double) -> Double {
     guard !sorted.isEmpty else { return 0.0 }
-    if q <= 0.5 && abs(q - 0.5) < 1e-9 {
-        return sorted[sorted.count / 2]
-    }
     let idx = min(sorted.count - 1, max(0, Int(Double(sorted.count) * q)))
     return sorted[idx]
+}
+
+struct LatencyStats {
+    let p50: Double
+    let p95: Double
+    let p99: Double
+    let max: Double
+
+    init(_ samples: [Double]) {
+        let s = samples.sorted()
+        self.p50 = percentile(s, 0.50)
+        self.p95 = percentile(s, 0.95)
+        self.p99 = percentile(s, 0.99)
+        self.max = s.last ?? 0.0
+    }
 }
 
 func roundTo(_ value: Double, decimals: Int) -> Double {
@@ -388,21 +398,17 @@ func applyCaseMemorySetup(
     preceding: String,
     appPrior: AppLanguagePrior,
     userMemory: UserMemory,
-    decoder: LexiconFallbackDecoder,
     memoryDirty: inout Bool
 ) {
-    var mutated = false
     if memoryDirty {
         userMemory.clearAll()
         memoryDirty = false
-        mutated = true
     }
     if let topics = testCase.topic_history, !topics.isEmpty {
         for topic in topics {
             userMemory.observeTopicText(topic)
         }
         memoryDirty = true
-        mutated = true
     }
     if let priorSel = testCase.prior_user_selection {
         userMemory.recordSelectionWithFeedback(
@@ -413,9 +419,5 @@ func applyCaseMemorySetup(
             appPrior: appPrior
         )
         memoryDirty = true
-        mutated = true
-    }
-    if mutated {
-        decoder.invalidateCache()
     }
 }

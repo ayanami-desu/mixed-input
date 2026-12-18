@@ -174,9 +174,6 @@ public struct PageResult<Item>: Sendable where Item: Sendable {
     public let totalItems: Int
     public let totalPages: Int
 
-    public var hasPreviousPage: Bool { pageIndex > 0 }
-    public var hasNextPage: Bool { pageIndex + 1 < totalPages }
-
     public var displayRange: ClosedRange<Int>? {
         guard totalItems > 0, !items.isEmpty else { return nil }
         let start = pageIndex * pageSize + 1

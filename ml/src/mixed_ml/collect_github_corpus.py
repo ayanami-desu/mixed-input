@@ -333,30 +333,11 @@ def classify_clause(clause: str, raw_code: str, en_known: Set[str]) -> str:
     return "mixed_single_en"
 
 
-def fetch_repo_texts(repo: str, pages: int = 2) -> List[str]:
-    texts: List[str] = []
-    for page in range(1, pages + 1):
-        cmd = [
-            "gh", "api",
-            f"repos/{repo}/issues?state=all&per_page=100&page={page}",
-            "--jq", '.[] | select(.pull_request == null) | [(.title // ""), (.body // "")] | join("\n")',
-        ]
-        proc = subprocess.run(cmd, capture_output=True, text=True)
-        if proc.returncode != 0:
-            break
-        if proc.stdout.strip():
-            texts.append(proc.stdout)
+from mixed_ml.corpus_fetch import fetch_github_repo_blobs
 
-        # Also pull recent issue comments (more conversational, closer to real chat/typing)
-        cmd_c = [
-            "gh", "api",
-            f"repos/{repo}/issues/comments?sort=updated&direction=desc&per_page=100&page={page}",
-            "--jq", '.[] | (.body // "")',
-        ]
-        proc_c = subprocess.run(cmd_c, capture_output=True, text=True)
-        if proc_c.returncode == 0 and proc_c.stdout.strip():
-            texts.append(proc_c.stdout)
-    return texts
+
+def fetch_repo_texts(repo: str, pages: int = 2) -> List[str]:
+    return fetch_github_repo_blobs(repo, pages=pages)
 
 
 def main() -> int:

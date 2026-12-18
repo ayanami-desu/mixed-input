@@ -207,23 +207,6 @@ public final class MmapLexicon: @unchecked Sendable {
         bytes.withUnsafeBufferPointer { stepEnglishTrie(bytes: $0, startingAt: start, maxLength: maxLength, body) }
     }
 
-    @inline(__always)
-    public func hasEnglishExact(lowerBytes: UnsafeBufferPointer<UInt8>, start: Int, end: Int) -> Bool {
-        guard start >= 0, end > start, end <= lowerBytes.count,
-              let val = datExactLookup(unitsOffset: enDatOff, unitCount: enDatN, bytes: UnsafeBufferPointer(rebasing: lowerBytes[start..<end])) else {
-            return false
-        }
-        let poolOff = Int(val & 0x3F_FFFF), cnt = min(Int((val >> 22) & 0x1FF), enEntryCount - poolOff)
-        guard cnt > 0 else { return false }
-        return withExtendedLifetime(mappedStorage) {
-            for i in 0..<cnt {
-                let hit = Self.readEntry(base: basePtr, poolOffset: enPoolOff, index: poolOff + i)
-                if hit.flags.contains(.isEnglish) && !hit.flags.contains(.isMixedCnEn) { return true }
-            }
-            return false
-        }
-    }
-
     public func forEachEnglishExact(lowerBytes: UnsafeBufferPointer<UInt8>, start: Int, end: Int, limit: Int = 4, _ body: (PackedLexiconHit) -> Void) {
         guard limit > 0, start >= 0, end > start, end <= lowerBytes.count,
               let val = datExactLookup(unitsOffset: enDatOff, unitCount: enDatN, bytes: UnsafeBufferPointer(rebasing: lowerBytes[start..<end])) else {
