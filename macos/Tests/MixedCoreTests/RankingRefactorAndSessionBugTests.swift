@@ -85,6 +85,45 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
         XCTAssertTrue(selectedTexts.contains("name"), "Verified clean EN must enter Stage-2 budget")
     }
 
+    func testRescorerBatchSelectorReservesVerifiedLexiconAnchorAndBlocksPrematureEarlyExit() {
+        let mem = UserMemory()
+        let snap = mem.snapshot()
+
+        // Simulate 10 Stage-1 hallucinated beams outranking an exact verified dictionary word ("乐福鞋") in s1.
+        var proposals: [PooledCandidate] = []
+        let beams = ["了腹泻", "了腹鞋", "肋腹鞋", "肋腹泻", "乐腹写", "乐腹些", "了父些", "了腹些", "乐福携", "乐福协"]
+        for (i, text) in beams.enumerated() {
+            proposals.append(PooledCandidate(
+                text: text, key: text, segments: [], consumed: 6,
+                s1: (i == 0) ? 0.3 : (-4.2 - Double(i) * 0.2),
+                s2: nil, beamLexScore: 0.0, lexLogP: nil, edits: 0,
+                origin: .beam, user: .empty,
+                hasEn: false, hasUnknownEn: false, cnRatio: 1.0, nSwitches: 0, nSpaces: 0
+            ))
+        }
+        // Exact single-entry lexicon word with poor Stage-1 forced-alignment score.
+        proposals.append(PooledCandidate(
+            text: "乐福鞋", key: "乐福鞋", segments: [DecodedSegment(rawSlice: "lefuxp", text: "乐福鞋", isEnglish: false)], consumed: 6,
+            s1: -7.35, s2: nil, beamLexScore: 0.0, lexLogP: -11.9, edits: 0,
+            origin: .lexicon, user: .empty,
+            hasEn: false, hasUnknownEn: false, cnRatio: 1.0, nSwitches: 0, nSpaces: 0
+        ))
+
+        let sel = RescorerBatchSelector.select(
+            proposals: proposals,
+            budget: 8,
+            rawCode: "lefuxp",
+            rawLower: "lefuxp",
+            context: TypingContext(precedingText: "改为全身，配上光面的中跟"),
+            memSnap: snap,
+            fallbackTopIsFuzzy: false,
+            allowRescorer: true
+        )
+        let selectedTexts = sel.selectedIndices.map { proposals[$0].text }
+        XCTAssertTrue(selectedTexts.contains("乐福鞋"), "Exact verified lexicon word must always enter rescorer pool")
+        XCTAssertFalse(sel.shouldSkipRescorer, "Must not early-exit past rescorer when an unverified beam faces a verified lexicon word")
+    }
+
     func testCandidateRankerPureLogProbSumAndPersonalizationAppPrior() {
         let zhidao = PooledCandidate(
             text: "知道", key: "知道", segments: [], consumed: 4,
@@ -105,8 +144,29 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
             context: TypingContext(precedingText: "一直")
         )
         XCTAssertEqual(ranked.first?.proposal.text, "直到")
-        XCTAssertEqual(ranked.first?.score ?? 0.0, 1.48 - 12.48, accuracy: 1e-9)
-        XCTAssertEqual(ranked.last?.score ?? 0.0, 1.44 - 15.52, accuracy: 1e-9)
+        XCTAssertEqual(ranked.first?.score ?? 0.0, CandidateRanker.rescoredS1Weight * 1.48 - 12.48, accuracy: 1e-9)
+        XCTAssertEqual(ranked.last?.score ?? 0.0, CandidateRanker.rescoredS1Weight * 1.44 - 15.52, accuracy: 1e-9)
+
+        // Explicit Shift input keeps full `effS1` weight because only Stage-1 observes `shift_ids`.
+        let shiftEn = PooledCandidate(
+            text: "我用 JIUI", key: "我用 jiui", segments: [], consumed: 8,
+            s1: 0.5, s2: -14.0, beamLexScore: 0.0, lexLogP: nil, edits: 0,
+            origin: .beam, user: .empty,
+            hasEn: true, hasUnknownEn: false, cnRatio: 0.3, nSwitches: 1, nSpaces: 1
+        )
+        let shiftCn = PooledCandidate(
+            text: "我用及时", key: "我用及时", segments: [], consumed: 8,
+            s1: -4.0, s2: -11.5, beamLexScore: 0.0, lexLogP: nil, edits: 0,
+            origin: .beam, user: .empty,
+            hasEn: false, hasUnknownEn: false, cnRatio: 1.0, nSwitches: 0, nSpaces: 0
+        )
+        let shiftRanked = CandidateRanker.rank(
+            proposals: [shiftEn, shiftCn], selectedSet: [0, 1],
+            rescorerRan: true, skippedEarlyExit: false, rawCode: "woysJIUI",
+            context: TypingContext()
+        )
+        XCTAssertEqual(shiftRanked.first?.proposal.text, "我用 JIUI")
+        XCTAssertEqual(shiftRanked.first?.score ?? 0.0, 0.5 - 14.0, accuracy: 1e-9)
 
         // Personalization appPriorDelta: bare short EN after CJK in englishHeavy gets 0.0; after ASCII gets +2.1.
         let codeProp = PooledCandidate(

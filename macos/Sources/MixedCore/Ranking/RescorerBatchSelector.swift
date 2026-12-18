@@ -131,7 +131,22 @@ enum RescorerBatchSelector {
             }
         }
 
-        // Identify at most 3 complement anchors so head filling never starves missing CN/EN/edit rescue.
+        // Identify complement anchors so Stage-1 head filling never starves verified lexicon words
+        // or missing CN/EN/edit rescues.
+        // Only reserve slots for exact single-entry verified lexicon matches (`isVerifiedLex`, typically <= 12 keys)
+        // so long-clause multi-word fallback splices never displace valid long-sentence decoder beams inside the 6-slot cap.
+        let verifiedLexSorted = eligibleIndices
+            .filter {
+                let p = proposals[$0]
+                return p.edits == 0 && p.isVerifiedLex && !p.hasUnknownEn && !picked.contains($0)
+            }
+            .sorted { a, b in
+                let la = proposals[a].lexLogP ?? -1e9, lb = proposals[b].lexLogP ?? -1e9
+                if la != lb { return la > lb }
+                return a < b
+            }
+        let lexAnchors: [Int] = Array(verifiedLexSorted.prefix(2))
+
         let bestPureCnIdx: Int? = hasConfidentShiftEn ? nil : cleanSorted.first(where: {
             proposals[$0].isPureCn && !picked.contains($0)
         })
@@ -162,10 +177,11 @@ enum RescorerBatchSelector {
         var deferred: [Int] = []
         for idx in cleanSorted {
             if picked.contains(idx) { continue }
+            let needLex = lexAnchors.filter { !picked.contains($0) && $0 != idx }.count
             let needCn = bestPureCnIdx.map { !picked.contains($0) && $0 != idx } ?? false
             let needEn = bestDistinctEnIdx.map { !picked.contains($0) && $0 != idx } ?? false
             let needEdit = bestEditIdx.map { !picked.contains($0) } ?? false
-            let reserved = min((needCn ? 1 : 0) + (needEn ? 1 : 0) + (needEdit ? 1 : 0), max(0, effectiveBudget - 3))
+            let reserved = min(needLex + (needCn ? 1 : 0) + (needEn ? 1 : 0) + (needEdit ? 1 : 0), max(0, effectiveBudget - 3))
             if selected.count >= effectiveBudget - reserved { break }
 
             let p = proposals[idx]
@@ -183,7 +199,8 @@ enum RescorerBatchSelector {
             }
         }
 
-        // 3. Complement anchors (strictly ordered: pure CN -> distinct clean EN -> neural 1-edit rescue).
+        // 3. Complement anchors (strictly ordered: verified lexicon -> pure CN -> distinct clean EN -> neural 1-edit rescue).
+        for lexIdx in lexAnchors { _ = tryAdd(lexIdx) }
         if let cn = bestPureCnIdx { _ = tryAdd(cn) }
         if let en = bestDistinctEnIdx { _ = tryAdd(en) }
         if let ed = bestEditIdx { _ = tryAdd(ed) }
@@ -246,6 +263,9 @@ enum RescorerBatchSelector {
                 continue
             }
             if p.user.isUserHotword || p.user.isWorkspaceSafe || p.user.freqCount > 0 {
+                return false
+            }
+            if p.isVerifiedLex && !p.hasUnknownEn && !top0.isVerifiedLex {
                 return false
             }
             if p.hasEn != top0.hasEn {
