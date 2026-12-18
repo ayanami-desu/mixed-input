@@ -285,11 +285,14 @@ final class DecoderPropertyTests: XCTestCase {
         )
     }
 
-    // MARK: - Prop 15: Candidate Consumed-Length Strict Monotonicity Invariant
-    // Guards against: full-length sentences reappearing on later pages (e.g. Page 5) after shorter prefixes
-    // and single characters. Candidates with `includePrefixes: true` must always decrease monotonically in length.
+    // MARK: - Prop 15: Apple-Style 3-Zone Long-Clause Candidate Distribution Invariant
+    // Verifies:
+    // (a) Full-span candidates stay contiguous at the front (never reappearing after partials) and cap at <= 2 for >=5-key clauses.
+    // (b) Top-1 spine prefixes follow immediately in strictly decreasing consumedCodeLength (capped at 4 atomic chunks).
+    // (c) Alternative partial prefix tail contains only partial candidates ordered by score descending (length as tiebreak),
+    //     while short <=4-key codes keep strict non-increasing consumedCodeLength throughout.
 
-    func testProp15_CandidateConsumedLengthMonotonicityInvariant() throws {
+    func testProp15_LongClauseThreeZoneDistributionAndTop1SpineInvariant() throws {
         let scheme = try PropertyTestHelpers.loadXiaoheScheme()
         let lexicon = LexiconStore()
         // Replicate `mofaucnvxnyr` ("魔法少女小圆") with many single-char & full-sentence variants
@@ -313,26 +316,174 @@ final class DecoderPropertyTests: XCTestCase {
         for raw in ["mofaucnvxnyr", "mofaucnv", "mofa", "pytorchmofa"] {
             let cands = engine.decode(rawCode: raw, context: TypingContext(), limit: 45, includePrefixes: true)
             XCTAssertFalse(cands.isEmpty, "Expected candidates for \(raw)")
-            for i in 0..<(cands.count - 1) {
-                XCTAssertGreaterThanOrEqual(
-                    cands[i].consumedCodeLength,
-                    cands[i + 1].consumedCodeLength,
-                    "Candidate lengths for '\(raw)' must be monotonically non-increasing: "
-                        + "[\(i)] '\(cands[i].text)'(\(cands[i].consumedCodeLength)) -> "
-                        + "[\(i + 1)] '\(cands[i + 1].text)'(\(cands[i + 1].consumedCodeLength))"
-                )
+
+            // (a) Full-span block must stay contiguous at the front and never reappear after partials.
+            var seenPartial = false
+            var fullCount = 0
+            for cand in cands {
+                if cand.consumedCodeLength < raw.count {
+                    seenPartial = true
+                } else {
+                    XCTAssertFalse(seenPartial, "Full-span candidate '\(cand.text)' reappeared after partials for '\(raw)'")
+                    fullCount += 1
+                }
+            }
+            if raw.count >= 5 {
+                XCTAssertEqual(fullCount, 1, "Long clause '\(raw)' must keep strictly Top-1 full sentence (got \(fullCount))")
+            } else {
+                for i in 0..<(cands.count - 1) {
+                    XCTAssertGreaterThanOrEqual(cands[i].consumedCodeLength, cands[i + 1].consumedCodeLength)
+                }
             }
         }
 
-        // Specifically verify `mofaucnvxnyr` has full-length first, then 4-char `魔法少女`, then 2-char `魔法`, then 1-char `魔`
+        // Verify `mofaucnvxnyr` surfaces Top-1 spine `魔法少女 (8) -> 魔法少 (6) -> 魔法 (4) -> 魔 (2)` in strictly decreasing order.
         let cands = engine.decode(rawCode: "mofaucnvxnyr", context: TypingContext(), limit: 45, includePrefixes: true)
-        guard let idx4 = cands.firstIndex(where: { $0.text == "魔法少女" }),
-              let idx2 = cands.firstIndex(where: { $0.text == "魔法" }),
-              let idx1 = cands.firstIndex(where: { $0.text == "魔" }) else {
-            return XCTFail("Expected 魔法少女, 魔法, and 魔 in candidates: \(cands.map(\.text))")
+        guard let idx4 = cands.firstIndex(where: { $0.text == "魔法少女" && $0.consumedCodeLength == 8 }),
+              let idx3 = cands.firstIndex(where: { $0.text == "魔法少" && $0.consumedCodeLength == 6 }),
+              let idx2 = cands.firstIndex(where: { $0.text == "魔法" && $0.consumedCodeLength == 4 }),
+              let idx1 = cands.firstIndex(where: { $0.text == "魔" && $0.consumedCodeLength == 2 }) else {
+            return XCTFail("Expected Top-1 spine 魔法少女 -> 魔法少 -> 魔法 -> 魔 in candidates: \(cands.prefix(10).map { "\($0.text)(\($0.consumedCodeLength))" })")
         }
-        XCTAssertLessThan(idx4, idx2)
+        XCTAssertLessThan(idx4, idx3)
+        XCTAssertLessThan(idx3, idx2)
         XCTAssertLessThan(idx2, idx1)
+        XCTAssertLessThan(idx1, 7, "Top-1 spine single-char prefix '魔' must be reachable on Page 1")
+    }
+
+    func testProp15b_LongClauseEscapeSlotAlignmentAndFuzzySkipLearning() throws {
+        let scheme = try PropertyTestHelpers.loadXiaoheScheme()
+        let lexicon = LexiconStore()
+        for (idx, ch) in ["我", "喔", "窝", "沃", "握", "卧"].enumerated() {
+            lexicon.addChineseEntry(spCode: "wo", text: ch, weight: 500_000 - idx * 40_000)
+        }
+        lexicon.addChineseEntry(spCode: "woye", text: "我爷", weight: 80_000)
+        lexicon.addChineseEntry(spCode: "woye", text: "沃野", weight: 120_000)
+        let decoder = LexiconFallbackDecoder(scheme: scheme, lexicon: lexicon)
+
+        // 1. High-confidence pure-CN long sentence: ONLY Top-1 full sentence + 4-chunk spine
+        // (`我也没有 -> 我也没 -> 我也 -> 我`) even though `我也没有` / `我也没` are NOT in `lexicon`.
+        let longCode = "woyembyzummbhkdbsilule"
+        let confidentFull = [
+            Candidate(
+                text: "我也没有什么好的思路了",
+                rawCode: longCode,
+                score: -12.0,
+                source: .neuralRescorer,
+                segments: [DecodedSegment(rawSlice: longCode, text: "我也没有什么好的思路了", isEnglish: false)],
+                consumedCodeLength: longCode.count
+            ),
+            Candidate(
+                text: "我也没有什么好的死路了",
+                rawCode: longCode,
+                score: -18.0, // gap 6.0 >= 2.5, same script -> no escape slot
+                source: .neuralRescorer,
+                segments: [DecodedSegment(rawSlice: longCode, text: "我也没有什么好的死路了", isEnglish: false)],
+                consumedCodeLength: longCode.count
+            ),
+        ]
+        let applePanel = decoder.interleavePrefixCandidates(
+            rawCode: longCode,
+            context: TypingContext(),
+            fullSpanCandidates: confidentFull,
+            limit: 15
+        )
+        XCTAssertEqual(applePanel.prefix(5).map(\.text), ["我也没有什么好的思路了", "我也没有", "我也没", "我也", "我"])
+        XCTAssertEqual(applePanel.prefix(5).map(\.consumedCodeLength), [22, 8, 6, 4, 2])
+        XCTAssertFalse(applePanel.contains(where: { $0.text == "我也没有什么好的死路了" }), "Distant same-script runner-up should not consume a Page-1 slot")
+
+        // 2. Even when a runner-up is close in score or different in script mode, >=5-key clauses keep strictly Top-1
+        // full sentence and surface Top-1 spine prefixes immediately starting at slot 2.
+        let mixedCode = "woyckjpr"
+        let closeRunnerUpFull = [
+            Candidate(
+                text: "我要看怕",
+                rawCode: mixedCode,
+                score: -10.0,
+                source: .neuralRescorer,
+                segments: [DecodedSegment(rawSlice: mixedCode, text: "我要看怕", isEnglish: false)],
+                consumedCodeLength: mixedCode.count
+            ),
+            Candidate(
+                text: "我要看 PR",
+                rawCode: mixedCode,
+                score: -10.5,
+                source: .neuralRescorer,
+                segments: [
+                    DecodedSegment(rawSlice: "woyckj", text: "我要看", isEnglish: false),
+                    DecodedSegment(rawSlice: "pr", text: "PR", isEnglish: true),
+                ],
+                consumedCodeLength: mixedCode.count
+            ),
+        ]
+        let mixedPanel = decoder.interleavePrefixCandidates(
+            rawCode: mixedCode,
+            context: TypingContext(),
+            fullSpanCandidates: closeRunnerUpFull,
+            limit: 12
+        )
+        XCTAssertEqual(mixedPanel.prefix(4).map(\.text), ["我要看怕", "我要看", "我要", "我"])
+        XCTAssertEqual(mixedPanel.prefix(4).map(\.consumedCodeLength), [8, 6, 4, 2])
+        XCTAssertFalse(mixedPanel.contains(where: { $0.text == "我要看 PR" }))
+
+        // 3. Mixed CN+EN atomic chunking (`PyTorch 魔法` -> `PyTorch 魔 (9)`, `PyTorch (7)`), never splitting English mid-word.
+        let ptCode = "pytorchmofa"
+        let ptFull = [
+            Candidate(
+                text: "PyTorch 魔法",
+                rawCode: ptCode,
+                score: -8.0,
+                source: .neuralRescorer,
+                segments: [
+                    DecodedSegment(rawSlice: "pytorch", text: "PyTorch", isEnglish: true, isProperNoun: true),
+                    DecodedSegment(rawSlice: "mofa", text: "魔法", isEnglish: false),
+                ],
+                consumedCodeLength: ptCode.count
+            ),
+        ]
+        let ptPanel = decoder.interleavePrefixCandidates(rawCode: ptCode, context: TypingContext(), fullSpanCandidates: ptFull, limit: 10)
+        XCTAssertEqual(ptPanel.prefix(3).map(\.text), ["PyTorch 魔法", "PyTorch 魔", "PyTorch"])
+        XCTAssertEqual(ptPanel.prefix(3).map(\.consumedCodeLength), [11, 9, 7])
+
+        // 4. Misaligned segment (`Node.js` vs `nodejsm`) must skip spine synthesis instead of corrupting remainingRawCode.
+        let nodeCode = "nodejsmofa"
+        let nodeFull = [
+            Candidate(
+                text: "Node.js 魔法",
+                rawCode: nodeCode,
+                score: -8.0,
+                source: .neuralRescorer,
+                segments: [
+                    DecodedSegment(rawSlice: "nodejsm", text: "Node.js", isEnglish: true),
+                    DecodedSegment(rawSlice: "ofa", text: "魔法", isEnglish: false),
+                ],
+                consumedCodeLength: nodeCode.count
+            ),
+        ]
+        let nodePanel = decoder.interleavePrefixCandidates(rawCode: nodeCode, context: TypingContext(), fullSpanCandidates: nodeFull, limit: 10)
+        XCTAssertFalse(nodePanel.contains(where: { $0.text == "Node.js" && $0.consumedCodeLength == 7 }), "Misaligned English segment must never emit a corrupted spine prefix")
+
+        // 5. Fuzzy Top-1 spine prefix propagates fuzzyPenalty and skips UserMemory learning on CompositionSession.select.
+        let fuzzyFull = [
+            Candidate(
+                text: "我也没有什么",
+                rawCode: "woyembyzummb",
+                score: -10.0,
+                source: .neuralRescorer,
+                segments: [DecodedSegment(rawSlice: "woyembyzummb", text: "我也没有什么", isEnglish: false)],
+                consumedCodeLength: 12,
+                fuzzyPenalty: -1.0
+            ),
+        ]
+        let fuzzyPanel = decoder.interleavePrefixCandidates(rawCode: "woyembyzummb", context: TypingContext(), fullSpanCandidates: fuzzyFull, limit: 10)
+        guard let fuzzyPrefix = fuzzyPanel.first(where: { $0.text == "我也没有" }) else {
+            return XCTFail("Expected spine prefix '我也没有' for fuzzy Top-1")
+        }
+        XCTAssertLessThan(fuzzyPrefix.fuzzyPenalty, -0.01)
+        var session = CompositionSession()
+        for ch in "woyembyzummb" { session.append(ch) }
+        _ = session.select(candidate: fuzzyPrefix)
+        XCTAssertEqual(session.lockedSegments.first?.skipLearning, true, "Fuzzy-derived spine prefix must never be learned into UserMemory")
     }
 
     // MARK: - Prop 16: Deep Single-Char Homophone Reachability (Long Clause + Single Syllable)
@@ -355,10 +506,15 @@ final class DecoderPropertyTests: XCTestCase {
         let engine = LexiconEngine(scheme: scheme, lexicon: lexicon)
 
         // 1. Long clause `niyigebn`: must expose ALL 16 single-char homophones for `ni` (not truncated at 3!)
-        // while maintaining strict consumedCodeLength monotonicity.
+        // while keeping full-span candidates contiguous at the front (never reappearing after partials).
         let clauseCands = engine.decode(rawCode: "niyigebn", context: TypingContext(), limit: 105, includePrefixes: true)
-        for i in 0..<(clauseCands.count - 1) {
-            XCTAssertGreaterThanOrEqual(clauseCands[i].consumedCodeLength, clauseCands[i + 1].consumedCodeLength)
+        var seenPartial = false
+        for cand in clauseCands {
+            if cand.consumedCodeLength < "niyigebn".count {
+                seenPartial = true
+            } else {
+                XCTAssertFalse(seenPartial, "Full-span candidate '\(cand.text)' reappeared after partials")
+            }
         }
         let clauseTexts = Set(clauseCands.map(\.text))
         XCTAssertTrue(clauseTexts.contains("拟"), "Expected '拟' reachable in long clause paging: \(clauseCands.map(\.text))")

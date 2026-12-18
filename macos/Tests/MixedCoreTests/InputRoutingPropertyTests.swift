@@ -481,6 +481,87 @@ final class InputRoutingPropertyTests: XCTestCase {
                 "Column \(col) NSTextField width must exceed 2-char CJK string width (30pt) + NSTextFieldCell padding (4pt)"
             )
         }
+
+        // 9d. CollapsedBarLayout never truncates candidates: fits as many leading items as fit at full natural width
+        //     within maxBarWidth (always >= 1 so Top-1 renders in full), leaving overflow items for Row 1+.
+        let shortWordsBar = CollapsedBarLayout.compute(
+            cellNaturalWidths: Array(repeating: 54.0, count: 7),
+            maxBarWidth: 580,
+            horizontalPadding: 6,
+            interColumnGap: 2,
+            accessoryWidth: 46
+        )
+        XCTAssertEqual(shortWordsBar.visibleCount, 7)
+        XCTAssertEqual(shortWordsBar.cellWidths, Array(repeating: 54.0, count: 7))
+
+        let longSentenceBar = CollapsedBarLayout.compute(
+            cellNaturalWidths: [300, 86, 71, 56, 41, 41, 41],
+            maxBarWidth: 560,
+            horizontalPadding: 6,
+            interColumnGap: 2,
+            accessoryWidth: 46
+        )
+        XCTAssertEqual(longSentenceBar.visibleCount, 3, "Expected Top-1 + 2 prefixes to fit cleanly at full width within 560pt")
+        XCTAssertEqual(longSentenceBar.cellWidths, [300, 86, 71], "Fitted candidates must retain 100% full natural width with zero truncation")
+        XCTAssertLessThanOrEqual(longSentenceBar.panelWidth, 560)
+
+        let giantTop1Bar = CollapsedBarLayout.compute(
+            cellNaturalWidths: [640, 86, 71],
+            maxBarWidth: 560,
+            horizontalPadding: 6,
+            interColumnGap: 2,
+            accessoryWidth: 46
+        )
+        XCTAssertEqual(giantTop1Bar.visibleCount, 1, "Top-1 must always render in full on Row 0 even when alone exceeding maxBarWidth")
+        XCTAssertEqual(giantTop1Bar.cellWidths, [640])
+
+        // 9e. CandidateRowPagination routes digits, paging, and vertical arrow jumps cleanly with compact Row 0.
+        let compactPaging = CandidateRowPagination(totalCount: 16, firstRowSize: 2, pageSize: 7)
+        XCTAssertEqual(compactPaging.totalRows, 3) // [0..<2], [2..<9], [9..<16]
+        XCTAssertEqual(compactPaging.rowRange(forRow: 0), 0..<2)
+        XCTAssertEqual(compactPaging.rowRange(forRow: 1), 2..<9)
+        XCTAssertEqual(compactPaging.rowRange(forRow: 2), 9..<16)
+        XCTAssertEqual(compactPaging.nextPageStart(from: 0), 2)
+        XCTAssertEqual(compactPaging.nextPageStart(from: 2), 9)
+        XCTAssertEqual(compactPaging.prevPageStart(from: 2), 0)
+        XCTAssertEqual(compactPaging.nextRowTarget(from: 1), 3)
+        XCTAssertEqual(compactPaging.prevRowTarget(from: 5), 1)
+        XCTAssertEqual(compactPaging.displayNumber(forCandidateIndex: 2, selectedIndex: 2), 1)
+        XCTAssertNil(compactPaging.displayNumber(forCandidateIndex: 0, selectedIndex: 2))
+
+        // Digit '3' on a 2-slot Row 0 must NOT select invisible index 2; '=' jumps cleanly to index 2.
+        let digit3On2SlotRow0 = CompositionKeyRouter.route(
+            keyCode: 20, characters: "3", hasCommandControlOption: false,
+            isComposing: true, rawBufferLastChar: "a",
+            candidateCount: 16, selectedIndex: 0, pageSize: 7, firstRowSize: 2
+        )
+        XCTAssertEqual(digit3On2SlotRow0, .appendRawChar("3"))
+        let nextPageFrom2SlotRow0 = CompositionKeyRouter.route(
+            keyCode: 24, characters: "=", hasCommandControlOption: false,
+            isComposing: true, rawBufferLastChar: "a",
+            candidateCount: 16, selectedIndex: 0, pageSize: 7, firstRowSize: 2
+        )
+        XCTAssertEqual(nextPageFrom2SlotRow0, .paginate(newSelectedIndex: 2))
+
+        // 9f. Expanded grid distributes extra minPanelWidth evenly across all 7 columns when Row 0 flows freely.
+        let spreadGrid = CandidateGridMetrics.computeAdaptiveColumns(
+            totalCandidates: 42,
+            columns: sevenPage,
+            firstRowCount: 2,
+            columnNaturalWidths: Array(repeating: 44.0, count: sevenPage),
+            horizontalPadding: 6,
+            rightAccessoryWidth: 44,
+            minColumnWidth: 40,
+            rowHeight: 28,
+            maxVisibleGridRows: 4,
+            cellHorizontalInset: 5,
+            numberSlotWidth: 8,
+            numberTextGap: 2,
+            minPanelWidth: 520
+        )
+        XCTAssertEqual(spreadGrid.gridRowCount, 6) // (42 - 2) / 7 = 6 rows
+        XCTAssertEqual(spreadGrid.panelWidth, 520, accuracy: 0.5)
+        XCTAssertEqual(spreadGrid.columnWidths.first ?? 0, spreadGrid.columnWidths.last ?? -1, accuracy: 0.001)
     }
 
     // MARK: - Prop 19: Semicolon & Apostrophe Punctuation Routing Invariant

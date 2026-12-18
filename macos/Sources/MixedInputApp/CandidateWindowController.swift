@@ -1,4 +1,5 @@
 import AppKit
+import os
 import QuartzCore
 import MixedCore
 
@@ -202,7 +203,11 @@ final class CandidateWindowController {
     private var renderedExpanded: Bool = false
     private var renderedCollapsedPage: Int = -1
     private var renderedSelectedIndex: Int = 0
-    private var renderedTotalRows: Int = 1
+    private var renderedFirstRowSize: Int = CandidateWindowController.pageSize
+    nonisolated private static let firstRowSizeStorage = OSAllocatedUnfairLock(initialState: CandidateWindowController.pageSize)
+    nonisolated static var currentFirstRowSize: Int {
+        firstRowSizeStorage.withLock { $0 }
+    }
     private(set) var currentPanelVersion: UInt64 = 0
 
     // Reusable persistent collapsed-bar view pool (zero view alloc/dealloc or AutoLayout on keystrokes)
@@ -248,6 +253,8 @@ final class CandidateWindowController {
     private static let interColumnGap: CGFloat = 2
     private static let minExpandedColumnWidth: CGFloat = 40
     private static let maxExpandedColumnWidth: CGFloat = 168
+    private static let cellChromeWidth: CGFloat =
+        cellHorizontalInset * 2 + numberSlotWidth + numberTextGap + labelHorizontalPadding + labelSafetyMargin
 
     private var reduceMotion: Bool {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -307,23 +314,29 @@ final class CandidateWindowController {
 
         let cols = Self.pageSize
         let safeSelected = min(max(0, selectedIndex), candidates.count - 1)
-        let totalRows = (candidates.count + cols - 1) / cols
-        let effectiveExpanded = isExpanded && totalRows > 1
-        let currentPage = safeSelected / cols
+        let firstRowFit = computeFirstRowLayout(candidates: candidates, near: cursorRect)
+        let pagination = CandidateRowPagination(
+            totalCount: candidates.count,
+            firstRowSize: firstRowFit.visibleCount,
+            pageSize: cols
+        )
+        Self.firstRowSizeStorage.withLock { $0 = pagination.firstRowSize }
+        let effectiveExpanded = isExpanded && pagination.hasMultipleRows
+        let currentPage = pagination.rowIndex(for: safeSelected)
 
         let wasVisible = panel.isVisible
         let wasExpanded = renderedExpanded
-        let sameCandidates = (candidates == renderedCandidates)
+        let sameCandidates = (candidates == renderedCandidates) && (renderedFirstRowSize == pagination.firstRowSize)
 
         // Fast path 1: same collapsed bar page, only selection moved -> slide highlight pill with spring damping.
         if wasVisible && sameCandidates && !effectiveExpanded && !wasExpanded && currentPage == renderedCollapsedPage {
-            updateCollapsedSelectionInPlace(to: safeSelected, totalRows: totalRows)
+            updateCollapsedSelectionInPlace(to: safeSelected, pagination: pagination)
             return
         }
 
         // Fast path 2: same expanded grid, only selection moved -> slide 2D highlight pill & smooth-scroll.
         if wasVisible && sameCandidates && effectiveExpanded && wasExpanded {
-            updateExpandedSelectionInPlace(to: safeSelected, totalRows: totalRows)
+            updateExpandedSelectionInPlace(to: safeSelected, pagination: pagination)
             return
         }
 
@@ -347,14 +360,15 @@ final class CandidateWindowController {
         renderedExpanded = effectiveExpanded
         renderedCollapsedPage = currentPage
         renderedSelectedIndex = safeSelected
-        renderedTotalRows = totalRows
+        renderedFirstRowSize = pagination.firstRowSize
 
         if !effectiveExpanded {
             clearExpandedHierarchy()
             renderCollapsedBar(
                 candidates: candidates,
                 selectedIndex: safeSelected,
-                totalRows: totalRows,
+                pagination: pagination,
+                firstRowLayout: firstRowFit,
                 near: cursorRect,
                 wasVisible: wasVisible,
                 animateFromCollapse: isExpandCollapseTransition,
@@ -366,7 +380,8 @@ final class CandidateWindowController {
             renderExpandedScrollableGrid(
                 candidates: candidates,
                 selectedIndex: safeSelected,
-                totalRows: totalRows,
+                pagination: pagination,
+                firstRowLayout: firstRowFit,
                 near: cursorRect,
                 wasVisible: wasVisible,
                 animateFromExpand: isExpandCollapseTransition,
@@ -377,6 +392,8 @@ final class CandidateWindowController {
 
     func hide() {
         currentPanelVersion = 0
+        Self.firstRowSizeStorage.withLock { $0 = Self.pageSize }
+        renderedFirstRowSize = Self.pageSize
         onCandidateClicked = nil
         onToggleExpand = nil
         clearExpandedHierarchy()
@@ -486,7 +503,7 @@ final class CandidateWindowController {
             return effectView.convert(liveFrame, from: container)
         }
         if renderedExpanded {
-            if renderedSelectedIndex < Self.pageSize,
+            if renderedSelectedIndex < renderedFirstRowSize,
                let topBar = expandedTopBar,
                let pill = expandedTopPillView?.layer {
                 let liveFrame = pill.presentation()?.frame ?? pill.frame
@@ -503,7 +520,7 @@ final class CandidateWindowController {
 
     // MARK: - In-Place Spring Selection Updates
 
-    private func updateCollapsedSelectionInPlace(to newSelected: Int, totalRows: Int) {
+    private func updateCollapsedSelectionInPlace(to newSelected: Int, pagination: CandidateRowPagination) {
         let oldSelected = renderedSelectedIndex
         guard oldSelected != newSelected else { return }
 
@@ -516,8 +533,8 @@ final class CandidateWindowController {
         collapsedCells[newSelected]?.setSelected(true, animated: shouldAnimate)
 
         if let label = collapsedPageLabel {
-            let currentRow = newSelected / Self.pageSize
-            let nextText = "\(currentRow + 1)/\(totalRows)"
+            let currentRow = pagination.rowIndex(for: newSelected)
+            let nextText = "\(currentRow + 1)/\(pagination.totalRows)"
             if label.stringValue != nextText {
                 if shouldAnimate {
                     addSyncFade(to: label.layer, duration: 0.18)
@@ -533,41 +550,35 @@ final class CandidateWindowController {
         CATransaction.commit()
     }
 
-    private func updateExpandedSelectionInPlace(to newSelected: Int, totalRows: Int) {
+    private func updateExpandedSelectionInPlace(to newSelected: Int, pagination: CandidateRowPagination) {
         let oldSelected = renderedSelectedIndex
         guard oldSelected != newSelected else { return }
 
-        let cols = Self.pageSize
-        let oldRow = oldSelected / cols
-        let newRow = newSelected / cols
+        let firstRowSize = pagination.firstRowSize
+        let oldRow = pagination.rowIndex(for: oldSelected)
+        let newRow = pagination.rowIndex(for: newSelected)
         let shouldAnimate = !reduceMotion
 
         CATransaction.begin()
 
         // Update cell selection appearance in sync with the sliding pill
-        if oldSelected < cols {
+        if oldSelected < firstRowSize {
             expandedTopCells[oldSelected]?.setSelected(false, animated: shouldAnimate)
         } else {
             expandedGridCells[oldSelected]?.setSelected(false, animated: shouldAnimate)
         }
-        if newSelected < cols {
+        if newSelected < firstRowSize {
             expandedTopCells[newSelected]?.setSelected(true, animated: shouldAnimate)
         } else {
             expandedGridCells[newSelected]?.setSelected(true, animated: shouldAnimate)
         }
 
-        // Update displayed 1..7 leading numbers in sync when active row changes
+        // Update displayed leading numbers in sync when active row changes
         if oldRow != newRow {
             for row in [oldRow, newRow] {
-                let start = row * cols
-                let end = min(start + cols, renderedCandidates.count)
-                for idx in start..<end {
-                    let num = CandidateGridMetrics.displayNumber(
-                        forCandidateIndex: idx,
-                        selectedIndex: newSelected,
-                        pageSize: cols
-                    )
-                    if idx < cols {
+                for idx in pagination.rowRange(forRow: row) {
+                    let num = pagination.displayNumber(forCandidateIndex: idx, selectedIndex: newSelected)
+                    if idx < firstRowSize {
                         expandedTopCells[idx]?.setNumber(num, animated: shouldAnimate)
                     } else {
                         expandedGridCells[idx]?.setNumber(num, animated: shouldAnimate)
@@ -578,7 +589,7 @@ final class CandidateWindowController {
 
         renderedSelectedIndex = newSelected
         if let label = expandedPageLabel {
-            let nextText = "\(newRow + 1)/\(totalRows)"
+            let nextText = "\(newRow + 1)/\(pagination.totalRows)"
             if label.stringValue != nextText {
                 if shouldAnimate {
                     addSyncFade(to: label.layer, duration: 0.18)
@@ -587,8 +598,8 @@ final class CandidateWindowController {
             }
         }
 
-        let wasInTop = oldSelected < cols
-        let nowInTop = newSelected < cols
+        let wasInTop = oldSelected < firstRowSize
+        let nowInTop = newSelected < firstRowSize
 
         if nowInTop {
             expandedGridPillView?.isHidden = true
@@ -622,12 +633,80 @@ final class CandidateWindowController {
         CATransaction.commit()
     }
 
+    private static func visibleScreenFrame(near cursorRect: NSRect) -> NSRect {
+        let anchorPoint = (cursorRect != .zero) ? cursorRect.origin : NSEvent.mouseLocation
+        let screen = NSScreen.screens.first(where: { $0.frame.contains(anchorPoint) })
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
+        return screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+    }
+
+    private static func maxBarWidth(near cursorRect: NSRect) -> CGFloat {
+        let visibleWidth = visibleScreenFrame(near: cursorRect).width
+        return min(max(440, floor(visibleWidth * 0.48)), 580)
+    }
+
+    private func requiredGridColumnWidth(for text: String) -> Double {
+        CandidateGridMetrics.requiredColumnWidth(
+            textWidth: Double(measuredRegularTextWidth(text)),
+            cellHorizontalInset: Double(Self.cellHorizontalInset),
+            numberSlotWidth: Double(Self.numberSlotWidth),
+            numberTextGap: Double(Self.numberTextGap),
+            interColumnGap: Double(Self.interColumnGap),
+            labelHorizontalPadding: Double(Self.labelHorizontalPadding),
+            safetyMargin: Double(Self.labelSafetyMargin)
+        )
+    }
+
+    private func computeFirstRowLayout(candidates: [String], near cursorRect: NSRect) -> CollapsedBarLayout {
+        let cols = Self.pageSize
+        let maxCount = min(cols, candidates.count)
+        let naturalWidths = (0..<maxCount).map {
+            Double(max(measuredRegularTextWidth(candidates[$0]) + Self.cellChromeWidth, 30))
+        }
+        let maxBar = Double(Self.maxBarWidth(near: cursorRect))
+        let estRows = max(1, (candidates.count + cols - 1) / cols)
+        let pageText = "\(estRows)/\(estRows)"
+        let estAccessoryWidth = Double(
+            ceil((pageText as NSString).size(withAttributes: Self.indicatorMeasureAttrs).width)
+                + Self.labelHorizontalPadding
+                + Self.labelSafetyMargin
+                + Self.interColumnGap + 2 + 2 + 16
+        )
+
+        if candidates.count <= cols {
+            let singleRow = CollapsedBarLayout.compute(
+                cellNaturalWidths: naturalWidths,
+                maxBarWidth: maxBar,
+                horizontalPadding: Double(Self.horizontalPadding),
+                interColumnGap: Double(Self.interColumnGap),
+                accessoryWidth: 0,
+                minCellWidth: 30,
+                minPanelWidth: 96
+            )
+            if singleRow.visibleCount == candidates.count {
+                return singleRow
+            }
+        }
+
+        return CollapsedBarLayout.compute(
+            cellNaturalWidths: naturalWidths,
+            maxBarWidth: maxBar,
+            horizontalPadding: Double(Self.horizontalPadding),
+            interColumnGap: Double(Self.interColumnGap),
+            accessoryWidth: estAccessoryWidth,
+            minCellWidth: 30,
+            minPanelWidth: 96
+        )
+    }
+
     // MARK: - Collapsed Single-Row Bar (Zero-Rebuild Persistent Pool)
 
     private func renderCollapsedBar(
         candidates: [String],
         selectedIndex: Int,
-        totalRows: Int,
+        pagination: CandidateRowPagination,
+        firstRowLayout: CollapsedBarLayout,
         near cursorRect: NSRect,
         wasVisible: Bool,
         animateFromCollapse: Bool,
@@ -640,16 +719,12 @@ final class CandidateWindowController {
         }
 
         let cols = Self.pageSize
-        let currentPage = selectedIndex / cols
-        let pageStart = currentPage * cols
-        let pageEnd = min(pageStart + cols, candidates.count)
-        let visibleCount = pageEnd - pageStart
+        let currentPage = pagination.rowIndex(for: selectedIndex)
+        let totalRows = pagination.totalRows
+        let pageRange = pagination.rowRange(forRow: currentPage)
+        let pageStart = pageRange.lowerBound
+        let visibleCount = pageRange.count
         let cellY = floor((Self.topRowHeight - Self.cellPillHeight) / 2)
-        let cellChromeWidth = Self.cellHorizontalInset * 2
-            + Self.numberSlotWidth
-            + Self.numberTextGap
-            + Self.labelHorizontalPadding
-            + Self.labelSafetyMargin
 
         collapsedCells.removeAll(keepingCapacity: true)
         var cursorX = Self.horizontalPadding
@@ -664,7 +739,9 @@ final class CandidateWindowController {
                 let globalIdx = pageStart + slot
                 let text = candidates[globalIdx]
                 let isSelected = (globalIdx == selectedIndex)
-                let cellWidth = max(measuredRegularTextWidth(text) + cellChromeWidth, 30)
+                let cellWidth: CGFloat = (currentPage == 0 && slot < firstRowLayout.cellWidths.count)
+                    ? CGFloat(firstRowLayout.cellWidths[slot])
+                    : max(measuredRegularTextWidth(text) + Self.cellChromeWidth, 30)
                 let cellFrame = NSRect(x: cursorX, y: cellY, width: cellWidth, height: Self.cellPillHeight)
 
                 cell.configure(text: text, number: slot + 1, globalIndex: globalIdx, isSelected: isSelected)
@@ -762,15 +839,17 @@ final class CandidateWindowController {
     private func renderExpandedScrollableGrid(
         candidates: [String],
         selectedIndex: Int,
-        totalRows: Int,
+        pagination: CandidateRowPagination,
+        firstRowLayout: CollapsedBarLayout,
         near cursorRect: NSRect,
         wasVisible: Bool,
         animateFromExpand: Bool,
         previousPillRect: NSRect?
     ) {
         let cols = Self.pageSize
-        let topCount = min(cols, candidates.count)
-        let currentRow = selectedIndex / cols
+        let topCount = pagination.rowRange(forRow: 0).count
+        let totalRows = pagination.totalRows
+        let currentRow = pagination.rowIndex(for: selectedIndex)
         let accentCGColor = resolvedCGColor(.controlAccentColor)
         let hairlineCGColor = resolvedCGColor(NSColor.separatorColor.withAlphaComponent(0.35))
         let topDividerCGColor = resolvedCGColor(NSColor.separatorColor.withAlphaComponent(0.45))
@@ -781,29 +860,23 @@ final class CandidateWindowController {
             .size(withAttributes: [.font: indicatorFont]).width
         let rightAccessoryWidth = Double(max(ceil(maxIndicatorWidth) + Self.labelHorizontalPadding + 20, 44))
 
-        // 2. Measure per-column natural widths across ALL rows (Row 0 AND Rows 1..N).
-        //    Account for `NSTextFieldCell`'s 4pt internal horizontal padding + safety slack so candidates
-        //    below `maxExpandedColumnWidth` never tail-truncate to "...".
+        // 2. Decide between aligned short-word grid vs Apple-style free-flow Row 0 (for long sentences
+        //    when Row 0 has fewer than `cols` items or any Row-0 item exceeds `maxExpandedColumnWidth`).
+        let row0HasWideCandidate = (topCount < cols)
+            || (0..<topCount).contains { requiredGridColumnWidth(for: candidates[$0]) > Double(Self.maxExpandedColumnWidth) }
+
         var columnNaturalWidths = Array(repeating: 0.0, count: cols)
-        for (idx, candidateText) in candidates.enumerated() {
-            let col = idx % cols
-            let textW = Double(measuredRegularTextWidth(candidateText))
-            let required = CandidateGridMetrics.requiredColumnWidth(
-                textWidth: textW,
-                cellHorizontalInset: Double(Self.cellHorizontalInset),
-                numberSlotWidth: Double(Self.numberSlotWidth),
-                numberTextGap: Double(Self.numberTextGap),
-                interColumnGap: Double(Self.interColumnGap),
-                labelHorizontalPadding: Double(Self.labelHorizontalPadding),
-                safetyMargin: Double(Self.labelSafetyMargin)
-            )
-            let desired = min(required, Double(Self.maxExpandedColumnWidth))
+        let measureStartIdx = row0HasWideCandidate ? topCount : 0
+        for idx in measureStartIdx..<candidates.count {
+            let col = row0HasWideCandidate ? ((idx - topCount) % cols) : (idx % cols)
+            let desired = min(requiredGridColumnWidth(for: candidates[idx]), Double(Self.maxExpandedColumnWidth))
             columnNaturalWidths[col] = max(columnNaturalWidths[col], desired)
         }
 
         let metrics = CandidateGridMetrics.computeAdaptiveColumns(
             totalCandidates: candidates.count,
             columns: cols,
+            firstRowCount: topCount,
             columnNaturalWidths: columnNaturalWidths,
             horizontalPadding: Double(Self.horizontalPadding),
             rightAccessoryWidth: rightAccessoryWidth,
@@ -812,7 +885,8 @@ final class CandidateWindowController {
             maxVisibleGridRows: Self.maxVisibleGridRows,
             cellHorizontalInset: Double(Self.cellHorizontalInset),
             numberSlotWidth: Double(Self.numberSlotWidth),
-            numberTextGap: Double(Self.numberTextGap)
+            numberTextGap: Double(Self.numberTextGap),
+            minPanelWidth: row0HasWideCandidate ? firstRowLayout.panelWidth : 0
         )
 
         let panelWidth = CGFloat(metrics.panelWidth)
@@ -820,7 +894,7 @@ final class CandidateWindowController {
         let viewportHeight = CGFloat(metrics.viewportHeight)
         let documentHeight = CGFloat(metrics.documentHeight)
 
-        // 3. Build Row 0 (top bar) using the EXACT SAME per-column coordinates as Rows 1..N.
+        // 3. Build Row 0 (free-flow at full natural widths for long sentences; column-aligned for short words).
         let topBar = FlippedDocumentView()
         topBar.wantsLayer = true
         topBar.translatesAutoresizingMaskIntoConstraints = false
@@ -829,16 +903,20 @@ final class CandidateWindowController {
 
         let topCellY = floor((Self.topRowHeight - Self.cellPillHeight) / 2)
         var topCellsByIndex: [Int: CandidateCellView] = [:]
+        var freeFlowCursorX = Self.horizontalPadding
 
         for col in 0..<topCount {
-            let cellX = CGFloat(metrics.columnX(forColumn: col))
-            let cellW = CGFloat(metrics.cellWidth(forColumn: col, interColumnGap: Double(Self.interColumnGap)))
-            let cellFrame = NSRect(x: cellX, y: topCellY, width: cellW, height: Self.cellPillHeight)
-            let cellNumber = CandidateGridMetrics.displayNumber(
-                forCandidateIndex: col,
-                selectedIndex: selectedIndex,
-                pageSize: cols
-            )
+            let cellFrame: NSRect
+            if row0HasWideCandidate {
+                let cellW = CGFloat(firstRowLayout.cellWidths[col])
+                cellFrame = NSRect(x: freeFlowCursorX, y: topCellY, width: cellW, height: Self.cellPillHeight)
+                freeFlowCursorX += cellW + Self.interColumnGap
+            } else {
+                let cellX = CGFloat(metrics.columnX(forColumn: col))
+                let cellW = CGFloat(metrics.cellWidth(forColumn: col, interColumnGap: Double(Self.interColumnGap)))
+                cellFrame = NSRect(x: cellX, y: topCellY, width: cellW, height: Self.cellPillHeight)
+            }
+            let cellNumber = pagination.displayNumber(forCandidateIndex: col, selectedIndex: selectedIndex)
             let cellView = makeUniformGridCell(
                 text: candidates[col],
                 number: cellNumber,
@@ -911,11 +989,7 @@ final class CandidateWindowController {
                 let cellX = CGFloat(metrics.columnX(forColumn: col))
                 let cellW = CGFloat(metrics.cellWidth(forColumn: col, interColumnGap: Double(Self.interColumnGap)))
                 let cellFrame = NSRect(x: cellX, y: rowY + gridCellYOffset, width: cellW, height: Self.cellPillHeight)
-                let cellNumber = CandidateGridMetrics.displayNumber(
-                    forCandidateIndex: globalIdx,
-                    selectedIndex: selectedIndex,
-                    pageSize: cols
-                )
+                let cellNumber = pagination.displayNumber(forCandidateIndex: globalIdx, selectedIndex: selectedIndex)
                 let cellView = makeUniformGridCell(
                     text: candidates[globalIdx],
                     number: cellNumber,
@@ -981,7 +1055,7 @@ final class CandidateWindowController {
         }
 
         // Position selection pill cleanly (with smooth spring drop when expanding via ↓ / →)
-        if selectedIndex < cols, let cell = topCellsByIndex[selectedIndex] {
+        if selectedIndex < topCount, let cell = topCellsByIndex[selectedIndex] {
             gridPillView.isHidden = true
             topPillView.isHidden = false
             if animateFromExpand && shouldAnimate, let prev = previousPillRect {
@@ -1267,11 +1341,7 @@ final class CandidateWindowController {
     /// and clamping horizontally inside the active screen's visible frame.
     static func clampedFrame(size: NSSize, near cursorRect: NSRect) -> NSRect {
         let hasValidCursor = cursorRect != .zero
-        let anchorPoint = hasValidCursor ? cursorRect.origin : NSEvent.mouseLocation
-        let screen = NSScreen.screens.first(where: { $0.frame.contains(anchorPoint) })
-            ?? NSScreen.main
-            ?? NSScreen.screens.first
-        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let visible = visibleScreenFrame(near: cursorRect)
         let margin: CGFloat = 6
 
         guard hasValidCursor else {

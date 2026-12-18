@@ -143,6 +143,7 @@ final class MixedInputController: IMKInputController {
             modifiers: modifiers,
             timestamp: event.timestamp,
             pageSize: CandidateWindowController.pageSize,
+            firstRowSize: CandidateWindowController.currentFirstRowSize,
             context: capturedContext,
             selectionLocation: selectionLocation,
             selectionLength: selectionLength
@@ -503,7 +504,8 @@ final class MixedInputController: IMKInputController {
             generation: reqID.generation,
             sequence: reqID.sequence,
             command: command,
-            expectedPanelVersion: expectedPanelVersion
+            expectedPanelVersion: expectedPanelVersion,
+            firstRowSize: CandidateWindowController.currentFirstRowSize
         )
         if let response = SharedRuntime.shared.engineClient.handleSessionCommand(req),
            !response.droppedStale,
