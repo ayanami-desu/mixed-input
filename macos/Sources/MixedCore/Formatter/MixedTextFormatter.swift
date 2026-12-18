@@ -162,7 +162,8 @@ public struct MixedTextFormatter: Sendable {
         _ key: Character,
         precedingText: String,
         activeRawCode: String = "",
-        appPrior: AppLanguagePrior = .balanced
+        appPrior: AppLanguagePrior = .balanced,
+        invertWidth: Bool = false
     ) -> String {
         var dummy = PairedQuoteState()
         return formatPunctuation(
@@ -170,19 +171,25 @@ public struct MixedTextFormatter: Sendable {
             precedingText: precedingText,
             activeRawCode: activeRawCode,
             quoteState: &dummy,
-            appPrior: appPrior
+            appPrior: appPrior,
+            invertWidth: invertWidth
         )
     }
 
     /// Decide whether a typed punctuation key should output half-width or full-width Chinese punctuation.
+    /// When `invertWidth` is true (triggered by `Option + punctuation`), explicitly emits the opposite width
+    /// relative to the base clause context (ignoring any trailing run of the same punctuation so repeated
+    /// `Option + .` / `Option + "` stays consistently in the chosen width).
     public func formatPunctuation(
         _ key: Character,
         precedingText: String,
         activeRawCode: String = "",
         quoteState: inout PairedQuoteState,
-        appPrior: AppLanguagePrior = .balanced
+        appPrior: AppLanguagePrior = .balanced,
+        invertWidth: Bool = false
     ) -> String {
-        if settings.enableContextPunctuation,
+        if !invertWidth,
+           settings.enableContextPunctuation,
            activeRawCode.trimmingCharacters(in: .whitespaces).isEmpty,
            let closingOverride = ClauseLanguageAnalyzer.matchedClosingOverride(for: key, in: precedingText) {
             switch closingOverride {
@@ -195,22 +202,28 @@ public struct MixedTextFormatter: Sendable {
             }
         }
 
-        let useHalfWidth: Bool
+        let effectivePreceding = invertWidth
+            ? Self.strippingTrailingSamePunctuation(from: precedingText, key: key)
+            : precedingText
+
+        let normalUseHalfWidth: Bool
         if !settings.enableContextPunctuation {
-            useHalfWidth = false
+            normalUseHalfWidth = false
         } else {
             let state = ClauseLanguageAnalyzer.inferState(
-                precedingText: precedingText,
+                precedingText: effectivePreceding,
                 activeRawCode: activeRawCode,
                 appPrior: appPrior
             )
-            useHalfWidth = ClauseLanguageAnalyzer.shouldUseHalfWidthPunctuation(
+            normalUseHalfWidth = ClauseLanguageAnalyzer.shouldUseHalfWidthPunctuation(
                 for: key,
                 state: state,
-                precedingText: precedingText,
+                precedingText: effectivePreceding,
                 activeRawCode: activeRawCode
             )
         }
+
+        let useHalfWidth = invertWidth ? !normalUseHalfWidth : normalUseHalfWidth
 
         if useHalfWidth {
             return String(key)
@@ -223,6 +236,29 @@ public struct MixedTextFormatter: Sendable {
             return quoteState.nextSingleQuote()
         }
         return Self.fullWidthPunctuation[key] ?? String(key)
+    }
+
+    private static func strippingTrailingSamePunctuation(from text: String, key: Character) -> String {
+        var charsToStrip: Set<Character> = [key]
+        if key == "\"" {
+            charsToStrip.insert("“")
+            charsToStrip.insert("”")
+        } else if key == "'" {
+            charsToStrip.insert("‘")
+            charsToStrip.insert("’")
+        } else if let full = Self.fullWidthPunctuation[key] {
+            for ch in full { charsToStrip.insert(ch) }
+        }
+        var end = text.endIndex
+        while end > text.startIndex {
+            let prev = text.index(before: end)
+            if charsToStrip.contains(text[prev]) {
+                end = prev
+            } else {
+                break
+            }
+        }
+        return end == text.endIndex ? text : String(text[..<end])
     }
 
     /// Returns true if a committed candidate is a standalone English word that should arm `pendingEnglishAutoSpace`.

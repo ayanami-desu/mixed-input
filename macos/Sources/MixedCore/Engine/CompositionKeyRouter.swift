@@ -19,6 +19,7 @@ public enum CompositionKeyAction: Equatable, Sendable {
     case commitRawBuffer
     case appendRawChar(Character)
     case handlePunctuation(Character)
+    case handleOppositePunctuation(Character)
 }
 
 /// Pure layout calculator for the collapsed (1-row) vs expanded (multi-row grid) candidate window.
@@ -472,6 +473,37 @@ public enum CompositionKeyRouter {
         }
     }
 
+    /// Resolve an `Option + punctuation` shortcut to its base ASCII punctuation key
+    /// (`MixedTextFormatter.handledPunctuationKeys`), preferring `charactersIgnoringModifiers`
+    /// and falling back to US ANSI hardware `keyCode` + `hasShift`.
+    public static func oppositeWidthPunctuation(
+        keyCode: UInt16,
+        hasShift: Bool,
+        charactersIgnoringModifiers: String
+    ) -> Character? {
+        if charactersIgnoringModifiers.count == 1,
+           let ch = charactersIgnoringModifiers.first,
+           MixedTextFormatter.handledPunctuationKeys.contains(ch) {
+            return ch
+        }
+        switch keyCode {
+        case 43: return hasShift ? "<" : ","
+        case 47: return hasShift ? ">" : "."
+        case 44: return hasShift ? "?" : nil
+        case 18: return hasShift ? "!" : nil
+        case 41: return hasShift ? ":" : ";"
+        case 39: return hasShift ? "\"" : "'"
+        case 25: return hasShift ? "(" : nil
+        case 29: return hasShift ? ")" : nil
+        case 33: return hasShift ? nil : "["
+        case 30: return hasShift ? nil : "]"
+        case 42: return hasShift ? nil : "\\"
+        case 22: return hasShift ? "^" : nil
+        case 21: return hasShift ? "$" : nil
+        default: return nil
+        }
+    }
+
     /// Route a keyDown event given the current composition state.
     public static func route(
         keyCode: UInt16,
@@ -506,6 +538,19 @@ public enum CompositionKeyRouter {
            !hasShift,
            let digit = literalDigit(keyCode: keyCode, charactersIgnoringModifiers: charactersIgnoringModifiers) {
             return .appendRawChar(digit)
+        }
+        // Option + punctuation explicitly emits the opposite punctuation width (half <-> full)
+        // without interfering with normal consecutive punctuation typing.
+        if hasOption,
+           !hasCommandControlOption,
+           !hasControl,
+           (!isCapsLockOn || isComposing),
+           let punct = oppositeWidthPunctuation(
+               keyCode: keyCode,
+               hasShift: hasShift,
+               charactersIgnoringModifiers: charactersIgnoringModifiers
+           ) {
+            return .handleOppositePunctuation(punct)
         }
         if hasCommandControlOption {
             return .passThrough

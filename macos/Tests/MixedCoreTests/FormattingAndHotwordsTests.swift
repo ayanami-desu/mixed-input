@@ -206,6 +206,201 @@ final class FormattingAndHotwordsTests: XCTestCase {
         XCTAssertEqual(formatter.formatPunctuation("\\", precedingText: "支持 GPT-4o"), "、")
     }
 
+    func testDefaultConsecutivePunctuationDoesNotFlipAndOptionPunctuationEmitsOppositeWidth() throws {
+        // 1. Consecutive periods/exclamation/question marks never flip or drop chars.
+        let defaultSettings = AppSettingsSnapshot()
+
+        let root = PropertyTestHelpers.repoRootURL()
+        let scheme = try ShuangpinScheme.load(from: root.appendingPathComponent("config/shuangpin/xiaohe.json"))
+        let lexicon = LexiconStore()
+        lexicon.addChineseEntry(spCode: "nihc", text: "你好", weight: 800_000)
+        let engine = LexiconEngine(scheme: scheme, lexicon: lexicon)
+
+        final class FakeClock: @unchecked Sendable { var now: TimeInterval = 100.0 }
+        let clock = FakeClock()
+        let host = InputSessionHost(
+            settings: defaultSettings,
+            engineProvider: { engine },
+            nowProvider: { clock.now }
+        )
+        let sid = "consecutive-punct"
+
+        // Consecutive `!` after Chinese -> `！！！` (no flip, no dropped char)
+        var text = "你好"
+        for i in 1...3 {
+            clock.now += 0.1
+            let resp = host.handleKeyEvent(ShellKeyEvent(
+                sessionID: sid,
+                generation: 1,
+                sequence: UInt64(i),
+                kind: .keyDown,
+                keyCode: 18,
+                characters: "!",
+                charactersIgnoringModifiers: "!",
+                modifiers: [.shift],
+                timestamp: clock.now,
+                context: TypingContext(precedingText: text)
+            ))
+            XCTAssertEqual(resp.commits, [CommitTextAction(text: "！")])
+            text += "！"
+        }
+        XCTAssertEqual(text, "你好！！！")
+
+        // Consecutive `.` after Chinese -> `。。。`
+        text = "你好"
+        for i in 10...12 {
+            clock.now += 0.1
+            let resp = host.handleKeyEvent(ShellKeyEvent(
+                sessionID: sid,
+                generation: 1,
+                sequence: UInt64(i),
+                kind: .keyDown,
+                keyCode: 47,
+                characters: ".",
+                charactersIgnoringModifiers: ".",
+                timestamp: clock.now,
+                context: TypingContext(precedingText: text)
+            ))
+            XCTAssertEqual(resp.commits, [CommitTextAction(text: "。")])
+            text += "。"
+        }
+        XCTAssertEqual(text, "你好。。。")
+
+        // 2. Option + punctuation repeatedly emits opposite width without alternating back.
+        text = "你好"
+        for i in 20...22 {
+            clock.now += 0.1
+            let resp = host.handleKeyEvent(ShellKeyEvent(
+                sessionID: sid,
+                generation: 1,
+                sequence: UInt64(i),
+                kind: .keyDown,
+                keyCode: 47,
+                characters: "≥",
+                charactersIgnoringModifiers: ".",
+                modifiers: [.option],
+                timestamp: clock.now,
+                context: TypingContext(precedingText: text)
+            ))
+            XCTAssertTrue(resp.consumed)
+            XCTAssertEqual(resp.commits, [CommitTextAction(text: ".")])
+            text += "."
+        }
+        XCTAssertEqual(text, "你好...")
+
+        // Option + Shift + ' (`"`) repeated 3x after Chinese -> `"""`
+        text = "你好"
+        for i in 30...32 {
+            clock.now += 0.1
+            let resp = host.handleKeyEvent(ShellKeyEvent(
+                sessionID: sid,
+                generation: 1,
+                sequence: UInt64(i),
+                kind: .keyDown,
+                keyCode: 39,
+                characters: "Æ",
+                charactersIgnoringModifiers: "\"",
+                modifiers: [.option, .shift],
+                timestamp: clock.now,
+                context: TypingContext(precedingText: text)
+            ))
+            XCTAssertTrue(resp.consumed)
+            XCTAssertEqual(resp.commits, [CommitTextAction(text: "\"")])
+            text += "\""
+        }
+        XCTAssertEqual(text, "你好\"\"\"")
+
+        // Option + . repeated 3x after English -> `。。。`, and Option + " 2x -> `“”`
+        text = "hello"
+        for i in 40...42 {
+            clock.now += 0.1
+            let resp = host.handleKeyEvent(ShellKeyEvent(
+                sessionID: sid,
+                generation: 1,
+                sequence: UInt64(i),
+                kind: .keyDown,
+                keyCode: 47,
+                characters: "≥",
+                charactersIgnoringModifiers: ".",
+                modifiers: [.option],
+                timestamp: clock.now,
+                context: TypingContext(precedingText: text)
+            ))
+            XCTAssertEqual(resp.commits, [CommitTextAction(text: "。")])
+            text += "。"
+        }
+        XCTAssertEqual(text, "hello。。。")
+
+        var enQuoteState = PairedQuoteState()
+        let formatter = MixedTextFormatter()
+        let q1 = formatter.formatPunctuation("\"", precedingText: "hello ", quoteState: &enQuoteState, invertWidth: true)
+        let q2 = formatter.formatPunctuation("\"", precedingText: "hello " + q1, quoteState: &enQuoteState, invertWidth: true)
+        XCTAssertEqual(q1 + q2, "“”")
+        XCTAssertEqual(formatter.formatPunctuation(".", precedingText: "3", invertWidth: true), "。")
+
+        // 3. Option + punctuation while composing commits composition + opposite-width punctuation (`nihc` + Option+. -> `你好` + `.`).
+        for (idx, ch) in "nihc".enumerated() {
+            _ = host.handleKeyEvent(ShellKeyEvent(
+                sessionID: sid,
+                generation: 1,
+                sequence: UInt64(50 + idx),
+                kind: .keyDown,
+                keyCode: 0,
+                characters: String(ch),
+                charactersIgnoringModifiers: String(ch),
+                timestamp: clock.now
+            ))
+        }
+        let optCommitResp = host.handleKeyEvent(ShellKeyEvent(
+            sessionID: sid,
+            generation: 1,
+            sequence: 60,
+            kind: .keyDown,
+            keyCode: 47,
+            characters: "≥",
+            charactersIgnoringModifiers: ".",
+            modifiers: [.option],
+            timestamp: clock.now
+        ))
+        XCTAssertTrue(optCommitResp.consumed)
+        XCTAssertFalse(optCommitResp.isComposing)
+        XCTAssertEqual(optCommitResp.commits, [CommitTextAction(text: "你好"), CommitTextAction(text: ".")])
+
+        // 4. Option + 0..9 (unshifted) while composing still inserts literal digit, no conflict with Option + Shift + 1 (`!`).
+        XCTAssertEqual(
+            CompositionKeyRouter.route(
+                keyCode: 18,
+                characters: "¡",
+                hasCommandControlOption: false,
+                isComposing: true,
+                rawBufferLastChar: "n",
+                candidateCount: 3,
+                selectedIndex: 0,
+                hasShift: false,
+                hasControl: false,
+                hasOption: true,
+                charactersIgnoringModifiers: "1"
+            ),
+            .appendRawChar("1")
+        )
+        XCTAssertEqual(
+            CompositionKeyRouter.route(
+                keyCode: 18,
+                characters: "⁄",
+                hasCommandControlOption: false,
+                isComposing: true,
+                rawBufferLastChar: "n",
+                candidateCount: 3,
+                selectedIndex: 0,
+                hasShift: true,
+                hasControl: false,
+                hasOption: true,
+                charactersIgnoringModifiers: "!"
+            ),
+            .handleOppositePunctuation("!")
+        )
+    }
+
     // MARK: - 3. Chinese & Mixed CN-EN Hotwords + NeuralEngine Segment Alignment & TopicCache
 
     func testChineseAndMixedHotwordsDeriveXiaoheCodesAndDecodeTop1() throws {

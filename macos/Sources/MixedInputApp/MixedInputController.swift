@@ -29,7 +29,6 @@ final class MixedInputController: IMKInputController {
     private var cachedIsComposing: Bool = false
     private var sessionCursorRect: NSRect?
     private weak var activeClientObject: AnyObject?
-    private var lastCommitAnchor: (clientID: ObjectIdentifier, postInsertLocation: Int?, emittedText: String)?
     private var interruptionObserver: NSObjectProtocol?
 
     override init!(server: IMKServer!, delegate: Any!, client inputClient: Any!) {
@@ -73,7 +72,6 @@ final class MixedInputController: IMKInputController {
         cachedIsComposing = false
         sessionCursorRect = nil
         activeClientObject = nil
-        lastCommitAnchor = nil
         if wasComposing, let textClient = client() {
             textClient.setMarkedText(
                 "",
@@ -110,25 +108,24 @@ final class MixedInputController: IMKInputController {
         let chars = event.characters ?? ""
         let charsIgnoringMods = event.charactersIgnoringModifiers ?? ""
 
-        // Capture IMK/AX context ONLY when idle and the key may start composition or emit punctuation.
+        // Capture IMK/AX context ONLY when idle and the key may start composition or emit punctuation
+        // (including Option + punctuation for explicit opposite-width punctuation).
         var capturedContext: TypingContext?
-        var selectionLocation: Int?
-        var selectionLength: Int?
+        let contextTriggerChar: Character? = {
+            guard !modifiers.contains(.command), !modifiers.contains(.control) else { return nil }
+            if modifiers.contains(.option) {
+                guard !modifiers.contains(.capsLock) else { return nil }
+                return charsIgnoringMods.first
+            }
+            return chars.first
+        }()
         if !cachedIsComposing,
-           !modifiers.contains(.command),
-           !modifiers.contains(.control),
-           !modifiers.contains(.option),
-           let first = chars.first,
+           let first = contextTriggerChar,
            first.isASCII,
            let ascii = first.asciiValue,
            ascii >= 0x21 && ascii <= 0x7E {
             let ctxSp = InteractionSignposts.begin("ContextCapture", generation: reqID.generation, sequence: reqID.sequence)
-            let sel = textClient.selectedRange()
-            if sel.location != NSNotFound {
-                selectionLocation = sel.location
-                selectionLength = sel.length
-            }
-            capturedContext = captureContext(from: textClient, cachedSelectedRange: sel)
+            capturedContext = captureContext(from: textClient, cachedSelectedRange: textClient.selectedRange())
             InteractionSignposts.end("ContextCapture", ctxSp)
         }
 
@@ -144,9 +141,7 @@ final class MixedInputController: IMKInputController {
             timestamp: event.timestamp,
             pageSize: CandidateWindowController.pageSize,
             firstRowSize: CandidateWindowController.currentFirstRowSize,
-            context: capturedContext,
-            selectionLocation: selectionLocation,
-            selectionLength: selectionLength
+            context: capturedContext
         )
 
         let xpcSp = InteractionSignposts.begin("XPCRoundTrip", generation: reqID.generation, sequence: reqID.sequence)
@@ -274,7 +269,6 @@ final class MixedInputController: IMKInputController {
         cachedIsComposing = false
         sessionCursorRect = nil
         activeClientObject = sender as AnyObject?
-        lastCommitAnchor = nil
         let controllerBox = WeakControllerBox(self)
         runOnMainActor {
             Self.activeController = controllerBox.value
@@ -291,7 +285,6 @@ final class MixedInputController: IMKInputController {
         cachedIsComposing = false
         sessionCursorRect = nil
         activeClientObject = nil
-        lastCommitAnchor = nil
         SharedRuntime.shared.contextProvider.clearSessionBuffer()
         SharedRuntime.shared.engineClient.notifySessionLifecycle(
             SessionLifecycleNotification(sessionID: sessionID, kind: .deactivate, generation: gen)
@@ -316,60 +309,8 @@ final class MixedInputController: IMKInputController {
     ) {
         cachedIsComposing = response.isComposing
 
-        let clientID = ObjectIdentifier(client as AnyObject)
-        if response.commits.isEmpty || response.isComposing {
-            lastCommitAnchor = nil
-        }
-
         for commit in response.commits {
-            if commit.replaceBackwardCount > 0 {
-                let sel = client.selectedRange()
-                let sameClient = (lastCommitAnchor?.clientID == clientID)
-                let expectedLocMatches: Bool = {
-                    guard let expectedLoc = lastCommitAnchor?.postInsertLocation else { return true }
-                    return sel.location == expectedLoc
-                }()
-                var verifiedBeforeCursor = false
-                var replaceRange = NSRange(location: NSNotFound, length: NSNotFound)
-                if sameClient,
-                   expectedLocMatches,
-                   sel.location != NSNotFound,
-                   sel.length == 0,
-                   sel.location >= commit.replaceBackwardCount {
-                    let candidateRange = NSRange(
-                        location: sel.location - commit.replaceBackwardCount,
-                        length: commit.replaceBackwardCount
-                    )
-                    if let expectedText = commit.expectedReplacedText {
-                        verifiedBeforeCursor = (client.attributedSubstring(from: candidateRange)?.string == expectedText)
-                    } else if let anchor = lastCommitAnchor {
-                        verifiedBeforeCursor = (client.attributedSubstring(from: candidateRange)?.string == anchor.emittedText)
-                    }
-                    if verifiedBeforeCursor {
-                        replaceRange = candidateRange
-                    }
-                }
-                if verifiedBeforeCursor {
-                    client.insertText(commit.text, replacementRange: replaceRange)
-                } else {
-                    // Unable to verify cursor stayed right after the original punctuation: insert safely without overwriting.
-                    client.insertText(commit.text, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
-                }
-                lastCommitAnchor = nil
-            } else {
-                let preSel = client.selectedRange()
-                client.insertText(commit.text, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
-                let postSel = client.selectedRange()
-                let postLoc: Int?
-                if postSel.location != NSNotFound && (preSel.location == NSNotFound || postSel.location != preSel.location) {
-                    postLoc = postSel.location
-                } else if preSel.location != NSNotFound {
-                    postLoc = preSel.location + (commit.text as NSString).length
-                } else {
-                    postLoc = nil
-                }
-                lastCommitAnchor = (clientID: clientID, postInsertLocation: postLoc, emittedText: commit.text)
-            }
+            client.insertText(commit.text, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
         }
 
         for cmd in response.contextBufferCommands {
@@ -532,7 +473,6 @@ final class MixedInputController: IMKInputController {
         cachedIsComposing = false
         sessionCursorRect = nil
         activeClientObject = nil
-        lastCommitAnchor = nil
         guard wasComposing else { return }
         client.setMarkedText(
             "",
@@ -591,11 +531,6 @@ final class MixedInputController: IMKInputController {
         punctItem.target = self
         menu.addItem(punctItem)
 
-        let tapFlipItem = NSMenuItem(title: "连按两次标点切换中/英样式", action: #selector(togglePunctuationTapFlip(_:)), keyEquivalent: "")
-        tapFlipItem.state = settings.enablePunctuationTapFlip ? .on : .off
-        tapFlipItem.target = self
-        menu.addItem(tapFlipItem)
-
         let fuzzyItem = NSMenuItem(title: "按键容错与拼写纠错", action: #selector(toggleFuzzyTyping(_:)), keyEquivalent: "")
         fuzzyItem.state = settings.enableFuzzyTyping ? .on : .off
         fuzzyItem.target = self
@@ -645,11 +580,6 @@ final class MixedInputController: IMKInputController {
 
     @objc private func toggleContextPunctuation(_ sender: Any?) {
         SharedRuntime.shared.settings.enableContextPunctuation.toggle()
-        SharedRuntime.shared.syncEngineSettings()
-    }
-
-    @objc private func togglePunctuationTapFlip(_ sender: Any?) {
-        SharedRuntime.shared.settings.enablePunctuationTapFlip.toggle()
         SharedRuntime.shared.syncEngineSettings()
     }
 

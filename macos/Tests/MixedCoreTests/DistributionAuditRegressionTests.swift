@@ -83,71 +83,7 @@ final class DistributionAuditRegressionTests: XCTestCase {
 
     // MARK: - 1. Punctuation Double-Tap Safety After Cursor Move
 
-    func testPunctuationTapFlipRejectsCursorMoveAndMismatchedPrecedingText() {
-        final class FakeClock: @unchecked Sendable { var now: TimeInterval = 500.0 }
-        let clock = FakeClock()
-        let host = InputSessionHost(
-            settings: AppSettingsSnapshot(enablePunctuationTapFlip: true),
-            engineProvider: { nil },
-            nowProvider: { clock.now }
-        )
-        let sid = "punct-move"
-
-        // Tap 1: idle ',' after Chinese at caret location 2 -> emits '，', expects next caret at location 3.
-        let first = host.handleKeyEvent(ShellKeyEvent(
-            sessionID: sid,
-            generation: 1,
-            sequence: 1,
-            kind: .keyDown,
-            keyCode: 43,
-            characters: ",",
-            charactersIgnoringModifiers: ",",
-            timestamp: clock.now,
-            context: TypingContext(precedingText: "你好"),
-            selectionLocation: 2,
-            selectionLength: 0
-        ))
-        XCTAssertEqual(first.commits, [CommitTextAction(text: "，")])
-
-        // Case A: User clicks elsewhere in same field (selectionLocation moved from 3 -> 1) within 1.5s.
-        clock.now += 0.3
-        let movedCursor = host.handleKeyEvent(ShellKeyEvent(
-            sessionID: sid,
-            generation: 1,
-            sequence: 2,
-            kind: .keyDown,
-            keyCode: 43,
-            characters: ",",
-            charactersIgnoringModifiers: ",",
-            timestamp: clock.now,
-            context: TypingContext(precedingText: "你"),
-            selectionLocation: 1,
-            selectionLength: 0
-        ))
-        XCTAssertEqual(movedCursor.commits, [CommitTextAction(text: "，", replaceBackwardCount: 0)])
-
-        // Case B: Tap 2 in-place immediately at expected location 2 -> flips cleanly with expectedReplacedText!
-        clock.now += 0.2
-        let inPlace = host.handleKeyEvent(ShellKeyEvent(
-            sessionID: sid,
-            generation: 1,
-            sequence: 3,
-            kind: .keyDown,
-            keyCode: 43,
-            characters: ",",
-            charactersIgnoringModifiers: ",",
-            timestamp: clock.now,
-            context: TypingContext(precedingText: "你，"),
-            selectionLocation: 2,
-            selectionLength: 0
-        ))
-        XCTAssertEqual(
-            inPlace.commits,
-            [CommitTextAction(text: ",", replaceBackwardCount: 1, expectedReplacedText: "，")]
-        )
-    }
-
-    // MARK: - 2. No-Op Navigation Key Publishes Fresh Candidates After Async Decode
+    // MARK: - 1. No-Op Navigation Key Publishes Fresh Candidates After Async Decode
 
     func testNoOpUpArrowAfterAsyncDecodePublishesFreshPanelForWYSIWYG() {
         let slowEngine = RecordingFeedbackEngine(
@@ -410,7 +346,6 @@ final class DistributionAuditRegressionTests: XCTestCase {
         XCTAssertTrue(decoded.enableSmartAutoSpace)
         XCTAssertFalse(decoded.enableContextPunctuation)
         XCTAssertTrue(decoded.enableFuzzyTyping)
-        XCTAssertFalse(decoded.enablePunctuationTapFlip)
         XCTAssertTrue(decoded.enableFrictionLogging)
         XCTAssertTrue(decoded.enableEmojiSuggestions, "Missing enableEmojiSuggestions must default to true")
     }

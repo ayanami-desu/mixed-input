@@ -23,10 +23,23 @@ extension InputSessionHost {
                 keyCode: event.keyCode,
                 charactersIgnoringModifiers: event.charactersIgnoringModifiers
             ) != nil
-        let hasBlockedMods = hasCommand || hasControl || (hasOption && !allowOptionDigit)
+        let allowOptionOppositePunct = hasOption
+            && !hasCommand
+            && !hasControl
+            && (state.session.isComposing || !hasCapsLock)
+            && !allowOptionDigit
+            && CompositionKeyRouter.oppositeWidthPunctuation(
+                keyCode: event.keyCode,
+                hasShift: hasShift,
+                charactersIgnoringModifiers: event.charactersIgnoringModifiers
+            ) != nil
+        let hasBlockedMods = hasCommand || hasControl || (hasOption && !allowOptionDigit && !allowOptionOppositePunct)
 
         if hasBlockedMods {
             return .passThrough
+        }
+        if allowOptionOppositePunct {
+            return nil
         }
         if hasCapsLock && !state.session.isComposing {
             return .passThrough
@@ -97,7 +110,6 @@ extension InputSessionHost {
             return resp
 
         case .clearComposition:
-            state.punctuationFlipState.reset()
             state.pendingDecodeJob?.markSuperseded()
             state.pendingDecodeJob = nil
             clearCompositionLocked(state: &state, builder: &builder)
@@ -126,7 +138,6 @@ extension InputSessionHost {
             return resp
 
         case .backspace:
-            state.punctuationFlipState.reset()
             state.pendingEnglishAutoSpace = false
             state.lastLearnedCommit = nil
             let previousLockedCount = state.session.lockedSegments.count
@@ -140,7 +151,6 @@ extension InputSessionHost {
             }
 
         case .appendRawChar(let ch):
-            state.punctuationFlipState.reset()
             state.lastLearnedCommit = nil
             if state.sessionBaseContext == nil, let ctx = event.context {
                 state.sessionBaseContext = ctx
@@ -463,8 +473,6 @@ extension InputSessionHost {
         generation: UInt64,
         sequence: UInt64,
         collectTimings: Bool,
-        selectionLocation: Int?,
-        selectionLength: Int?,
         state: inout SessionState,
         builder: inout ResponseBuilder,
         spState: OSSignpostIntervalState,
@@ -594,7 +602,7 @@ extension InputSessionHost {
             presentActivePanelLocked(state: freshState, builder: &builder)
             state = freshState
 
-        case .commitAll(let fallbackContext, let trailingPunctuation, let timestamp):
+        case .commitAll(let fallbackContext, let trailingPunctuation, let invertPunctuationWidth):
             let remainingCode = state.session.remainingRawCode
             let (_, ctx) = buildDecodeInputsLocked(state: &state, fallbackContext: fallbackContext)
             var fullDecoded: [Candidate]? = nil
@@ -649,10 +657,8 @@ extension InputSessionHost {
             if let ch = trailingPunctuation {
                 completePunctuationLocked(
                     ch: ch,
-                    timestamp: timestamp,
+                    invertWidth: invertPunctuationWidth,
                     fallbackContext: fallbackContext,
-                    selectionLocation: selectionLocation,
-                    selectionLength: selectionLength,
                     state: &state,
                     builder: &builder,
                     fullSpanOverride: fullDecoded,
@@ -1084,7 +1090,6 @@ extension InputSessionHost {
                 pendingEnglishAutoSpace: false
             )
             if formatted != String(digit) {
-                state.punctuationFlipState.reset()
                 state.pendingEnglishAutoSpace = false
                 state.lastLearnedCommit = nil
                 builder.commits.append(CommitTextAction(text: formatted))
@@ -1094,7 +1099,6 @@ extension InputSessionHost {
             }
         }
 
-        state.punctuationFlipState.reset()
         let effect = CompositionKeyRouter.passThroughEffect(
             keyCode: event.keyCode,
             characters: event.characters,
@@ -1128,18 +1132,15 @@ extension InputSessionHost {
 
     func completePunctuationLocked(
         ch: Character,
-        timestamp: TimeInterval,
+        invertWidth: Bool = false,
         fallbackContext: TypingContext?,
-        selectionLocation: Int?,
-        selectionLength: Int?,
         state: inout SessionState,
         builder: inout ResponseBuilder,
         fullSpanOverride: [Candidate]? = nil,
         sequence: UInt64
     ) {
-        let wasComposing = state.session.isComposing
         var postCommitContext = fallbackContext ?? state.sessionBaseContext ?? TypingContext()
-        if wasComposing {
+        if state.session.isComposing {
             let baseCtx = state.sessionBaseContext ?? fallbackContext ?? TypingContext()
             let committedOutput = commitAllCompositionLocked(
                 state: &state,
@@ -1149,67 +1150,19 @@ extension InputSessionHost {
                 sequence: sequence
             )
             postCommitContext = baseCtx.appendingPrecedingText(committedOutput)
-            state.punctuationFlipState.reset()
         }
         state.pendingEnglishAutoSpace = false
-
-        let armedEmitted = state.punctuationFlipState.emitted
-        if settings.enablePunctuationTapFlip,
-           !wasComposing,
-           let selLoc = selectionLocation,
-           let selLen = selectionLength,
-           selLen == 0,
-           (state.punctuationFlipState.expectedSelectionLocation != nil || fallbackContext != nil),
-           let flip = state.punctuationFlipState.tryFlip(
-               key: ch,
-               now: timestamp,
-               currentSelectionLocation: selLoc,
-               precedingText: fallbackContext?.precedingText
-           ),
-           selLoc >= flip.deleteCount {
-            builder.commits.append(
-                CommitTextAction(
-                    text: flip.replacement,
-                    replaceBackwardCount: flip.deleteCount,
-                    expectedReplacedText: armedEmitted
-                )
-            )
-            builder.contextBufferCommands.append(.deleteLast(flip.deleteCount))
-            builder.contextBufferCommands.append(.append(flip.replacement))
-            if settings.enableFrictionLogging {
-                frictionLogger?.log(
-                    type: .punctuationFlip,
-                    context: postCommitContext,
-                    rawCode: String(ch),
-                    chosenText: flip.replacement
-                )
-            }
-            builder.consumed = true
-            return
-        }
 
         let punct = currentFormatterLocked().formatPunctuation(
             ch,
             precedingText: postCommitContext.precedingText,
             quoteState: &state.quoteState,
-            appPrior: postCommitContext.appPrior
+            appPrior: postCommitContext.appPrior,
+            invertWidth: invertWidth
         )
         builder.commits.append(CommitTextAction(text: punct))
         builder.contextBufferCommands.append(.append(punct))
         engineProvider()?.prewarmContext(postCommitContext.appendingPrecedingText(punct).precedingText)
-        if settings.enablePunctuationTapFlip {
-            let expectedSelectionLoc: Int? = (!wasComposing && selectionLocation != nil)
-                ? selectionLocation.map { $0 + punct.utf16.count }
-                : nil
-            state.punctuationFlipState.record(
-                key: ch,
-                emitted: punct,
-                timestamp: timestamp,
-                expectedSelectionLocation: expectedSelectionLoc
-            )
-        } else {
-            state.punctuationFlipState.reset()
-        }
         builder.consumed = true
     }
 

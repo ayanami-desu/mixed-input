@@ -252,7 +252,11 @@ public final class InputSessionHost: @unchecked Sendable {
 
     enum PostMutationSyncDecodeKind {
         case refreshCandidates(fallbackContext: TypingContext?)
-        case commitAll(fallbackContext: TypingContext?, trailingPunctuation: Character?, timestamp: TimeInterval)
+        case commitAll(
+            fallbackContext: TypingContext?,
+            trailingPunctuation: Character?,
+            invertPunctuationWidth: Bool = false
+        )
     }
 
     struct SessionState {
@@ -260,7 +264,6 @@ public final class InputSessionHost: @unchecked Sendable {
         var normalPanel = CandidatePresentationState()
         var pendingEnglishAutoSpace: Bool = false
         var quoteState = PairedQuoteState()
-        var punctuationFlipState = PunctuationFlipState()
         var pendingPartialSkippedFeedback: [String: [String]] = [:]
         var prefixDecodeCache: [PrefixDecodeCacheKey: [Candidate]] = [:]
         var lastLearnedCommit: LearnedCommitState?
@@ -522,9 +525,19 @@ public final class InputSessionHost: @unchecked Sendable {
                 keyCode: event.keyCode,
                 charactersIgnoringModifiers: event.charactersIgnoringModifiers
             ) != nil
+        let allowOptionOppositePunct = hasOption
+            && !hasCommand
+            && !hasControl
+            && (state.session.isComposing || !hasCapsLock)
+            && !allowOptionDigit
+            && CompositionKeyRouter.oppositeWidthPunctuation(
+                keyCode: event.keyCode,
+                hasShift: hasShift,
+                charactersIgnoringModifiers: event.charactersIgnoringModifiers
+            ) != nil
         let hasBlockedMods = hasCommand
             || hasControl
-            || (hasOption && !allowOptionDigit)
+            || (hasOption && !allowOptionDigit && !allowOptionOppositePunct)
         let pageSize = max(1, event.pageSize)
         let firstRowSize = CandidateRowPagination.clampedFirstRowSize(event.firstRowSize, pageSize: pageSize)
 
@@ -575,14 +588,12 @@ public final class InputSessionHost: @unchecked Sendable {
             applyPassThroughLocked(event: event, state: &state, builder: &builder)
 
         case .deleteHighlightedCandidate:
-            state.punctuationFlipState.reset()
             if forgetHighlightedCandidateLocked(state: &state, fallbackContext: event.context) {
                 pendingSyncDecode = .refreshCandidates(fallbackContext: event.context)
             }
             builder.consumed = true
 
         case .backspace:
-            state.punctuationFlipState.reset()
             state.pendingEnglishAutoSpace = false
             state.lastLearnedCommit = nil
             let previousLockedCount = state.session.lockedSegments.count
@@ -599,7 +610,6 @@ public final class InputSessionHost: @unchecked Sendable {
             builder.consumed = true
 
         case .forwardDelete:
-            state.punctuationFlipState.reset()
             state.pendingEnglishAutoSpace = false
             state.lastLearnedCommit = nil
             if state.session.forwardDelete() {
@@ -608,21 +618,18 @@ public final class InputSessionHost: @unchecked Sendable {
             builder.consumed = true
 
         case .moveCursorLeft:
-            state.punctuationFlipState.reset()
             if state.session.moveCursorLeft() {
                 pendingSyncDecode = .refreshCandidates(fallbackContext: event.context)
             }
             builder.consumed = true
 
         case .moveCursorRight:
-            state.punctuationFlipState.reset()
             if state.session.moveCursorRight() {
                 pendingSyncDecode = .refreshCandidates(fallbackContext: event.context)
             }
             builder.consumed = true
 
         case .clearComposition:
-            state.punctuationFlipState.reset()
             clearCompositionLocked(state: &state, builder: &builder)
             state.latestDecodeSequence = event.sequence
             state.latestRenderedSequence = event.sequence
@@ -630,7 +637,6 @@ public final class InputSessionHost: @unchecked Sendable {
             builder.consumed = true
 
         case .commitSelected:
-            state.punctuationFlipState.reset()
             if let syncKind = selectCandidateLocked(
                 at: state.normalPanel.selectedIndex,
                 state: &state,
@@ -643,7 +649,6 @@ public final class InputSessionHost: @unchecked Sendable {
             builder.consumed = true
 
         case .commitRawBuffer:
-            state.punctuationFlipState.reset()
             let result = state.session.commitRawAll(formatter: currentFormatterLocked())
             finalizeCommitResultLocked(result, state: &state, fallbackContext: event.context, recordLearning: false, builder: &builder)
             state.latestDecodeSequence = event.sequence
@@ -652,7 +657,6 @@ public final class InputSessionHost: @unchecked Sendable {
             builder.consumed = true
 
         case .moveSelection(let newIndex):
-            state.punctuationFlipState.reset()
             let changed = state.normalPanel.applyMove(to: newIndex, pageSize: pageSize, firstRowSize: firstRowSize)
             if changed || barrierWaited || state.hasUnpresentedPanelUpdate {
                 state.latestDecodeSequence = event.sequence
@@ -664,7 +668,6 @@ public final class InputSessionHost: @unchecked Sendable {
             builder.consumed = true
 
         case .paginate(let newIndex):
-            state.punctuationFlipState.reset()
             let changed = state.normalPanel.applyPaginate(to: newIndex, pageSize: pageSize, firstRowSize: firstRowSize)
             if changed || barrierWaited || state.hasUnpresentedPanelUpdate {
                 state.latestDecodeSequence = event.sequence
@@ -676,7 +679,6 @@ public final class InputSessionHost: @unchecked Sendable {
             builder.consumed = true
 
         case .setExpanded(let expanded, let newIndex):
-            state.punctuationFlipState.reset()
             let changed = state.normalPanel.applySetExpanded(expanded, to: newIndex, pageSize: pageSize, firstRowSize: firstRowSize)
             if changed || barrierWaited || state.hasUnpresentedPanelUpdate {
                 state.latestDecodeSequence = event.sequence
@@ -688,7 +690,6 @@ public final class InputSessionHost: @unchecked Sendable {
             builder.consumed = true
 
         case .selectCandidate(let index):
-            state.punctuationFlipState.reset()
             if let syncKind = selectCandidateLocked(
                 at: index,
                 state: &state,
@@ -701,7 +702,6 @@ public final class InputSessionHost: @unchecked Sendable {
             builder.consumed = true
 
         case .appendRawChar(let ch):
-            state.punctuationFlipState.reset()
             state.lastLearnedCommit = nil
             if state.sessionBaseContext == nil, let ctx = event.context {
                 state.sessionBaseContext = ctx
@@ -718,16 +718,36 @@ public final class InputSessionHost: @unchecked Sendable {
                 pendingSyncDecode = .commitAll(
                     fallbackContext: event.context,
                     trailingPunctuation: ch,
-                    timestamp: event.timestamp
+                    invertPunctuationWidth: false
                 )
                 builder.consumed = true
             } else {
                 completePunctuationLocked(
                     ch: ch,
-                    timestamp: event.timestamp,
+                    invertWidth: false,
                     fallbackContext: event.context,
-                    selectionLocation: event.selectionLocation,
-                    selectionLength: event.selectionLength,
+                    state: &state,
+                    builder: &builder,
+                    sequence: event.sequence
+                )
+            }
+
+        case .handleOppositePunctuation(let ch):
+            state.lastLearnedCommit = nil
+            if state.session.isComposing,
+               state.session.activeDecodeCode.count < state.session.remainingRawCode.count,
+               !state.session.remainingRawCode.isEmpty {
+                pendingSyncDecode = .commitAll(
+                    fallbackContext: event.context,
+                    trailingPunctuation: ch,
+                    invertPunctuationWidth: true
+                )
+                builder.consumed = true
+            } else {
+                completePunctuationLocked(
+                    ch: ch,
+                    invertWidth: true,
+                    fallbackContext: event.context,
                     state: &state,
                     builder: &builder,
                     sequence: event.sequence
@@ -742,8 +762,6 @@ public final class InputSessionHost: @unchecked Sendable {
                 generation: event.generation,
                 sequence: event.sequence,
                 collectTimings: event.collectTimings,
-                selectionLocation: event.selectionLocation,
-                selectionLength: event.selectionLength,
                 state: &state,
                 builder: &builder,
                 spState: spState,
@@ -940,7 +958,6 @@ public final class InputSessionHost: @unchecked Sendable {
 
         switch request.command {
         case .selectCandidate(let index):
-            state.punctuationFlipState.reset()
             if let syncKind = selectCandidateLocked(
                 at: index,
                 state: &state,
@@ -964,15 +981,13 @@ public final class InputSessionHost: @unchecked Sendable {
             builder.consumed = true
 
         case .commitComposition:
-            state.punctuationFlipState.reset()
             if state.session.isComposing {
                 if !isCommitCommand || !barrierTimedOut,
                    state.session.activeDecodeCode.count < state.session.remainingRawCode.count,
                    !state.session.remainingRawCode.isEmpty {
                     pendingSyncDecode = .commitAll(
                         fallbackContext: request.context,
-                        trailingPunctuation: nil,
-                        timestamp: 0
+                        trailingPunctuation: nil
                     )
                 } else {
                     _ = commitAllCompositionLocked(
@@ -1042,7 +1057,6 @@ public final class InputSessionHost: @unchecked Sendable {
                 state.latestDecodeSequence = 0
                 state.latestRenderedSequence = 0
                 state.sessionBaseContext = nil
-                state.punctuationFlipState.reset()
                 saveSessionLocked(state, id: notification.sessionID)
                 return true
 
