@@ -1,8 +1,13 @@
-# 中文工程与网络技术补充词表：rime-ice 缺失或权重偏低的高频开发/运维术语
-# 格式：text<TAB>pinyin<TAB>weight（空格分隔完整拼音，与 rime-ice dict.yaml 一致）
+# 中文工程与网络技术补充词表：补充现代工程术语、高频单字读音与权重校准
+# 格式：text<TAB>pinyin<TAB>weight（空格分隔完整拼音）
 # 编译：由 mixed_ml.lexicon_compiler 默认自动加载（也可通过 --cn-dict 显式指定）
 
-# --- rime-ice 缺失（DB 原权重 0）---
+# --- 单字读音与高频单字基准校准（补齐万象 zi.dict.yaml 读音缺口）---
+嗯	en	5000000
+嗯	eng	5000000
+爱	ai	500000
+
+# --- 缺失或低频现代工程术语 ---
 对端	dui duan	120000
 流控	liu kong	80000
 子代理	zi dai li	120000
@@ -46,3 +51,18 @@
 对齐	dui qi	180000
 超时	chao shi	260000
 示例	shi li	260000
+小鹤双拼	xiao he shuang pin	120000
+个人词频	ge ren ci pin	120000
+向量化	xiang liang hua	120000
+冷启动	leng qi dong	120000
+热更新	re geng xin	120000
+重打分	chong da fen	120000
+重排序	chong pai xu	120000
+提示词	ti shi ci	120000
+上下文	shang xia wen	180000
+大模型	da mo xing	180000
+多模态	duo mo tai	120000
+微调	wei tiao	120000
+量化	liang hua	120000
+分词	fen ci	120000
+词表	ci biao	120000

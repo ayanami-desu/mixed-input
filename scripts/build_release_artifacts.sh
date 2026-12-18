@@ -179,40 +179,8 @@ if [ -n "${PREBUILT_LEXICON}" ]; then
   fi
   cp "${PREBUILT_LEXICON}" "${LEXICON_OUT}"
 else
-  RIME_ICE_DIR="${REPO_ROOT}/ml/build/rime-ice"
-  RIME_WANXIANG_DIR="${REPO_ROOT}/ml/build/rime-wanxiang"
-  mkdir -p "${REPO_ROOT}/ml/build"
-  if [ ! -d "${RIME_ICE_DIR}" ]; then
-    git clone --depth 1 https://github.com/iDvel/rime-ice.git "${RIME_ICE_DIR}"
-  fi
-  if [ ! -f "${RIME_WANXIANG_DIR}/dicts/jichu.dict.yaml" ]; then
-    mkdir -p "${RIME_WANXIANG_DIR}"
-    WX_ZIP="${WORK_DIR}/rime-wanxiang-base.zip"
-    curl -fsSL "https://github.com/amzxyz/rime_wanxiang/releases/latest/download/rime-wanxiang-base.zip" -o "${WX_ZIP}"
-    unzip -qo "${WX_ZIP}" "dicts/*" -d "${RIME_WANXIANG_DIR}"
-  fi
-
-  GENERAL_EN_ARGS=()
-  if [ -f "${REPO_ROOT}/ml/build/en_expanded_vocab.tsv" ]; then
-    GENERAL_EN_ARGS=(--general-en-dict "${REPO_ROOT}/ml/build/en_expanded_vocab.tsv")
-  fi
-
-  PYTHONPATH="${REPO_ROOT}/ml/src" python3 -m mixed_ml.lexicon_compiler \
-    --binary-output "${LEXICON_OUT}" \
-    --scheme "${REPO_ROOT}/config/shuangpin/xiaohe.json" \
-    --rime-dict "${RIME_ICE_DIR}/cn_dicts/8105.dict.yaml" \
-    --rime-dict "${RIME_WANXIANG_DIR}/dicts/jichu.dict.yaml" \
-    --rime-dict "${RIME_WANXIANG_DIR}/dicts/duoyin.dict.yaml" \
-    --rime-dict "${RIME_WANXIANG_DIR}/dicts/diming.dict.yaml" \
-    --rime-dict "${RIME_WANXIANG_DIR}/dicts/mingren.dict.yaml" \
-    --rime-dict "${RIME_WANXIANG_DIR}/dicts/yiren.dict.yaml" \
-    --rime-en-dict "${RIME_ICE_DIR}/en_dicts/en.dict.yaml" \
-    --rime-en-dict "${RIME_ICE_DIR}/en_dicts/en_ext.dict.yaml" \
-    --cn-dict "${REPO_ROOT}/config/cn_dicts/tech_cn_supplement.txt" \
-    --en-dict "${REPO_ROOT}/config/en_dicts/tech_supplement.txt" \
-    ${GENERAL_EN_ARGS[@]+"${GENERAL_EN_ARGS[@]}"} \
-    --rime-mixed-table "${RIME_ICE_DIR}/en_dicts/cn_en_flypy.txt" \
-    --hotwords "${REPO_ROOT}/config/user_hotwords.example.yaml"
+  bash "${REPO_ROOT}/scripts/compile_lexicon.sh" \
+    --output "${LEXICON_OUT}"
 fi
 
 echo "=== [5/6] 打包用户级 macOS 安装包 (.pkg) ==="

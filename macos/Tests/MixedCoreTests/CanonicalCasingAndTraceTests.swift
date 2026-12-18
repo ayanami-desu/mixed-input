@@ -142,14 +142,19 @@ final class CanonicalCasingAndTraceTests: XCTestCase {
             CanonicalCasingResolver.resolve(text: "看看 docker logs 里的报错", rawCode: "kjkjdockerlogslidebcco", lexicon: lex, mmapLexicon: mmap),
             "看看 docker logs 里的报错"
         )
+        XCTAssertEqual(
+            CanonicalCasingResolver.resolve(text: "校验一下 json schema 格式", rawCode: "jxynyixxjsonschemagesi", lexicon: lex, mmapLexicon: mmap),
+            "校验一下 json schema 格式"
+        )
 
         // Must preserve contextual TitleCase on common words/names inside CJK sentences
         XCTAssertEqual(
             CanonicalCasingResolver.resolve(text: "打开 iPhone 上的 App Store", rawCode: "dakdiphoneuhdeappstore", lexicon: lex, mmapLexicon: mmap),
             "打开 iPhone 上的 App Store"
         )
+        // Priority 5d: Restore TitleCase proper nouns (even when non-tech) from lowercase decoder output
         XCTAssertEqual(
-            CanonicalCasingResolver.resolve(text: "包括 Mac 电脑和 Windows 电脑", rawCode: "bckomacdmncwindowsdmnc", lexicon: lex, mmapLexicon: mmap),
+            CanonicalCasingResolver.resolve(text: "包括 mac 电脑和 windows 电脑", rawCode: "bckomacdmncwindowsdmnc", lexicon: lex, mmapLexicon: mmap),
             "包括 Mac 电脑和 Windows 电脑"
         )
         XCTAssertEqual(

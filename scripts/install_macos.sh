@@ -8,12 +8,9 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_SUPPORT="${HOME}/Library/Application Support/MixedInput"
 HOTWORDS_DST="${APP_SUPPORT}/hotwords.yaml"
 IME_INSTALL_DIR="${HOME}/Library/Input Methods"
-RIME_ICE_DIR="${REPO_ROOT}/ml/build/rime-ice"
-RIME_WANXIANG_DIR="${REPO_ROOT}/ml/build/rime-wanxiang"
 DERIVED_DATA="${REPO_ROOT}/macos/.build/DerivedData"
-WX_ZIP=""
 
-trap 'rm -rf "${DERIVED_DATA}" "${WX_ZIP}"' EXIT
+trap 'rm -rf "${DERIVED_DATA}"' EXIT
 
 echo "=== [1/6] 检查前置依赖与系统版本 ==="
 MACOS_MAJOR="$(sw_vers -productVersion 2>/dev/null | cut -d. -f1 || echo 0)"
@@ -31,47 +28,15 @@ for cmd in git python3 xcodebuild xcodegen curl unzip; do
   fi
 done
 
-echo "=== [2/6] 准备万象中文多字词库 + 雾凇单字/英文词库并编译 lexicon.bin ==="
+echo "=== [2/6] 编译词库 lexicon.bin (万象 CC BY 4.0 + config 声明式词表) ==="
 mkdir -p "${APP_SUPPORT}" "$(dirname "${HOTWORDS_DST}")" "${IME_INSTALL_DIR}"
 if [ ! -f "${HOTWORDS_DST}" ]; then
   cp "${REPO_ROOT}/config/user_hotwords.example.yaml" "${HOTWORDS_DST}"
   echo "已初始化用户热词表: ${HOTWORDS_DST}"
 fi
 
-if [ ! -d "${RIME_ICE_DIR}" ]; then
-  git clone --depth 1 https://github.com/iDvel/rime-ice.git "${RIME_ICE_DIR}"
-fi
-
-if [ ! -f "${RIME_WANXIANG_DIR}/dicts/jichu.dict.yaml" ]; then
-  mkdir -p "${RIME_WANXIANG_DIR}"
-  WX_ZIP="$(mktemp /tmp/rime-wanxiang-base.XXXXXX.zip)"
-  echo "正在下载万象拼音 Base 词库 (CC BY 4.0)..."
-  curl -fsSL "https://github.com/amzxyz/rime_wanxiang/releases/latest/download/rime-wanxiang-base.zip" -o "${WX_ZIP}"
-  unzip -qo "${WX_ZIP}" "dicts/*" -d "${RIME_WANXIANG_DIR}"
-  rm -f "${WX_ZIP}"
-fi
-
-GENERAL_EN_ARGS=()
-if [ -f "${REPO_ROOT}/ml/build/en_expanded_vocab.tsv" ]; then
-  GENERAL_EN_ARGS=(--general-en-dict "${REPO_ROOT}/ml/build/en_expanded_vocab.tsv")
-fi
-
-PYTHONPATH="${REPO_ROOT}/ml/src" python3 -m mixed_ml.lexicon_compiler \
-  --binary-output "${APP_SUPPORT}/lexicon.bin" \
-  --scheme "${REPO_ROOT}/config/shuangpin/xiaohe.json" \
-  --rime-dict "${RIME_ICE_DIR}/cn_dicts/8105.dict.yaml" \
-  --rime-dict "${RIME_WANXIANG_DIR}/dicts/jichu.dict.yaml" \
-  --rime-dict "${RIME_WANXIANG_DIR}/dicts/duoyin.dict.yaml" \
-  --rime-dict "${RIME_WANXIANG_DIR}/dicts/diming.dict.yaml" \
-  --rime-dict "${RIME_WANXIANG_DIR}/dicts/mingren.dict.yaml" \
-  --rime-dict "${RIME_WANXIANG_DIR}/dicts/yiren.dict.yaml" \
-  --rime-en-dict "${RIME_ICE_DIR}/en_dicts/en.dict.yaml" \
-  --rime-en-dict "${RIME_ICE_DIR}/en_dicts/en_ext.dict.yaml" \
-  --cn-dict "${REPO_ROOT}/config/cn_dicts/tech_cn_supplement.txt" \
-  --en-dict "${REPO_ROOT}/config/en_dicts/tech_supplement.txt" \
-  ${GENERAL_EN_ARGS[@]+"${GENERAL_EN_ARGS[@]}"} \
-  --rime-mixed-table "${RIME_ICE_DIR}/en_dicts/cn_en_flypy.txt" \
-  --hotwords "${HOTWORDS_DST}"
+bash "${REPO_ROOT}/scripts/compile_lexicon.sh" \
+  --output "${APP_SUPPORT}/lexicon.bin"
 
 echo "=== [3/6] 生成 Xcode 工程 (XcodeGen) ==="
 cd "${REPO_ROOT}/macos"

@@ -325,6 +325,112 @@ class TestLexiconBinaryAndCleaning(unittest.TestCase):
             self.assertEqual(reader.lookup_symspell_delete1("quintessentia"), [])
             self.assertEqual(stats["kept_by_source"].get("general_en"), 3)
 
+    def test_wanxiang_yaml_general_en_and_mixed_dict_compilation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            wx_en = tmp / "en.dict.yaml"
+            wx_en.write_text(
+                "---\nname: wanxiang_english\n...\n"
+                "observability\tobservability\t120\n"
+                "short\tshort\t500\n"
+                "ab\tab\t500\n"
+                "multi word\tmulti word\t500\n",
+                encoding="utf-8",
+            )
+            wx_mixed = tmp / "mixed.dict.yaml"
+            wx_mixed.write_text(
+                "---\nname: mixed\n...\n"
+                "A股\tA'gǔ\n"
+                "AB胶\tAB'jiāo\n"
+                "鄂C\tè'C\n"
+                "川A\tchuān'A\n",
+                encoding="utf-8",
+            )
+            out_bin = tmp / "wx_expanded.bin"
+            stats = compile_binary_lexicon(
+                output_bin=out_bin,
+                cn_dicts=[],
+                en_dicts=[],
+                general_en_dicts=[wx_en],
+                rime_mixed_tables=[wx_mixed],
+                min_general_en_weight=5,
+            )
+            reader = LexiconBinaryReader(out_bin, verify_crc=True)
+            self.assertEqual(reader.lookup_english("observability")[0].text, "observability")
+            self.assertEqual(reader.lookup_english("ab"), [])
+            self.assertEqual(stats["kept_by_source"].get("mixed"), 2)
+            # `A股` -> `agu`, `AB胶` -> `abjn` must be present; license plates (`鄂C`, `川A`) filtered out.
+            self.assertEqual([r.text for r in reader.lookup_mixed_cn_en("agu")], ["A股"])
+            self.assertEqual([r.text for r in reader.lookup_mixed_cn_en("abjn")], ["AB胶"])
+            self.assertEqual(reader.lookup_mixed_cn_en("eec"), [])
+            self.assertEqual(reader.lookup_mixed_cn_en("ira"), [])
+
+    def test_base_en_calibration_zi_tone_summing_and_blocklist(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            wx_zi = tmp / "zi.dict.yaml"
+            wx_zi.write_text(
+                "---\nname: zi\n...\n"
+                "啊\ta\t1000\n"
+                "啊\tā\t2000\n"
+                "啊\tá\t3000\n"
+                "期\tqī\t900\n"
+                "柒\tqī\t5000\n"
+                "屏蔽词\tping bi ci\t5000\n",
+                encoding="utf-8",
+            )
+            wx_base = tmp / "jichu.dict.yaml"
+            wx_base.write_text(
+                "---\nname: jichu\n...\n"
+                "星期\txīng qī\t1500000\n"
+                "日期\trì qī\t1000000\n",
+                encoding="utf-8",
+            )
+            wx_en = tmp / "en.dict.yaml"
+            wx_en.write_text(
+                "---\nname: wanxiang_english\n...\n"
+                "in\tin\t1433250\n"
+                "In\tIn\t1433250\n"
+                "IN\tIN\t1433250\n"
+                "ii\tii\t20000\n"
+                "Windows\tWindows\t6698\n"
+                "zzq\tzzq\t2\n"
+                "observability\tobservability\t120\n",
+                encoding="utf-8",
+            )
+            blocklist = tmp / "blocklist.txt"
+            blocklist.write_text(
+                "# Block noisy 2-letter token and CN phrase\n"
+                "en:ii\n"
+                "cn:屏蔽词\n",
+                encoding="utf-8",
+            )
+            out_bin = tmp / "wanxiang_only.bin"
+            stats = compile_binary_lexicon(
+                output_bin=out_bin,
+                rime_dicts=[wx_zi, wx_base],
+                base_en_dicts=[wx_en],
+                cn_dicts=[],
+                en_dicts=[],
+                blocklist_path=blocklist,
+            )
+            reader = LexiconBinaryReader(out_bin, verify_crc=True)
+            # Case-tie `in`/`In`/`IN` must resolve to lowercase `in` (not `IN`!) and weight capped <= 5000.
+            in_rec = reader.lookup_english("in")[0]
+            self.assertEqual(in_rec.text, "in")
+            self.assertFalse(in_rec.flags & 1)
+            # Strictly proper `Windows` stays capitalized; low-weight 3-char `zzq` and blocklisted `ii` excluded.
+            self.assertEqual(reader.lookup_english("windows")[0].text, "Windows")
+            self.assertEqual(reader.lookup_english("ii"), [])
+            self.assertEqual(reader.lookup_english("zzq"), [])
+            self.assertEqual(reader.lookup_english("observability")[0].text, "observability")
+            # `zi.dict.yaml` sums tones for `啊` (6000) and blends in-word frequency from `jichu.dict.yaml`
+            # so bound/classifier chars like `期` (2.5M in-word) outrank rare standalone chars like `柒`.
+            self.assertEqual(reader.lookup_chinese("aa")[0].text, "啊")
+            qi_texts = [r.text for r in reader.lookup_chinese("qi")]
+            self.assertEqual(qi_texts[:2], ["期", "柒"])
+            self.assertEqual(stats["kept_by_source"].get("zi"), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,13 +1,14 @@
-"""Compile rime-ice YAML dictionaries + English lexicons + hotwords into Lexicon Binary v1 (MXLEX01) `lexicon.bin`."""
+"""Compile Wanxiang CC BY 4.0 YAML dictionaries + curated config layers + hotwords into Lexicon Binary v1 (MXLEX01) `lexicon.bin`."""
 
 from __future__ import annotations
 
 import argparse
+import math
 import re
 import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from mixed_ml.lexicon_binary import (
     compute_cn_flags,
@@ -20,6 +21,55 @@ from mixed_ml.shuangpin import DEFAULT_XIAOHE_PATH, ShuangpinScheme
 DEFAULT_CN_TECH_SUPPLEMENT_PATH = (
     Path(__file__).resolve().parents[3] / "config" / "cn_dicts" / "tech_cn_supplement.txt"
 )
+DEFAULT_BLOCKLIST_PATH = (
+    Path(__file__).resolve().parents[3] / "config" / "lexicon_blocklist.txt"
+)
+
+
+def parse_lexicon_blocklist(path: Optional[Path]) -> Dict[str, Set[str]]:
+    """Parse declarative blocklist (`en:<lower>`, `cn:<text>`, `mixed:<text>`)."""
+    out: Dict[str, Set[str]] = {"en": set(), "cn": set(), "mixed": set()}
+    if not path or not path.exists():
+        return out
+    with path.open("r", encoding="utf-8") as fh:
+        for raw_line in fh:
+            line = raw_line.strip()
+            if not line or line.startswith("#") or ":" not in line:
+                continue
+            kind, val = line.split(":", 1)
+            kind = kind.strip().lower()
+            val = val.strip()
+            if not val or kind not in out:
+                continue
+            out[kind].add(val.lower() if kind == "en" else val)
+    return out
+
+
+def parse_base_en_dict_yaml(
+    path: Path, default_weight: int = 10
+) -> Iterable[Tuple[str, str, int, int, int]]:
+    """Stream (lower_key, canonical, calibrated_weight, is_proper, raw_weight) from Wanxiang en.dict.yaml.
+
+    Deduplicates case variants that tie on identical raw weight in favor of the all-lowercase
+    spelling (avoiding spurious `IN`/`He`/`Be` proper-noun flags), and compresses raw corpus
+    frequencies monotonically into `[50, 5000]` so common English words never overpower Chinese.
+    """
+    grouped: Dict[str, List[Tuple[str, int, int]]] = defaultdict(list)
+    for lk, can, raw_w, prop in parse_rime_en_dict_yaml(path, default_weight=default_weight):
+        if not lk.isascii() or not can.isascii() or " " in can:
+            continue
+        grouped[lk].append((can, raw_w, prop))
+
+    for lk, rows in grouped.items():
+        max_w = max(w for _, w, _ in rows)
+        top_rows = [r for r in rows if r[1] == max_w]
+        # Prefer all-lowercase when casing variants share identical weight; otherwise keep canonical.
+        top_rows.sort(key=lambda r: (0 if r[0].islower() else 1, r[0]))
+        can, raw_w, prop = top_rows[0]
+        cal_w = int(min(5000, max(2500, round(2200.0 + 350.0 * math.log1p(max(0, raw_w))))))
+        if prop:
+            cal_w = max(cal_w, 4500)
+        yield lk, can, cal_w, prop, raw_w
 
 MAX_CN_CODE_LEN = 16
 # Strict grammatical boundary filters for uncalibrated extension / web-crawl entries (len >= 3):
@@ -216,6 +266,74 @@ def parse_chinese_tsv(path: Path, default_weight: int = 10000) -> Iterable[Tuple
                 yield text, syllables, weight
 
 
+# Chinese province abbreviations that form 2-char vehicle license plates (e.g. `川A`, `鄂C`)
+# whose 3-key Xiaohe codes (`gja`, `hub`, `jka`) collide with common odd Chinese prefixes.
+PROVINCE_PLATE_PREFIXES = frozenset("京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼")
+
+
+def parse_rime_mixed_dict_yaml(
+    path: Path, scheme: ShuangpinScheme, default_weight: int = 12000
+) -> Iterable[Tuple[str, str, str, int]]:
+    """Stream (sp_code, sp_code, text, weight) from Wanxiang mixed.dict.yaml (`AB胶\\tAB'jiāo`)."""
+    in_body = False
+    with path.open("r", encoding="utf-8") as fh:
+        for raw_line in fh:
+            line = raw_line.strip()
+            if not in_body:
+                if line == "...":
+                    in_body = True
+                continue
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split("\t")
+            if len(parts) < 2:
+                continue
+            text = parts[0].strip()
+            raw_code = parts[1].strip()
+            if not text or not raw_code or len(text) > 8:
+                continue
+            if any(ch in text for ch in " ·（）()"):
+                continue
+            # Skip 2-char province license plates (`京A`, `沪B`, `鄂C`) to prevent 3-key CN prefix hijacking.
+            if len(text) == 2 and text[0] in PROVINCE_PLATE_PREFIXES and text[1].isascii() and text[1].isalpha():
+                continue
+            cjk_count = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
+            has_ascii = any(ch.isascii() and ch.isalnum() for ch in text)
+            if cjk_count == 0 or not has_ascii or "'" not in raw_code:
+                continue
+            weight = default_weight
+            if len(parts) >= 3:
+                try:
+                    weight = int(parts[2].strip())
+                except ValueError:
+                    weight = default_weight
+
+            tokens = [tok for tok in raw_code.split("'") if tok]
+            sp_parts: List[str] = []
+            syl_count = 0
+            ok = True
+            text_lower = text.lower()
+            for tok in tokens:
+                if tok.isascii() and tok.lower() in text_lower:
+                    sp_parts.append(tok.lower())
+                    continue
+                py = strip_pinyin_tones(tok)
+                sp = scheme.encode_syllables([py]) if py else None
+                if sp is not None:
+                    sp_parts.append(sp)
+                    syl_count += 1
+                elif tok.isascii():
+                    sp_parts.append(tok.lower())
+                else:
+                    ok = False
+                    break
+            if not ok or syl_count != cjk_count:
+                continue
+            sp_code = "".join(sp_parts)
+            if sp_code and sp_code.isascii() and len(sp_code) <= MAX_CN_CODE_LEN:
+                yield sp_code, sp_code, text, weight
+
+
 def parse_rime_mixed_table(
     path: Path, default_weight: int = 12000
 ) -> Iterable[Tuple[str, str, str, int]]:
@@ -337,8 +455,8 @@ def _should_keep_cleaned_cn_entry(
     """
     if not sp_code or not sp_code.isascii() or len(sp_code) > MAX_CN_CODE_LEN:
         return False
-    if source_kind == "8105":
-        return len(text) == 1 and len(syllables) == 1 and _is_bmp_text(text)
+    if source_kind in {"8105", "zi"}:
+        return len(text) == 1 and len(syllables) == 1 and _is_bmp_text(text) and _is_clean_cjk_phrase(text)
     if not _is_bmp_text(text) or "·" in text or "-" in text or len(text) != len(syllables):
         return False
     if len(sp_code) != len(text) * 2:
@@ -349,7 +467,7 @@ def _should_keep_cleaned_cn_entry(
         return True
 
     if source_kind == "base":
-        min_w = 10 if char_len == 3 else (15 if char_len == 4 else 30)
+        min_w = 5 if char_len == 3 else (10 if char_len == 4 else 30)
         return weight >= min_w
 
     if source_kind == "ext":
@@ -377,22 +495,27 @@ def _collect_lexicon_entries(
     rime_dicts: Optional[List[Path]] = None,
     rime_unannotated_dicts: Optional[List[Path]] = None,
     rime_en_dicts: Optional[List[Path]] = None,
+    base_en_dicts: Optional[List[Path]] = None,
     rime_mixed_tables: Optional[List[Path]] = None,
     cn_dicts: Optional[List[Path]] = None,
     en_dicts: Optional[List[Path]] = None,
     general_en_dicts: Optional[List[Path]] = None,
     min_general_en_weight: int = 5,
     hotwords_yaml: Optional[Path] = None,
+    blocklist_path: Optional[Path] = None,
     clean_noise: bool = False,
 ) -> Dict[str, Any]:
     """Parse, clean, and deduplicate Chinese, mixed CN-EN, and English entries."""
+    blocklist = parse_lexicon_blocklist(blocklist_path)
     # Deduplicate Chinese entries keeping max weight per (sp_code, text), while
-    # protecting explicitly weighted entries (`8105`/`base`) from being overwritten
-    # by flat-default (`weight=100`) extension/unannotated dictionaries.
+    # summing same-reading tones from single-character `zi.dict.yaml` and protecting
+    # explicitly weighted entries from flat-default (`weight=100`) overwrites.
     cn_best: Dict[Tuple[str, str], Tuple[str, int, bool]] = {}
     cn_explicit: set[Tuple[str, str]] = set()
     mixed_best: Dict[Tuple[str, str], Tuple[str, int]] = {}
     char_pinyins: Dict[str, List[Tuple[str, int]]] = {}
+    in_word_char_weight: Dict[Tuple[str, str], int] = defaultdict(int)
+    base_word_mass = 0
 
     cn_skipped = 0
     raw_by_source: Counter[str] = Counter()
@@ -405,8 +528,10 @@ def _collect_lexicon_entries(
             len(parsed_rows) >= 50 and all(w == 100 for _, _, w in parsed_rows)
         )
         dict_name = dict_path.name.lower()
-        if "8105" in dict_name or dict_name == "zi.dict.yaml":
+        if "8105" in dict_name:
             src_kind = "8105"
+        elif dict_name == "zi.dict.yaml":
+            src_kind = "zi"
         elif is_flat_curated or "ext" in dict_name:
             src_kind = "ext"
         else:
@@ -414,8 +539,17 @@ def _collect_lexicon_entries(
 
         for text, syllables, weight in parsed_rows:
             raw_by_source[src_kind] += 1
+            if text in blocklist["cn"]:
+                cn_skipped += 1
+                continue
             if len(text) == 1 and len(syllables) == 1:
                 char_pinyins.setdefault(text, []).append((syllables[0], weight))
+            elif src_kind == "base" and len(text) >= 2 and len(text) == len(syllables) and weight > 0:
+                base_word_mass += weight
+                for ch, syl in zip(text, syllables):
+                    ch_sp = scheme.encode_syllables([syl])
+                    if ch_sp:
+                        in_word_char_weight[(ch_sp, ch)] += weight
             sp_code = scheme.encode_syllables(syllables)
             if sp_code is None:
                 cn_skipped += 1
@@ -434,11 +568,37 @@ def _collect_lexicon_entries(
             cn_explicit.add(key)
 
             prev = cn_best.get(key)
-            if prev is None or weight > prev[1]:
-                if prev is None:
-                    kept_by_source[src_kind] += 1
-                    kept_by_source_len[src_kind][len(text)] += 1
-                cn_best[key] = (" ".join(syllables), weight, prev[2] if prev else False)
+            if prev is None:
+                kept_by_source[src_kind] += 1
+                kept_by_source_len[src_kind][len(text)] += 1
+                cn_best[key] = (" ".join(syllables), weight, False)
+            elif src_kind == "zi":
+                # Sum raw weights across distinct tones sharing the same toneless Xiaohe code.
+                cn_best[key] = (prev[0], prev[1] + weight, prev[2])
+            elif weight > prev[1]:
+                cn_best[key] = (" ".join(syllables), weight, prev[2])
+
+    # Normalize Wanxiang `zi.dict.yaml` single-character entries via parameter-free MLE over
+    # Wanxiang's own corpus: `P(c) = max(zi(c) / N_tokens, (zi(c) + in_word(c)) / N_chars)`.
+    # Standalone particles (`的`/`得`/`呢`/`再`) naturally keep their segmented token probability,
+    # while bound/classifier chars (`第`/`期`/`起`/`实`) recover their true unsegmented character
+    # probability without any hand-tuned multipliers or power-law distortion.
+    if kept_by_source.get("zi", 0) > 0 and kept_by_source.get("8105", 0) == 0:
+        zi_mass = sum(
+            w
+            for (sp, txt), (_, w, _) in cn_best.items()
+            if len(sp) == 2 and len(txt) == 1 and w > 0
+        )
+        in_word_mass = sum(in_word_char_weight.values())
+        total_tokens = zi_mass + base_word_mass
+        total_chars = zi_mass + in_word_mass
+        if total_tokens > 0 and total_chars > 0:
+            for key, (py, w, is_tech) in list(cn_best.items()):
+                if len(key[0]) == 2 and len(key[1]) == 1 and w > 0:
+                    p_token = float(w) / float(total_tokens)
+                    p_char = float(w + in_word_char_weight.get(key, 0)) / float(total_chars)
+                    cal_zi_w = max(1, int(round(1_000_000_000.0 * max(p_token, p_char))))
+                    cn_best[key] = (py, cal_zi_w, is_tech)
 
     for dict_path in rime_unannotated_dicts or []:
         for text, syllables, weight in parse_rime_unannotated_dict_yaml(dict_path, char_pinyins):
@@ -467,8 +627,14 @@ def _collect_lexicon_entries(
                 cn_best[key] = (" ".join(syllables), weight, prev[2] if prev else False)
 
     for table_path in rime_mixed_tables or []:
-        for sp_code, pinyin, text, weight in parse_rime_mixed_table(table_path):
+        if table_path.suffix.lower() in {".yaml", ".yml"}:
+            mixed_rows = parse_rime_mixed_dict_yaml(table_path, scheme)
+        else:
+            mixed_rows = parse_rime_mixed_table(table_path)
+        for sp_code, pinyin, text, weight in mixed_rows:
             raw_by_source["mixed"] += 1
+            if text in blocklist["mixed"]:
+                continue
             if clean_noise and (not sp_code.isascii() or len(sp_code) > MAX_CN_CODE_LEN or "\x00" in sp_code):
                 continue
             key = (sp_code, text)
@@ -502,18 +668,64 @@ def _collect_lexicon_entries(
             else:
                 cn_best[key] = (prev[0], prev[1], True)
 
-    # English entries: (weight, is_proper, is_tech)
-    en_best: Dict[Tuple[str, str], Tuple[int, int, bool]] = {}
+    # English entries: (weight, is_proper, is_tech, is_rare_tail)
+    en_best: Dict[Tuple[str, str], Tuple[int, int, bool, bool]] = {}
 
-    def add_en_row(lower_key: str, canonical: str, weight: int, is_proper: int, is_tech: bool) -> None:
+    def add_en_row(
+        lower_key: str,
+        canonical: str,
+        weight: int,
+        is_proper: int,
+        is_tech: bool,
+        is_rare_tail: bool = False,
+    ) -> None:
         if not lower_key or not lower_key.isascii() or "\x00" in lower_key:
+            return
+        if not is_tech and lower_key in blocklist["en"]:
             return
         key = (lower_key, canonical)
         prev = en_best.get(key)
         if prev is None:
-            en_best[key] = (weight, is_proper, is_tech)
+            en_best[key] = (weight, is_proper, is_tech, is_rare_tail)
         else:
-            en_best[key] = (max(weight, prev[0]), max(is_proper, prev[1]), prev[2] or is_tech)
+            en_best[key] = (
+                max(weight, prev[0]),
+                max(is_proper, prev[1]),
+                prev[2] or is_tech,
+                prev[3] and is_rare_tail,
+            )
+
+    cn_code_set = {sp_code for sp_code, _ in cn_best.keys()}
+
+    for base_en_path in base_en_dicts or []:
+        base_added = 0
+        base_skipped = 0
+        for lk, can, cal_w, prop, raw_w in parse_base_en_dict_yaml(base_en_path):
+            if lk in blocklist["en"]:
+                base_skipped += 1
+                continue
+            n = len(lk)
+            if n < 2 or not lk.isalpha():
+                base_skipped += 1
+                continue
+            if n == 2:
+                # Only high-frequency real 2-letter English function words; acronyms live in config/en_dicts/.
+                if raw_w < 10_000 or not can.islower():
+                    base_skipped += 1
+                    continue
+            elif n <= 4:
+                # Preserve proper nouns/acronyms (`GPT`, `MBR`, `SUV`, `DLC`, `YAML`) and attested lowercase (`docs`, `org`).
+                if not prop and raw_w < 5:
+                    base_skipped += 1
+                    continue
+            else:
+                if (not prop and raw_w < min_general_en_weight) or lk in cn_code_set:
+                    base_skipped += 1
+                    continue
+            add_en_row(lk, can, cal_w, prop, False, is_rare_tail=(not prop and raw_w < 20))
+            base_added += 1
+        kept_by_source["base_en"] += base_added
+        raw_by_source["base_en_skipped"] += base_skipped
 
     for rime_en_path in rime_en_dicts or []:
         default_w = 12000 if "ext" in rime_en_path.name else 5000
@@ -522,33 +734,33 @@ def _collect_lexicon_entries(
 
     for en_path in en_dicts or []:
         for lk, can, w, prop in parse_english_tsv(en_path):
-            add_en_row(lk, can, w, prop, True)
+            # Ensure curated multi-char proper tech nouns sit cleanly above base_en's 5000 cap.
+            eff_w = max(w, 6000) if (prop and len(lk) >= 4) else w
+            add_en_row(lk, can, eff_w, prop, True)
 
     if general_en_dicts:
         existing_en_keys = {lk for lk, _ in en_best.keys()}
-        cn_code_set = {sp_code for sp_code, _ in cn_best.keys()}
         gen_added = 0
         gen_skipped = 0
         for gen_path in general_en_dicts:
-            for lk, can, w, prop in parse_english_tsv(gen_path):
-                # Never overwrite or compete with curated rime-ice / tech_supplement entries
-                if lk in existing_en_keys:
+            if gen_path.suffix.lower() in {".yaml", ".yml"}:
+                gen_rows = parse_rime_en_dict_yaml(gen_path, default_weight=50)
+            else:
+                gen_rows = parse_english_tsv(gen_path)
+            for lk, can, w, prop in gen_rows:
+                if lk in existing_en_keys or lk in blocklist["en"]:
                     continue
-                # Safety gate: never expand with 2-4 letter words (high Shuangpin collision risk)
-                if len(lk) < 5 or not lk.isalpha():
+                if len(lk) < 5 or not lk.isascii() or not lk.isalpha() or not can.isascii() or " " in can:
                     gen_skipped += 1
                     continue
-                # Exclude ultra-rare web-typo/surname tail below min_general_en_weight
                 if w < min_general_en_weight:
                     gen_skipped += 1
                     continue
-                # Never add a word whose raw code collides with any compiled Chinese Shuangpin word
                 if lk in cn_code_set:
                     gen_skipped += 1
                     continue
-                # Cap general tail weight below curated rime-ice (5000) and tech_supplement
                 capped_w = min(w, 4500)
-                add_en_row(lk, can, capped_w, prop, False)
+                add_en_row(lk, can, capped_w, prop, False, is_rare_tail=(w < 20))
                 existing_en_keys.add(lk)
                 gen_added += 1
         kept_by_source["general_en"] = gen_added
@@ -575,12 +787,14 @@ def compile_binary_lexicon(
     rime_dicts: Optional[List[Path]] = None,
     rime_unannotated_dicts: Optional[List[Path]] = None,
     rime_en_dicts: Optional[List[Path]] = None,
+    base_en_dicts: Optional[List[Path]] = None,
     rime_mixed_tables: Optional[List[Path]] = None,
     cn_dicts: Optional[List[Path]] = None,
     en_dicts: Optional[List[Path]] = None,
     general_en_dicts: Optional[List[Path]] = None,
     min_general_en_weight: int = 5,
     hotwords_yaml: Optional[Path] = None,
+    blocklist_path: Optional[Path] = None,
     clean_noise: bool = True,
     max_symspell_words: Optional[int] = 35_000,
 ) -> Dict[str, Any]:
@@ -592,12 +806,14 @@ def compile_binary_lexicon(
         rime_dicts=rime_dicts,
         rime_unannotated_dicts=rime_unannotated_dicts,
         rime_en_dicts=rime_en_dicts,
+        base_en_dicts=base_en_dicts,
         rime_mixed_tables=rime_mixed_tables,
         cn_dicts=cn_dicts,
         en_dicts=en_dicts,
         general_en_dicts=general_en_dicts,
         min_general_en_weight=min_general_en_weight,
         hotwords_yaml=hotwords_yaml,
+        blocklist_path=blocklist_path,
         clean_noise=clean_noise,
     )
 
@@ -629,13 +845,13 @@ def compile_binary_lexicon(
 
     # Build EnEntryPool (English + mixed CN-EN)
     en_entries_by_key: Dict[str, List[Tuple[str, int, int]]] = defaultdict(list)
-    for (lk, can), (w, prop, is_tech) in collected["en_best"].items():
+    for (lk, can), (w, prop, is_tech, is_rare_tail) in collected["en_best"].items():
         flags = compute_en_flags(lk, can, w, prop, is_tech=is_tech)
-        # Rare non-tech general English tail (w < 20, rank ~55k-150k) carries a modest -3.0 prior
-        # offset so 1-edit SymSpell corrections of high-frequency tech/common words win over rare
-        # web-typo homographs (e.g. `claud`/`reids` vs `Claude`/`Redis`) while genuine rare words
-        # without high-frequency fuzzy neighbors still win effortlessly over broken Chinese parses.
-        score_offset = -3.0 if (not is_tech and w < 20) else 0.0
+        # Rare non-tech general English tail carries a modest -3.0 prior offset so 1-edit SymSpell
+        # corrections of high-frequency tech/common words win over rare web-typo homographs
+        # (e.g. `claud`/`reids` vs `Claude`/`Redis`) while genuine rare words without high-frequency
+        # fuzzy neighbors still win cleanly over broken Chinese parses.
+        score_offset = -3.0 if (not is_tech and (is_rare_tail or w < 20)) else 0.0
         score_q = score_to_score_q(w, score_offset=score_offset)
         en_entries_by_key[lk].append((can, flags, score_q))
 
@@ -678,7 +894,7 @@ def compile_binary_lexicon(
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Compile rime-ice YAML + English/Hotwords into Lexicon Binary v1 (MXLEX01) zero-copy lexicon.bin."
+        description="Compile Wanxiang YAML + config supplements into Lexicon Binary v1 (MXLEX01) zero-copy lexicon.bin."
     )
     parser.add_argument(
         "--binary-output",
@@ -690,6 +906,13 @@ def main() -> None:
     parser.add_argument("--rime-dict", type=Path, action="append", default=[])
     parser.add_argument("--rime-unannotated-dict", type=Path, action="append", default=[])
     parser.add_argument("--rime-en-dict", type=Path, action="append", default=[])
+    parser.add_argument(
+        "--base-en-dict",
+        type=Path,
+        action="append",
+        default=[],
+        help="Primary corpus-weighted English YAML lexicon (e.g. Wanxiang en.dict.yaml) with log-compressed calibration and 2-4 char hygiene.",
+    )
     parser.add_argument("--rime-mixed-table", type=Path, action="append", default=[])
     parser.add_argument(
         "--cn-dict",
@@ -705,7 +928,7 @@ def main() -> None:
         action="append",
         default=[],
         help=(
-            "Optional general English TSV lexicon (e.g. ml/build/en_expanded_vocab.tsv). "
+            "Optional supplemental general English lexicon (TSV or YAML). "
             "New additions are filtered to len >= 5, non-CN-Shuangpin-colliding, and is_tech=False."
         ),
     )
@@ -713,7 +936,7 @@ def main() -> None:
         "--min-general-en-weight",
         type=int,
         default=5,
-        help="Minimum Zipf-mapped weight for --general-en-dict additions (default: 5).",
+        help="Minimum raw weight for --base-en-dict (len>=5) and --general-en-dict additions (default: 5).",
     )
     parser.add_argument(
         "--max-symspell-words",
@@ -722,6 +945,12 @@ def main() -> None:
         help="Cap SymSpellDelete1Table indexing to top-N highest-weight English words (always keeping tech words; default: 35000).",
     )
     parser.add_argument("--hotwords", type=Path, default=None)
+    parser.add_argument(
+        "--blocklist",
+        type=Path,
+        default=DEFAULT_BLOCKLIST_PATH if DEFAULT_BLOCKLIST_PATH.exists() else None,
+        help="Declarative blocklist file (`en:`, `cn:`, `mixed:` entries to exclude from upstream dicts).",
+    )
     args = parser.parse_args()
 
     bin_stats = compile_binary_lexicon(
@@ -730,12 +959,14 @@ def main() -> None:
         rime_dicts=args.rime_dict,
         rime_unannotated_dicts=args.rime_unannotated_dict,
         rime_en_dicts=args.rime_en_dict,
+        base_en_dicts=args.base_en_dict,
         rime_mixed_tables=args.rime_mixed_table,
         cn_dicts=args.cn_dict,
         en_dicts=args.en_dict,
         general_en_dicts=args.general_en_dict,
         min_general_en_weight=args.min_general_en_weight,
         hotwords_yaml=args.hotwords,
+        blocklist_path=args.blocklist,
         clean_noise=True,
         max_symspell_words=args.max_symspell_words,
     )
