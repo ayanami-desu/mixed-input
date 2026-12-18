@@ -137,6 +137,9 @@ public struct ShellKeyEvent: Sendable, Equatable, Codable {
     public let modifiers: KeyEventModifiers
     public let timestamp: TimeInterval
     public let pageSize: Int
+    /// Optional Row-0 visible fit count (`1...pageSize`) measured by the UI bar so long sentences
+    /// never truncate; falls back to `pageSize` when omitted.
+    public let firstRowSize: Int?
     /// Context captured by the IMK shell on first keystroke of a composition or on punctuation.
     /// Omitted on keystrokes 2..N of an active composition to avoid redundant IMK/AX IPC.
     public let context: TypingContext?
@@ -157,6 +160,7 @@ public struct ShellKeyEvent: Sendable, Equatable, Codable {
         modifiers: KeyEventModifiers = [],
         timestamp: TimeInterval = 0,
         pageSize: Int = 7,
+        firstRowSize: Int? = nil,
         context: TypingContext? = nil,
         selectionLocation: Int? = nil,
         selectionLength: Int? = nil,
@@ -172,6 +176,7 @@ public struct ShellKeyEvent: Sendable, Equatable, Codable {
         self.modifiers = modifiers
         self.timestamp = timestamp
         self.pageSize = pageSize
+        self.firstRowSize = firstRowSize
         self.context = context
         self.selectionLocation = selectionLocation
         self.selectionLength = selectionLength
@@ -180,7 +185,7 @@ public struct ShellKeyEvent: Sendable, Equatable, Codable {
 
     private enum CodingKeys: String, CodingKey {
         case sessionID, generation, sequence, kind, keyCode, characters, charactersIgnoringModifiers
-        case modifiers, timestamp, pageSize, context, selectionLocation, selectionLength, collectTimings
+        case modifiers, timestamp, pageSize, firstRowSize, context, selectionLocation, selectionLength, collectTimings
     }
 
     public init(from decoder: Decoder) throws {
@@ -195,6 +200,7 @@ public struct ShellKeyEvent: Sendable, Equatable, Codable {
         modifiers = try c.decode(KeyEventModifiers.self, forKey: .modifiers)
         timestamp = try c.decode(TimeInterval.self, forKey: .timestamp)
         pageSize = try c.decode(Int.self, forKey: .pageSize)
+        firstRowSize = try c.decodeIfPresent(Int.self, forKey: .firstRowSize)
         context = try c.decodeIfPresent(TypingContext.self, forKey: .context)
         selectionLocation = try c.decodeIfPresent(Int.self, forKey: .selectionLocation)
         selectionLength = try c.decodeIfPresent(Int.self, forKey: .selectionLength)
@@ -246,6 +252,7 @@ public struct SessionCommandRequest: Sendable, Equatable, Codable {
     public let command: SessionCommandKind
     public let context: TypingContext?
     public let expectedPanelVersion: UInt64?
+    public let firstRowSize: Int?
 
     public init(
         sessionID: String,
@@ -253,7 +260,8 @@ public struct SessionCommandRequest: Sendable, Equatable, Codable {
         sequence: UInt64 = 0,
         command: SessionCommandKind,
         context: TypingContext? = nil,
-        expectedPanelVersion: UInt64? = nil
+        expectedPanelVersion: UInt64? = nil,
+        firstRowSize: Int? = nil
     ) {
         self.sessionID = sessionID
         self.generation = generation
@@ -261,10 +269,11 @@ public struct SessionCommandRequest: Sendable, Equatable, Codable {
         self.command = command
         self.context = context
         self.expectedPanelVersion = expectedPanelVersion
+        self.firstRowSize = firstRowSize
     }
 
     private enum CodingKeys: String, CodingKey {
-        case sessionID, generation, sequence, command, context, expectedPanelVersion
+        case sessionID, generation, sequence, command, context, expectedPanelVersion, firstRowSize
     }
 
     public init(from decoder: Decoder) throws {
@@ -275,6 +284,7 @@ public struct SessionCommandRequest: Sendable, Equatable, Codable {
         command = try c.decode(SessionCommandKind.self, forKey: .command)
         context = try c.decodeIfPresent(TypingContext.self, forKey: .context)
         expectedPanelVersion = try c.decodeIfPresent(UInt64.self, forKey: .expectedPanelVersion)
+        firstRowSize = try c.decodeIfPresent(Int.self, forKey: .firstRowSize)
     }
 }
 

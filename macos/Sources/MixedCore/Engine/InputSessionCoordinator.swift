@@ -42,11 +42,12 @@ public struct CandidatePresentationState: Sendable, Equatable {
         self.isFallbackOnly = isFallbackOnly
     }
 
-    public mutating func applyMove(to newIndex: Int, pageSize: Int) -> Bool {
+    public mutating func applyMove(to newIndex: Int, pageSize: Int, firstRowSize: Int? = nil) -> Bool {
+        let row0Size = CandidateRowPagination.clampedFirstRowSize(firstRowSize, pageSize: pageSize)
         let shouldExpand: Bool
-        if newIndex >= pageSize && candidates.count > pageSize {
+        if newIndex >= row0Size && candidates.count > row0Size {
             shouldExpand = true
-        } else if newIndex < pageSize {
+        } else if newIndex < row0Size {
             shouldExpand = false
         } else {
             shouldExpand = isExpanded
@@ -57,27 +58,30 @@ public struct CandidatePresentationState: Sendable, Equatable {
         return true
     }
 
-    public mutating func applyPaginate(to newIndex: Int, pageSize: Int) -> Bool {
-        let shouldExpand = (newIndex >= pageSize && candidates.count > pageSize)
+    public mutating func applyPaginate(to newIndex: Int, pageSize: Int, firstRowSize: Int? = nil) -> Bool {
+        let row0Size = CandidateRowPagination.clampedFirstRowSize(firstRowSize, pageSize: pageSize)
+        let shouldExpand = (newIndex >= row0Size && candidates.count > row0Size)
         guard newIndex != selectedIndex || shouldExpand != isExpanded else { return false }
         selectedIndex = newIndex
         isExpanded = shouldExpand
         return true
     }
 
-    public mutating func applySetExpanded(_ expanded: Bool, to newIndex: Int, pageSize: Int) -> Bool {
-        let effectiveExpanded = expanded && candidates.count > pageSize
+    public mutating func applySetExpanded(_ expanded: Bool, to newIndex: Int, pageSize: Int, firstRowSize: Int? = nil) -> Bool {
+        let row0Size = CandidateRowPagination.clampedFirstRowSize(firstRowSize, pageSize: pageSize)
+        let effectiveExpanded = expanded && candidates.count > row0Size
         guard effectiveExpanded != isExpanded || newIndex != selectedIndex else { return false }
         isExpanded = effectiveExpanded
         selectedIndex = newIndex
         return true
     }
 
-    public mutating func toggleExpanded(pageSize: Int) -> Bool {
-        guard candidates.count > pageSize else { return false }
+    public mutating func toggleExpanded(pageSize: Int, firstRowSize: Int? = nil) -> Bool {
+        let row0Size = CandidateRowPagination.clampedFirstRowSize(firstRowSize, pageSize: pageSize)
+        guard candidates.count > row0Size else { return false }
         isExpanded.toggle()
         if !isExpanded {
-            selectedIndex = min(selectedIndex, pageSize - 1)
+            selectedIndex = min(selectedIndex, row0Size - 1)
         }
         return true
     }
@@ -522,6 +526,7 @@ public final class InputSessionHost: @unchecked Sendable {
             || hasControl
             || (hasOption && !allowOptionDigit)
         let pageSize = max(1, event.pageSize)
+        let firstRowSize = CandidateRowPagination.clampedFirstRowSize(event.firstRowSize, pageSize: pageSize)
 
         let topCandidateIsEnglish = state.normalPanel.candidates.first.map {
             !$0.text.contains(where: MixedTextFormatter.isCJK)
@@ -538,7 +543,7 @@ public final class InputSessionHost: @unchecked Sendable {
         }
         let allowHyphenInToken = state.session.isComposing
             && !state.normalPanel.isExpanded
-            && state.normalPanel.selectedIndex < pageSize
+            && state.normalPanel.selectedIndex < firstRowSize
             && charBeforeCursor != nil
             && charBeforeCursor != "-"
             && (topCandidateIsEnglish || tailSegmentIsEnglish || tailCharIsTechOrDigit || hasEnglishTailInTop3)
@@ -552,6 +557,7 @@ public final class InputSessionHost: @unchecked Sendable {
             candidateCount: state.normalPanel.candidates.count,
             selectedIndex: state.normalPanel.selectedIndex,
             pageSize: pageSize,
+            firstRowSize: firstRowSize,
             isCapsLockOn: hasCapsLock,
             isExpanded: state.normalPanel.isExpanded,
             hasShift: hasShift,
@@ -647,7 +653,7 @@ public final class InputSessionHost: @unchecked Sendable {
 
         case .moveSelection(let newIndex):
             state.punctuationFlipState.reset()
-            let changed = state.normalPanel.applyMove(to: newIndex, pageSize: pageSize)
+            let changed = state.normalPanel.applyMove(to: newIndex, pageSize: pageSize, firstRowSize: firstRowSize)
             if changed || barrierWaited || state.hasUnpresentedPanelUpdate {
                 state.latestDecodeSequence = event.sequence
                 state.latestRenderedSequence = event.sequence
@@ -659,7 +665,7 @@ public final class InputSessionHost: @unchecked Sendable {
 
         case .paginate(let newIndex):
             state.punctuationFlipState.reset()
-            let changed = state.normalPanel.applyPaginate(to: newIndex, pageSize: pageSize)
+            let changed = state.normalPanel.applyPaginate(to: newIndex, pageSize: pageSize, firstRowSize: firstRowSize)
             if changed || barrierWaited || state.hasUnpresentedPanelUpdate {
                 state.latestDecodeSequence = event.sequence
                 state.latestRenderedSequence = event.sequence
@@ -671,7 +677,7 @@ public final class InputSessionHost: @unchecked Sendable {
 
         case .setExpanded(let expanded, let newIndex):
             state.punctuationFlipState.reset()
-            let changed = state.normalPanel.applySetExpanded(expanded, to: newIndex, pageSize: pageSize)
+            let changed = state.normalPanel.applySetExpanded(expanded, to: newIndex, pageSize: pageSize, firstRowSize: firstRowSize)
             if changed || barrierWaited || state.hasUnpresentedPanelUpdate {
                 state.latestDecodeSequence = event.sequence
                 state.latestRenderedSequence = event.sequence
@@ -947,7 +953,7 @@ public final class InputSessionHost: @unchecked Sendable {
             builder.consumed = true
 
         case .toggleExpanded(let pageSize):
-            let changed = state.normalPanel.toggleExpanded(pageSize: max(1, pageSize))
+            let changed = state.normalPanel.toggleExpanded(pageSize: max(1, pageSize), firstRowSize: request.firstRowSize)
             if changed || barrierWaited || state.hasUnpresentedPanelUpdate {
                 state.latestDecodeSequence = request.sequence
                 state.latestRenderedSequence = request.sequence

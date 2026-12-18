@@ -184,7 +184,7 @@ public struct CompositionSession: Sendable, Equatable {
                 rawCode: prefixCode,
                 text: candidate.text,
                 isExplicitChoice: true,
-                skipLearning: candidate.isEmoji || skipLearning
+                skipLearning: candidate.isEmoji || candidate.fuzzyPenalty < -0.01 || skipLearning
             )
         )
         remainingRawCode = leftover

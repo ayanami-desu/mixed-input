@@ -230,9 +230,12 @@ public struct CandidateGridMetrics: Sendable, Equatable {
     /// Per-column adaptive grid metrics: each column sizes to its own widest candidate across Row 0
     /// and Rows 1..N (clamped to `>= minColumnWidth`), preserving pixel-exact vertical column alignment
     /// between Row 0 and all grid rows without wide multi-char columns inflating narrow single-char columns.
+    /// When `minPanelWidth` exceeds the natural grid width (e.g. when Row 0 flows freely for a long sentence),
+    /// the extra width is distributed evenly across all columns.
     public static func computeAdaptiveColumns(
         totalCandidates: Int,
         columns: Int = 7,
+        firstRowCount: Int? = nil,
         columnNaturalWidths: [Double],
         horizontalPadding: Double = 6,
         rightAccessoryWidth: Double = 0,
@@ -241,24 +244,38 @@ public struct CandidateGridMetrics: Sendable, Equatable {
         maxVisibleGridRows: Int = 4,
         cellHorizontalInset: Double = 5,
         numberSlotWidth: Double = 8,
-        numberTextGap: Double = 2
+        numberTextGap: Double = 2,
+        minPanelWidth: Double = 0
     ) -> CandidateGridMetrics {
         let safeCols = max(1, columns)
-        let gridItemCount = max(0, totalCandidates - safeCols)
+        let safeFirstRow = min(max(1, firstRowCount ?? safeCols), safeCols)
+        let gridItemCount = max(0, totalCandidates - safeFirstRow)
         let gridRows = (gridItemCount + safeCols - 1) / safeCols
         let safeAccessory = max(0, ceil(rightAccessoryWidth))
 
         var widths: [Double] = []
         widths.reserveCapacity(safeCols)
+        for col in 0..<safeCols {
+            let natural = col < columnNaturalWidths.count ? ceil(columnNaturalWidths[col]) : 0
+            widths.append(max(minColumnWidth, natural))
+        }
+
+        let naturalTotalColsWidth = widths.reduce(0, +)
+        let naturalPanelWidth = horizontalPadding * 2 + naturalTotalColsWidth + safeAccessory
+        let targetPanelWidth = max(naturalPanelWidth, ceil(minPanelWidth))
+        if targetPanelWidth > naturalPanelWidth {
+            let extraPerCol = (targetPanelWidth - naturalPanelWidth) / Double(safeCols)
+            for col in 0..<safeCols {
+                widths[col] += extraPerCol
+            }
+        }
+
         var origins: [Double] = []
         origins.reserveCapacity(safeCols)
         var cursorX = horizontalPadding
         for col in 0..<safeCols {
-            let natural = col < columnNaturalWidths.count ? ceil(columnNaturalWidths[col]) : 0
-            let w = max(minColumnWidth, natural)
             origins.append(cursorX)
-            widths.append(w)
-            cursorX += w
+            cursorX += widths[col]
         }
 
         let totalColsWidth = widths.reduce(0, +)
@@ -285,6 +302,147 @@ public struct CandidateGridMetrics: Sendable, Equatable {
             numberSlotWidth: numberSlotWidth,
             numberTextGap: numberTextGap
         )
+    }
+}
+
+/// Pure row-pagination geometry supporting a compact Row 0 (`1...pageSize` candidates fitted at full
+/// width without truncation) followed by uniform `pageSize`-column Rows 1..N.
+/// Reduces identically to uniform `pageSize` pagination when `firstRowSize == pageSize`.
+public struct CandidateRowPagination: Sendable, Equatable {
+    public let totalCount: Int
+    public let firstRowSize: Int
+    public let pageSize: Int
+
+    public static func clampedFirstRowSize(_ firstRowSize: Int?, pageSize: Int) -> Int {
+        let safePage = max(1, pageSize)
+        return min(max(1, firstRowSize ?? safePage), safePage)
+    }
+
+    public init(totalCount: Int, firstRowSize: Int? = nil, pageSize: Int = 7) {
+        let safePage = max(1, pageSize)
+        self.totalCount = max(0, totalCount)
+        self.firstRowSize = Self.clampedFirstRowSize(firstRowSize, pageSize: safePage)
+        self.pageSize = safePage
+    }
+
+    public var hasMultipleRows: Bool {
+        totalCount > firstRowSize
+    }
+
+    public var totalRows: Int {
+        guard totalCount > 0 else { return 0 }
+        guard totalCount > firstRowSize else { return 1 }
+        return 1 + ((totalCount - firstRowSize) + pageSize - 1) / pageSize
+    }
+
+    public func rowIndex(for index: Int) -> Int {
+        guard totalCount > 0 else { return 0 }
+        let clamped = min(max(0, index), totalCount - 1)
+        if clamped < firstRowSize { return 0 }
+        return 1 + (clamped - firstRowSize) / pageSize
+    }
+
+    public func columnIndex(for index: Int) -> Int {
+        guard totalCount > 0 else { return 0 }
+        let clamped = min(max(0, index), totalCount - 1)
+        if clamped < firstRowSize { return clamped }
+        return (clamped - firstRowSize) % pageSize
+    }
+
+    public func rowRange(forRow row: Int) -> Range<Int> {
+        guard totalCount > 0 else { return 0..<0 }
+        if row <= 0 {
+            return 0..<min(totalCount, firstRowSize)
+        }
+        let start = firstRowSize + (row - 1) * pageSize
+        guard start < totalCount else { return totalCount..<totalCount }
+        return start..<min(totalCount, start + pageSize)
+    }
+
+    public func nextRowTarget(from selectedIndex: Int) -> Int {
+        guard totalCount > 0 else { return 0 }
+        let clamped = min(max(0, selectedIndex), totalCount - 1)
+        let row = rowIndex(for: clamped)
+        guard row + 1 < totalRows else { return clamped }
+        let nextRange = rowRange(forRow: row + 1)
+        let col = columnIndex(for: clamped)
+        return min(nextRange.upperBound - 1, nextRange.lowerBound + col)
+    }
+
+    public func prevRowTarget(from selectedIndex: Int) -> Int {
+        guard totalCount > 0 else { return 0 }
+        let clamped = min(max(0, selectedIndex), totalCount - 1)
+        let row = rowIndex(for: clamped)
+        guard row > 0 else { return max(0, clamped - 1) }
+        let prevRange = rowRange(forRow: row - 1)
+        let col = columnIndex(for: clamped)
+        return min(prevRange.upperBound - 1, prevRange.lowerBound + col)
+    }
+
+    public func nextPageStart(from selectedIndex: Int) -> Int {
+        guard totalCount > 0 else { return 0 }
+        let row = rowIndex(for: selectedIndex)
+        if row + 1 < totalRows {
+            return rowRange(forRow: row + 1).lowerBound
+        }
+        return rowRange(forRow: row).lowerBound
+    }
+
+    public func prevPageStart(from selectedIndex: Int) -> Int {
+        guard totalCount > 0 else { return 0 }
+        let row = rowIndex(for: selectedIndex)
+        return rowRange(forRow: max(0, row - 1)).lowerBound
+    }
+
+    public func displayNumber(forCandidateIndex candidateIndex: Int, selectedIndex: Int) -> Int? {
+        guard candidateIndex >= 0, candidateIndex < totalCount, selectedIndex >= 0 else { return nil }
+        let activeRange = rowRange(forRow: rowIndex(for: selectedIndex))
+        guard activeRange.contains(candidateIndex) else { return nil }
+        return (candidateIndex - activeRange.lowerBound) + 1
+    }
+}
+
+/// Pure, UI-independent layout calculator for Row 0 candidate bars (both the collapsed bar
+/// and free-flow Row 0 in expanded mode). Never middle-truncates or shrinks candidates:
+/// fits as many leading candidates as fit at their full natural width within `maxBarWidth`
+/// (always at least 1 so Top-1 renders in full).
+public struct CollapsedBarLayout: Sendable, Equatable {
+    public let cellWidths: [Double]
+    public let visibleCount: Int
+    public let panelWidth: Double
+
+    public static func compute(
+        cellNaturalWidths: [Double],
+        maxBarWidth: Double,
+        horizontalPadding: Double = 6,
+        interColumnGap: Double = 2,
+        accessoryWidth: Double = 0,
+        minCellWidth: Double = 30,
+        minPanelWidth: Double = 96
+    ) -> CollapsedBarLayout {
+        let count = cellNaturalWidths.count
+        let safeAccessory = max(0, ceil(accessoryWidth))
+        guard count > 0 else {
+            let width = max(minPanelWidth, ceil(horizontalPadding * 2 + safeAccessory))
+            return CollapsedBarLayout(cellWidths: [], visibleCount: 0, panelWidth: width)
+        }
+
+        let natural = cellNaturalWidths.map { max(minCellWidth, ceil($0)) }
+        var fitted: [Double] = [natural[0]]
+        var usedWidth = horizontalPadding * 2 + safeAccessory + natural[0]
+
+        for idx in 1..<count {
+            let nextWidth = natural[idx]
+            let proposed = usedWidth + interColumnGap + nextWidth
+            if maxBarWidth > 0 && proposed > maxBarWidth {
+                break
+            }
+            fitted.append(nextWidth)
+            usedWidth = proposed
+        }
+
+        let finalPanel = max(minPanelWidth, ceil(usedWidth))
+        return CollapsedBarLayout(cellWidths: fitted, visibleCount: fitted.count, panelWidth: finalPanel)
     }
 }
 
@@ -324,6 +482,7 @@ public enum CompositionKeyRouter {
         candidateCount: Int,
         selectedIndex: Int,
         pageSize: Int = 5,
+        firstRowSize: Int? = nil,
         isCapsLockOn: Bool = false,
         isExpanded: Bool = false,
         hasShift: Bool = false,
@@ -381,19 +540,25 @@ public enum CompositionKeyRouter {
             return isComposing ? .commitRawBuffer : .passThrough
         }
 
-        let safePageSize = max(1, pageSize)
+        let pagination = CandidateRowPagination(
+            totalCount: candidateCount,
+            firstRowSize: firstRowSize,
+            pageSize: pageSize
+        )
+        let safeFirstRow = pagination.firstRowSize
 
         // Navigation, expansion & pagination while composing with candidates
         if isComposing && candidateCount > 0 {
             let clampedSelected = min(max(0, selectedIndex), candidateCount - 1)
-            let currentPage = clampedSelected / safePageSize
-            let hasMultipleRows = candidateCount > safePageSize
+            let currentRow = pagination.rowIndex(for: clampedSelected)
+            let currentRowRange = pagination.rowRange(forRow: currentRow)
+            let hasMultipleRows = pagination.hasMultipleRows
 
             switch keyCode {
             case 123: // Left arrow: navigate candidates left when expanded or selectedIndex > 0, else move preedit caret left
                 if isExpanded {
                     let prev = max(0, clampedSelected - 1)
-                    if clampedSelected >= safePageSize && prev < safePageSize {
+                    if clampedSelected >= safeFirstRow && prev < safeFirstRow {
                         return .setExpanded(expanded: false, newSelectedIndex: prev)
                     }
                     return .moveSelection(newSelectedIndex: prev)
@@ -409,81 +574,68 @@ public enum CompositionKeyRouter {
                 return .moveCursorRight
             case 126: // Up arrow
                 if isExpanded {
-                    if clampedSelected < safePageSize {
+                    if clampedSelected < safeFirstRow {
                         return .setExpanded(expanded: false, newSelectedIndex: clampedSelected)
                     }
-                    let prevRow = clampedSelected - safePageSize
-                    if prevRow < safePageSize {
-                        return .setExpanded(expanded: false, newSelectedIndex: prevRow)
+                    let prevRowTarget = pagination.prevRowTarget(from: clampedSelected)
+                    if prevRowTarget < safeFirstRow {
+                        return .setExpanded(expanded: false, newSelectedIndex: prevRowTarget)
                     }
-                    return .moveSelection(newSelectedIndex: prevRow)
+                    return .moveSelection(newSelectedIndex: prevRowTarget)
                 }
                 return .moveSelection(newSelectedIndex: max(0, clampedSelected - 1))
             case 125: // Down arrow -> expands into multi-row grid (matching macOS native Chinese IME)
                 if hasMultipleRows {
                     if !isExpanded {
-                        let target = min(candidateCount - 1, clampedSelected + safePageSize)
+                        let target = pagination.nextRowTarget(from: clampedSelected)
                         return .setExpanded(expanded: true, newSelectedIndex: target)
                     }
-                    let nextRowTarget = clampedSelected + safePageSize
-                    if nextRowTarget < candidateCount {
-                        return .moveSelection(newSelectedIndex: nextRowTarget)
-                    }
-                    let lastRowStart = ((candidateCount - 1) / safePageSize) * safePageSize
-                    if clampedSelected < lastRowStart {
-                        return .moveSelection(newSelectedIndex: candidateCount - 1)
-                    }
-                    return .moveSelection(newSelectedIndex: clampedSelected)
+                    let nextRowTarget = pagination.nextRowTarget(from: clampedSelected)
+                    return .moveSelection(newSelectedIndex: nextRowTarget)
                 }
                 return .moveSelection(newSelectedIndex: (clampedSelected + 1) % candidateCount)
             case 48: // Tab -> expands into multi-row grid or advances row
                 if hasMultipleRows {
                     if !isExpanded {
-                        let target = min(candidateCount - 1, clampedSelected + safePageSize)
+                        let target = pagination.nextRowTarget(from: clampedSelected)
                         return .setExpanded(expanded: true, newSelectedIndex: target)
                     }
-                    let nextPageStart = (currentPage + 1) * safePageSize
-                    let target = nextPageStart < candidateCount ? nextPageStart : 0
+                    let nextPage = pagination.nextPageStart(from: clampedSelected)
+                    let target = (nextPage == currentRowRange.lowerBound) ? 0 : nextPage
                     return .moveSelection(newSelectedIndex: target)
                 }
                 return .moveSelection(newSelectedIndex: (clampedSelected + 1) % candidateCount)
             case 116: // PageUp
-                return .paginate(newSelectedIndex: max(0, clampedSelected - safePageSize))
+                return .paginate(newSelectedIndex: pagination.prevRowTarget(from: clampedSelected))
             case 121: // PageDown
-                return .paginate(newSelectedIndex: min(candidateCount - 1, clampedSelected + safePageSize))
+                return .paginate(newSelectedIndex: pagination.nextRowTarget(from: clampedSelected))
             case 24, 69: // '=' or numpad '+' -> next page (always consumed while composing)
-                let nextPageStart = (currentPage + 1) * safePageSize
-                let target = nextPageStart < candidateCount ? nextPageStart : (currentPage * safePageSize)
-                return .paginate(newSelectedIndex: target)
+                return .paginate(newSelectedIndex: pagination.nextPageStart(from: clampedSelected))
             case 27, 78: // '-' or numpad '-' -> insert hyphen inside active English/tech tokens on Page 1, else previous page
-                if keyCode == 27 && allowHyphenInToken && currentPage == 0 && !isExpanded {
+                if keyCode == 27 && allowHyphenInToken && currentRow == 0 && !isExpanded {
                     return .appendRawChar("-")
                 }
-                let prevPageStart = max(0, (currentPage - 1) * safePageSize)
-                return .paginate(newSelectedIndex: prevPageStart)
+                return .paginate(newSelectedIndex: pagination.prevPageStart(from: clampedSelected))
             default:
                 break
             }
 
             // Fallback character check for '+'/'='/'-' on non-US keyboard layouts
             if characters == "=" || characters == "+" {
-                let nextPageStart = (currentPage + 1) * safePageSize
-                let target = nextPageStart < candidateCount ? nextPageStart : (currentPage * safePageSize)
-                return .paginate(newSelectedIndex: target)
+                return .paginate(newSelectedIndex: pagination.nextPageStart(from: clampedSelected))
             }
             if characters == "-" {
-                if allowHyphenInToken && currentPage == 0 && !isExpanded {
+                if allowHyphenInToken && currentRow == 0 && !isExpanded {
                     return .appendRawChar("-")
                 }
-                let prevPageStart = max(0, (currentPage - 1) * safePageSize)
-                return .paginate(newSelectedIndex: prevPageStart)
+                return .paginate(newSelectedIndex: pagination.prevPageStart(from: clampedSelected))
             }
 
-            // Number selection keys 1..pageSize on current page
+            // Number selection keys 1..currentRowCount on current row
             if characters.count == 1,
                let digit = Int(characters),
-               (1...safePageSize).contains(digit) {
-                let targetIdx = currentPage * safePageSize + (digit - 1)
+               (1...currentRowRange.count).contains(digit) {
+                let targetIdx = currentRowRange.lowerBound + (digit - 1)
                 if targetIdx < candidateCount {
                     return .selectCandidate(index: targetIdx)
                 }

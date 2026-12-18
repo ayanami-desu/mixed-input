@@ -189,7 +189,9 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
                 casePreeditHits += 1
             }
 
-            // Candidate monotonicity (ignoring raw ASCII fallback at end).
+            // Candidate zone monotonicity (ignoring raw ASCII fallback at end):
+            // (a) Full-span candidates must stay contiguous at the front and never reappear after a partial prefix.
+            // (b) Short codes (<= 4 keys) preserve strictly non-increasing consumedCodeLength throughout.
             let checkCands: [Candidate]
             if cands.count > 1, let last = cands.last, last.text == prefix && last.score <= -900.0 {
                 checkCands = Array(cands.dropLast())
@@ -198,10 +200,21 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
             }
             var isMonotonic = true
             if checkCands.count >= 2 {
-                for idx in 1..<checkCands.count {
-                    if checkCands[idx].consumedCodeLength > checkCands[idx - 1].consumedCodeLength {
+                var seenPartial = false
+                for cand in checkCands {
+                    if cand.consumedCodeLength < prefix.count {
+                        seenPartial = true
+                    } else if seenPartial {
                         isMonotonic = false
                         break
+                    }
+                }
+                if isMonotonic && prefix.count <= 4 {
+                    for idx in 1..<checkCands.count {
+                        if checkCands[idx].consumedCodeLength > checkCands[idx - 1].consumedCodeLength {
+                            isMonotonic = false
+                            break
+                        }
                     }
                 }
             }

@@ -110,18 +110,15 @@ private struct ExtendedCategoryStats {
 private func simulateKSPCAndActionCost(
     rawCode: String,
     expected: String,
-    fullCands: [Candidate],
     context: TypingContext,
     engine: any InputEngine,
     formatter: MixedTextFormatter
 ) -> ActionCostMetrics {
-    let fullTexts = fullCands.map(\.text)
-    let exactRank = fullTexts.firstIndex(of: expected)
-    let firstPageHit = exactRank.map { $0 < 7 } ?? false
-    let r1 = (exactRank == 0)
-    let r2 = exactRank.map { $0 < 2 } ?? false
-
     let cands63 = engine.decode(rawCode: rawCode, context: context, limit: 63, includePrefixes: true)
+    let panelExactRank = cands63.firstIndex(where: { !$0.isPartial && $0.text == expected })
+    let firstPageHit = panelExactRank.map { $0 < 7 } ?? false
+    let r1 = (panelExactRank == 0)
+    let r2 = panelExactRank.map { $0 < 2 } ?? false
 
     var prefixRecoverable7 = firstPageHit
     if !prefixRecoverable7 {
@@ -140,28 +137,7 @@ private func simulateKSPCAndActionCost(
     let prefixReach7: Bool? = (rawCode.count >= 4) ? prefixRecoverable7 : nil
     let catastrophicError = !prefixRecoverable7
 
-    if let rank = exactRank {
-        let extra: Int
-        if rank == 0 {
-            extra = 0
-        } else if rank < 7 {
-            extra = 1
-        } else {
-            extra = 1 + (rank / 7)
-        }
-        return ActionCostMetrics(
-            keystrokes: rawCode.count + ((rank < 7) ? 1 : (2 + (rank / 7))),
-            prefixReach7: prefixReach7,
-            firstPageHit: firstPageHit,
-            reachableAt1: r1,
-            reachableAt2: r2,
-            reachableAt3: rank < 3,
-            extraActions: extra,
-            catastrophicError: catastrophicError
-        )
-    }
-
-    if let exactIdx = cands63.firstIndex(where: { !$0.isPartial && $0.text == expected }) {
+    if let exactIdx = panelExactRank {
         let selKeys = (exactIdx < 7) ? 1 : (2 + (exactIdx / 7))
         let extra = (exactIdx == 0) ? 0 : ((exactIdx < 7) ? 1 : (1 + (exactIdx / 7)))
         return ActionCostMetrics(
@@ -376,7 +352,6 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
         let actionCost = simulateKSPCAndActionCost(
             rawCode: testCase.raw_code,
             expected: testCase.expected,
-            fullCands: cands,
             context: ctx,
             engine: activeEngine,
             formatter: formatter
