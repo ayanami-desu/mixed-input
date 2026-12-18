@@ -6,7 +6,6 @@ public enum FrictionEventType: String, Sendable, Codable {
     case nonTop1Select = "non_top1_select"
     case backspaceRetype = "backspace_retype"
     case forgetCandidate = "forget_candidate"
-    case punctuationFlip = "punctuation_flip"
     case multiStepCompose = "multi_step_compose"
 }
 

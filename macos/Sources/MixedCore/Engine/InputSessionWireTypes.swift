@@ -143,9 +143,6 @@ public struct ShellKeyEvent: Sendable, Equatable, Codable {
     /// Context captured by the IMK shell on first keystroke of a composition or on punctuation.
     /// Omitted on keystrokes 2..N of an active composition to avoid redundant IMK/AX IPC.
     public let context: TypingContext?
-    /// Current IMK `selectedRange()` when available (used solely for punctuation double-tap flip safety).
-    public let selectionLocation: Int?
-    public let selectionLength: Int?
     /// When true, `InputSessionHost` attaches per-stage microsecond timings to `ShellActionResponse.engineTimings`.
     public let collectTimings: Bool
 
@@ -162,8 +159,6 @@ public struct ShellKeyEvent: Sendable, Equatable, Codable {
         pageSize: Int = 7,
         firstRowSize: Int? = nil,
         context: TypingContext? = nil,
-        selectionLocation: Int? = nil,
-        selectionLength: Int? = nil,
         collectTimings: Bool = false
     ) {
         self.sessionID = sessionID
@@ -178,14 +173,12 @@ public struct ShellKeyEvent: Sendable, Equatable, Codable {
         self.pageSize = pageSize
         self.firstRowSize = firstRowSize
         self.context = context
-        self.selectionLocation = selectionLocation
-        self.selectionLength = selectionLength
         self.collectTimings = collectTimings
     }
 
     private enum CodingKeys: String, CodingKey {
         case sessionID, generation, sequence, kind, keyCode, characters, charactersIgnoringModifiers
-        case modifiers, timestamp, pageSize, firstRowSize, context, selectionLocation, selectionLength, collectTimings
+        case modifiers, timestamp, pageSize, firstRowSize, context, collectTimings
     }
 
     public init(from decoder: Decoder) throws {
@@ -202,8 +195,6 @@ public struct ShellKeyEvent: Sendable, Equatable, Codable {
         pageSize = try c.decode(Int.self, forKey: .pageSize)
         firstRowSize = try c.decodeIfPresent(Int.self, forKey: .firstRowSize)
         context = try c.decodeIfPresent(TypingContext.self, forKey: .context)
-        selectionLocation = try c.decodeIfPresent(Int.self, forKey: .selectionLocation)
-        selectionLength = try c.decodeIfPresent(Int.self, forKey: .selectionLength)
         collectTimings = try c.decodeIfPresent(Bool.self, forKey: .collectTimings) ?? false
     }
 }
@@ -350,27 +341,9 @@ public struct CandidatePanelUpdate: Sendable, Equatable, Codable {
 
 public struct CommitTextAction: Sendable, Equatable, Codable {
     public let text: String
-    /// Non-zero only for punctuation double-tap flip (replaces `replaceBackwardCount` UTF-16 units before caret).
-    public let replaceBackwardCount: Int
-    /// Exact punctuation text expected immediately before the caret when `replaceBackwardCount > 0`.
-    /// Verified by the IMK shell via `attributedSubstring` before replacing so cursor moves never corrupt text.
-    public let expectedReplacedText: String?
 
-    public init(text: String, replaceBackwardCount: Int = 0, expectedReplacedText: String? = nil) {
+    public init(text: String) {
         self.text = text
-        self.replaceBackwardCount = replaceBackwardCount
-        self.expectedReplacedText = expectedReplacedText
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case text, replaceBackwardCount, expectedReplacedText
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        text = try c.decode(String.self, forKey: .text)
-        replaceBackwardCount = try c.decodeIfPresent(Int.self, forKey: .replaceBackwardCount) ?? 0
-        expectedReplacedText = try c.decodeIfPresent(String.self, forKey: .expectedReplacedText)
     }
 }
 

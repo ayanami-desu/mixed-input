@@ -8,7 +8,6 @@ final class EngineXPCTests: XCTestCase {
             enableSmartAutoSpace: true,
             enableContextPunctuation: true,
             enableFuzzyTyping: true,
-            enablePunctuationTapFlip: false,
             enableFrictionLogging: true
         )
         let sData = try JSONEncoder().encode(settings)
@@ -74,9 +73,7 @@ final class EngineXPCTests: XCTestCase {
             modifiers: [.shift],
             timestamp: 123.45,
             pageSize: 7,
-            context: TypingContext(precedingText: "测试", appPrior: .balanced),
-            selectionLocation: 2,
-            selectionLength: 0
+            context: TypingContext(precedingText: "测试", appPrior: .balanced)
         )
         let encodedKey = try JSONEncoder().encode(keyEvent)
         XCTAssertEqual(try JSONDecoder().decode(ShellKeyEvent.self, from: encodedKey), keyEvent)
@@ -96,7 +93,7 @@ final class EngineXPCTests: XCTestCase {
         let resp = ShellActionResponse(
             consumed: true,
             isComposing: true,
-            commits: [CommitTextAction(text: ",", replaceBackwardCount: 1)],
+            commits: [CommitTextAction(text: ",")],
             markedText: MarkedTextUpdate(text: "比如xl've'yh", utf16CursorLocation: 10, isEditingMidString: false),
             candidatePanel: CandidatePanelUpdate(visible: true, candidates: ["想这样", "像这样"], selectedIndex: 0, isExpanded: false),
             contextBufferCommands: [.deleteLast(1), .append(",")],
@@ -106,7 +103,7 @@ final class EngineXPCTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(ShellActionResponse.self, from: encodedResp), resp)
     }
 
-    func testInputSessionHostEndToEndBackspacePriorityAndPunctuationTapFlip() throws {
+    func testInputSessionHostEndToEndBackspacePriorityAndPunctuationCommit() throws {
         let root = PropertyTestHelpers.repoRootURL()
         let scheme = try ShuangpinScheme.load(from: root.appendingPathComponent("config/shuangpin/xiaohe.json"))
         let lexicon = LexiconStore()
@@ -168,7 +165,7 @@ final class EngineXPCTests: XCTestCase {
         XCTAssertEqual(esc.markedText, .empty)
         XCTAssertEqual(esc.candidatePanel, .hidden)
 
-        // 2. Typing `nihc` + `,` commits `你好` and appends full-width `，` in one response, then double-tap flips to `,`.
+        // 2. Typing `nihc` + `,` commits `你好` and appends full-width `，` in one response; a second `,` appends another `，`.
         for ch in "nihc" {
             _ = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .keyDown, keyCode: 0, characters: String(ch), charactersIgnoringModifiers: String(ch), timestamp: clock.now))
         }
@@ -177,22 +174,19 @@ final class EngineXPCTests: XCTestCase {
         XCTAssertFalse(commaResp.isComposing)
         XCTAssertEqual(commaResp.commits, [CommitTextAction(text: "你好"), CommitTextAction(text: "，")])
 
-        // Second `,` within tap-flip window replaces `，` with `,`
         clock.now += 0.2
-        let flipResp = host.handleKeyEvent(ShellKeyEvent(
+        let secondCommaResp = host.handleKeyEvent(ShellKeyEvent(
             sessionID: sid,
             kind: .keyDown,
             keyCode: 43,
             characters: ",",
             charactersIgnoringModifiers: ",",
             timestamp: clock.now,
-            context: TypingContext(precedingText: "你好，"),
-            selectionLocation: 3,
-            selectionLength: 0
+            context: TypingContext(precedingText: "你好，")
         ))
-        XCTAssertTrue(flipResp.consumed)
-        XCTAssertEqual(flipResp.commits, [CommitTextAction(text: ",", replaceBackwardCount: 1, expectedReplacedText: "，")])
-        XCTAssertEqual(flipResp.contextBufferCommands, [.deleteLast(1), .append(",")])
+        XCTAssertTrue(secondCommaResp.consumed)
+        XCTAssertEqual(secondCommaResp.commits, [CommitTextAction(text: "，")])
+        XCTAssertEqual(secondCommaResp.contextBufferCommands, [.append("，")])
     }
 
     func testCursorMovementRedecodesPrefixCandidatesAndCommitsSafely() throws {
@@ -784,7 +778,6 @@ final class EngineXPCTests: XCTestCase {
             enableSmartAutoSpace: true,
             enableContextPunctuation: true,
             enableFuzzyTyping: true,
-            enablePunctuationTapFlip: false,
             enableFrictionLogging: false
         )
         client.updateSettings(customSettings)

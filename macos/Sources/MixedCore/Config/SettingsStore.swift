@@ -9,7 +9,6 @@ public struct AppSettingsSnapshot: Sendable, Equatable, Codable {
     public var enableSmartAutoSpace: Bool
     public var enableContextPunctuation: Bool
     public var enableFuzzyTyping: Bool
-    public var enablePunctuationTapFlip: Bool
     public var enableFrictionLogging: Bool
     public var enableEmojiSuggestions: Bool
 
@@ -18,7 +17,6 @@ public struct AppSettingsSnapshot: Sendable, Equatable, Codable {
         enableSmartAutoSpace: Bool = true,
         enableContextPunctuation: Bool = true,
         enableFuzzyTyping: Bool = true,
-        enablePunctuationTapFlip: Bool = true,
         enableFrictionLogging: Bool = false,
         enableEmojiSuggestions: Bool = true
     ) {
@@ -26,7 +24,6 @@ public struct AppSettingsSnapshot: Sendable, Equatable, Codable {
         self.enableSmartAutoSpace = enableSmartAutoSpace
         self.enableContextPunctuation = enableContextPunctuation
         self.enableFuzzyTyping = enableFuzzyTyping
-        self.enablePunctuationTapFlip = enablePunctuationTapFlip
         self.enableFrictionLogging = enableFrictionLogging
         self.enableEmojiSuggestions = enableEmojiSuggestions
     }
@@ -36,7 +33,6 @@ public struct AppSettingsSnapshot: Sendable, Equatable, Codable {
         case enableSmartAutoSpace
         case enableContextPunctuation
         case enableFuzzyTyping
-        case enablePunctuationTapFlip
         case enableFrictionLogging
         case enableEmojiSuggestions
     }
@@ -47,7 +43,6 @@ public struct AppSettingsSnapshot: Sendable, Equatable, Codable {
         self.enableSmartAutoSpace = try c.decodeIfPresent(Bool.self, forKey: .enableSmartAutoSpace) ?? true
         self.enableContextPunctuation = try c.decodeIfPresent(Bool.self, forKey: .enableContextPunctuation) ?? true
         self.enableFuzzyTyping = try c.decodeIfPresent(Bool.self, forKey: .enableFuzzyTyping) ?? true
-        self.enablePunctuationTapFlip = try c.decodeIfPresent(Bool.self, forKey: .enablePunctuationTapFlip) ?? true
         self.enableFrictionLogging = try c.decodeIfPresent(Bool.self, forKey: .enableFrictionLogging) ?? false
         self.enableEmojiSuggestions = try c.decodeIfPresent(Bool.self, forKey: .enableEmojiSuggestions) ?? true
     }
@@ -111,7 +106,6 @@ public final class SettingsStore: @unchecked Sendable {
         static let enableSmartAutoSpace = "mixedinput.enableSmartAutoSpace"
         static let enableContextPunctuation = "mixedinput.enableContextPunctuation"
         static let enableFuzzyTyping = "mixedinput.enableFuzzyTyping"
-        static let enablePunctuationTapFlip = "mixedinput.enablePunctuationTapFlip"
         static let enableFrictionLogging = "mixedinput.enableFrictionLogging"
         static let enableEmojiSuggestions = "mixedinput.enableEmojiSuggestions"
     }
@@ -127,7 +121,6 @@ public final class SettingsStore: @unchecked Sendable {
             Keys.enableSmartAutoSpace: true,
             Keys.enableContextPunctuation: true,
             Keys.enableFuzzyTyping: true,
-            Keys.enablePunctuationTapFlip: true,
             Keys.enableFrictionLogging: false,
             Keys.enableEmojiSuggestions: true,
         ])
@@ -137,7 +130,6 @@ public final class SettingsStore: @unchecked Sendable {
             enableSmartAutoSpace: backingStore.bool(forKey: Keys.enableSmartAutoSpace),
             enableContextPunctuation: backingStore.bool(forKey: Keys.enableContextPunctuation),
             enableFuzzyTyping: backingStore.bool(forKey: Keys.enableFuzzyTyping),
-            enablePunctuationTapFlip: backingStore.bool(forKey: Keys.enablePunctuationTapFlip),
             enableFrictionLogging: backingStore.bool(forKey: Keys.enableFrictionLogging),
             enableEmojiSuggestions: backingStore.bool(forKey: Keys.enableEmojiSuggestions)
         )
@@ -184,11 +176,6 @@ public final class SettingsStore: @unchecked Sendable {
     public var enableFuzzyTyping: Bool {
         get { snapshot.enableFuzzyTyping }
         set { update(Keys.enableFuzzyTyping, value: newValue) { $0.enableFuzzyTyping = newValue } }
-    }
-
-    public var enablePunctuationTapFlip: Bool {
-        get { snapshot.enablePunctuationTapFlip }
-        set { update(Keys.enablePunctuationTapFlip, value: newValue) { $0.enablePunctuationTapFlip = newValue } }
     }
 
     /// Opt-in local friction logging (default OFF) for collecting real disfluency/correction samples.

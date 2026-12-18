@@ -8,8 +8,6 @@ private struct FormattingCase: Codable {
     let category: String?
     let kind: String
     let key: String?
-    let keys: [String]?
-    let delays: [Double]?
     let preceding: String?
     let active_raw: String?
     let app_prior: String?
@@ -17,7 +15,6 @@ private struct FormattingCase: Codable {
     let candidate: String?
     let pending_auto_space: Bool?
     let expected: String?
-    let expected_final: String?
 }
 
 private struct FormattingFailure: Codable {
@@ -41,14 +38,6 @@ private struct FormattingSummary: Codable {
     let pass_rate: Double
     let categories: [String: FormattingCategorySummary]
     let failures: [FormattingFailure]
-}
-
-private func removeTrailingUTF16(_ str: String, count: Int) -> String {
-    guard count > 0 else { return str }
-    var utf16 = Array(str.utf16)
-    let drop = min(count, utf16.count)
-    utf16.removeLast(drop)
-    return String(decoding: utf16, as: UTF16.self)
 }
 
 func runFormattingMode(opts: BenchCLIOptions) throws {
@@ -86,34 +75,6 @@ func runFormattingMode(opts: BenchCLIOptions) throws {
             } else {
                 actualStr = "<invalid-key>"
             }
-
-        case "tap_flip":
-            expectedStr = item.expected_final ?? item.expected ?? ""
-            let keys = item.keys ?? []
-            let delays = item.delays ?? []
-            let initialPreceding = item.preceding ?? ""
-            var flipState = PunctuationFlipState()
-            var quoteState = PairedQuoteState()
-            var committedSuffix = ""
-
-            for (idx, keyStr) in keys.enumerated() {
-                guard let ch = keyStr.first, keyStr.count == 1 else { continue }
-                let now = (idx < delays.count) ? delays[idx] : (delays.last ?? 0.0)
-                if let flip = flipState.tryFlip(key: ch, now: now) {
-                    committedSuffix = removeTrailingUTF16(committedSuffix, count: flip.deleteCount) + flip.replacement
-                } else {
-                    let punct = formatter.formatPunctuation(
-                        ch,
-                        precedingText: initialPreceding + committedSuffix,
-                        activeRawCode: item.active_raw ?? "",
-                        quoteState: &quoteState,
-                        appPrior: appPrior
-                    )
-                    committedSuffix += punct
-                    flipState.record(key: ch, emitted: punct, timestamp: now)
-                }
-            }
-            actualStr = committedSuffix
 
         case "pangu":
             expectedStr = item.expected ?? ""

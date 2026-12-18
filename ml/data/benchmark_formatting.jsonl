@@ -40,23 +40,6 @@
 {"id": "fmt_040", "category": "app_prior_punctuation", "kind": "punctuation", "key": ",", "preceding": "", "active_raw": "", "app_prior": "englishHeavy", "expected": ","}
 {"id": "fmt_041", "category": "app_prior_punctuation", "kind": "punctuation", "key": ",", "preceding": "你好。", "active_raw": "", "app_prior": "englishHeavy", "expected": "，"}
 {"id": "fmt_042", "category": "app_prior_punctuation", "kind": "punctuation", "key": ",", "preceding": "", "active_raw": "", "app_prior": "chineseHeavy", "expected": "，"}
-{"id": "fmt_043", "category": "tap_flip", "kind": "tap_flip", "keys": [".", "."], "delays": [0.0, 0.4], "preceding": "为了保住 cache", "app_prior": "balanced", "expected_final": "."}
-{"id": "fmt_044", "category": "tap_flip", "kind": "tap_flip", "keys": [",", ","], "delays": [0.0, 0.4], "preceding": "为了保住 cache", "app_prior": "balanced", "expected_final": ","}
-{"id": "fmt_045", "category": "tap_flip", "kind": "tap_flip", "keys": ["?", "?"], "delays": [0.0, 0.4], "preceding": "为了保住 cache", "app_prior": "balanced", "expected_final": "?"}
-{"id": "fmt_046", "category": "tap_flip", "kind": "tap_flip", "keys": ["!", "!"], "delays": [0.0, 0.4], "preceding": "为了保住 cache", "app_prior": "balanced", "expected_final": "!"}
-{"id": "fmt_047", "category": "tap_flip", "kind": "tap_flip", "keys": [":", ":"], "delays": [0.0, 0.4], "preceding": "为了保住 cache", "app_prior": "balanced", "expected_final": ":"}
-{"id": "fmt_048", "category": "tap_flip", "kind": "tap_flip", "keys": [";", ";"], "delays": [0.0, 0.4], "preceding": "为了保住 cache", "app_prior": "balanced", "expected_final": ";"}
-{"id": "fmt_049", "category": "tap_flip", "kind": "tap_flip", "keys": [".", "."], "delays": [0.0, 0.4], "preceding": "hello world", "app_prior": "balanced", "expected_final": "。"}
-{"id": "fmt_050", "category": "tap_flip", "kind": "tap_flip", "keys": [",", ","], "delays": [0.0, 0.4], "preceding": "hello world", "app_prior": "balanced", "expected_final": "，"}
-{"id": "fmt_051", "category": "tap_flip", "kind": "tap_flip", "keys": ["?", "?"], "delays": [0.0, 0.4], "preceding": "hello world", "app_prior": "balanced", "expected_final": "？"}
-{"id": "fmt_052", "category": "tap_flip", "kind": "tap_flip", "keys": ["!", "!"], "delays": [0.0, 0.4], "preceding": "hello world", "app_prior": "balanced", "expected_final": "！"}
-{"id": "fmt_053", "category": "tap_flip", "kind": "tap_flip", "keys": [":", ":"], "delays": [0.0, 0.4], "preceding": "hello world", "app_prior": "balanced", "expected_final": "："}
-{"id": "fmt_054", "category": "tap_flip", "kind": "tap_flip", "keys": [";", ";"], "delays": [0.0, 0.4], "preceding": "hello world", "app_prior": "balanced", "expected_final": "；"}
-{"id": "fmt_055", "category": "tap_flip", "kind": "tap_flip", "keys": [".", "."], "delays": [0.0, 1.8], "preceding": "为了保住 cache", "app_prior": "balanced", "expected_final": "。。"}
-{"id": "fmt_056", "category": "tap_flip", "kind": "tap_flip", "keys": [",", ","], "delays": [0.0, 2.0], "preceding": "为了保住 cache", "app_prior": "balanced", "expected_final": "，，"}
-{"id": "fmt_057", "category": "tap_flip", "kind": "tap_flip", "keys": [".", "."], "delays": [0.0, 1.7], "preceding": "hello world", "app_prior": "balanced", "expected_final": ".."}
-{"id": "fmt_058", "category": "tap_flip", "kind": "tap_flip", "keys": [".", ".", "."], "delays": [0.0, 0.3, 0.6], "preceding": "今天天气真好", "app_prior": "balanced", "expected_final": ".。"}
-{"id": "fmt_059", "category": "tap_flip", "kind": "tap_flip", "keys": [",", "."], "delays": [0.0, 0.3], "preceding": "今天天气真好", "app_prior": "balanced", "expected_final": "，。"}
 {"id": "fmt_060", "category": "pangu_compound", "kind": "pangu", "text": "用U盘拷贝Python代码", "expected": "用U盘拷贝 Python 代码"}
 {"id": "fmt_061", "category": "pangu_compound", "kind": "pangu", "text": "在B站看AI技术视频", "expected": "在B站看 AI 技术视频"}
 {"id": "fmt_062", "category": "pangu_compound", "kind": "pangu", "text": "夏天买了一件T恤", "expected": "夏天买了一件T恤"}
@@ -174,21 +157,6 @@
 {"id": "fmt_174", "category": "app_prior_punctuation", "kind": "punctuation", "key": "\"", "preceding": "", "active_raw": "", "app_prior": "chineseHeavy", "expected": "“"}
 {"id": "fmt_175", "category": "app_prior_punctuation", "kind": "punctuation", "key": ".", "preceding": "测试通过！", "active_raw": "", "app_prior": "englishHeavy", "expected": "。"}
 {"id": "fmt_176", "category": "app_prior_punctuation", "kind": "punctuation", "key": ",", "preceding": "第一行\n", "active_raw": "", "app_prior": "englishHeavy", "expected": "，"}
-{"id": "fmt_177", "category": "tap_flip", "kind": "tap_flip", "keys": [".", "."], "delays": [0.0, 1.49], "preceding": "为了保住 cache", "app_prior": "balanced", "expected_final": "."}
-{"id": "fmt_178", "category": "tap_flip", "kind": "tap_flip", "keys": [".", "."], "delays": [0.0, 1.51], "preceding": "为了保住 cache", "app_prior": "balanced", "expected_final": "。。"}
-{"id": "fmt_179", "category": "tap_flip", "kind": "tap_flip", "keys": ["\"", "\""], "delays": [0.0, 0.3], "preceding": "他说", "app_prior": "balanced", "expected_final": "“”"}
-{"id": "fmt_180", "category": "tap_flip", "kind": "tap_flip", "keys": ["'", "'"], "delays": [0.0, 0.3], "preceding": "所谓", "app_prior": "balanced", "expected_final": "‘’"}
-{"id": "fmt_181", "category": "tap_flip", "kind": "tap_flip", "keys": ["(", "("], "delays": [0.0, 0.3], "preceding": "注意", "app_prior": "balanced", "expected_final": "（（"}
-{"id": "fmt_182", "category": "tap_flip", "kind": "tap_flip", "keys": ["[", "["], "delays": [0.0, 0.3], "preceding": "参考", "app_prior": "balanced", "expected_final": "【【"}
-{"id": "fmt_183", "category": "tap_flip", "kind": "tap_flip", "keys": [".", "."], "delays": [0.0, 0.4], "preceding": "访问 github.com", "app_prior": "balanced", "expected_final": "。"}
-{"id": "fmt_184", "category": "tap_flip", "kind": "tap_flip", "keys": [",", ","], "delays": [0.0, 0.4], "preceding": "版本 v2.3.1", "app_prior": "balanced", "expected_final": ","}
-{"id": "fmt_185", "category": "tap_flip", "kind": "tap_flip", "keys": ["?", "!"], "delays": [0.0, 0.3], "preceding": "真的吗", "app_prior": "balanced", "expected_final": "？！"}
-{"id": "fmt_186", "category": "tap_flip", "kind": "tap_flip", "keys": [";", ":"], "delays": [0.0, 0.3], "preceding": "注意以下几点", "app_prior": "balanced", "expected_final": "；："}
-{"id": "fmt_187", "category": "tap_flip", "kind": "tap_flip", "keys": [".", ".", "."], "delays": [0.0, 0.3, 0.6], "preceding": "hello world", "app_prior": "balanced", "expected_final": "。。"}
-{"id": "fmt_188", "category": "tap_flip", "kind": "tap_flip", "keys": ["!", "!", "!"], "delays": [0.0, 0.3, 0.6], "preceding": "太棒了", "app_prior": "balanced", "expected_final": "!！"}
-{"id": "fmt_189", "category": "tap_flip", "kind": "tap_flip", "keys": [",", ","], "delays": [0.0, 0.4], "preceding": "", "app_prior": "englishHeavy", "expected_final": "，"}
-{"id": "fmt_190", "category": "tap_flip", "kind": "tap_flip", "keys": [".", "."], "delays": [0.0, 0.4], "preceding": "", "app_prior": "chineseHeavy", "expected_final": "."}
-{"id": "fmt_191", "category": "tap_flip", "kind": "tap_flip", "keys": [":", ":", ":"], "delays": [0.0, 0.2, 0.4], "preceding": "说明如下", "app_prior": "balanced", "expected_final": ":："}
 {"id": "fmt_192", "category": "pangu_compound", "kind": "pangu", "text": "清理E盘空间", "expected": "清理E盘空间"}
 {"id": "fmt_193", "category": "pangu_compound", "kind": "pangu", "text": "去查O型血", "expected": "去查O型血"}
 {"id": "fmt_194", "category": "pangu_compound", "kind": "pangu", "text": "画了S型曲线", "expected": "画了S型曲线"}
