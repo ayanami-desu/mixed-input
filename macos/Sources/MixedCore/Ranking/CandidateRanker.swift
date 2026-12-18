@@ -77,6 +77,9 @@ enum Personalization {
 enum CandidateRanker {
     /// Maximum decoder log-prob lag below `s1Best` for unalignable (`s1 == nil`) or deeply trailing proposals.
     static let s1MaxLag: Double = 7.5
+    /// Weight applied to decoder log-prob (`effS1`) when a candidate has an exact rescorer score (`s2`).
+    /// Down-weighting `effS1` lets the semantic rescorer lead disambiguation while R2 preserves decoder mode gating.
+    static let rescoredS1Weight: Double = 0.35
     static let oovEnPenalty: Double = -3.2
     static let cnHijackMargin: Double = -1.0
     static let editAutoMargin: Double = 7.5
@@ -173,7 +176,11 @@ enum CandidateRanker {
 
             let baseScore: Double
             if let s2 = p.s2 {
-                baseScore = effS1 + s2 + oovPenalty
+                // Only Stage-1 observes explicit Shift keystrokes (`shift_ids`); keep full `effS1`
+                // weight when Shift is present (e.g. `woysJIUI` -> `我用 JIUI`, `CoreAudio`), and let
+                // the semantic rescorer (`s2`) lead otherwise.
+                let s1Weight = rawHasExplicitShift ? 1.0 : rescoredS1Weight
+                baseScore = s1Weight * effS1 + s2 + oovPenalty
             } else if isEarlyExitHead {
                 baseScore = effS1 + oovPenalty
             } else {
