@@ -636,7 +636,7 @@ extension NeuralEngine {
                         if isLast {
                             let jpBase = b.score + mCnCont + spLP + tailJianpinPenalty
                             if b.lastCjkID > 0 {
-                                var scoredTail: [(tid: Int, stepLex: Double, sortScore: Double, newTail: TailScalars)] = []
+                                var scoredTail: [(tid: Int, rank: Int, stepLex: Double, sortScore: Double, newTail: TailScalars)] = []
                                 scoredTail.reserveCapacity(16)
                                 let maxScan = min(initIDs.count, 160)
                                 for rank in 0..<maxScan {
@@ -653,9 +653,10 @@ extension NeuralEngine {
                                     let freqPrior = -0.28 * log1p(Double(rank))
                                     let supportPenalty = hasLexSupport ? 0.0 : -1.8
                                     let sortScore = stepLex + freqPrior + supportPenalty
-                                    scoredTail.append((tid, stepLex, sortScore, newTail))
+                                    scoredTail.append((tid, rank, stepLex, sortScore, newTail))
                                 }
-                                scoredTail.sort { $0.sortScore > $1.sortScore }
+                                // Tie-break by frequency rank so equal `sortScore` never depends on sort stability.
+                                scoredTail.sort { $0.sortScore != $1.sortScore ? $0.sortScore > $1.sortScore : $0.rank < $1.rank }
                                 for item in scoredTail.prefix(4) {
                                     let hanzi = idToTok[item.tid]
                                     nextBeams.append(BeamHyp(
@@ -821,7 +822,9 @@ extension NeuralEngine {
             }
 
             // `sortedAll` already has unique `BeamKey`s; track selection via O(1) index array instead of a 2nd hash set.
-            let sortedAll = bestMap.values.sorted { $0.score > $1.score }
+            // `Dictionary.values` order follows the per-process random hash seed; `BeamHyp.ranksBefore`
+            // gives a total order so equal-score hypotheses are pruned identically across runs.
+            let sortedAll = bestMap.values.sorted(by: BeamHyp.ranksBefore)
             selected.removeAll(keepingCapacity: true)
             var taken = Array(repeating: false, count: sortedAll.count)
 
@@ -857,7 +860,7 @@ extension NeuralEngine {
                         bestEditMap[k] = h
                     }
                 }
-                let sortedEdits = bestEditMap.values.sorted { $0.score > $1.score }
+                let sortedEdits = bestEditMap.values.sorted(by: BeamHyp.ranksBefore)
                 selectedEdits.removeAll(keepingCapacity: true)
                 var editTaken = Array(repeating: false, count: sortedEdits.count)
                 var eCnQ = 0
@@ -908,7 +911,7 @@ extension NeuralEngine {
             }
         }
 
-        var results: [FsaCandidate] = finalMap.values.sorted { $0.hyp.score > $1.hyp.score }.prefix(beamSize).map { entry in
+        var results: [FsaCandidate] = finalMap.values.sorted { BeamHyp.ranksBefore($0.hyp, $1.hyp) }.prefix(beamSize).map { entry in
             let txt = entry.text
             let b = entry.hyp
             var cjkCount = 0
@@ -946,7 +949,7 @@ extension NeuralEngine {
                     editFinalMap[txt] = (txt, b)
                 }
             }
-            let editResults = editFinalMap.values.sorted { $0.hyp.score > $1.hyp.score }.prefix(3).map { entry -> FsaCandidate in
+            let editResults = editFinalMap.values.sorted { BeamHyp.ranksBefore($0.hyp, $1.hyp) }.prefix(3).map { entry -> FsaCandidate in
                 let txt = entry.text
                 let b = entry.hyp
                 var cjkCount = 0

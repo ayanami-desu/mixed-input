@@ -772,4 +772,31 @@ final class DecoderPropertyTests: XCTestCase {
         }
         #endif
     }
+
+    // MARK: - Beam pruning total order
+    // Guards against: equal-score hypotheses (e.g. homophones `妙时` / `妙视`) being ordered by
+    // `Dictionary.values` iteration, which follows the per-process random hash seed and made
+    // candidate lists differ between identical bench runs.
+
+    func testBeamHypRanksBeforeIsTotalOrderUnderShuffle() {
+        func hyp(_ text: String, _ score: Double, inCnCont: Bool = false, pendingInit: UInt8 = 0) -> NeuralEngine.BeamHyp {
+            NeuralEngine.BeamHyp(
+                score: score, text: text, inCnCont: inCnCont, pendingInit: pendingInit,
+                lastCjkID: 0, tailCjk: NeuralEngine.TailScalars(), hasEn: false,
+                nSwitches: 0, nSpaces: 0, lexScore: 0.0, lastScript: 1
+            )
+        }
+        let hyps = [
+            hyp("妙时耗尽了 cpu", -3.872304), hyp("妙视耗尽了 cpu", -3.872304),
+            hyp("app 段核 web 端", -12.315729), hyp("app 煅和 web 端", -12.315729),
+            hyp("秒是", 0.04), hyp("秒是", 0.04, inCnCont: true), hyp("秒是", 0.04, inCnCont: true, pendingInit: 2),
+        ]
+        let expected = hyps.sorted(by: NeuralEngine.BeamHyp.ranksBefore).map { "\($0.text)|\($0.inCnCont)|\($0.pendingInit)" }
+        var rng = SystemRandomNumberGenerator()
+        for _ in 0..<200 {
+            let got = hyps.shuffled(using: &rng).sorted(by: NeuralEngine.BeamHyp.ranksBefore).map { "\($0.text)|\($0.inCnCont)|\($0.pendingInit)" }
+            XCTAssertEqual(got, expected)
+        }
+        XCTAssertEqual(expected.first, "秒是|false|0", "Higher score first; ties broken by text, then inCnCont=false, then pendingInit")
+    }
 }
