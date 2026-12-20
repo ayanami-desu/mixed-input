@@ -254,9 +254,22 @@ def build_comparison(
                 fingerprint_diffs.append(
                     f"asset `{asset_key}`: `{(bh or 'missing')[:12]}` → `{(ch or 'missing')[:12]}`"
                 )
+        b_ext_repos = b_fp.get("external_repos") or {}
+        c_ext_repos = c_fp.get("external_repos") or {}
+        for repo_key in sorted(set(b_ext_repos.keys()) | set(c_ext_repos.keys())):
+            b_repo = b_ext_repos.get(repo_key) or {}
+            c_repo = c_ext_repos.get(repo_key) or {}
+            b_sha = b_repo.get("commit") or b_repo.get("status") or "missing"
+            c_sha = c_repo.get("commit") or c_repo.get("status") or "missing"
+            b_dirty = bool(b_repo.get("dirty"))
+            c_dirty = bool(c_repo.get("dirty"))
+            if b_sha != c_sha or b_dirty != c_dirty:
+                b_tag = f"{str(b_sha)[:12]}{' (dirty)' if b_dirty else ''}"
+                c_tag = f"{str(c_sha)[:12]}{' (dirty)' if c_dirty else ''}"
+                fingerprint_diffs.append(f"external_repo `{repo_key}`: `{b_tag}` → `{c_tag}`")
         b_cfg = b_fp.get("config") or {}
         c_cfg = c_fp.get("config") or {}
-        for cfg_key in ("stream_limit", "noise_mode", "neural_enabled", "strict_assets", "sealed_clean_env"):
+        for cfg_key in ("stream_limit", "noise_mode", "neural_enabled", "strict_assets", "env_mode", "sealed_clean_env"):
             if b_cfg.get(cfg_key) != c_cfg.get(cfg_key):
                 fingerprint_diffs.append(f"config `{cfg_key}`: `{b_cfg.get(cfg_key)}` → `{c_cfg.get(cfg_key)}`")
 

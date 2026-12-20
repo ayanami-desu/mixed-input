@@ -46,7 +46,9 @@ from mixed_ml.collect_github_corpus import (
 )
 
 CHIENG_REPO_URL = "https://github.com/LingLing0117/ChiEngMixBench.git"
+CHIENG_PINNED_COMMIT = "43412c3810b50b6d29ebc60877d650c0bc6d1b87"
 LFANG_REPO_URL = "https://github.com/lfang1/CodeSwitchingResearch.git"
+LFANG_PINNED_COMMIT = "80757512bc86c386302269f070b2a5e7fe57dfa2"
 
 CHIENG_REL_JSON = Path("data/mcp/mcp_collection_annotated_1706.json")
 LFANG_REL_CSV = Path("11152019_two_entropies_appended_input_R_v4.csv")
@@ -387,6 +389,75 @@ def convert_lfang1_corpus(
     return cs_cases, cs_stats, non_cs_cases, non_cs_stats
 
 
+def inspect_git_repo(repo_dir: Path, pinned_commit: Optional[str] = None) -> Dict[str, Any]:
+    """Inspect a local repository directory's Git HEAD SHA and dirty status."""
+    git_marker = repo_dir / ".git"
+    if not git_marker.exists():
+        return {
+            "path": str(repo_dir),
+            "pinned_commit": pinned_commit,
+            "commit": None,
+            "dirty": None,
+            "verified": False,
+            "status": "unverified_no_git",
+        }
+
+    commit: Optional[str] = None
+    dirty: Optional[bool] = None
+    try:
+        head_proc = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(repo_dir),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if head_proc.returncode == 0:
+            commit = (head_proc.stdout or "").strip() or None
+    except (OSError, subprocess.SubprocessError):
+        commit = None
+
+    if commit is not None:
+        try:
+            st_proc = subprocess.run(
+                ["git", "status", "--porcelain"],
+                cwd=str(repo_dir),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if st_proc.returncode == 0:
+                dirty = bool((st_proc.stdout or "").strip())
+        except (OSError, subprocess.SubprocessError):
+            dirty = None
+
+    if commit is None:
+        status = "unverified"
+        verified = False
+    elif pinned_commit and commit != pinned_commit:
+        status = "commit_mismatch"
+        verified = False
+    elif dirty:
+        status = "dirty"
+        verified = False
+    else:
+        status = "verified"
+        verified = True
+
+    return {
+        "path": str(repo_dir),
+        "pinned_commit": pinned_commit,
+        "commit": commit,
+        "dirty": dirty,
+        "verified": verified,
+        "status": status,
+    }
+
+
 def resolve_repo_dir(
     explicit_dir: Optional[Path],
     cache_dir: Path,
@@ -394,8 +465,10 @@ def resolve_repo_dir(
     repo_url: str,
     expected_rel_file: Path,
     allow_fetch: bool,
+    pinned_commit: Optional[str] = None,
+    allow_unpinned_external: bool = False,
 ) -> Path:
-    """Locate an external dataset repo locally, optionally shallow-cloning into cache_dir."""
+    """Locate an external dataset repo locally, verifying pinned commit SHA or cloning pinned revision."""
     candidates: List[Path] = []
     if explicit_dir is not None:
         candidates.append(explicit_dir)
@@ -404,13 +477,27 @@ def resolve_repo_dir(
 
     for cand in candidates:
         if (cand / expected_rel_file).exists():
+            if pinned_commit and not allow_unpinned_external:
+                meta = inspect_git_repo(cand, pinned_commit=pinned_commit)
+                if meta["commit"] is None:
+                    raise RuntimeError(
+                        f"Cached external repo '{repo_name}' at {cand} has no .git metadata "
+                        f"(cannot verify pinned commit {pinned_commit}). "
+                        "Pass --allow-unpinned-external to override."
+                    )
+                if meta["commit"] != pinned_commit:
+                    raise RuntimeError(
+                        f"Cached external repo '{repo_name}' at {cand} is at commit {meta['commit']}, "
+                        f"expected pinned commit {pinned_commit}. "
+                        "Checkout the pinned commit or pass --allow-unpinned-external to override."
+                    )
             return cand
 
     if not allow_fetch:
         tried = ", ".join(str(c) for c in candidates)
         raise FileNotFoundError(
             f"External dataset '{repo_name}' not found (checked: {tried}). "
-            f"Pass --fetch-external to shallow-clone into {cache_dir / repo_name}, "
+            f"Pass --fetch-external to clone pinned commit into {cache_dir / repo_name}, "
             f"or clone {repo_url} manually."
         )
 
@@ -422,12 +509,29 @@ def resolve_repo_dir(
             f"Remove it or point to a valid clone of {repo_url}."
         )
     print(f"[fetch] Cloning {repo_url} -> {target} ...", file=sys.stderr)
-    subprocess.run(
-        ["git", "clone", "--depth", "1", repo_url, str(target)],
-        check=True,
-    )
+    if pinned_commit:
+        subprocess.run(
+            ["git", "clone", "--no-checkout", repo_url, str(target)],
+            check=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(target), "checkout", "--detach", pinned_commit],
+            check=True,
+        )
+    else:
+        subprocess.run(
+            ["git", "clone", "--depth", "1", repo_url, str(target)],
+            check=True,
+        )
     if not (target / expected_rel_file).exists():
         raise FileNotFoundError(f"Cloned {repo_url} but missing expected file {expected_rel_file}")
+    if pinned_commit and not allow_unpinned_external:
+        meta = inspect_git_repo(target, pinned_commit=pinned_commit)
+        if meta["commit"] != pinned_commit:
+            raise RuntimeError(
+                f"Cloned external repo '{repo_name}' at {target} resolved to {meta['commit']}, "
+                f"expected pinned commit {pinned_commit}."
+            )
     return target
 
 
@@ -447,6 +551,10 @@ def run_mixed_bench_static(
     models_dir: Optional[Path] = None,
     no_fuzzy: bool = False,
     sealed: bool = True,
+    strict_assets: bool = False,
+    hotwords_path: Optional[Path] = None,
+    noise_path: Optional[Path] = None,
+    noise_mode: str = "filtered",
 ) -> Dict[str, Any]:
     """Run `mixed-bench --mode static` and return parsed JSON summary."""
     cmd: List[str] = [
@@ -459,6 +567,12 @@ def run_mixed_bench_static(
     ]
     if models_dir is not None:
         cmd.extend(["--models-dir", str(models_dir)])
+    if strict_assets:
+        cmd.append("--strict-assets")
+    if hotwords_path is not None and hotwords_path.exists():
+        cmd.extend(["--hotwords", str(hotwords_path)])
+    if noise_path is not None and noise_path.exists():
+        cmd.extend(["--workspace-noise", str(noise_path), "--noise-mode", noise_mode])
     if no_fuzzy:
         cmd.append("--no-fuzzy")
     if sealed:
@@ -488,27 +602,55 @@ def evaluate_external_cs(
     include_cn_control: bool = True,
     fetch: bool = False,
     with_no_fuzzy: bool = False,
+    strict_assets: Optional[bool] = None,
+    hotwords_path: Optional[Path] = None,
+    noise_path: Optional[Path] = None,
+    noise_mode: str = "filtered",
+    allow_unpinned_external: bool = False,
 ) -> Dict[str, Any]:
     """Run external code-switching benchmarks (Dim 9) and return structured aggregate results."""
     chieng_json: Optional[Path] = None
     lfang_csv: Optional[Path] = None
     missing_notes: List[str] = []
+    external_repos: Dict[str, Dict[str, Any]] = {}
 
     if datasets in ("both", "chieng"):
         try:
             resolved = resolve_repo_dir(
-                chieng_dir, cache_dir, "ChiEngMixBench", CHIENG_REPO_URL, CHIENG_REL_JSON, fetch
+                chieng_dir,
+                cache_dir,
+                "ChiEngMixBench",
+                CHIENG_REPO_URL,
+                CHIENG_REL_JSON,
+                fetch,
+                pinned_commit=CHIENG_PINNED_COMMIT,
+                allow_unpinned_external=allow_unpinned_external,
             )
             chieng_json = resolved / CHIENG_REL_JSON
+            external_repos["ChiEngMixBench"] = {
+                "url": CHIENG_REPO_URL,
+                **inspect_git_repo(resolved, pinned_commit=CHIENG_PINNED_COMMIT),
+            }
         except FileNotFoundError as exc:
             missing_notes.append(str(exc))
 
     if datasets in ("both", "lfang"):
         try:
             resolved = resolve_repo_dir(
-                lfang_dir, cache_dir, "CodeSwitchingResearch", LFANG_REPO_URL, LFANG_REL_CSV, fetch
+                lfang_dir,
+                cache_dir,
+                "CodeSwitchingResearch",
+                LFANG_REPO_URL,
+                LFANG_REL_CSV,
+                fetch,
+                pinned_commit=LFANG_PINNED_COMMIT,
+                allow_unpinned_external=allow_unpinned_external,
             )
             lfang_csv = resolved / LFANG_REL_CSV
+            external_repos["CodeSwitchingResearch"] = {
+                "url": LFANG_REPO_URL,
+                **inspect_git_repo(resolved, pinned_commit=LFANG_PINNED_COMMIT),
+            }
         except FileNotFoundError as exc:
             missing_notes.append(str(exc))
 
@@ -518,6 +660,7 @@ def evaluate_external_cs(
             "conversion_stats": [],
             "results": {},
             "variants": [],
+            "external_repos": external_repos,
         }
 
     encoder = build_encoder(lexicon_bin)
@@ -545,6 +688,8 @@ def evaluate_external_cs(
         variant_specs.append(("MixedInput (No-Fuzzy)", True))
     variant_specs.append(("MixedInput (Full)", False))
 
+    effective_strict_assets = (models_dir is not None) if strict_assets is None else bool(strict_assets)
+
     ext_dir = work_dir / "external_cs"
     ext_dir.mkdir(parents=True, exist_ok=True)
     results_by_dataset: Dict[str, Dict[str, Dict[str, Any]]] = {}
@@ -565,6 +710,10 @@ def evaluate_external_cs(
                 models_dir=models_dir,
                 no_fuzzy=no_fuzzy,
                 sealed=True,
+                strict_assets=effective_strict_assets,
+                hotwords_path=hotwords_path,
+                noise_path=noise_path,
+                noise_mode=noise_mode,
             )
             results_by_dataset[st.name][label] = summary
 
@@ -590,6 +739,7 @@ def evaluate_external_cs(
         "conversion_stats": conversion_stats_payload,
         "results": results_by_dataset,
         "variants": [lbl for lbl, _ in variant_specs],
+        "external_repos": external_repos,
     }
     if missing_notes:
         payload["warnings"] = missing_notes

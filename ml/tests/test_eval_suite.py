@@ -1176,6 +1176,398 @@ class TestEvalSuiteContract(unittest.TestCase):
             self.assertNotIn(sentinel_expected, md_raw)
             self.assertNotIn(sentinel_predicted, md_raw)
 
+    def test_run_mixed_bench_raises_when_neural_enabled_and_models_dir_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            flags = {"--mode", "--lexicon-bin", "--scheme", "--dataset", "--models-dir", "--summary-json"}
+
+            with self.assertRaises(FileNotFoundError):
+                run_mixed_bench(
+                    binary=tmp / "mixed-bench",
+                    supported_flags=flags,
+                    mode="static",
+                    dataset_path=tmp / "ds.jsonl",
+                    lexicon_bin_path=tmp / "lexicon.bin",
+                    scheme_path=tmp / "xiaohe.json",
+                    hotwords_path=None,
+                    noise_path=None,
+                    noise_mode="filtered",
+                    extra_args=[],
+                    out_jsonl=None,
+                    summary_json=None,
+                    models_dir=tmp / "missing_models",
+                    use_neural=True,
+                )
+
+            with self.assertRaises(FileNotFoundError):
+                run_mixed_bench(
+                    binary=tmp / "mixed-bench",
+                    supported_flags=flags,
+                    mode="static",
+                    dataset_path=tmp / "ds.jsonl",
+                    lexicon_bin_path=tmp / "lexicon.bin",
+                    scheme_path=tmp / "xiaohe.json",
+                    hotwords_path=None,
+                    noise_path=None,
+                    noise_mode="filtered",
+                    extra_args=[],
+                    out_jsonl=None,
+                    summary_json=None,
+                    models_dir=None,
+                    use_neural=True,
+                )
+
+            with mock.patch(
+                "mixed_ml.eval_suite.runners.subprocess.run",
+                return_value=subprocess.CompletedProcess([], 0, stdout="", stderr=""),
+            ):
+                # formatting mode does not require neural models
+                run_mixed_bench(
+                    binary=tmp / "mixed-bench",
+                    supported_flags=flags,
+                    mode="formatting",
+                    dataset_path=tmp / "fmt.jsonl",
+                    lexicon_bin_path=tmp / "lexicon.bin",
+                    scheme_path=tmp / "xiaohe.json",
+                    hotwords_path=None,
+                    noise_path=None,
+                    noise_mode="filtered",
+                    extra_args=[],
+                    out_jsonl=None,
+                    summary_json=None,
+                    models_dir=None,
+                    use_neural=True,
+                )
+
+    def test_missing_models_dir_fails_fast_and_allow_lexicon_fallback_and_no_neural(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            bench_bin = tmp / "mixed-bench"
+            bench_bin.write_text("", encoding="utf-8")
+            lexicon_bin = tmp / "lexicon.bin"
+            lexicon_bin.write_text("", encoding="utf-8")
+            scheme = tmp / "xiaohe.json"
+            scheme.write_text("{}", encoding="utf-8")
+            missing_models = tmp / "nonexistent_neural"
+            heldout_ds = tmp / "heldout.jsonl"
+            heldout_ds.write_text('{"id":"1","raw_code":"nihc","expected":"你好"}\n', encoding="utf-8")
+            sessions_ds = tmp / "sessions.jsonl"
+            sessions_ds.write_text('{"id":"s1","steps":[]}\n', encoding="utf-8")
+            formatting_ds = tmp / "formatting.jsonl"
+            formatting_ds.write_text('{"id":"f1","expected":"a"}\n', encoding="utf-8")
+
+            recorded_cmds = []
+
+            def fake_subproc(cmd, **_kwargs):
+                recorded_cmds.append(list(cmd))
+                if "--help" in cmd:
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        stdout="--mode --lexicon-bin --scheme --dataset --models-dir --output --summary-json --strict-assets --hotwords --workspace-noise --noise-mode",
+                        stderr="",
+                    )
+                if "--output" in cmd:
+                    Path(cmd[cmd.index("--output") + 1]).write_text(
+                        json.dumps({"id": "1", "predicted": "你好", "top_candidates": ["你好"], "exact": True, "latency_ms": 2.0}) + "\n",
+                        encoding="utf-8",
+                    )
+                if "--summary-json" in cmd:
+                    mode = cmd[cmd.index("--mode") + 1]
+                    if mode == "streaming":
+                        payload = {"total_cases": 1, "total_keystrokes": 4, "preedit_fidelity": 1.0, "candidate_monotonicity": 1.0, "keystroke_p50_us": 2000.0, "keystroke_p95_us": 3000.0, "keystroke_p99_us": 4000.0}
+                    elif mode in ("session", "formatting"):
+                        payload = {"total": 1, "passed": 1, "pass_rate": 1.0, "categories": {}}
+                    else:
+                        payload = {"total": 1, "top1": 1, "top5": 1, "p50_ms": 2.0, "p95_ms": 3.0}
+                    Path(cmd[cmd.index("--summary-json") + 1]).write_text(json.dumps(payload), encoding="utf-8")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            base_args = [
+                "--profile", "quick",
+                "--bench-bin", str(bench_bin),
+                "--lexicon-bin", str(lexicon_bin),
+                "--scheme", str(scheme),
+                "--models-dir", str(missing_models),
+                "--streaming-dataset", str(heldout_ds),
+                "--fluency-dataset", str(tmp / "missing_fl.jsonl"),
+                "--sessions-dataset", str(sessions_ds),
+                "--formatting-dataset", str(formatting_ds),
+                "--no-archive",
+            ]
+
+            with mock.patch("mixed_ml.eval_suite.runners.subprocess.run", side_effect=fake_subproc), mock.patch(
+                "mixed_ml.eval_suite.models.DEFAULT_STATIC_DATASETS", [("benchmark_heldout", heldout_ds)]
+            ):
+                # 1. Default: missing models_dir must fail fast with exit code 2
+                rc_fail = main(base_args)
+                self.assertEqual(rc_fail, 2)
+                self.assertEqual(len(recorded_cmds), 1)  # only --help ran
+
+                # 2. Explicit --allow-lexicon-fallback succeeds without --models-dir or --strict-assets
+                recorded_cmds.clear()
+                out_json_fb = tmp / "fb.json"
+                rc_fb = main([*base_args, "--allow-lexicon-fallback", "--json-output", str(out_json_fb)])
+                self.assertEqual(rc_fb, 0)
+                bench_cmds = [c for c in recorded_cmds if c and str(c[0]) == str(bench_bin) and "--help" not in c]
+                self.assertTrue(bench_cmds)
+                for c in bench_cmds:
+                    self.assertNotIn("--models-dir", c)
+                    self.assertNotIn("--strict-assets", c)
+                fb_payload = json.loads(out_json_fb.read_text(encoding="utf-8"))
+                self.assertFalse(fb_payload["fingerprint"]["config"]["neural_enabled"])
+                self.assertTrue(fb_payload["fingerprint"]["config"]["allow_lexicon_fallback"])
+                self.assertFalse(fb_payload["fingerprint"]["config"]["strict_assets"])
+
+                # 3. Explicit --no-neural succeeds without --models-dir
+                recorded_cmds.clear()
+                rc_no_neural = main([*base_args, "--no-neural"])
+                self.assertEqual(rc_no_neural, 0)
+                bench_cmds_nn = [c for c in recorded_cmds if c and str(c[0]) == str(bench_bin) and "--help" not in c]
+                self.assertTrue(bench_cmds_nn)
+                for c in bench_cmds_nn:
+                    self.assertNotIn("--models-dir", c)
+
+    def test_strict_assets_default_on_and_uniform_env_mode_across_dimensions(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            bench_bin = tmp / "mixed-bench"
+            bench_bin.write_text("", encoding="utf-8")
+            lexicon_bin = tmp / "lexicon.bin"
+            lexicon_bin.write_text("", encoding="utf-8")
+            scheme = tmp / "xiaohe.json"
+            scheme.write_text("{}", encoding="utf-8")
+            models_dir = tmp / "models" / "neural"
+            models_dir.mkdir(parents=True)
+            hotwords = tmp / "hotwords.yaml"
+            hotwords.write_text("words: [Bun]\n", encoding="utf-8")
+            noise = tmp / "noise.txt"
+            noise.write_text("FooBar\n", encoding="utf-8")
+
+            heldout_ds = tmp / "heldout.jsonl"
+            heldout_ds.write_text('{"id":"h1","raw_code":"nihc","expected":"你好","hotwords":["Bun"]}\n', encoding="utf-8")
+            sessions_ds = tmp / "sessions.jsonl"
+            sessions_ds.write_text('{"id":"s1","steps":[]}\n', encoding="utf-8")
+            formatting_ds = tmp / "formatting.jsonl"
+            formatting_ds.write_text('{"id":"f1","expected":"a"}\n', encoding="utf-8")
+            sealed_ds = tmp / "sealed.jsonl"
+            sealed_ds.write_text('{"id":"sd1","domain":"code","raw_code":"nihc","expected":"你好"}\n', encoding="utf-8")
+            para_ds = tmp / "para.jsonl"
+            para_ds.write_text('{"id":"p1","sentences":[{"raw_code":"nihc","expected":"你好"}]}\n', encoding="utf-8")
+
+            recorded_cmds = []
+            ext_calls = []
+
+            def fake_subproc(cmd, **_kwargs):
+                recorded_cmds.append(list(cmd))
+                if "--help" in cmd:
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        stdout="--mode --lexicon-bin --scheme --dataset --models-dir --output --summary-json --sealed --strict-assets --hotwords --workspace-noise --noise-mode --stream-limit",
+                        stderr="",
+                    )
+                if "--output" in cmd:
+                    Path(cmd[cmd.index("--output") + 1]).write_text(
+                        json.dumps({"id": "h1", "predicted": "你好", "top_candidates": ["你好"], "exact": True, "latency_ms": 5.0}) + "\n",
+                        encoding="utf-8",
+                    )
+                if "--summary-json" in cmd:
+                    mode = cmd[cmd.index("--mode") + 1]
+                    if mode == "streaming":
+                        payload = {"total_cases": 1, "total_keystrokes": 4, "preedit_fidelity": 1.0, "candidate_monotonicity": 1.0, "keystroke_p50_us": 5000.0, "keystroke_p95_us": 6000.0, "keystroke_p99_us": 7000.0}
+                    elif mode in ("session", "formatting"):
+                        payload = {"total": 1, "passed": 1, "pass_rate": 1.0, "categories": {}}
+                    elif mode == "paragraph":
+                        payload = {"total_paragraphs": 1, "total_sentences": 1, "real_top1": 1, "real_ci_top1": 1, "real_cer": 0.0, "p50_ms": 5.0, "p95_ms": 6.0}
+                    else:
+                        payload = {"total": 1, "top1": 1, "top5": 1, "p50_ms": 5.0, "p95_ms": 6.0}
+                    Path(cmd[cmd.index("--summary-json") + 1]).write_text(json.dumps(payload), encoding="utf-8")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            def fake_ext_eval(**kwargs):
+                ext_calls.append(kwargs)
+                return {
+                    "conversion_stats": [],
+                    "results": {},
+                    "variants": ["MixedInput (Full)"],
+                    "external_repos": {
+                        "ChiEngMixBench": {
+                            "url": "https://github.com/LingLing0117/ChiEngMixBench.git",
+                            "commit": "43412c3810b50b6d29ebc60877d650c0bc6d1b87",
+                            "dirty": False,
+                            "verified": True,
+                            "status": "verified",
+                        }
+                    },
+                }
+
+            common_args = [
+                "--profile", "milestone",
+                "--bench-bin", str(bench_bin),
+                "--lexicon-bin", str(lexicon_bin),
+                "--scheme", str(scheme),
+                "--models-dir", str(models_dir),
+                "--hotwords", str(hotwords),
+                "--workspace-noise", str(noise),
+                "--streaming-dataset", str(heldout_ds),
+                "--fluency-dataset", str(tmp / "missing_fl.jsonl"),
+                "--cn-hijack-dataset", str(tmp / "missing_cn.jsonl"),
+                "--sessions-dataset", str(sessions_ds),
+                "--formatting-dataset", str(formatting_ds),
+                "--sealed-dataset", str(sealed_ds),
+                "--wild-noisy-source", str(tmp / "missing_wn.jsonl"),
+                "--paragraphs-dataset", str(para_ds),
+                "--no-archive",
+            ]
+
+            with mock.patch("mixed_ml.eval_suite.runners.subprocess.run", side_effect=fake_subproc), mock.patch(
+                "mixed_ml.external_cs_eval.evaluate_external_cs", side_effect=fake_ext_eval
+            ), mock.patch(
+                "mixed_ml.eval_suite.models.DEFAULT_STATIC_DATASETS", [("benchmark_heldout", heldout_ds)]
+            ), mock.patch(
+                "mixed_ml.eval_suite.models.DEFAULT_WILD_DATASET", tmp / "missing_wild.jsonl"
+            ), mock.patch(
+                "mixed_ml.eval_suite.models.DEFAULT_MULTISOURCE_DATASET", tmp / "missing_ms.jsonl"
+            ):
+                # 1. Default run: strict_assets=True, env_mode=clean uniformly across Dim 1..9
+                out_clean = tmp / "clean.json"
+                rc_clean = main([*common_args, "--json-output", str(out_clean)])
+                self.assertEqual(rc_clean, 0)
+                bench_cmds = [c for c in recorded_cmds if c and str(c[0]) == str(bench_bin) and "--help" not in c]
+                self.assertTrue(bench_cmds)
+                for c in bench_cmds:
+                    self.assertIn("--strict-assets", c)
+                    self.assertNotIn("--hotwords", c)
+                    self.assertNotIn("--workspace-noise", c)
+                self.assertEqual(len(ext_calls), 1)
+                self.assertTrue(ext_calls[0]["strict_assets"])
+                self.assertIsNone(ext_calls[0]["hotwords_path"])
+                self.assertIsNone(ext_calls[0]["noise_path"])
+
+                clean_fp = json.loads(out_clean.read_text(encoding="utf-8"))["fingerprint"]
+                self.assertEqual(clean_fp["config"]["env_mode"], "clean")
+                self.assertTrue(clean_fp["config"]["strict_assets"])
+                self.assertTrue(clean_fp["config"]["sealed_clean_env"])
+                self.assertFalse(clean_fp["hotwords_audit"]["global_hotwords_enabled"])
+                self.assertFalse(clean_fp["hotwords_audit"]["per_case_hotwords_applied"])
+                self.assertEqual(clean_fp["hotwords_audit"]["per_case_hotwords_cases_total"], 1)
+                self.assertEqual(clean_fp["config"]["dimension_env_modes"]["dim1_static"], "clean")
+                self.assertEqual(clean_fp["config"]["dimension_env_modes"]["dim6_sealed_ood"], "clean")
+                self.assertEqual(clean_fp["config"]["dimension_env_modes"]["dim9_external_cs"], "clean")
+                self.assertIn("ChiEngMixBench", clean_fp["external_repos"])
+
+                # 2. --env-mode global: hotwords & noise passed uniformly across non-formatting dims & Dim 9
+                recorded_cmds.clear()
+                ext_calls.clear()
+                out_global = tmp / "global.json"
+                rc_global = main([*common_args, "--env-mode", "global", "--json-output", str(out_global)])
+                self.assertEqual(rc_global, 0)
+                non_fmt_cmds = [
+                    c for c in recorded_cmds
+                    if c and str(c[0]) == str(bench_bin) and "--help" not in c and c[c.index("--mode") + 1] != "formatting"
+                ]
+                self.assertTrue(non_fmt_cmds)
+                for c in non_fmt_cmds:
+                    self.assertIn("--strict-assets", c)
+                    self.assertIn("--hotwords", c)
+                    self.assertIn("--workspace-noise", c)
+                self.assertEqual(ext_calls[0]["hotwords_path"], hotwords)
+                self.assertEqual(ext_calls[0]["noise_path"], noise)
+                global_fp = json.loads(out_global.read_text(encoding="utf-8"))["fingerprint"]
+                self.assertEqual(global_fp["config"]["env_mode"], "global")
+                self.assertFalse(global_fp["config"]["sealed_clean_env"])
+                self.assertTrue(global_fp["hotwords_audit"]["global_hotwords_enabled"])
+
+                # 3. Deprecated --sealed-with-env alias maps to env_mode=global
+                recorded_cmds.clear()
+                ext_calls.clear()
+                out_alias = tmp / "alias.json"
+                rc_alias = main([*common_args, "--sealed-with-env", "--json-output", str(out_alias)])
+                self.assertEqual(rc_alias, 0)
+                alias_fp = json.loads(out_alias.read_text(encoding="utf-8"))["fingerprint"]
+                self.assertEqual(alias_fp["config"]["env_mode"], "global")
+                self.assertEqual(ext_calls[0]["hotwords_path"], hotwords)
+
+    def test_fingerprint_and_compare_diff_external_repos_and_env_mode(self) -> None:
+        from mixed_ml.eval_suite import build_scorecard_markdown, collect_fingerprint
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            lex = tmp / "lexicon.bin"
+            lex.write_bytes(b"MXLEX01")
+            scheme = tmp / "xiaohe.json"
+            scheme.write_text("{}", encoding="utf-8")
+
+            ext_meta = {
+                "ChiEngMixBench": {
+                    "commit": "43412c3810b50b6d29ebc60877d650c0bc6d1b87",
+                    "dirty": False,
+                    "verified": True,
+                    "status": "verified",
+                }
+            }
+            fp = collect_fingerprint(
+                repo_root=BENCH_ROOT,
+                profile="external",
+                lexicon_bin_path=lex,
+                scheme_path=scheme,
+                models_dir=None,
+                hotwords_path=None,
+                noise_path=None,
+                datasets=[],
+                config={"env_mode": "clean", "strict_assets": True, "sealed_clean_env": True},
+                external_repos=ext_meta,
+            )
+            self.assertEqual(fp["external_repos"], ext_meta)
+
+            md = build_scorecard_markdown(
+                hard_gates=[],
+                tracked_targets=[],
+                system_order=["MixedInput (Full)"],
+                static_results={},
+                skipped_baselines={},
+                streaming_results={},
+                fluency_no_fuzzy=None,
+                fluency_full=None,
+                all_no_fuzzy=None,
+                all_full=None,
+                all_cases=[],
+                session_summary=None,
+                formatting_summary=None,
+                noise_mode="filtered",
+                fingerprint=fp,
+            )
+            self.assertIn("env_mode=clean", md)
+            self.assertIn("ChiEngMixBench=43412c3810b5", md)
+
+        base_payload = {
+            "fingerprint": {
+                "git_commit": "aaaa1111bbbb",
+                "assets": {},
+                "external_repos": {
+                    "ChiEngMixBench": {"commit": "111111111111aaaa", "dirty": False, "status": "verified"}
+                },
+                "config": {"env_mode": "clean", "strict_assets": True},
+            },
+            "external_cs": {"results": {}},
+        }
+        curr_payload = {
+            "fingerprint": {
+                "git_commit": "aaaa1111bbbb",
+                "assets": {},
+                "external_repos": {
+                    "ChiEngMixBench": {"commit": "222222222222bbbb", "dirty": True, "status": "dirty"}
+                },
+                "config": {"env_mode": "global", "strict_assets": True},
+            },
+            "external_cs": {"results": {}},
+        }
+        comp = build_comparison(base_payload, curr_payload, baseline_label="base.json")
+        diffs = comp["fingerprint_diffs"]
+        self.assertTrue(any("external_repo `ChiEngMixBench`" in d and "(dirty)" in d for d in diffs))
+        self.assertTrue(any("config `env_mode`: `clean` → `global`" in d for d in diffs))
+
 
 if __name__ == "__main__":
     unittest.main()

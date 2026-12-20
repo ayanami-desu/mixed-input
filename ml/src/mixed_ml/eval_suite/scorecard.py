@@ -379,9 +379,22 @@ def _render_fingerprint_lines(fingerprint: Optional[Dict[str, Any]]) -> List[str
     lines.append(
         f"- Runtime config: `stream_limit={cfg.get('stream_limit', 'N/A')}`, "
         f"`strict_assets={cfg.get('strict_assets', False)}`, "
+        f"`env_mode={cfg.get('env_mode', 'clean' if cfg.get('sealed_clean_env', True) else 'global')}`, "
         f"`per_case_hotwords_applied={cfg.get('per_case_hotwords_applied', False)}`, "
         f"`sealed_clean_env={cfg.get('sealed_clean_env', True)}`"
     )
+    ext_repos = fingerprint.get("external_repos") or {}
+    if isinstance(ext_repos, dict) and ext_repos:
+        repo_parts: List[str] = []
+        for repo_name, meta in sorted(ext_repos.items()):
+            if not isinstance(meta, dict):
+                continue
+            sha = str(meta.get("commit") or "unverified")[:12]
+            dirty_s = " (dirty)" if meta.get("dirty") else ""
+            status = meta.get("status") or ("verified" if meta.get("verified") else "unverified")
+            repo_parts.append(f"`{repo_name}={sha}{dirty_s}` [{status}]")
+        if repo_parts:
+            lines.append("- External corpora: " + ", ".join(repo_parts))
     hw_audit = fingerprint.get("hotwords_audit")
     if isinstance(hw_audit, dict):
         by_ds = hw_audit.get("per_case_hotwords_by_dataset") or {}

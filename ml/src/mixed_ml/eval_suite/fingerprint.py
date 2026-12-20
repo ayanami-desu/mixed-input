@@ -93,6 +93,7 @@ def collect_fingerprint(
     config: Dict[str, Any],
     engine_diagnostics: Optional[Dict[str, Any]] = None,
     hotwords_audit: Optional[Dict[str, Any]] = None,
+    external_repos: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     git_commit = _run_short_cmd(["git", "rev-parse", "HEAD"], cwd=repo_root)
     git_status = _run_short_cmd(["git", "status", "--porcelain"], cwd=repo_root)
@@ -153,4 +154,5 @@ def collect_fingerprint(
         "hotwords_audit": hotwords_audit,
         "assets": assets,
         "datasets": dataset_fps,
+        "external_repos": dict(external_repos) if external_repos else {},
     }

@@ -47,6 +47,9 @@ class EvalContext:
     noise_path: Optional[Path]
     bench_flags: Set[str]
     use_neural: bool
+    strict_assets: bool
+    env_mode: str
+    clean_env: bool
     variants: Tuple[Tuple[str, Tuple[str, ...]], ...]
     rime_single_ok: bool
     work_dir: Path
@@ -72,15 +75,26 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--lexicon-bin", type=Path, default=models.DEFAULT_LEXICON_BIN, help="Path to lexicon.bin")
     parser.add_argument("--models-dir", type=Path, default=models.DEFAULT_MODELS_DIR, help="Path to neural models directory (models/neural)")
     parser.add_argument("--no-neural", action="store_true", help="Disable NeuralEngine (run LexiconEngine only)")
+    parser.add_argument(
+        "--allow-lexicon-fallback",
+        action="store_true",
+        help="Allow falling back to LexiconEngine when --models-dir is missing or neural assets fail to load (disables default --strict-assets)",
+    )
     parser.add_argument("--with-no-fuzzy", action="store_true", help="Also run --no-fuzzy ablation alongside Full")
     parser.add_argument("--with-4way-fuzzy", action="store_true", help="Run 4-way fuzzy ablation (Off / Lexicon-only / Neural-only / Full) on Dim 3 Fluency")
     parser.add_argument("--with-interaction", action="store_true", help="Run real Mach XPC interaction benchmark (Dim 2C: Echo-First, Candidate Paint, Backspace cache, Burst)")
     parser.add_argument("--interaction-gap-ms", type=int, default=0, help="Inter-keystroke delay in ms for --with-interaction ANE DVFS sweep (default: 0)")
     parser.add_argument("--no-trace", action="store_true", help="Disable automatic DecodeTrace stage drop-off capture on benchmark_heldout")
     parser.add_argument("--trace-all", action="store_true", help="Capture DecodeTrace stage drop-off on all Core static datasets (benchmark_all, benchmark_heldout, benchmark_real_pain)")
-    parser.add_argument("--strict-assets", action="store_true", help="Abort if neural lexicon/rescorer fail to load instead of silently degrading (auto-enabled by --strict)")
+    parser.add_argument("--strict-assets", action="store_true", help="Abort if neural lexicon/rescorer fail to load instead of silently degrading (auto-enabled by default when neural is active unless --allow-lexicon-fallback)")
     parser.add_argument("--stream-limit", type=int, default=210, help="Candidate budget for streaming evaluation (default: 210, matching production InputSessionCoordinator)")
-    parser.add_argument("--sealed-with-env", action="store_true", help="Pass global hotwords & workspace noise into Dim 6/8 sealed runs (default: clean zero-hotword/zero-noise sealed runs)")
+    parser.add_argument(
+        "--env-mode",
+        choices=("clean", "global"),
+        default=None,
+        help="Suite-wide environment injection mode across all dimensions: 'clean' (default, zero global hotwords/noise) or 'global' (inject global hotwords & workspace noise)",
+    )
+    parser.add_argument("--sealed-with-env", action="store_true", help="[Deprecated alias for --env-mode global] Inject global hotwords & workspace noise across all dimensions")
     parser.add_argument("--with-rime", action="store_true", help="Also run Rime Single-Shot / Oracle-Seg baselines")
     parser.add_argument("--rime-bin", type=Path, default=models.DEFAULT_RIME_BIN, help="Path to rime_eval binary")
     parser.add_argument("--rime-shared", type=Path, default=models.DEFAULT_RIME_SHARED, help="Rime shared data dir")
@@ -118,7 +132,12 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--external-datasets", choices=("both", "chieng", "lfang"), default="both")
     parser.add_argument("--chieng-split", choices=("all", "strict"), default="all")
     parser.add_argument("--no-external-cn-control", action="store_true", help="Skip pure-CN control slices in Dim 9")
-    parser.add_argument("--fetch-external", action="store_true", help="Shallow-clone missing external repos into --external-cache-dir")
+    parser.add_argument("--fetch-external", action="store_true", help="Clone pinned external repos into --external-cache-dir if missing")
+    parser.add_argument(
+        "--allow-unpinned-external",
+        action="store_true",
+        help="Allow Dim 9 cached external clones at a different commit SHA or without .git metadata (recorded as unverified in fingerprint)",
+    )
 
     # Output, archival & comparison
     parser.add_argument("--strict", action="store_true", help="Exit 1 if any Hard Red-Line Gate fails")
@@ -139,10 +158,11 @@ def _run_bench(
     out_jsonl: Optional[Path],
     summary_json: Optional[Path],
     *,
-    clean_env: bool = False,
+    clean_env: Optional[bool] = None,
 ) -> Tuple[Optional[List[Dict[str, Any]]], Optional[Dict[str, Any]]]:
+    effective_clean_env = ctx.clean_env if clean_env is None else clean_env
     effective_extra: List[str] = list(extra_args)
-    if (ctx.args.strict or ctx.args.strict_assets) and "--strict-assets" in ctx.bench_flags:
+    if ctx.strict_assets and "--strict-assets" in ctx.bench_flags:
         if "--strict-assets" not in effective_extra:
             effective_extra.append("--strict-assets")
     if mode == "streaming" and "--stream-limit" in ctx.bench_flags:
@@ -155,8 +175,8 @@ def _run_bench(
         dataset_path,
         ctx.lexicon_bin_path,
         ctx.args.scheme,
-        None if clean_env else ctx.hotwords_path,
-        None if clean_env else ctx.noise_path,
+        None if effective_clean_env else ctx.hotwords_path,
+        None if effective_clean_env else ctx.noise_path,
         ctx.args.noise_mode,
         effective_extra,
         out_jsonl,
@@ -288,7 +308,7 @@ def _run_dim1_static(
             if sys_label == "MixedInput (Full)" and ds_name in trace_targets:
                 trace_p = ctx.work_dir / f"bench_{tag}_{safe_ds}_trace.json"
                 run_extra.extend(["--trace-json", str(trace_p)])
-            rows, sum_json = _run_bench(ctx, "static", ds_path, run_extra, out_p, sum_p)
+            rows, sum_json = _run_bench(ctx, "static", ds_path, run_extra, out_p, sum_p, clean_env=ctx.clean_env)
             preds = {str(r["id"]): r for r in (rows or [])}
             ds_map[sys_label] = compute_static_from_predictions(sys_label, ds_name, cases, preds, sum_json)
             if trace_p is not None and trace_p.exists():
@@ -313,7 +333,7 @@ def _run_dim2c_interaction(
     if ctx.args.interaction_gap_ms > 0 and "--gap-ms" in ctx.bench_flags:
         extra.extend(["--gap-ms", str(ctx.args.interaction_gap_ms)])
     sum_p = ctx.work_dir / "bench_full_interaction_summary.json"
-    _, sum_json = _run_bench(ctx, "interaction", ctx.args.streaming_dataset, extra, None, sum_p)
+    _, sum_json = _run_bench(ctx, "interaction", ctx.args.streaming_dataset, extra, None, sum_p, clean_env=ctx.clean_env)
     if isinstance(sum_json, dict) and sum_json.get("engine_rss_mb") is None:
         sum_json["engine_rss_mb"] = capture_engine_rss_mb()
     return sum_json
@@ -344,7 +364,7 @@ def _run_dim2_streaming(
         for sys_label, extra in ctx.variants:
             tag = "nofuzzy" if extra else "full"
             sum_p = ctx.work_dir / f"bench_{tag}_streaming_summary.json"
-            _, sum_json = _run_bench(ctx, "streaming", ctx.args.streaming_dataset, extra, None, sum_p)
+            _, sum_json = _run_bench(ctx, "streaming", ctx.args.streaming_dataset, extra, None, sum_p, clean_env=ctx.clean_env)
             if sum_json:
                 streaming_results[sys_label] = sum_json
     return streaming_results, streaming_dataset_name
@@ -393,7 +413,7 @@ def _run_dim2b_wild_streaming(
     for sys_label, extra in ctx.variants:
         tag = "nofuzzy" if extra else "full"
         sum_p = ctx.work_dir / f"bench_{tag}_wild_streaming_summary.json"
-        _, sum_json = _run_bench(ctx, "streaming", wild_stream_path, extra, None, sum_p)
+        _, sum_json = _run_bench(ctx, "streaming", wild_stream_path, extra, None, sum_p, clean_env=ctx.clean_env)
         if sum_json:
             if is_full_wild:
                 static_metric = static_results.get(wild_dataset_name, {}).get(sys_label)
@@ -401,7 +421,7 @@ def _run_dim2b_wild_streaming(
                     sum_json["kspc"] = static_metric.kspc
             else:
                 kspc_sum_p = ctx.work_dir / f"bench_{tag}_wild_streaming_static_kspc.json"
-                _, kspc_sum = _run_bench(ctx, "static", wild_stream_path, extra, None, kspc_sum_p)
+                _, kspc_sum = _run_bench(ctx, "static", wild_stream_path, extra, None, kspc_sum_p, clean_env=ctx.clean_env)
                 if kspc_sum and "kspc" in kspc_sum:
                     sum_json["kspc"] = float(kspc_sum["kspc"])
             wild_streaming_results[sys_label] = sum_json
@@ -430,7 +450,7 @@ def _run_dim3_fluency(
             tag = "nofuzzy" if extra else "full"
             out_p = ctx.work_dir / f"bench_{tag}_fluency.jsonl"
             sum_p = ctx.work_dir / f"bench_{tag}_fluency_summary.json"
-            rows, sum_json = _run_bench(ctx, "static", ctx.args.fluency_dataset, extra, out_p, sum_p)
+            rows, sum_json = _run_bench(ctx, "static", ctx.args.fluency_dataset, extra, out_p, sum_p, clean_env=ctx.clean_env)
             preds = {str(r["id"]): r for r in (rows or [])}
             m = compute_static_from_predictions(sys_label, "benchmark_fluency_v2", fl_cases, preds, sum_json)
             if extra:
@@ -445,7 +465,7 @@ def _run_dim3_fluency(
             else:
                 out_p = ctx.work_dir / "bench_4way_a_fluency.jsonl"
                 sum_p = ctx.work_dir / "bench_4way_a_fluency_summary.json"
-                rows, sum_json = _run_bench(ctx, "static", ctx.args.fluency_dataset, ["--no-fuzzy"], out_p, sum_p)
+                rows, sum_json = _run_bench(ctx, "static", ctx.args.fluency_dataset, ["--no-fuzzy"], out_p, sum_p, clean_env=ctx.clean_env)
                 preds = {str(r["id"]): r for r in (rows or [])}
                 fluency_4way["A: No-Fuzzy (Both Off)"] = compute_static_from_predictions(
                     "A: No-Fuzzy (Both Off)", "benchmark_fluency_v2", fl_cases, preds, sum_json
@@ -456,7 +476,7 @@ def _run_dim3_fluency(
             ):
                 out_p = ctx.work_dir / f"bench_{tag}_fluency.jsonl"
                 sum_p = ctx.work_dir / f"bench_{tag}_fluency_summary.json"
-                rows, sum_json = _run_bench(ctx, "static", ctx.args.fluency_dataset, [flag], out_p, sum_p)
+                rows, sum_json = _run_bench(ctx, "static", ctx.args.fluency_dataset, [flag], out_p, sum_p, clean_env=ctx.clean_env)
                 preds = {str(r["id"]): r for r in (rows or [])}
                 fluency_4way[label] = compute_static_from_predictions(
                     label, "benchmark_fluency_v2", fl_cases, preds, sum_json
@@ -471,7 +491,7 @@ def _run_dim4_sessions(ctx: EvalContext, dataset_coverage: List[Dict[str, Any]])
         return None
     sess_cases = load_jsonl(ctx.args.sessions_dataset)
     sum_p = ctx.work_dir / "bench_session_summary.json"
-    _, session_summary = _run_bench(ctx, "session", ctx.args.sessions_dataset, [], None, sum_p)
+    _, session_summary = _run_bench(ctx, "session", ctx.args.sessions_dataset, [], None, sum_p, clean_env=ctx.clean_env)
     sess_steps = sum(len(c.get("steps") or []) for c in sess_cases)
     sess_vol = (
         f"{sess_steps:,} steps ({session_summary.get('assertions_total', 0)} assertions)"
@@ -498,7 +518,7 @@ def _run_dim5_formatting(ctx: EvalContext, dataset_coverage: List[Dict[str, Any]
         build_coverage_entry(ctx.args.formatting_dataset.stem, "Dim 5 (Formatting)", fmt_cases, kind="formatting")
     )
     sum_p = ctx.work_dir / "bench_formatting_summary.json"
-    _, formatting_summary = _run_bench(ctx, "formatting", ctx.args.formatting_dataset, [], None, sum_p)
+    _, formatting_summary = _run_bench(ctx, "formatting", ctx.args.formatting_dataset, [], None, sum_p, clean_env=ctx.clean_env)
     return formatting_summary
 
 
@@ -509,13 +529,12 @@ def _run_dim6_sealed_ood(ctx: EvalContext, dataset_coverage: List[Dict[str, Any]
     dataset_coverage.append(
         build_coverage_entry(ctx.args.sealed_dataset.stem, "Dim 6 (Sealed OOD)", sealed_cases, kind="decoding")
     )
-    clean_sealed = not ctx.args.sealed_with_env
     sealed_overall: Dict[str, Any] = {}
     for sys_label, extra in ctx.variants:
         tag = "nofuzzy" if extra else "full"
         sum_p = ctx.work_dir / f"bench_{tag}_sealed_summary.json"
         _, sum_json = _run_bench(
-            ctx, "static", ctx.args.sealed_dataset, [*extra, "--sealed"], None, sum_p, clean_env=clean_sealed
+            ctx, "static", ctx.args.sealed_dataset, [*extra, "--sealed"], None, sum_p, clean_env=ctx.clean_env
         )
         if sum_json:
             sealed_overall[sys_label] = sum_json
@@ -528,7 +547,7 @@ def _run_dim6_sealed_ood(ctx: EvalContext, dataset_coverage: List[Dict[str, Any]
         dom_path = ctx.work_dir / f"sealed_dom_{dom}.jsonl"
         dom_path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in dom_rows) + "\n", encoding="utf-8")
         dom_sum_p = ctx.work_dir / f"sealed_dom_{dom}_summary.json"
-        _, dom_sum = _run_bench(ctx, "static", dom_path, ["--sealed"], None, dom_sum_p, clean_env=clean_sealed)
+        _, dom_sum = _run_bench(ctx, "static", dom_path, ["--sealed"], None, dom_sum_p, clean_env=ctx.clean_env)
         if dom_sum:
             sealed_by_domain[dom] = dom_sum
     return {"dataset": ctx.args.sealed_dataset.stem, "overall": sealed_overall, "by_domain": sealed_by_domain}
@@ -557,7 +576,7 @@ def _run_dim7_wild_noisy(ctx: EvalContext, dataset_coverage: List[Dict[str, Any]
     for sys_label, extra in (("no_fuzzy", ["--no-fuzzy"]), ("full", [])):
         out_p = ctx.work_dir / f"bench_{sys_label}_wild_noisy.jsonl"
         sum_p = ctx.work_dir / f"bench_{sys_label}_wild_noisy_sum.json"
-        rows, _ = _run_bench(ctx, "static", noisy_path, extra, out_p, sum_p)
+        rows, _ = _run_bench(ctx, "static", noisy_path, extra, out_p, sum_p, clean_env=ctx.clean_env)
         wn_preds[sys_label] = {str(r["id"]): r for r in (rows or [])}
 
     slices_out: Dict[str, Any] = {}
@@ -623,7 +642,7 @@ def _run_dim8_paragraphs(ctx: EvalContext, dataset_coverage: List[Dict[str, Any]
         ["--sealed"],
         None,
         sum_p,
-        clean_env=not ctx.args.sealed_with_env,
+        clean_env=ctx.clean_env,
     )
     return paragraph_summary
 
@@ -648,6 +667,11 @@ def _run_dim9_external_cs(ctx: EvalContext, dataset_coverage: List[Dict[str, Any
         include_cn_control=not ctx.args.no_external_cn_control,
         fetch=ctx.args.fetch_external,
         with_no_fuzzy=ctx.args.with_no_fuzzy,
+        strict_assets=ctx.strict_assets and ("--strict-assets" in ctx.bench_flags),
+        hotwords_path=None if ctx.clean_env else ctx.hotwords_path,
+        noise_path=None if ctx.clean_env else ctx.noise_path,
+        noise_mode=ctx.args.noise_mode,
+        allow_unpinned_external=ctx.args.allow_unpinned_external,
     )
     for st in result.get("conversion_stats") or []:
         n_cases = int(st.get("cases", st.get("converted", 0)))
@@ -703,9 +727,37 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     bench_flags = inspect_supported_flags(args.bench_bin)
     use_neural = not args.no_neural
-    models_dir: Optional[Path] = args.models_dir if (use_neural and args.models_dir.exists()) else None
-    neural_active = (models_dir is not None) and ("--models-dir" in bench_flags)
+    if use_neural and not args.models_dir.exists():
+        if not args.allow_lexicon_fallback:
+            print(
+                f"Error: neural models directory not found at {args.models_dir}. "
+                "Pass --no-neural to run LexiconEngine explicitly, or --allow-lexicon-fallback to permit fallback.",
+                file=sys.stderr,
+            )
+            return 2
+        models_dir: Optional[Path] = None
+    else:
+        models_dir = args.models_dir if use_neural else None
+
+    effective_use_neural = bool(use_neural and models_dir is not None)
+    neural_active = effective_use_neural and ("--models-dir" in bench_flags)
+    strict_assets_enabled = bool(
+        args.strict or args.strict_assets or (use_neural and not args.allow_lexicon_fallback)
+    )
     enforce_lexicon_latency_gate = not neural_active
+
+    if args.sealed_with_env:
+        print(
+            "Warning: --sealed-with-env is deprecated; use --env-mode global instead.",
+            file=sys.stderr,
+        )
+    if args.env_mode is not None:
+        env_mode = args.env_mode
+    elif args.sealed_with_env:
+        env_mode = "global"
+    else:
+        env_mode = "clean"
+    clean_env = env_mode == "clean"
 
     variants: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
         (("MixedInput (No-Fuzzy)", ("--no-fuzzy",)), ("MixedInput (Full)", ()))
@@ -749,7 +801,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             hotwords_path=hotwords_path,
             noise_path=noise_path,
             bench_flags=bench_flags,
-            use_neural=use_neural,
+            use_neural=effective_use_neural,
+            strict_assets=strict_assets_enabled,
+            env_mode=env_mode,
+            clean_env=clean_env,
             variants=variants,
             rime_single_ok=rime_single_ok,
             work_dir=Path(tmp_str),
@@ -879,13 +934,33 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ds_label = str(row["dataset"])
         if hw_cnt > 0:
             per_case_hw_by_ds[ds_label] = max(per_case_hw_by_ds.get(ds_label, 0), hw_cnt)
+    effective_hotwords_path = None if clean_env else hotwords_path
+    effective_noise_path = None if clean_env else noise_path
     hotwords_audit = {
-        "global_hotwords_enabled": hotwords_path is not None,
-        "global_hotwords_path": str(hotwords_path) if hotwords_path is not None else None,
+        "global_hotwords_enabled": effective_hotwords_path is not None,
+        "global_hotwords_path": str(effective_hotwords_path) if effective_hotwords_path is not None else None,
         "per_case_hotwords_applied": False,
         "per_case_hotwords_cases_total": sum(per_case_hw_by_ds.values()),
         "per_case_hotwords_by_dataset": per_case_hw_by_ds,
     }
+    dimension_env_modes = {
+        "dim1_static": env_mode,
+        "dim2_streaming": env_mode,
+        "dim2b_wild_streaming": env_mode,
+        "dim2c_interaction": env_mode,
+        "dim3_fluency": env_mode,
+        "dim4_sessions": env_mode,
+        "dim5_formatting": env_mode,
+        "dim6_sealed_ood": env_mode,
+        "dim7_wild_noisy": env_mode,
+        "dim8_paragraphs": env_mode,
+        "dim9_external_cs": env_mode,
+    }
+    external_repos_fp = (
+        external_cs_summary.get("external_repos")
+        if isinstance(external_cs_summary, dict)
+        else None
+    )
 
     fingerprint = collect_fingerprint(
         repo_root=BENCH_ROOT,
@@ -893,28 +968,33 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         lexicon_bin_path=lexicon_bin_path,
         scheme_path=args.scheme,
         models_dir=models_dir,
-        hotwords_path=hotwords_path,
-        noise_path=noise_path,
+        hotwords_path=effective_hotwords_path,
+        noise_path=effective_noise_path,
         datasets=fp_datasets,
         config={
             "profile": args.profile,
             "neural_enabled": neural_active,
+            "allow_lexicon_fallback": bool(args.allow_lexicon_fallback),
             "strict": bool(args.strict),
-            "strict_assets": bool(args.strict or args.strict_assets),
+            "strict_assets": strict_assets_enabled,
+            "env_mode": env_mode,
+            "dimension_env_modes": dimension_env_modes,
             "noise_mode": args.noise_mode,
-            "hotwords_enabled": hotwords_path is not None,
-            "workspace_noise_enabled": noise_path is not None,
+            "hotwords_enabled": effective_hotwords_path is not None,
+            "workspace_noise_enabled": effective_noise_path is not None,
             "per_case_hotwords_applied": False,
-            "sealed_clean_env": not args.sealed_with_env,
+            "sealed_clean_env": clean_env,
             "stream_limit": args.stream_limit,
             "with_no_fuzzy": bool(args.with_no_fuzzy),
             "with_4way_fuzzy": bool(args.with_4way_fuzzy),
             "with_interaction": bool(args.with_interaction),
             "interaction_gap_ms": int(args.interaction_gap_ms) if args.with_interaction else None,
             "wild_noisy_seed": args.wild_noisy_seed if run_lockbox else None,
+            "allow_unpinned_external": bool(args.allow_unpinned_external),
         },
         engine_diagnostics=engine_diagnostics,
         hotwords_audit=hotwords_audit,
+        external_repos=external_repos_fp,
     )
 
     payload = build_json_payload(

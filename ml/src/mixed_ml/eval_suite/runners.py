@@ -56,14 +56,14 @@ def run_mixed_bench(
     if mode != "formatting":
         if hotwords_path and hotwords_path.exists() and "--hotwords" in supported_flags:
             cmd.extend(["--hotwords", str(hotwords_path)])
-        if (
-            use_neural
-            and models_dir is not None
-            and models_dir.exists()
-            and "--models-dir" in supported_flags
-            and "--models-dir" not in extra_args
-        ):
-            cmd.extend(["--models-dir", str(models_dir)])
+        if use_neural and "--models-dir" not in extra_args:
+            if models_dir is None or not models_dir.exists():
+                raise FileNotFoundError(
+                    f"Neural models directory not found: {models_dir}. "
+                    "Pass use_neural=False (or --no-neural) to run LexiconEngine."
+                )
+            if "--models-dir" in supported_flags:
+                cmd.extend(["--models-dir", str(models_dir)])
         if noise_path and noise_path.exists() and "--workspace-noise" in supported_flags:
             cmd.extend(["--workspace-noise", str(noise_path)])
             if "--noise-mode" in supported_flags:
