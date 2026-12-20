@@ -104,7 +104,12 @@ extension NeuralEngine {
             fbGroup.leave()
         }
 
-        let (rawBeamCands, lattice) = runDecoderAndFSAWithLattice(rawCode: rawCode, context: context.precedingText, beamSize: 20, timings: timings)
+        var lattice: DecoderLattice?
+        let rawBeamCands: [FsaCandidate] = {
+            let res = runDecoderAndFSAWithLattice(rawCode: rawCode, context: context.precedingText, beamSize: 20, timings: timings)
+            lattice = res.lattice
+            return res.candidates
+        }()
         let tWait0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
         fbGroup.wait()
         if let timings { timings.pointee.fallbackWaitNs = DispatchTime.now().uptimeNanoseconds &- tWait0 }
@@ -158,6 +163,7 @@ extension NeuralEngine {
             hasUnknownEn: cachedHasUnknownEn,
             alignWithLattice: { text in lattice?.scoreAligned(text) }
         )
+        lattice = nil
 
         guard !proposals.isEmpty else {
             return decodeViaFallback(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes, timings: nil, trace: trace, stageLabel: "lexiconFallback")

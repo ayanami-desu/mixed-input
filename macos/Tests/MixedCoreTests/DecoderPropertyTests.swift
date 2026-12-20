@@ -799,4 +799,203 @@ final class DecoderPropertyTests: XCTestCase {
         }
         XCTAssertEqual(expected.first, "秒是|false|0", "Higher score first; ties broken by text, then inCnCont=false, then pendingInit")
     }
+
+    // MARK: - Strided cn_delta MLMultiArray view
+
+    func testStridedCnDeltaViewMatchesDenseCopyAcrossPaddedAndNonUnitStrides() throws {
+        #if canImport(CoreML)
+        // 1. Float16 with padded row stride (s1 > cols, s2 == 1) and non-unit column stride (s1 > cols, s2 == 2)
+        for s2 in [1, 2] {
+            let totalRows = 5
+            let activeRows = 4
+            let cols = 16
+            let paddedStride1 = 64
+            var backing = Array(repeating: Float16(-777.0), count: totalRows * paddedStride1)
+            for t in 0..<activeRows {
+                for c in 0..<cols {
+                    backing[t * paddedStride1 + c * s2] = Float16(Double(t) * -1.25 - Double(c) * 0.125)
+                }
+            }
+            try backing.withUnsafeMutableBytes { raw in
+                let arr = try MLMultiArray(
+                    dataPointer: raw.baseAddress!,
+                    shape: [1, NSNumber(value: totalRows), NSNumber(value: cols)],
+                    dataType: .float16,
+                    strides: [
+                        NSNumber(value: totalRows * paddedStride1),
+                        NSNumber(value: paddedStride1),
+                        NSNumber(value: s2),
+                    ],
+                    deallocator: nil
+                )
+                let expected = try XCTUnwrap(NeuralEngine.copyActiveFloat16Tensor(arr, rows: activeRows, cols: cols))
+                let view = try XCTUnwrap(NeuralEngine.StridedCnDeltaView(array: arr, rows: activeRows, cols: cols))
+                let readValues: [Double]? = view.withUnsafeReader { cnDelta in
+                    var out: [Double] = []
+                    out.reserveCapacity(activeRows * cols)
+                    for t in 0..<activeRows {
+                        for c in 0..<cols {
+                            out.append(cnDelta(t, c))
+                        }
+                    }
+                    return out
+                }
+                XCTAssertEqual(
+                    readValues,
+                    expected.map(Double.init),
+                    "Strided Float16 reader (s2=\(s2)) must match copyActiveFloat16Tensor bit-for-bit"
+                )
+            }
+        }
+
+        // 2. Float32 with padded row stride (s1 > cols, s2 == 1) and non-unit column stride (s1 > cols, s2 == 2)
+        for s2 in [1, 2] {
+            let totalRows = 5
+            let activeRows = 4
+            let cols = 12
+            let paddedStride1 = 48
+            var backing = Array(repeating: Float32(-999.0), count: totalRows * paddedStride1)
+            for t in 0..<activeRows {
+                for c in 0..<cols {
+                    backing[t * paddedStride1 + c * s2] = Float32(t * 100 + c) * -0.0625
+                }
+            }
+            try backing.withUnsafeMutableBytes { raw in
+                let arr = try MLMultiArray(
+                    dataPointer: raw.baseAddress!,
+                    shape: [1, NSNumber(value: totalRows), NSNumber(value: cols)],
+                    dataType: .float32,
+                    strides: [
+                        NSNumber(value: totalRows * paddedStride1),
+                        NSNumber(value: paddedStride1),
+                        NSNumber(value: s2),
+                    ],
+                    deallocator: nil
+                )
+                let expected = try XCTUnwrap(NeuralEngine.copyActiveFloat32Tensor(arr, rows: activeRows, cols: cols))
+                let view = try XCTUnwrap(NeuralEngine.StridedCnDeltaView(array: arr, rows: activeRows, cols: cols))
+                let readValues: [Double]? = view.withUnsafeReader { cnDelta in
+                    var out: [Double] = []
+                    out.reserveCapacity(activeRows * cols)
+                    for t in 0..<activeRows {
+                        for c in 0..<cols {
+                            out.append(cnDelta(t, c))
+                        }
+                    }
+                    return out
+                }
+                XCTAssertEqual(
+                    readValues,
+                    expected.map(Double.init),
+                    "Strided Float32 reader (s2=\(s2)) must match copyActiveFloat32Tensor bit-for-bit"
+                )
+            }
+        }
+        #endif
+    }
+
+    func testStridedCnDeltaViewRejectsMalformedTensors() throws {
+        #if canImport(CoreML)
+        // 1. Invalid rank (2D and 4D)
+        let arr2D = try MLMultiArray(shape: [4, 8], dataType: .float16)
+        XCTAssertNil(NeuralEngine.StridedCnDeltaView(array: arr2D, rows: 4, cols: 8))
+
+        let arr4D = try MLMultiArray(shape: [1, 1, 4, 8], dataType: .float16)
+        XCTAssertNil(NeuralEngine.StridedCnDeltaView(array: arr4D, rows: 4, cols: 8))
+
+        // 2. Unsupported data types (.int32, .double)
+        let arrInt32 = try MLMultiArray(shape: [1, 4, 8], dataType: .int32)
+        XCTAssertNil(NeuralEngine.StridedCnDeltaView(array: arrInt32, rows: 4, cols: 8))
+
+        let arrDouble = try MLMultiArray(shape: [1, 4, 8], dataType: .double)
+        XCTAssertNil(NeuralEngine.StridedCnDeltaView(array: arrDouble, rows: 4, cols: 8))
+
+        // 3. Out-of-bounds shape or non-positive active dimensions
+        let validArr = try MLMultiArray(shape: [1, 4, 8], dataType: .float16)
+        XCTAssertNil(NeuralEngine.StridedCnDeltaView(array: validArr, rows: 5, cols: 8))
+        XCTAssertNil(NeuralEngine.StridedCnDeltaView(array: validArr, rows: 4, cols: 9))
+        XCTAssertNil(NeuralEngine.StridedCnDeltaView(array: validArr, rows: 0, cols: 8))
+        XCTAssertNil(NeuralEngine.StridedCnDeltaView(array: validArr, rows: 4, cols: 0))
+
+        // 4. Invalid non-positive column stride (s2 == 0), if CoreML permits constructing one
+        var backing = Array(repeating: Float32(0), count: 32)
+        backing.withUnsafeMutableBytes { raw in
+            if let badStrideArr = try? MLMultiArray(
+                dataPointer: raw.baseAddress!,
+                shape: [1, 4, 8],
+                dataType: .float32,
+                strides: [32, 8, 0],
+                deallocator: nil
+            ) {
+                XCTAssertNil(NeuralEngine.StridedCnDeltaView(array: badStrideArr, rows: 4, cols: 8))
+            }
+        }
+        #endif
+    }
+
+    func testStridedDecoderLatticeMatchesDenseLattice() throws {
+        #if canImport(CoreML)
+        let lowerBytes = Array("nihc".utf8)
+        let L = lowerBytes.count
+        let vocabSize = 16
+        let paddedStride1 = 32
+        let modeBuf = Array(repeating: Float32(-0.5), count: L * 6)
+        let spaceBuf = Array(repeating: Float32(-0.2), count: L * 2)
+        let tokToID: [Character: Int32] = ["你": 5, "好": 11]
+        let spNI: UInt16 = (UInt16(UInt8(ascii: "n")) << 8) | UInt16(UInt8(ascii: "i"))
+        let spHC: UInt16 = (UInt16(UInt8(ascii: "h")) << 8) | UInt16(UInt8(ascii: "c"))
+
+        var backing16 = Array(repeating: Float16(-99.0), count: L * paddedStride1)
+        backing16[1 * paddedStride1 + 5] = Float16(-0.375)
+        backing16[3 * paddedStride1 + 11] = Float16(-0.625)
+
+        try backing16.withUnsafeMutableBytes { raw in
+            let arr = try MLMultiArray(
+                dataPointer: raw.baseAddress!,
+                shape: [1, NSNumber(value: L), NSNumber(value: vocabSize)],
+                dataType: .float16,
+                strides: [NSNumber(value: L * paddedStride1), NSNumber(value: paddedStride1), 1],
+                deallocator: nil
+            )
+            let denseFP16 = try XCTUnwrap(NeuralEngine.copyActiveFloat16Tensor(arr, rows: L, cols: vocabSize))
+            let cnView = try XCTUnwrap(NeuralEngine.StridedCnDeltaView(array: arr, rows: L, cols: vocabSize))
+
+            let stridedLattice = DecoderLattice(
+                lowerBytes: lowerBytes,
+                modeBuf: modeBuf,
+                spaceBuf: spaceBuf,
+                cnDeltaView: cnView,
+                vocabSize: vocabSize,
+                tokToID: tokToID,
+                idToFirstScalar: Array(repeating: 0, count: vocabSize),
+                spToIDsByKey: [spNI: [5], spHC: [11]],
+                initToIDs: [UInt8(ascii: "n"): [5], UInt8(ascii: "h"): [11]],
+                softNeighborsByKey: [:],
+                decoderLexicon: nil,
+                defaultBgLP: -8.5
+            )
+            let denseLattice = DecoderLattice(
+                lowerBytes: lowerBytes,
+                modeBuf: modeBuf,
+                spaceBuf: spaceBuf,
+                cnIsFP16: true,
+                cnFP16Buf: denseFP16,
+                cnFP32Buf: [],
+                vocabSize: vocabSize,
+                tokToID: tokToID,
+                idToFirstScalar: Array(repeating: 0, count: vocabSize),
+                spToIDsByKey: [spNI: [5], spHC: [11]],
+                initToIDs: [UInt8(ascii: "n"): [5], UInt8(ascii: "h"): [11]],
+                softNeighborsByKey: [:],
+                decoderLexicon: nil,
+                defaultBgLP: -8.5
+            )
+
+            let stridedScore = try XCTUnwrap(stridedLattice.scoreExact("你好"))
+            let denseScore = try XCTUnwrap(denseLattice.scoreExact("你好"))
+            XCTAssertEqual(stridedScore.score, denseScore.score, accuracy: 1e-12)
+            XCTAssertEqual(stridedScore.lexScore, denseScore.lexScore, accuracy: 1e-12)
+        }
+        #endif
+    }
 }
