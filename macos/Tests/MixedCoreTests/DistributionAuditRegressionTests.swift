@@ -102,6 +102,7 @@ final class DistributionAuditRegressionTests: XCTestCase {
             gate.signal()
             gate.signal()
             XCTAssertEqual(spaceResp.commits, [CommitTextAction(text: "ni")])
+            driver.host.drainLearningQueue()
             XCTAssertTrue(engine.recordedFeedbacks.isEmpty, "Fallback-only commit must never record feedback into UserMemory")
         }
     }

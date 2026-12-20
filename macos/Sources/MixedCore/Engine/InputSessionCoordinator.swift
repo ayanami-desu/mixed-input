@@ -95,10 +95,29 @@ public struct CandidatePresentationState: Sendable, Equatable {
 /// learning undo, and friction logging — can be hot-updated via
 /// `hot_update_engine.sh` without restarting the thin `MixedInputApp` IMK shell.
 public final class InputSessionHost: @unchecked Sendable {
-    struct FeedbackRecord {
+    struct FeedbackRecord: Sendable {
         let rawCode: String
         let chosenText: String
         let skippedTopTexts: [String]
+    }
+
+    enum DeferredLearningAction: Sendable {
+        case recordSelections(
+            records: [FeedbackRecord],
+            precedingText: String,
+            appPrior: AppLanguagePrior
+        )
+        case revertSelections(
+            records: [FeedbackRecord],
+            precedingText: String,
+            appPrior: AppLanguagePrior
+        )
+        case forgetSelection(
+            rawCode: String,
+            selectedText: String,
+            fallbackEngine: (any InputEngine)?
+        )
+        case prewarmContext(precedingText: String)
     }
 
     struct LearnedCommitState {
@@ -298,6 +317,7 @@ public final class InputSessionHost: @unchecked Sendable {
         var barrierWaited: Bool = false
         var barrierWaitNs: UInt64 = 0
         var barrierTimedOut: Bool = false
+        var deferredLearningActions: [DeferredLearningAction] = []
     }
 
     public enum DecodeLengthBucket: String, CaseIterable, Hashable, Sendable {
@@ -342,6 +362,7 @@ public final class InputSessionHost: @unchecked Sendable {
 
     let lock = NSLock()
     let decodeQueue = DispatchQueue(label: "io.mixedinput.engine.decode", qos: .userInteractive)
+    let learningQueue = DispatchQueue(label: "io.mixedinput.engine.learning", qos: .userInitiated)
     var sessions: [String: SessionState] = [:]
     var activeGenerationBySession: [String: UInt64] = [:]
     var adaptiveDecodeStatsByBucket: [DecodeLengthBucket: AdaptiveDecodeBucketStats] = [:]
@@ -497,11 +518,19 @@ public final class InputSessionHost: @unchecked Sendable {
                 return .staleDropped(generation: event.generation, sequence: event.sequence)
             }
             if barrierTimedOut {
-                applyBarrierTimeoutFallbackLocked(
-                    state: &refreshedState,
+                guard let fallbackState = applyBarrierTimeoutFallbackResolvingLock(
+                    sessionID: event.sessionID,
+                    generation: event.generation,
+                    sequence: event.sequence,
+                    state: refreshedState,
                     timedOutJob: job,
-                    fallbackContext: event.context
-                )
+                    fallbackContext: event.context,
+                    signpostName: "EngineHandleKeyEvent",
+                    spState: spState
+                ) else {
+                    return .staleDropped(generation: event.generation, sequence: event.sequence)
+                }
+                refreshedState = fallbackState
             }
             state = refreshedState
         }
@@ -588,7 +617,7 @@ public final class InputSessionHost: @unchecked Sendable {
             applyPassThroughLocked(event: event, state: &state, builder: &builder)
 
         case .deleteHighlightedCandidate:
-            if forgetHighlightedCandidateLocked(state: &state, fallbackContext: event.context) {
+            if forgetHighlightedCandidateLocked(state: &state, fallbackContext: event.context, builder: &builder) {
                 pendingSyncDecode = .refreshCandidates(fallbackContext: event.context)
             }
             builder.consumed = true
@@ -901,11 +930,19 @@ public final class InputSessionHost: @unchecked Sendable {
                 return .staleDropped(generation: request.generation, sequence: request.sequence)
             }
             if barrierTimedOut {
-                applyBarrierTimeoutFallbackLocked(
-                    state: &refreshedState,
+                guard let fallbackState = applyBarrierTimeoutFallbackResolvingLock(
+                    sessionID: request.sessionID,
+                    generation: request.generation,
+                    sequence: request.sequence,
+                    state: refreshedState,
                     timedOutJob: pendingJob,
-                    fallbackContext: request.context
-                )
+                    fallbackContext: request.context,
+                    signpostName: "EngineHandleCommand",
+                    spState: spState
+                ) else {
+                    return .staleDropped(generation: request.generation, sequence: request.sequence)
+                }
+                refreshedState = fallbackState
             }
             state = refreshedState
         }
@@ -975,7 +1012,9 @@ public final class InputSessionHost: @unchecked Sendable {
             generation: request.generation,
             sequence: request.sequence
         )
+        let deferredLearning = builder.deferredLearningActions
         lock.unlock()
+        dispatchDeferredLearningActions(deferredLearning)
         InteractionSignposts.end("EngineHandleCommand", spState, detail: "ok")
         return response
     }

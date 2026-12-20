@@ -270,12 +270,13 @@ extension InputSessionHost {
         builder.commits.append(CommitTextAction(text: finalOutput))
         builder.contextBufferCommands.append(.append(finalOutput))
         onCommittedWorkspaceText(finalOutput)
-        engineProvider()?.prewarmContext(ctx.appendingPrecedingText(finalOutput).precedingText)
+        builder.deferredLearningActions.append(
+            .prewarmContext(precedingText: ctx.appendingPrecedingText(finalOutput).precedingText)
+        )
 
         if recordLearning && !result.learnedSelections.isEmpty {
             var feedbackRecords: [FeedbackRecord] = []
             feedbackRecords.reserveCapacity(result.learnedSelections.count)
-            let engine = engineProvider()
 
             for (idx, learned) in result.learnedSelections.enumerated() {
                 let key = feedbackKey(rawCode: learned.rawCode, text: learned.text)
@@ -287,17 +288,18 @@ extension InputSessionHost {
                    canApplyFinalStepSkipped {
                     skipped = finalStepSkipped
                 }
-                engine?.recordSelectionWithFeedback(
-                    rawCode: learned.rawCode,
-                    chosenText: learned.text,
-                    skippedTopTexts: skipped,
-                    precedingText: ctx.precedingText,
-                    appPrior: ctx.appPrior
-                )
                 feedbackRecords.append(
                     FeedbackRecord(rawCode: learned.rawCode, chosenText: learned.text, skippedTopTexts: skipped)
                 )
             }
+
+            builder.deferredLearningActions.append(
+                .recordSelections(
+                    records: feedbackRecords,
+                    precedingText: ctx.precedingText,
+                    appPrior: ctx.appPrior
+                )
+            )
 
             let nowTs = nowProvider()
             state.lastLearnedCommit = LearnedCommitState(
@@ -352,7 +354,10 @@ extension InputSessionHost {
         return finalOutput
     }
 
-    func handlePostCommitBackspaceUndoLocked(state: inout SessionState) {
+    func handlePostCommitBackspaceUndoLocked(
+        state: inout SessionState,
+        builder: inout ResponseBuilder
+    ) {
         guard var pending = state.lastLearnedCommit else { return }
         let now = nowProvider()
         guard now - pending.timestamp <= 4.0 else {
@@ -361,16 +366,13 @@ extension InputSessionHost {
         }
         pending.deletedChars += 1
         if pending.deletedChars >= pending.committedLength {
-            let engine = engineProvider()
-            for record in pending.records {
-                engine?.revertSelectionWithFeedback(
-                    rawCode: record.rawCode,
-                    chosenText: record.chosenText,
-                    skippedTopTexts: record.skippedTopTexts,
+            builder.deferredLearningActions.append(
+                .revertSelections(
+                    records: pending.records,
                     precedingText: pending.precedingText,
                     appPrior: pending.appPrior
                 )
-            }
+            )
             if let first = pending.records.first {
                 state.recentUndoneCommit = (rawCode: first.rawCode, text: first.chosenText, timestamp: now)
             }
@@ -382,7 +384,8 @@ extension InputSessionHost {
 
     func forgetHighlightedCandidateLocked(
         state: inout SessionState,
-        fallbackContext: TypingContext?
+        fallbackContext: TypingContext?,
+        builder: inout ResponseBuilder
     ) -> Bool {
         guard state.session.isComposing, let chosen = state.normalPanel.activeCandidate else { return false }
         // Emoji suggestions are never persisted to UserMemory or its forgotten table.
@@ -401,7 +404,13 @@ extension InputSessionHost {
                 chosenRank: state.normalPanel.selectedIndex
             )
         }
-        (engineProvider() ?? lastKnownEngine)?.forgetSelection(rawCode: rawSlice, selectedText: chosen.text)
+        builder.deferredLearningActions.append(
+            .forgetSelection(
+                rawCode: rawSlice,
+                selectedText: chosen.text,
+                fallbackEngine: lastKnownEngine
+            )
+        )
         state.prefixDecodeCache.removeAll(keepingCapacity: true)
         return true
     }

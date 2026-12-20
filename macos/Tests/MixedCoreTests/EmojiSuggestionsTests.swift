@@ -126,10 +126,12 @@ final class EmojiSuggestionsTests: XCTestCase {
         XCTAssertFalse(commitResp.isComposing)
 
         // MUST NOT enter UserMemory or record skipped-top penalties
+        host.drainLearningQueue()
         XCTAssertTrue(engine.recordedFeedbacks.isEmpty, "Selecting an emoji must never write to UserMemory")
 
         // Immediate backspace after committing emoji must not trigger revertSelectionWithFeedback
         _ = sendAndAwait(driver, keyCode: 51, chars: "\u{7F}")
+        host.drainLearningQueue()
         XCTAssertTrue(engine.revertedFeedbacks.isEmpty)
     }
 
@@ -175,6 +177,7 @@ final class EmojiSuggestionsTests: XCTestCase {
             command: .selectCandidate(index: 7)
         ))
         XCTAssertEqual(selectResp.commits.map(\.text), ["费人"])
+        host.drainLearningQueue()
         XCTAssertEqual(engine.recordedFeedbacks.count, 1)
         XCTAssertFalse(engine.recordedFeedbacks[0].skippedTopTexts.contains("🔥"))
     }

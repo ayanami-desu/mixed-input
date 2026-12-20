@@ -558,6 +558,7 @@ final class EchoFirstTests: XCTestCase {
         // Must NOT commit stale "你好", must commit raw fallback "nimf", and must NOT pollute UserMemory!
         let commitResp = driver.sendKey(keyCode: 49, chars: " ")
         XCTAssertEqual(commitResp.commits.map(\.text), ["nimf"])
+        host.drainLearningQueue()
         XCTAssertTrue(engine.recordedFeedbacks.isEmpty, "Timeout fallback commit must not record learning")
     }
 
