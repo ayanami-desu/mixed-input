@@ -76,6 +76,11 @@ private struct ParagraphModeSummary: Codable {
     let p50_ms: Double
     let p95_ms: Double
     let p99_ms: Double
+    let decode_profile: String
+    let candidate_limit: Int
+    let include_prefixes: Bool
+    let include_emoji: Bool
+    let engine_diagnostics: EngineDiagnostics
     let by_domain: [String: ParagraphDomainSummary]
 }
 
@@ -110,7 +115,7 @@ func runParagraphMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
     var byDomain: [String: ParagraphDomainStats] = [:]
     var outputRows: [String] = []
 
-    let decodeLimit = max(5, opts.topK)
+    let decodeProfile = config.decodeProfile
     var sharedNeuralTemplate: NeuralEngine? = nil
 
     for line in rawText.components(separatedBy: .newlines) {
@@ -156,7 +161,12 @@ func runParagraphMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
                 workspaceCollidingTokens: config.workspaceCollidingTokens
             )
             let t0 = DispatchTime.now().uptimeNanoseconds
-            let realCands = realEngine.decode(rawCode: sent.raw_code, context: realCtx, limit: decodeLimit)
+            let realCands = config.decode(
+                engine: realEngine,
+                rawCode: sent.raw_code,
+                context: realCtx,
+                profileOverride: decodeProfile
+            ).candidates
             let t1 = DispatchTime.now().uptimeNanoseconds
             let elapsedMs = Double(t1 &- t0) / 1_000_000.0
             realLatencies.append(elapsedMs)
@@ -173,7 +183,12 @@ func runParagraphMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
                 appPrior: appPrior,
                 workspaceCollidingTokens: config.workspaceCollidingTokens
             )
-            let oracleCands = oracleEngine.decode(rawCode: sent.raw_code, context: oracleCtx, limit: decodeLimit)
+            let oracleCands = config.decode(
+                engine: oracleEngine,
+                rawCode: sent.raw_code,
+                context: oracleCtx,
+                profileOverride: decodeProfile
+            ).candidates
             let oraclePredicted = oracleCands.first?.text ?? ""
             let oracleTopTexts = oracleCands.map(\.text)
             let isOracleExact = (oraclePredicted == sent.expected)
@@ -343,6 +358,11 @@ func runParagraphMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
             p50_ms: roundTo(p50, decimals: 4),
             p95_ms: roundTo(p95, decimals: 4),
             p99_ms: roundTo(p99, decimals: 4),
+            decode_profile: decodeProfile.kind.rawValue,
+            candidate_limit: decodeProfile.candidateLimit,
+            include_prefixes: decodeProfile.includePrefixes,
+            include_emoji: decodeProfile.includeEmoji,
+            engine_diagnostics: config.makeDiagnostics(neural: sharedNeuralTemplate, profileOverride: decodeProfile),
             by_domain: domainSummaries
         )
         try writeJSONSummary(summary, to: summaryPath)

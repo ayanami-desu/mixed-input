@@ -82,6 +82,10 @@ private struct SessionSummary: Codable {
     let failures: [SessionFailureDetail]
     let post_mutation_failures: [SessionFailureDetail]
     let all_failures: [SessionFailureDetail]
+    let decode_profile: String
+    let candidate_limit: Int
+    let include_prefixes: Bool
+    let include_emoji: Bool
     let engine_diagnostics: EngineDiagnostics
 }
 
@@ -154,6 +158,7 @@ func runSessionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: S
 
     let sharedMmap = config.loadMmapLexicon(from: lexiconBinPath)
     let sharedPhoneticMap = sharedMmap.buildSingleCharPhoneticMap()
+    let decodeProfile = config.decodeProfile
     var sharedNeuralTemplate: NeuralEngine? = nil
 
     var totalScenarios = 0
@@ -277,7 +282,12 @@ func runSessionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: S
                     appPrior: parseAppPrior(step.app_prior),
                     workspaceCollidingTokens: config.workspaceCollidingTokens
                 )
-                let cands = eng.decode(rawCode: rawCode, context: ctx, limit: 15)
+                let cands = config.decode(
+                    engine: eng,
+                    rawCode: rawCode,
+                    context: ctx,
+                    profileOverride: decodeProfile
+                ).candidates
                 let top1 = cands.first?.text ?? ""
                 let top5 = Array(cands.prefix(5).map(\.text))
 
@@ -584,7 +594,7 @@ func runSessionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: S
     let effectiveLearningPassRate = effectiveLearningScenariosTotal > 0
         ? Double(effectiveLearningScenariosPassed) / Double(effectiveLearningScenariosTotal)
         : 1.0
-    let diagnostics = config.makeDiagnostics(neural: sharedNeuralTemplate)
+    let diagnostics = config.makeDiagnostics(neural: sharedNeuralTemplate, profileOverride: decodeProfile)
 
     fputs(
         String(
@@ -653,6 +663,10 @@ func runSessionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: S
             failures: opts.sealed ? [] : failures,
             post_mutation_failures: opts.sealed ? [] : postMutationFailures,
             all_failures: opts.sealed ? [] : allFailures,
+            decode_profile: decodeProfile.kind.rawValue,
+            candidate_limit: decodeProfile.candidateLimit,
+            include_prefixes: decodeProfile.includePrefixes,
+            include_emoji: decodeProfile.includeEmoji,
             engine_diagnostics: diagnostics
         )
         try writeJSONSummary(summary, to: summaryPath)

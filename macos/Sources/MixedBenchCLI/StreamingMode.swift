@@ -68,7 +68,10 @@ private struct StreamingSummary: Codable {
     let stage_dp_p50_us: Double
     let stage_prefix_p50_us: Double
     let neural_stage_timings: NeuralStageTimingsSummary?
+    let decode_profile: String
     let candidate_limit: Int
+    let include_prefixes: Bool
+    let include_emoji: Bool
     let engine_diagnostics: EngineDiagnostics
     let worst_flickers: [StreamingFlickerEvent]
 }
@@ -108,7 +111,8 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
     var dpUsSamples: [Double] = []
     var prefixUsSamples: [Double] = []
     let neuralStageCollector = NeuralStageTimingsCollector()
-    let streamLimit = max(7, opts.streamLimit)
+    let streamLimit = max(7, opts.streamLimitOverride ?? config.decodeProfile.candidateLimit)
+    let streamProfile = config.decodeProfile.withCandidateLimit(streamLimit)
     var caseOutputs: [String] = []
     var caseFlickers: [(flickers: Int, transitions: Int, firstEvent: StreamingFlickerEvent)] = []
     var memoryDirty = false
@@ -158,18 +162,18 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
         for k in stride(from: 1, through: chars.count, by: 1) {
             let prefix = String(chars[0..<k])
             let t0 = DispatchTime.now().uptimeNanoseconds
-            let cands: [Candidate]
-            let stageTimings: DecodeStageTimings
-            if let neuralEngine = activeEngine as? NeuralEngine {
-                (cands, stageTimings) = neuralEngine.decodeWithTimings(rawCode: prefix, context: ctx, limit: streamLimit, includePrefixes: true)
-                neuralStageCollector.append(stageTimings)
-            } else if let lexiconEngine = activeEngine as? LexiconEngine {
-                (cands, stageTimings) = lexiconEngine.decodeWithTimings(rawCode: prefix, context: ctx, limit: streamLimit, includePrefixes: true)
-            } else {
-                cands = activeEngine.decode(rawCode: prefix, context: ctx, limit: streamLimit, includePrefixes: true)
-                stageTimings = DecodeStageTimings()
-            }
+            let decoded = config.decode(
+                engine: activeEngine,
+                rawCode: prefix,
+                context: ctx,
+                profileOverride: streamProfile
+            )
             let t1 = DispatchTime.now().uptimeNanoseconds
+            let cands = decoded.candidates
+            let stageTimings = decoded.timings
+            if activeEngine is NeuralEngine {
+                neuralStageCollector.append(stageTimings)
+            }
             let elapsedMs = Double(t1 &- t0) / 1_000_000.0
             allLatencies.append(elapsedMs)
             dpUsSamples.append(Double(stageTimings.dpNs) / 1_000.0)
@@ -361,7 +365,7 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
     let dpP50Us = percentile(dpUsSamples.sorted(), 0.50)
     let prefixP50Us = percentile(prefixUsSamples.sorted(), 0.50)
     let neuralStages = neuralStageCollector.summarize()
-    let diagnostics = config.makeDiagnostics(neural: built.neural)
+    let diagnostics = config.makeDiagnostics(neural: built.neural, profileOverride: streamProfile)
 
     let fidelity = totalKeystrokes > 0 ? Double(preeditFidelityHits) / Double(totalKeystrokes) : 1.0
     let stability = stabilityTotal > 0 ? Double(stabilityHits) / Double(stabilityTotal) : 1.0
@@ -455,7 +459,10 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
             stage_dp_p50_us: roundTo(dpP50Us, decimals: 2),
             stage_prefix_p50_us: roundTo(prefixP50Us, decimals: 2),
             neural_stage_timings: neuralStages,
+            decode_profile: streamProfile.kind.rawValue,
             candidate_limit: streamLimit,
+            include_prefixes: streamProfile.includePrefixes,
+            include_emoji: streamProfile.includeEmoji,
             engine_diagnostics: diagnostics,
             worst_flickers: opts.sealed ? [] : Array(worst8)
         )

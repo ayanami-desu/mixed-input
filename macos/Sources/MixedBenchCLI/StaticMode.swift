@@ -79,7 +79,10 @@ private struct StaticModeSummary: Codable {
     let p99_us: Double
     let stage_dp_p50_us: Double
     let neural_stage_timings: NeuralStageTimingsSummary?
+    let decode_profile: String
     let candidate_limit: Int
+    let include_prefixes: Bool
+    let include_emoji: Bool
     let engine_diagnostics: EngineDiagnostics
     let kspc: Double
     let prefix_reach_hits: Int
@@ -110,19 +113,21 @@ private struct ExtendedCategoryStats {
 private func simulateKSPCAndActionCost(
     rawCode: String,
     expected: String,
+    initialCandidates: [Candidate],
     context: TypingContext,
     engine: any InputEngine,
+    config: BenchEngineConfig,
+    profile: BenchDecodeProfile,
     formatter: MixedTextFormatter
 ) -> ActionCostMetrics {
-    let cands63 = engine.decode(rawCode: rawCode, context: context, limit: 63, includePrefixes: true)
-    let panelExactRank = cands63.firstIndex(where: { !$0.isPartial && $0.text == expected })
+    let panelExactRank = initialCandidates.firstIndex(where: { !$0.isPartial && $0.text == expected })
     let firstPageHit = panelExactRank.map { $0 < 7 } ?? false
     let r1 = (panelExactRank == 0)
     let r2 = panelExactRank.map { $0 < 2 } ?? false
 
     var prefixRecoverable7 = firstPageHit
     if !prefixRecoverable7 {
-        for cand in cands63.prefix(7) {
+        for cand in initialCandidates.prefix(7) {
             var trial = CompositionSession()
             for ch in rawCode { trial.append(ch) }
             switch trial.select(candidate: cand, formatter: formatter) {
@@ -165,8 +170,13 @@ private func simulateKSPCAndActionCost(
         let lockedPrefix = session.lockedText(formatter: formatter)
         let stepCtx = context.appendingPrecedingText(lockedPrefix)
         let stepCands = (step == 1)
-            ? cands63
-            : engine.decode(rawCode: session.remainingRawCode, context: stepCtx, limit: 63, includePrefixes: true)
+            ? initialCandidates
+            : config.decode(
+                engine: engine,
+                rawCode: session.remainingRawCode,
+                context: stepCtx,
+                profileOverride: profile
+            ).candidates
 
         var committedMatch: (rank: Int, session: CompositionSession)? = nil
         var bestPartial: (consumed: Int, rank: Int, session: CompositionSession)? = nil
@@ -238,7 +248,7 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
     var latencies: [Double] = []
     var dpUsSamples: [Double] = []
     let neuralStageCollector = NeuralStageTimingsCollector()
-    let decodeLimit = max(14, opts.topK)
+    let decodeProfile = config.decodeProfile
     let enableTrace = (!opts.sealed && opts.traceJSONPath != nil)
     var traceOutcomeCounts: [String: Int] = [:]
     var traceStageRecallExact: [String: Int] = [:]
@@ -292,26 +302,20 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
         )
 
         let t0 = DispatchTime.now().uptimeNanoseconds
-        let cands: [Candidate]
-        let stageTimings: DecodeStageTimings
-        var caseTrace: DecodeTrace? = nil
-        if let neuralEngine = activeEngine as? NeuralEngine {
-            if enableTrace {
-                let res = neuralEngine.decodeWithTrace(rawCode: testCase.raw_code, context: ctx, limit: decodeLimit)
-                cands = res.candidates
-                stageTimings = res.timings
-                caseTrace = res.trace
-            } else {
-                (cands, stageTimings) = neuralEngine.decodeWithTimings(rawCode: testCase.raw_code, context: ctx, limit: decodeLimit)
-            }
-            neuralStageCollector.append(stageTimings)
-        } else if let lexiconEngine = activeEngine as? LexiconEngine {
-            (cands, stageTimings) = lexiconEngine.decodeWithTimings(rawCode: testCase.raw_code, context: ctx, limit: decodeLimit)
-        } else {
-            cands = activeEngine.decode(rawCode: testCase.raw_code, context: ctx, limit: decodeLimit)
-            stageTimings = DecodeStageTimings()
-        }
+        let decoded = config.decode(
+            engine: activeEngine,
+            rawCode: testCase.raw_code,
+            context: ctx,
+            profileOverride: decodeProfile,
+            captureTrace: enableTrace
+        )
         let t1 = DispatchTime.now().uptimeNanoseconds
+        let cands = decoded.candidates
+        let stageTimings = decoded.timings
+        let caseTrace = decoded.trace
+        if activeEngine is NeuralEngine {
+            neuralStageCollector.append(stageTimings)
+        }
 
         if let tr = caseTrace {
             let analysis = tr.analyze(expected: testCase.expected)
@@ -350,8 +354,11 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
         let actionCost = simulateKSPCAndActionCost(
             rawCode: testCase.raw_code,
             expected: testCase.expected,
+            initialCandidates: cands,
             context: ctx,
             engine: activeEngine,
+            config: config,
+            profile: decodeProfile,
             formatter: formatter
         )
         let caseKeys = actionCost.keystrokes
@@ -418,7 +425,7 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
                 id: testCase.id,
                 category: category,
                 predicted: topText,
-                top_candidates: topTexts,
+                top_candidates: Array(topTexts.prefix(max(14, opts.topK))),
                 latency_ms: roundTo(elapsedMs, decimals: 2),
                 exact: isExact,
                 case_insensitive_exact: isCaseInsensitiveExact,
@@ -599,7 +606,10 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
             p99_us: roundTo(p99Us, decimals: 2),
             stage_dp_p50_us: roundTo(dpP50Us, decimals: 2),
             neural_stage_timings: neuralStages,
-            candidate_limit: decodeLimit,
+            decode_profile: decodeProfile.kind.rawValue,
+            candidate_limit: decodeProfile.candidateLimit,
+            include_prefixes: decodeProfile.includePrefixes,
+            include_emoji: decodeProfile.includeEmoji,
             engine_diagnostics: diagnostics,
             kspc: roundTo(kspc, decimals: 4),
             prefix_reach_hits: prefixReachHits,

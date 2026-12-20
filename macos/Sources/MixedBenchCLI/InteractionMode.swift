@@ -723,7 +723,15 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
     let resc = LatencyStats(rescorerUsSamples)
     let activeResc = LatencyStats(activeRescorerUsSamples)
 
-    let diagnostics = config.makeDiagnostics(neural: built.neural)
+    let diagnostics = config.makeDiagnostics(
+        neural: built.neural,
+        profileOverride: BenchDecodeProfile(
+            kind: .production,
+            candidateLimit: 210,
+            includePrefixes: true,
+            includeEmoji: false
+        )
+    )
     fputs(
         String(
             format: "[MixedBenchCLI] Interaction (Real Mach XPC, limit=210, gapMs=%d, stress_enabled=%@, stress_threads=%d, stress_ane_enabled=%@): cases=%d keystrokes=%d | Handshake=%.2f ms FirstKey=%.2f ms | Echo P50=%.3f ms P95=%.3f ms P99=%.3f ms Max=%.3f ms | CandPaint P50=%.3f ms P95=%.3f ms Max=%.3f ms (Pending=%.1f%%) | BarrierWait count=%d P95=%.3f ms | >16.7ms: %d (%.2f%%) >33.3ms: %d (%.2f%%)\n",

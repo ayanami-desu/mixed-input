@@ -56,14 +56,130 @@ struct CategoryStats {
     var prefixReachTotal = 0
 }
 
+enum BenchDecodeProfileKind: String, Codable, Sendable {
+    case production
+    case raw
+}
+
+struct BenchDecodeProfile: Sendable, Equatable {
+    static let defaultProductionLimit = 210
+
+    let kind: BenchDecodeProfileKind
+    let candidateLimit: Int
+    let includePrefixes: Bool
+    let includeEmoji: Bool
+
+    static func resolve(
+        kind: BenchDecodeProfileKind = .production,
+        candidateLimitOverride: Int? = nil,
+        hasEmojiLexicon: Bool = false
+    ) -> BenchDecodeProfile {
+        let limit = max(1, candidateLimitOverride ?? Self.defaultProductionLimit)
+        let includePrefixes = (kind == .production)
+        return BenchDecodeProfile(
+            kind: kind,
+            candidateLimit: limit,
+            includePrefixes: includePrefixes,
+            includeEmoji: hasEmojiLexicon
+        )
+    }
+
+    func withCandidateLimit(_ limit: Int) -> BenchDecodeProfile {
+        BenchDecodeProfile(
+            kind: kind,
+            candidateLimit: max(1, limit),
+            includePrefixes: includePrefixes,
+            includeEmoji: includeEmoji
+        )
+    }
+}
+
+struct BenchDecodeResult {
+    let candidates: [Candidate]
+    let timings: DecodeStageTimings
+    let trace: DecodeTrace?
+}
+
+func decodeWithBenchProfile(
+    engine: any InputEngine,
+    rawCode: String,
+    context: TypingContext,
+    profile: BenchDecodeProfile,
+    emojiLexicon: EmojiLexicon? = nil,
+    captureTrace: Bool = false
+) -> BenchDecodeResult {
+    let rawCandidates: [Candidate]
+    let stageTimings: DecodeStageTimings
+    var decodeTrace: DecodeTrace? = nil
+
+    if let neuralEngine = engine as? NeuralEngine {
+        if captureTrace {
+            let res = neuralEngine.decodeWithTrace(
+                rawCode: rawCode,
+                context: context,
+                limit: profile.candidateLimit,
+                includePrefixes: profile.includePrefixes
+            )
+            rawCandidates = res.candidates
+            stageTimings = res.timings
+            decodeTrace = res.trace
+        } else {
+            (rawCandidates, stageTimings) = neuralEngine.decodeWithTimings(
+                rawCode: rawCode,
+                context: context,
+                limit: profile.candidateLimit,
+                includePrefixes: profile.includePrefixes
+            )
+        }
+    } else if let lexiconEngine = engine as? LexiconEngine {
+        (rawCandidates, stageTimings) = lexiconEngine.decodeWithTimings(
+            rawCode: rawCode,
+            context: context,
+            limit: profile.candidateLimit,
+            includePrefixes: profile.includePrefixes
+        )
+    } else {
+        rawCandidates = engine.decode(
+            rawCode: rawCode,
+            context: context,
+            limit: profile.candidateLimit,
+            includePrefixes: profile.includePrefixes
+        )
+        stageTimings = DecodeStageTimings()
+    }
+
+    let finalCandidates: [Candidate]
+    if profile.includeEmoji,
+       !rawCandidates.isEmpty,
+       let emojiLexicon,
+       !emojiLexicon.isEmpty {
+        finalCandidates = EmojiCandidateExpander.expand(
+            candidates: rawCandidates,
+            rawCode: rawCode,
+            lexicon: emojiLexicon
+        )
+    } else {
+        finalCandidates = rawCandidates
+    }
+
+    return BenchDecodeResult(
+        candidates: finalCandidates,
+        timings: stageTimings,
+        trace: decodeTrace
+    )
+}
+
 struct BenchCLIOptions {
     let lexiconBinPath: String?
     let schemePath: String?
     let datasetPath: String
     let modelsDirPath: String?
     let disableRescorer: Bool
+    let decodeProfile: BenchDecodeProfileKind
+    let candidateLimitOverride: Int?
+    let emojiLexiconPath: String?
     let topK: Int
-    let streamLimit: Int
+    let streamLimitOverride: Int?
     let gapMs: Int
     let stress: Bool
     let stressThreads: Int
@@ -82,6 +198,10 @@ struct BenchCLIOptions {
 
 struct EngineDiagnostics: Codable {
     let engine_kind: String
+    let decode_profile: String
+    let candidate_limit: Int
+    let include_prefixes: Bool
+    let include_emoji: Bool
     let enable_lexicon_fuzzy: Bool
     let enable_neural_fuzzy: Bool
     let strict_assets: Bool
@@ -238,6 +358,8 @@ struct BenchEngineConfig {
     let noiseMode: String
     let modelsDirPath: String?
     let disableRescorer: Bool
+    let decodeProfile: BenchDecodeProfile
+    let emojiLexicon: EmojiLexicon?
     let enableFuzzyTyping: Bool
     let enableNeuralFuzzy: Bool
     let strictAssets: Bool
@@ -249,6 +371,19 @@ struct BenchEngineConfig {
         if let hwPath = opts.hotwordsPath {
             hotwords = try UserHotwordsLoader.load(from: URL(fileURLWithPath: hwPath))
         }
+
+        var emojiLexicon: EmojiLexicon? = nil
+        if let emojiPath = opts.emojiLexiconPath {
+            let loaded = try EmojiLexicon.load(from: URL(fileURLWithPath: emojiPath))
+            emojiLexicon = loaded
+            fputs("[MixedBenchCLI] Loaded EmojiLexicon from \(emojiPath) (entries=\(loaded.count))\n", stderr)
+        }
+
+        let decodeProfile = BenchDecodeProfile.resolve(
+            kind: opts.decodeProfile,
+            candidateLimitOverride: opts.candidateLimitOverride,
+            hasEmojiLexicon: emojiLexicon != nil
+        )
 
         var identifiers: [String] = []
         var collidingTokens: Set<String> = []
@@ -279,6 +414,8 @@ struct BenchEngineConfig {
             noiseMode: opts.noiseMode,
             modelsDirPath: opts.modelsDirPath,
             disableRescorer: opts.disableRescorer,
+            decodeProfile: decodeProfile,
+            emojiLexicon: emojiLexicon,
             enableFuzzyTyping: opts.enableFuzzyTyping,
             enableNeuralFuzzy: opts.enableNeuralFuzzy,
             strictAssets: opts.strictAssets
@@ -362,9 +499,34 @@ struct BenchEngineConfig {
         return (neural, base, neural)
     }
 
-    func makeDiagnostics(neural: NeuralEngine?) -> EngineDiagnostics {
-        EngineDiagnostics(
+    func decode(
+        engine: any InputEngine,
+        rawCode: String,
+        context: TypingContext,
+        profileOverride: BenchDecodeProfile? = nil,
+        captureTrace: Bool = false
+    ) -> BenchDecodeResult {
+        decodeWithBenchProfile(
+            engine: engine,
+            rawCode: rawCode,
+            context: context,
+            profile: profileOverride ?? decodeProfile,
+            emojiLexicon: emojiLexicon,
+            captureTrace: captureTrace
+        )
+    }
+
+    func makeDiagnostics(
+        neural: NeuralEngine?,
+        profileOverride: BenchDecodeProfile? = nil
+    ) -> EngineDiagnostics {
+        let activeProfile = profileOverride ?? decodeProfile
+        return EngineDiagnostics(
             engine_kind: neural != nil ? "neural" : "lexicon",
+            decode_profile: activeProfile.kind.rawValue,
+            candidate_limit: activeProfile.candidateLimit,
+            include_prefixes: activeProfile.includePrefixes,
+            include_emoji: activeProfile.includeEmoji,
             enable_lexicon_fuzzy: enableFuzzyTyping,
             enable_neural_fuzzy: neural != nil ? enableNeuralFuzzy : false,
             strict_assets: strictAssets,
