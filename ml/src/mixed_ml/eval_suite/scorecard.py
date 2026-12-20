@@ -186,10 +186,10 @@ def _build_external_cs_lines(external_cs_summary: Dict[str, Any]) -> List[str]:
         lines.append("")
 
     lines.extend([
-        "### Aggregate Accuracy & Latency",
+        "### Aggregate Accuracy",
         "",
-        "| Benchmark Slice | System | N | Top-1 | CI-Top1 | Top-5 | CER | CN-Hijack FPR | P50 / P95 |",
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|",
+        "| Benchmark Slice | System | N | Top-1 | CI-Top1 | Top-5 | CER | CN-Hijack FPR |",
+        "|---|---|---:|---:|---:|---:|---:|---:|",
     ])
     for st in conv_stats:
         ds_name = str(st["name"])
@@ -206,11 +206,9 @@ def _build_external_cs_lines(external_cs_summary: Dict[str, Any]) -> List[str]:
             cn_tot = int(s.get("cn_target_total", 0))
             cn_fp = int(s.get("cn_hijack_fp", 0))
             cn_str = pct_str(cn_fp, cn_tot) if cn_tot > 0 else "-"
-            p50 = float(s.get("p50_ms", 0.0))
-            p95 = float(s.get("p95_ms", 0.0))
             lines.append(
                 f"| `{ds_name}` | `{label}` | {total:,} | {pct_str(t1, total)} | {pct_str(ci1, total)} "
-                f"| {pct_str(t5, total)} | {cer:.2f}% | {cn_str} | {p50:.3f} / {p95:.3f} ms |"
+                f"| {pct_str(t5, total)} | {cer:.2f}% | {cn_str} |"
             )
     lines.append("")
 
@@ -508,6 +506,7 @@ def build_scorecard_markdown(
     fluency_4way: Optional[Dict[str, StaticSystemMetrics]] = None,
     trace_summaries: Optional[Dict[str, Dict[str, Any]]] = None,
     interaction_summary: Optional[Dict[str, Any]] = None,
+    runtime_gates: Sequence[GateResult] = (),
 ) -> str:
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     passed_hard = sum(1 for g in hard_gates if g.passed)
@@ -560,7 +559,7 @@ def build_scorecard_markdown(
 
     if hard_gates:
         lines.extend([
-            "## Hard Red-Line Gates (Tier-1, `--strict` blocking, `MixedInput (Full)`)",
+            "## Hard Red-Line Gates (Tier-1 Accuracy, `--strict` blocking, `MixedInput (Full)`)",
             "",
             "| Gate | Threshold | Actual | Status |",
             "|---|---|---|---|",
@@ -572,7 +571,7 @@ def build_scorecard_markdown(
 
     if tracked_targets:
         lines.extend([
-            "## Tracked Health Targets (Tier-2 Quality & Tier-3 Perf, non-blocking)",
+            "## Tracked Health Targets (Tier-2 Quality, non-blocking)",
             "",
             "| Indicator | Target | Actual | Status |",
             "|---|---|---|---|",
@@ -589,8 +588,8 @@ def build_scorecard_markdown(
             lines.extend([
                 f"### Dataset: `{ds_name}`",
                 "",
-                "| System | Top-1 | CI-Top1 | Top-5 | CER | KSPC | PrefixReach@7 | CN-Hijack FPR (95% UCB) | P50 / P95 |",
-                "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+                "| System | Top-1 | CI-Top1 | Top-5 | CER | KSPC | PrefixReach@7 | CN-Hijack FPR (95% UCB) |",
+                "|---|---:|---:|---:|---:|---:|---:|---:|",
             ])
             action_rows: List[str] = []
             for sys_name in system_order:
@@ -598,7 +597,7 @@ def build_scorecard_markdown(
                 if m is None:
                     continue
                 if m.skipped_reason:
-                    lines.append(f"| `{sys_name}` | *(skipped: {esc_md(m.skipped_reason)})* | - | - | - | - | - | - | - |")
+                    lines.append(f"| `{sys_name}` | *(skipped: {esc_md(m.skipped_reason)})* | - | - | - | - | - | - |")
                     continue
                 ci_s = pct_str(m.case_insensitive_top1, m.total) if m.case_insensitive_top1 is not None else "N/A"
                 cer_s = f"{m.cer * 100.0:.2f}%" if m.cer is not None else "N/A"
@@ -615,7 +614,7 @@ def build_scorecard_markdown(
                     fpr_s = "N/A"
                 lines.append(
                     f"| `{sys_name}` | {pct_str(m.top1, m.total)} | {ci_s} | {pct_str(m.top5, m.total)} "
-                    f"| {cer_s} | {kspc_s} | {pr_s} | {fpr_s} | {m.p50_ms:.3f} / {m.p95_ms:.3f} ms |"
+                    f"| {cer_s} | {kspc_s} | {pr_s} | {fpr_s} |"
                 )
                 if m.first_page_success_rate is not None or m.mean_extra_actions is not None:
                     fp7_s = f"{m.first_page_success_rate * 100.0:.1f}%" if m.first_page_success_rate is not None else "N/A"
@@ -643,7 +642,7 @@ def build_scorecard_markdown(
                 lines.extend(_render_trace_dropoff_lines(ds_name, trace_summaries[ds_name]))
 
     # Dimension 2
-    if streaming_results or wild_streaming_results or interaction_summary:
+    if streaming_results or wild_streaming_results:
         lines.extend(["## Dimension 2 — Streaming Keystroke Replay", ""])
     if streaming_results:
         lines.extend(_render_streaming_block(
@@ -652,7 +651,6 @@ def build_scorecard_markdown(
             system_order,
             include_kspc=False,
             stability_title="4-Class Prefix Stability (Heldout Streaming)",
-            stage_title="Neural Stage Latency Breakdown",
             flicker_heading="### Worst Streaming Flickers (`MixedInput (Full)`)",
         ))
 
@@ -664,12 +662,8 @@ def build_scorecard_markdown(
             system_order,
             include_kspc=True,
             stability_title="4-Class Prefix Stability (Wild Streaming)",
-            stage_title="Wild Streaming Neural Stage Breakdown",
             flicker_heading="#### Worst Wild Streaming Flickers (`MixedInput (Full)`)",
         ))
-
-    if interaction_summary:
-        lines.extend(_render_interaction_lines(interaction_summary))
 
     # Dimension 3
     if fluency_full is not None:
@@ -740,12 +734,11 @@ def build_scorecard_markdown(
             )
             cer_s = f"{fluency_full.cer * 100.0:.2f}%" if fluency_full.cer is not None else "N/A"
             lines.extend([
-                "| Dataset | Full Top-1 | CI-Top1 | Top-5 | CER | CN-FPR | P50 / P95 |",
-                "|---|---:|---:|---:|---:|---:|---:|",
+                "| Dataset | Full Top-1 | CI-Top1 | Top-5 | CER | CN-FPR |",
+                "|---|---:|---:|---:|---:|---:|",
                 f"| `benchmark_fluency_v2` | {pct_str(fluency_full.top1, fluency_full.total)} | {ci_s} "
                 f"| {pct_str(fluency_full.top5, fluency_full.total)} | {cer_s} "
-                f"| {pct_str(fluency_full.cn_hijack_fp, fluency_full.cn_target_total)} "
-                f"| {fluency_full.p50_ms:.3f} / {fluency_full.p95_ms:.3f} ms |",
+                f"| {pct_str(fluency_full.cn_hijack_fp, fluency_full.cn_target_total)} |",
                 "",
                 "### `benchmark_fluency_v2` Category Breakdown *(pass `--with-no-fuzzy` for ablation delta)*",
                 "",
@@ -913,8 +906,8 @@ def build_scorecard_markdown(
         lines.extend([
             f"## Dimension 6 — Sealed Cross-Domain OOD Lockbox (`{sealed_ood_summary.get('dataset', 'benchmark_sealed_ood')}`, aggregate-only)",
             "",
-            "| System | Top-1 | CI-Top1 | Top-5 | CER | CN-Hijack FPR | P50 / P95 |",
-            "|---|---:|---:|---:|---:|---:|---:|",
+            "| System | Top-1 | CI-Top1 | Top-5 | CER | CN-Hijack FPR |",
+            "|---|---:|---:|---:|---:|---:|",
         ])
         for sys_name in ("MixedInput (No-Fuzzy)", "MixedInput (Full)"):
             ov = (sealed_ood_summary.get("overall") or {}).get(sys_name)
@@ -927,8 +920,7 @@ def build_scorecard_markdown(
                 f"| {pct_str(int(ov.get('case_insensitive_top1', 0)), tot)} "
                 f"| {pct_str(int(ov.get('top5', 0)), tot)} "
                 f"| {float(ov.get('cer', 0.0)) * 100.0:.2f}% "
-                f"| {pct_str(int(ov.get('cn_hijack_fp', 0)), cn_tot) if cn_tot else 'N/A'} "
-                f"| {float(ov.get('p50_ms', 0.0)):.3f} / {float(ov.get('p95_ms', 0.0)):.3f} ms |"
+                f"| {pct_str(int(ov.get('cn_hijack_fp', 0)), cn_tot) if cn_tot else 'N/A'} |"
             )
         by_dom = sealed_ood_summary.get("by_domain") or {}
         if by_dom:
@@ -995,7 +987,7 @@ def build_scorecard_markdown(
         fu_real = int(paragraph_summary.get("followup_sentence_real_top1", 0))
         fu_or = int(paragraph_summary.get("followup_sentence_oracle_top1", 0))
         lines.extend([
-            f"- Scope: **{n_p} paragraphs / {n_s} sentences** | Per-sentence P50 / P95: **{float(paragraph_summary.get('p50_ms', 0.0)):.3f} / {float(paragraph_summary.get('p95_ms', 0.0)):.3f} ms**",
+            f"- Scope: **{n_p} paragraphs / {n_s} sentences**",
             f"- First Sentence Top-1: **{pct_str(f_hit, f_tot)}** | Follow-up Sentences Top-1: Real **{pct_str(fu_real, fu_tot)}** vs Oracle **{pct_str(fu_or, fu_tot)}**",
             "",
             "| Chain | Top-1 | CI-Top1 | Top-5 | CER |",
@@ -1034,7 +1026,164 @@ def build_scorecard_markdown(
     if external_cs_summary is not None:
         lines.extend(_build_external_cs_lines(external_cs_summary))
 
+    # Dedicated Runtime Appendix (non-blocking for accuracy)
+    lines.extend(
+        _render_runtime_appendix_lines(
+            runtime_gates=runtime_gates,
+            system_order=system_order,
+            static_results=static_results,
+            streaming_results=streaming_results,
+            wild_streaming_results=wild_streaming_results,
+            streaming_dataset_name=streaming_dataset_name,
+            wild_dataset_name=wild_dataset_name,
+            fluency_full=fluency_full,
+            sealed_ood_summary=sealed_ood_summary,
+            paragraph_summary=paragraph_summary,
+            external_cs_summary=external_cs_summary,
+            interaction_summary=interaction_summary,
+        )
+    )
+
     return "\n".join(lines).rstrip() + "\n"
+
+
+def _render_runtime_appendix_lines(
+    *,
+    runtime_gates: Sequence[GateResult],
+    system_order: Sequence[str],
+    static_results: Dict[str, Dict[str, StaticSystemMetrics]],
+    streaming_results: Dict[str, Dict[str, Any]],
+    wild_streaming_results: Optional[Dict[str, Dict[str, Any]]],
+    streaming_dataset_name: str,
+    wild_dataset_name: Optional[str],
+    fluency_full: Optional[StaticSystemMetrics],
+    sealed_ood_summary: Optional[Dict[str, Any]],
+    paragraph_summary: Optional[Dict[str, Any]],
+    external_cs_summary: Optional[Dict[str, Any]],
+    interaction_summary: Optional[Dict[str, Any]],
+) -> List[str]:
+    latency_rows: List[str] = []
+
+    for ds_name, ds_results in static_results.items():
+        for sys_name in system_order:
+            m = ds_results.get(sys_name)
+            if m is None or m.skipped_reason:
+                continue
+            if m.instrumentation_active or m.p50_ms is None or m.p95_ms is None:
+                latency_rows.append(f"| Dim 1 · `{ds_name}` | `{sys_name}` | *(instrumented — omitted)* |")
+            else:
+                latency_rows.append(
+                    f"| Dim 1 · `{ds_name}` | `{sys_name}` | {m.p50_ms:.3f} / {m.p95_ms:.3f} ms |"
+                )
+
+    for label, s_map in (
+        (f"Dim 2 · Heldout Streaming (`{streaming_dataset_name}`)", streaming_results),
+        (f"Dim 2 · Wild Streaming (`{wild_dataset_name}`)", wild_streaming_results or {}),
+    ):
+        for sys_name in system_order:
+            s = s_map.get(sys_name)
+            if not s:
+                continue
+            p50, p95, p99 = _streaming_latency_ms(s)
+            latency_rows.append(
+                f"| {label} | `{sys_name}` | {p50:.3f} / {p95:.3f} / {p99:.3f} ms "
+                f"({p50 * 1000.0:.0f} / {p95 * 1000.0:.0f} / {p99 * 1000.0:.0f} us) |"
+            )
+
+    if fluency_full is not None and not fluency_full.skipped_reason:
+        if fluency_full.instrumentation_active or fluency_full.p50_ms is None or fluency_full.p95_ms is None:
+            latency_rows.append("| Dim 3 · `benchmark_fluency_v2` | `MixedInput (Full)` | *(instrumented — omitted)* |")
+        else:
+            latency_rows.append(
+                f"| Dim 3 · `benchmark_fluency_v2` | `MixedInput (Full)` | {fluency_full.p50_ms:.3f} / {fluency_full.p95_ms:.3f} ms |"
+            )
+
+    if sealed_ood_summary:
+        for sys_name in ("MixedInput (No-Fuzzy)", "MixedInput (Full)"):
+            ov = (sealed_ood_summary.get("overall") or {}).get(sys_name)
+            if not ov:
+                continue
+            if ov.get("instrumentation_active") or ov.get("p50_ms") is None or ov.get("p95_ms") is None:
+                latency_rows.append(f"| Dim 6 · `{sealed_ood_summary.get('dataset', 'benchmark_sealed_ood')}` | `{sys_name}` | *(instrumented — omitted)* |")
+            else:
+                latency_rows.append(
+                    f"| Dim 6 · `{sealed_ood_summary.get('dataset', 'benchmark_sealed_ood')}` | `{sys_name}` "
+                    f"| {float(ov['p50_ms']):.3f} / {float(ov['p95_ms']):.3f} ms |"
+                )
+
+    if paragraph_summary and paragraph_summary.get("p50_ms") is not None and paragraph_summary.get("p95_ms") is not None:
+        latency_rows.append(
+            f"| Dim 8 · `benchmark_paragraphs` | `MixedInput (Full)` "
+            f"| {float(paragraph_summary['p50_ms']):.3f} / {float(paragraph_summary['p95_ms']):.3f} ms |"
+        )
+
+    if external_cs_summary and not external_cs_summary.get("skipped_reason"):
+        conv_stats = external_cs_summary.get("conversion_stats") or []
+        results_by_ds = external_cs_summary.get("results") or {}
+        variants = external_cs_summary.get("variants") or ["MixedInput (Full)"]
+        for st in conv_stats:
+            ds_name = str(st["name"])
+            ds_res = results_by_ds.get(ds_name, {})
+            for label in variants:
+                s = ds_res.get(label)
+                if not s:
+                    continue
+                if s.get("instrumentation_active") or s.get("p50_ms") is None or s.get("p95_ms") is None:
+                    latency_rows.append(f"| Dim 9 · `{ds_name}` | `{label}` | *(instrumented — omitted)* |")
+                else:
+                    latency_rows.append(
+                        f"| Dim 9 · `{ds_name}` | `{label}` | {float(s['p50_ms']):.3f} / {float(s['p95_ms']):.3f} ms |"
+                    )
+
+    heldout_stage_lines = _render_neural_stage_timings_lines(
+        streaming_results.get("MixedInput (Full)"),
+        "Neural Stage Latency Breakdown",
+    )
+    wild_stage_lines = _render_neural_stage_timings_lines(
+        (wild_streaming_results or {}).get("MixedInput (Full)"),
+        "Wild Streaming Neural Stage Breakdown",
+    )
+    interaction_lines = _render_interaction_lines(interaction_summary) if interaction_summary else []
+
+    if not (runtime_gates or latency_rows or heldout_stage_lines or wild_stage_lines or interaction_lines):
+        return []
+
+    out: List[str] = ["## Runtime Appendix (Non-Blocking for Accuracy)", ""]
+    if runtime_gates:
+        out.extend([
+            "### Runtime Gates (`--strict-runtime`)",
+            "",
+            "| Gate | Threshold | Actual | Status |",
+            "|---|---|---|---|",
+        ])
+        for g in runtime_gates:
+            if g.level == "hard":
+                badge = "**PASS**" if g.passed else "**FAIL**"
+            else:
+                badge = "ON TARGET" if g.passed else "BELOW TARGET"
+            out.append(f"| {g.name} | `{g.rule}` | {g.actual} | {badge} |")
+        out.append("")
+
+    if latency_rows:
+        out.extend([
+            "### Decode & Streaming Latency Summary",
+            "",
+            "| Slice | System | P50 / P95 (/ P99) |",
+            "|---|---|---:|",
+            *latency_rows,
+            "",
+        ])
+
+    if heldout_stage_lines:
+        out.extend(heldout_stage_lines)
+        out.append("")
+    if wild_stage_lines:
+        out.extend(wild_stage_lines)
+        out.append("")
+    if interaction_lines:
+        out.extend(interaction_lines)
+
+    return out
 
 
 def _render_streaming_block(
@@ -1044,7 +1193,6 @@ def _render_streaming_block(
     *,
     include_kspc: bool,
     stability_title: str,
-    stage_title: str,
     flicker_heading: str,
 ) -> List[str]:
     kspc_hdr = " KSPC |" if include_kspc else ""
@@ -1052,14 +1200,13 @@ def _render_streaming_block(
     out: List[str] = [
         title,
         "",
-        f"| System | Cases | Keystrokes | Preedit Fidelity | Prefix Stability | Even→Odd Stability | Monotonicity |{kspc_hdr} KS P50 / P95 / P99 |",
-        f"|---|---:|---:|---:|---:|---:|---:|{kspc_sep}---:|",
+        f"| System | Cases | Keystrokes | Preedit Fidelity | Prefix Stability | Even→Odd Stability | Monotonicity |{kspc_hdr}",
+        f"|---|---:|---:|---:|---:|---:|---:|{kspc_sep}",
     ]
     for sys_name in system_order:
         s = results.get(sys_name)
         if not s:
             continue
-        p50, p95, p99 = _streaming_latency_ms(s)
         kspc_col = ""
         if include_kspc:
             kv = s.get("kspc")
@@ -1069,12 +1216,10 @@ def _render_streaming_block(
             f"| {pct_val(s.get('preedit_fidelity'))} "
             f"| {pct_val(s.get('prefix_stability'))} "
             f"| {pct_val(s.get('even_to_odd_stability'))} "
-            f"| {pct_val(s.get('candidate_monotonicity'))} |{kspc_col} "
-            f"{p50:.3f} / {p95:.3f} / {p99:.3f} ms ({p50 * 1000.0:.0f} / {p95 * 1000.0:.0f} / {p99 * 1000.0:.0f} us) |"
+            f"| {pct_val(s.get('candidate_monotonicity'))} |{kspc_col}"
         )
     full_stream = results.get("MixedInput (Full)")
     out.extend(_render_4class_stability_lines(results, system_order, stability_title))
-    out.extend(_render_neural_stage_timings_lines(full_stream, stage_title))
     if full_stream and full_stream.get("worst_flickers"):
         out.extend([
             "",
@@ -1127,6 +1272,7 @@ def build_json_payload(
     case_outcomes: Optional[Dict[str, Dict[str, Dict[str, Any]]]] = None,
     trace_summaries: Optional[Dict[str, Dict[str, Any]]] = None,
     interaction_summary: Optional[Dict[str, Any]] = None,
+    runtime_gates: Sequence[GateResult] = (),
 ) -> Dict[str, Any]:
     static_json: Dict[str, Dict[str, Any]] = {
         ds_name: {sys_name: _static_metric_to_dict(m) for sys_name, m in ds_map.items()}
@@ -1158,6 +1304,10 @@ def build_json_payload(
         "tracked_targets": [
             {"name": g.name, "rule": g.rule, "actual": g.actual, "passed": g.passed, "level": g.level}
             for g in tracked_targets
+        ],
+        "runtime_gates": [
+            {"name": g.name, "rule": g.rule, "actual": g.actual, "passed": g.passed, "level": g.level}
+            for g in runtime_gates
         ],
         "static": static_json,
         "streaming": streaming_results,

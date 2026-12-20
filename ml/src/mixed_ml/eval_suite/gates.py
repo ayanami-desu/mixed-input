@@ -90,10 +90,11 @@ def evaluate_gates(
     formatting_summary: Optional[Dict[str, Any]],
     enforce_lexicon_latency_gate: bool = False,
     cn_hijack_metrics: Optional[StaticSystemMetrics] = None,
-) -> Tuple[List[GateResult], List[GateResult]]:
-    """Split evaluation checks into Tier-1 hard red-line gates (--strict) and Tier-2/3 tracked targets."""
+) -> Tuple[List[GateResult], List[GateResult], List[GateResult]]:
+    """Split evaluation checks into Tier-1 accuracy hard gates (--strict), Tier-2 accuracy targets, and runtime gates (--strict-runtime)."""
     hard_gates: List[GateResult] = []
     tracked_targets: List[GateResult] = []
+    runtime_gates: List[GateResult] = []
 
     if streaming_summary is not None:
         fid_hits = int(streaming_summary.get("preedit_fidelity_hits", 0))
@@ -120,7 +121,7 @@ def evaluate_gates(
             )
         )
         ks_p50, ks_p95, ks_p99 = _streaming_latency_ms(streaming_summary)
-        tracked_targets.append(
+        runtime_gates.append(
             GateResult(
                 name="Per-Keystroke Latency P95",
                 rule="<= 8.00 ms",
@@ -130,7 +131,7 @@ def evaluate_gates(
             )
         )
         if enforce_lexicon_latency_gate:
-            hard_gates.append(
+            runtime_gates.append(
                 GateResult(
                     name="Streaming Latency (Lexicon-Only)",
                     rule="P50 <= 0.10 ms (100 us) & P95 <= 0.25 ms (250 us)",
@@ -148,11 +149,11 @@ def evaluate_gates(
             GateResult("Preedit Fidelity", "== 100.0%", "N/A (not run)", False, level="hard"),
             GateResult("Candidate Monotonicity", "== 100.0%", "N/A (not run)", False, level="hard"),
         ])
-        tracked_targets.append(
+        runtime_gates.append(
             GateResult("Per-Keystroke Latency P95", "<= 8.00 ms", "N/A (not run)", False, level="tracked")
         )
         if enforce_lexicon_latency_gate:
-            hard_gates.append(
+            runtime_gates.append(
                 GateResult(
                     name="Streaming Latency (Lexicon-Only)",
                     rule="P50 <= 0.10 ms (100 us) & P95 <= 0.25 ms (250 us)",
@@ -241,7 +242,7 @@ def evaluate_gates(
             GateResult("Session Learning / Forgetting", ">= 95.0%", "N/A (not run)", False, level="tracked")
         )
 
-    return hard_gates, tracked_targets
+    return hard_gates, tracked_targets, runtime_gates
 
 
 def pick_primary_variant(container: Any) -> Optional[Dict[str, Any]]:
@@ -272,9 +273,10 @@ def _positive_float(container: Any, key: str) -> Optional[float]:
 def evaluate_regression_gates(
     baseline: Dict[str, Any],
     current: Dict[str, Any],
-) -> List[GateResult]:
-    """Evaluate Tier-2 Quality & Tier-3 Performance relative regression gates against baseline."""
-    checks: List[GateResult] = []
+) -> Tuple[List[GateResult], List[GateResult]]:
+    """Evaluate Tier-2 Accuracy and Tier-3 Runtime relative regression gates against baseline, separated by domain."""
+    accuracy_checks: List[GateResult] = []
+    runtime_checks: List[GateResult] = []
     base_static = baseline.get("static") or {}
     curr_static = current.get("static") or {}
 
@@ -301,7 +303,7 @@ def evaluate_regression_gates(
     if top1_deltas:
         worst_ds, worst_delta = min(top1_deltas, key=lambda x: x[1])
         regressed_list = [f"{d} ({v:+.2f} pp)" for d, v in top1_deltas if v < -0.5 - 1e-9]
-        checks.append(
+        accuracy_checks.append(
             GateResult(
                 name="Tier-2: Dev Top-1 Regression",
                 rule="delta >= -0.50 pp",
@@ -324,7 +326,7 @@ def evaluate_regression_gates(
     if cer_deltas:
         worst_ds, worst_rise = max(cer_deltas, key=lambda x: x[1])
         regressed_list = [f"{d} ({v:+.2f} pp)" for d, v in cer_deltas if v > 0.2 + 1e-9]
-        checks.append(
+        accuracy_checks.append(
             GateResult(
                 name="Tier-2: CER Regression",
                 rule="delta <= +0.20 pp",
@@ -385,7 +387,7 @@ def evaluate_regression_gates(
             details.append("counts: " + ", ".join(fp_increases))
         if new_case_fps:
             details.append("new cases: " + ", ".join(new_case_fps[:5]))
-        checks.append(
+        accuracy_checks.append(
             GateResult(
                 name="Tier-2: New CN-Hijack FP",
                 rule="== 0 new FP",
@@ -422,7 +424,7 @@ def evaluate_regression_gates(
                 b_sess.get("total") == c_sess.get("total") and c_pass < b_pass
             )
             actual = f"pass_rate {b_rate * 100.0:.1f}%->{c_rate * 100.0:.1f}% ({b_pass}->{c_pass})"
-        checks.append(
+        accuracy_checks.append(
             GateResult(
                 name="Tier-2: Session Post-Mutation",
                 rule="no regression vs baseline",
@@ -432,12 +434,14 @@ def evaluate_regression_gates(
             )
         )
 
-    # 5. Tier-3 Performance: Latency P95 rise <= 10%
+    # 5. Tier-3 Performance: Latency P95 rise <= 10% (skip instrumented static runs)
     p95_changes: List[Tuple[str, float, float, float]] = []
     for ds_name, b_m, c_m in static_pairs:
-        bp95 = float(b_m.get("p95_ms") or 0.0)
-        cp95 = float(c_m.get("p95_ms") or 0.0)
-        if bp95 > 0.0 and cp95 > 0.0:
+        if b_m.get("instrumentation_active") or c_m.get("instrumentation_active"):
+            continue
+        bp95 = _positive_float(b_m, "p95_ms")
+        cp95 = _positive_float(c_m, "p95_ms")
+        if bp95 is not None and cp95 is not None:
             p95_changes.append((ds_name, bp95, cp95, (cp95 - bp95) * 100.0 / bp95))
     for skey, slabel in (("streaming", "streaming_heldout"), ("streaming_wild", "streaming_wild")):
         bs = _pick_primary_variant(baseline.get(skey))
@@ -452,7 +456,7 @@ def evaluate_regression_gates(
         regressed_p95 = [
             f"{d} ({b:.2f}->{c:.2f} ms, {pct:+.1f}%)" for d, b, c, pct in p95_changes if pct > 10.0 + 1e-9
         ]
-        checks.append(
+        runtime_checks.append(
             GateResult(
                 name="Tier-3: P95 Latency Regression",
                 rule="rise <= +10.0%",
@@ -475,7 +479,7 @@ def evaluate_regression_gates(
         rss_pct = (c_rss - b_rss) * 100.0 / b_rss
         regressed_rss = rss_pct > 10.0 + 1e-9
         rss_detail = f"{b_rss:.2f}->{c_rss:.2f} MB ({rss_pct:+.1f}%)"
-        checks.append(
+        runtime_checks.append(
             GateResult(
                 name="Tier-3: Engine RSS Memory Regression",
                 rule="rise <= +10.0%",
@@ -494,7 +498,7 @@ def evaluate_regression_gates(
         allowed_rise_ms = max(b_fk * 0.10, 1.0)
         regressed_fk = fk_delta > allowed_rise_ms + 1e-9
         fk_detail = f"{b_fk:.2f}->{c_fk:.2f} ms ({fk_delta:+.2f} ms, {fk_pct:+.1f}%)"
-        checks.append(
+        runtime_checks.append(
             GateResult(
                 name="Tier-3: Cold-Start First-Keystroke Regression",
                 rule="rise <= max(+10.0%, +1.0 ms)",
@@ -504,4 +508,4 @@ def evaluate_regression_gates(
             )
         )
 
-    return checks
+    return accuracy_checks, runtime_checks

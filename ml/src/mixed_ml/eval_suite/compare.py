@@ -62,6 +62,7 @@ def build_comparison(
 ) -> Dict[str, Any]:
     """Compare overlapping metrics between baseline and current JSON scorecard payloads."""
     rows: List[Dict[str, Any]] = []
+    runtime_rows: List[Dict[str, Any]] = []
 
     # 1. Static datasets (Dim 1)
     base_static = baseline.get("static") or {}
@@ -80,9 +81,16 @@ def build_comparison(
                 _pct(c_m.get("case_insensitive_top1"), c_m.get("total")),
             ),
             "cer": (b_m.get("cer"), c_m.get("cer")),
-            "p50_ms": (b_m.get("p50_ms"), c_m.get("p50_ms")),
-            "p95_ms": (b_m.get("p95_ms"), c_m.get("p95_ms")),
         })
+        if not (b_m.get("instrumentation_active") or c_m.get("instrumentation_active")):
+            if (b_m.get("p50_ms") is not None and c_m.get("p50_ms") is not None) or (
+                b_m.get("p95_ms") is not None and c_m.get("p95_ms") is not None
+            ):
+                runtime_rows.append({
+                    "metric": f"Dim 1 · `{ds_name}`",
+                    "p50_ms": (b_m.get("p50_ms"), c_m.get("p50_ms")),
+                    "p95_ms": (b_m.get("p95_ms"), c_m.get("p95_ms")),
+                })
         if any(
             k in b_m and k in c_m and b_m.get(k) is not None and c_m.get(k) is not None
             for k in ("first_page_success_rate", "mean_extra_actions", "catastrophic_error_rate")
@@ -113,6 +121,9 @@ def build_comparison(
             "top1_note": "stability",
             "ci_top1": (None, None),
             "cer": (None, None),
+        })
+        runtime_rows.append({
+            "metric": label,
             "p50_ms": (bp50, cp50),
             "p95_ms": (bp95, cp95),
         })
@@ -140,8 +151,6 @@ def build_comparison(
                 ),
                 "ci_top1": (None, None),
                 "cer": (None, None),
-                "p50_ms": (None, None),
-                "p95_ms": (None, None),
             })
         b_rate = float(b_sess["pass_rate"]) * 100.0 if b_sess.get("pass_rate") is not None else None
         c_rate = float(c_sess["pass_rate"]) * 100.0 if c_sess.get("pass_rate") is not None else None
@@ -150,8 +159,6 @@ def build_comparison(
             "top1": (b_rate, c_rate),
             "ci_top1": (None, None),
             "cer": (None, None),
-            "p50_ms": (None, None),
-            "p95_ms": (None, None),
         })
 
     b_fmt = baseline.get("formatting")
@@ -164,8 +171,6 @@ def build_comparison(
             "top1": (b_rate, c_rate),
             "ci_top1": (None, None),
             "cer": (None, None),
-            "p50_ms": (None, None),
-            "p95_ms": (None, None),
         })
 
     # 4. Sealed OOD (Dim 6)
@@ -180,9 +185,16 @@ def build_comparison(
                 _pct(c_ood.get("case_insensitive_top1"), c_ood.get("total")),
             ),
             "cer": (b_ood.get("cer"), c_ood.get("cer")),
-            "p50_ms": (b_ood.get("p50_ms"), c_ood.get("p50_ms")),
-            "p95_ms": (b_ood.get("p95_ms"), c_ood.get("p95_ms")),
         })
+        if not (b_ood.get("instrumentation_active") or c_ood.get("instrumentation_active")):
+            if (b_ood.get("p50_ms") is not None and c_ood.get("p50_ms") is not None) or (
+                b_ood.get("p95_ms") is not None and c_ood.get("p95_ms") is not None
+            ):
+                runtime_rows.append({
+                    "metric": "Dim 6 · `benchmark_sealed_ood`",
+                    "p50_ms": (b_ood.get("p50_ms"), c_ood.get("p50_ms")),
+                    "p95_ms": (b_ood.get("p95_ms"), c_ood.get("p95_ms")),
+                })
 
     # 5. Wild-Noisy (Dim 7)
     b_wn = ((baseline.get("wild_noisy") or {}).get("slices") or {}).get("noisy")
@@ -193,8 +205,6 @@ def build_comparison(
             "top1": (_pct(b_wn.get("full_top1"), b_wn.get("total")), _pct(c_wn.get("full_top1"), c_wn.get("total"))),
             "ci_top1": (None, None),
             "cer": (b_wn.get("full_cer"), c_wn.get("full_cer")),
-            "p50_ms": (None, None),
-            "p95_ms": (None, None),
         })
 
     # 6. Paragraphs (Dim 8)
@@ -212,9 +222,15 @@ def build_comparison(
                 _pct(c_para.get("real_ci_top1"), c_para.get("total_sentences")),
             ),
             "cer": (b_para.get("real_cer"), c_para.get("real_cer")),
-            "p50_ms": (b_para.get("p50_ms"), c_para.get("p50_ms")),
-            "p95_ms": (b_para.get("p95_ms"), c_para.get("p95_ms")),
         })
+        if (b_para.get("p50_ms") is not None and c_para.get("p50_ms") is not None) or (
+            b_para.get("p95_ms") is not None and c_para.get("p95_ms") is not None
+        ):
+            runtime_rows.append({
+                "metric": "Dim 8 · `benchmark_paragraphs` (real)",
+                "p50_ms": (b_para.get("p50_ms"), c_para.get("p50_ms")),
+                "p95_ms": (b_para.get("p95_ms"), c_para.get("p95_ms")),
+            })
 
     # 7. External CS (Dim 9)
     b_ext = (baseline.get("external_cs") or {}).get("results") or {}
@@ -232,9 +248,16 @@ def build_comparison(
                 _pct(c_m.get("case_insensitive_top1"), c_m.get("total")),
             ),
             "cer": (b_m.get("cer"), c_m.get("cer")),
-            "p50_ms": (b_m.get("p50_ms"), c_m.get("p50_ms")),
-            "p95_ms": (b_m.get("p95_ms"), c_m.get("p95_ms")),
         })
+        if not (b_m.get("instrumentation_active") or c_m.get("instrumentation_active")):
+            if (b_m.get("p50_ms") is not None and c_m.get("p50_ms") is not None) or (
+                b_m.get("p95_ms") is not None and c_m.get("p95_ms") is not None
+            ):
+                runtime_rows.append({
+                    "metric": f"Dim 9 · `{slice_name}`",
+                    "p50_ms": (b_m.get("p50_ms"), c_m.get("p50_ms")),
+                    "p95_ms": (b_m.get("p95_ms"), c_m.get("p95_ms")),
+                })
 
     # 8. Fingerprint / Asset drift checks
     fingerprint_diffs: List[str] = []
@@ -298,8 +321,8 @@ def build_comparison(
                     "regressed": regressed[:15],
                 }
 
-    reg_gates = evaluate_regression_gates(baseline, current)
-    reg_checks = [
+    accuracy_reg_gates, runtime_reg_gates = evaluate_regression_gates(baseline, current)
+    accuracy_reg_checks = [
         {
             "name": g.name,
             "rule": g.rule,
@@ -307,32 +330,96 @@ def build_comparison(
             "passed": g.passed,
             "level": g.level,
         }
-        for g in reg_gates
+        for g in accuracy_reg_gates
     ]
-    review_required = any(not g.passed for g in reg_gates)
+    runtime_reg_checks = [
+        {
+            "name": g.name,
+            "rule": g.rule,
+            "actual": g.actual,
+            "passed": g.passed,
+            "level": g.level,
+        }
+        for g in runtime_reg_gates
+    ]
+    accuracy_review_required = any(not g.passed for g in accuracy_reg_gates)
+    runtime_review_required = any(not g.passed for g in runtime_reg_gates)
 
     return {
         "baseline": baseline_label,
         "rows": rows,
+        "runtime_rows": runtime_rows,
         "action_cost_rows": action_cost_rows,
         "stability_rows": stability_rows,
-        "regression_checks": reg_checks,
-        "review_required": review_required,
+        "accuracy_regression_checks": accuracy_reg_checks,
+        "runtime_regression_checks": runtime_reg_checks,
+        "regression_checks": accuracy_reg_checks + runtime_reg_checks,
+        "accuracy_review_required": accuracy_review_required,
+        "runtime_review_required": runtime_review_required,
         "fingerprint_diffs": fingerprint_diffs,
         "case_diffs": case_diffs,
     }
 
 
 def render_comparison_markdown(comparison: Optional[Dict[str, Any]]) -> List[str]:
-    if not comparison or (not comparison.get("rows") and not comparison.get("regression_checks")):
+    if not comparison or not (
+        comparison.get("rows")
+        or comparison.get("runtime_rows")
+        or comparison.get("accuracy_regression_checks")
+        or comparison.get("runtime_regression_checks")
+        or comparison.get("regression_checks")
+    ):
         return []
+
+    acc_checks = comparison.get("accuracy_regression_checks")
+    rt_checks = comparison.get("runtime_regression_checks")
+    if acc_checks is None and rt_checks is None:
+        all_checks = comparison.get("regression_checks") or []
+        acc_checks = [c for c in all_checks if c.get("level") != "tier3_perf"]
+        rt_checks = [c for c in all_checks if c.get("level") == "tier3_perf"]
+    else:
+        acc_checks = acc_checks or []
+        rt_checks = rt_checks or []
+
+    if "accuracy_review_required" in comparison:
+        acc_review = bool(comparison["accuracy_review_required"])
+    else:
+        acc_review = any(not c.get("passed", True) for c in acc_checks)
+
+    if "runtime_review_required" in comparison:
+        rt_review = bool(comparison["runtime_review_required"])
+    else:
+        rt_review = any(not c.get("passed", True) for c in rt_checks)
+
+    runtime_rows = comparison.get("runtime_rows")
+    if runtime_rows is None:
+        runtime_rows = [
+            {"metric": r["metric"], "p50_ms": r["p50_ms"], "p95_ms": r["p95_ms"]}
+            for r in (comparison.get("rows") or [])
+            if (
+                isinstance(r.get("p50_ms"), (tuple, list))
+                and len(r["p50_ms"]) == 2
+                and (r["p50_ms"][0] is not None or r["p50_ms"][1] is not None)
+            )
+            or (
+                isinstance(r.get("p95_ms"), (tuple, list))
+                and len(r["p95_ms"]) == 2
+                and (r["p95_ms"][0] is not None or r["p95_ms"][1] is not None)
+            )
+        ]
+
     lines: List[str] = [
         f"## Delta Comparison vs Baseline (`{comparison['baseline']}`)",
         "",
     ]
-    if comparison.get("review_required"):
+    if acc_review:
         lines.append(
-            "> **REVIEW REQUIRED**: One or more Tier-2 Quality / Tier-3 Performance relative regression checks failed against baseline."
+            "> **ACCURACY REVIEW REQUIRED**: One or more Tier-2 Quality relative regression checks failed against baseline."
+        )
+        lines.append("")
+    if rt_review:
+        lines.append(
+            "> **RUNTIME NOTICE**: One or more Tier-3 Runtime performance checks shifted beyond budget against baseline (non-blocking for accuracy)."
         )
         lines.append("")
     fp_diffs = comparison.get("fingerprint_diffs") or []
@@ -340,31 +427,30 @@ def render_comparison_markdown(comparison: Optional[Dict[str, Any]]) -> List[str
         lines.append("> **Environment / Asset Changes Detected**: " + "; ".join(fp_diffs))
         lines.append("")
 
-    reg_checks = comparison.get("regression_checks") or []
-    if reg_checks:
+    if acc_checks:
         lines.extend([
-            "### Tier-2 Quality & Tier-3 Performance Regression Gates",
+            "### Tier-2 Accuracy Regression Gates",
             "",
             "| Check | Budget | Actual | Status |",
             "|---|---|---|---|",
         ])
-        for rc in reg_checks:
-            status = "**PASS**" if rc.get("passed") else "**REVIEW REQUIRED**"
+        for rc in acc_checks:
+            status = "**PASS**" if rc.get("passed") else "**ACCURACY REVIEW REQUIRED**"
             lines.append(f"| {rc['name']} | `{rc['rule']}` | {esc_md(str(rc['actual']))} | {status} |")
         lines.append("")
 
     if comparison.get("rows"):
         lines.extend([
-            "| Slice | Top-1 / Pass / Stability | CI-Top1 | CER | P50 | P95 |",
-            "|---|---:|---:|---:|---:|---:|",
+            "### Accuracy Delta",
+            "",
+            "| Slice | Top-1 / Pass / Stability | CI-Top1 | CER |",
+            "|---|---:|---:|---:|",
         ])
         for r in comparison["rows"]:
             t1 = _fmt_pct_delta(*r["top1"])
             ci1 = _fmt_pct_delta(*r["ci_top1"])
             cer = _fmt_cer_delta(*r["cer"])
-            p50 = _fmt_ms_delta(*r["p50_ms"])
-            p95 = _fmt_ms_delta(*r["p95_ms"])
-            lines.append(f"| {r['metric']} | {t1} | {ci1} | {cer} | {p50} | {p95} |")
+            lines.append(f"| {r['metric']} | {t1} | {ci1} | {cer} |")
         lines.append("")
 
     ac_rows = comparison.get("action_cost_rows") or []
@@ -427,4 +513,30 @@ def render_comparison_markdown(comparison: Optional[Dict[str, Any]]) -> List[str
                     )
                 lines.append("")
         lines.append("")
+
+    if rt_checks:
+        lines.extend([
+            "### Tier-3 Runtime Performance Notices",
+            "",
+            "| Check | Budget | Actual | Status |",
+            "|---|---|---|---|",
+        ])
+        for rc in rt_checks:
+            status = "**PASS**" if rc.get("passed") else "**RUNTIME NOTICE**"
+            lines.append(f"| {rc['name']} | `{rc['rule']}` | {esc_md(str(rc['actual']))} | {status} |")
+        lines.append("")
+
+    if runtime_rows:
+        lines.extend([
+            "### Runtime Latency Delta",
+            "",
+            "| Slice | P50 | P95 |",
+            "|---|---:|---:|",
+        ])
+        for r in runtime_rows:
+            p50 = _fmt_ms_delta(*r["p50_ms"])
+            p95 = _fmt_ms_delta(*r["p95_ms"])
+            lines.append(f"| {r['metric']} | {p50} | {p95} |")
+        lines.append("")
+
     return lines

@@ -121,7 +121,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--fetch-external", action="store_true", help="Shallow-clone missing external repos into --external-cache-dir")
 
     # Output, archival & comparison
-    parser.add_argument("--strict", action="store_true", help="Exit 1 if any Hard Red-Line Gate fails")
+    parser.add_argument("--strict", action="store_true", help="Exit 1 if any Tier-1 Accuracy Hard Red-Line Gate fails")
+    parser.add_argument("--strict-runtime", action="store_true", help="Exit 1 if any Runtime Gate fails")
     parser.add_argument("--tag", type=str, default=None, help="Optional suffix tag for auto-archived report filenames")
     parser.add_argument("--archive-dir", type=Path, default=models.DEFAULT_ARCHIVE_DIR, help="Auto-archive directory for Markdown & JSON scorecards")
     parser.add_argument("--no-archive", action="store_true", help="Disable auto-archiving to ml/artifacts/eval/")
@@ -804,7 +805,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         heldout_bench = static_results.get("benchmark_heldout", {}).get("MixedInput (Full)")
         cn_hijack_bench = static_results.get("benchmark_cn_hijack_guard", {}).get("MixedInput (Full)")
         streaming_bench = streaming_results.get("MixedInput (Full)")
-        hard_gates, tracked_targets = evaluate_gates(
+        hard_gates, tracked_targets, runtime_gates = evaluate_gates(
             heldout_bench,
             streaming_bench,
             session_summary,
@@ -813,7 +814,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             cn_hijack_metrics=cn_hijack_bench,
         )
     else:
-        hard_gates, tracked_targets = [], []
+        hard_gates, tracked_targets, runtime_gates = [], [], []
 
     all_no_fuzzy = static_results.get("benchmark_all", {}).get("MixedInput (No-Fuzzy)")
     all_full = static_results.get("benchmark_all", {}).get("MixedInput (Full)")
@@ -900,6 +901,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "profile": args.profile,
             "neural_enabled": neural_active,
             "strict": bool(args.strict),
+            "strict_runtime": bool(args.strict_runtime),
             "strict_assets": bool(args.strict or args.strict_assets),
             "noise_mode": args.noise_mode,
             "hotwords_enabled": hotwords_path is not None,
@@ -925,6 +927,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         dataset_coverage=dataset_coverage,
         hard_gates=hard_gates,
         tracked_targets=tracked_targets,
+        runtime_gates=runtime_gates,
         static_results=static_results,
         streaming_results=streaming_results,
         wild_streaming_results=wild_streaming_results,
@@ -983,6 +986,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         fluency_4way=fluency_4way,
         trace_summaries=trace_summaries or None,
         interaction_summary=interaction_summary,
+        runtime_gates=runtime_gates,
     )
 
     md_path, json_path = _resolve_output_paths(args)
@@ -999,5 +1003,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"Wrote [{args.profile}] JSON      -> {json_path}")
 
     if args.strict and any(not g.passed for g in hard_gates):
+        return 1
+    if args.strict_runtime and any(not g.passed for g in runtime_gates):
         return 1
     return 0

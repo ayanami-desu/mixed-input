@@ -71,13 +71,14 @@ private struct StaticModeSummary: Codable {
     let cer_ref_chars: Int
     let cn_target_total: Int
     let cn_hijack_fp: Int
-    let p50_ms: Double
-    let p95_ms: Double
-    let p99_ms: Double
-    let p50_us: Double
-    let p95_us: Double
-    let p99_us: Double
-    let stage_dp_p50_us: Double
+    let instrumentation_active: Bool
+    let p50_ms: Double?
+    let p95_ms: Double?
+    let p99_ms: Double?
+    let p50_us: Double?
+    let p95_us: Double?
+    let p99_us: Double?
+    let stage_dp_p50_us: Double?
     let neural_stage_timings: NeuralStageTimingsSummary?
     let candidate_limit: Int
     let engine_diagnostics: EngineDiagnostics
@@ -240,6 +241,7 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
     let neuralStageCollector = NeuralStageTimingsCollector()
     let decodeLimit = max(14, opts.topK)
     let enableTrace = (!opts.sealed && opts.traceJSONPath != nil)
+    let instrumentationActive = enableTrace
     var traceOutcomeCounts: [String: Int] = [:]
     var traceStageRecallExact: [String: Int] = [:]
     var traceStageRecallCI: [String: Int] = [:]
@@ -591,14 +593,15 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
             cer_ref_chars: totalCERRefChars,
             cn_target_total: cnTargetTotal,
             cn_hijack_fp: cnHijackFP,
-            p50_ms: roundTo(p50, decimals: 4),
-            p95_ms: roundTo(p95, decimals: 4),
-            p99_ms: roundTo(p99, decimals: 4),
-            p50_us: roundTo(p50Us, decimals: 2),
-            p95_us: roundTo(p95Us, decimals: 2),
-            p99_us: roundTo(p99Us, decimals: 2),
-            stage_dp_p50_us: roundTo(dpP50Us, decimals: 2),
-            neural_stage_timings: neuralStages,
+            instrumentation_active: instrumentationActive,
+            p50_ms: instrumentationActive ? nil : roundTo(p50, decimals: 4),
+            p95_ms: instrumentationActive ? nil : roundTo(p95, decimals: 4),
+            p99_ms: instrumentationActive ? nil : roundTo(p99, decimals: 4),
+            p50_us: instrumentationActive ? nil : roundTo(p50Us, decimals: 2),
+            p95_us: instrumentationActive ? nil : roundTo(p95Us, decimals: 2),
+            p99_us: instrumentationActive ? nil : roundTo(p99Us, decimals: 2),
+            stage_dp_p50_us: instrumentationActive ? nil : roundTo(dpP50Us, decimals: 2),
+            neural_stage_timings: instrumentationActive ? nil : neuralStages,
             candidate_limit: decodeLimit,
             engine_diagnostics: diagnostics,
             kspc: roundTo(kspc, decimals: 4),

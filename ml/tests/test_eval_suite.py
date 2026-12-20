@@ -77,19 +77,26 @@ class TestEvalSuiteContract(unittest.TestCase):
             p95_ms=9.0,
         )
 
-        hard_gates, tracked = evaluate_gates(
+        hard_gates, tracked, runtime_gates = evaluate_gates(
             heldout_ok, streaming_slow, sessions_partial, formatting_ok, enforce_lexicon_latency_gate=False
         )
         self.assertEqual(len(hard_gates), 4)
         self.assertTrue(all(g.passed for g in hard_gates))
-        self.assertEqual(len(tracked), 2)
+        self.assertEqual(len(tracked), 1)
         self.assertTrue(all(not g.passed for g in tracked))
+        self.assertEqual(len(runtime_gates), 1)
+        self.assertEqual(runtime_gates[0].name, "Per-Keystroke Latency P95")
+        self.assertFalse(runtime_gates[0].passed)
 
-        hard_lex, _ = evaluate_gates(
+        hard_lex, tracked_lex, runtime_lex = evaluate_gates(
             heldout_ok, streaming_slow, sessions_partial, formatting_ok, enforce_lexicon_latency_gate=True
         )
-        self.assertEqual(len(hard_lex), 5)
-        self.assertFalse(all(g.passed for g in hard_lex))
+        self.assertEqual(len(hard_lex), 4)
+        self.assertTrue(all(g.passed for g in hard_lex))
+        self.assertEqual(len(tracked_lex), 1)
+        self.assertEqual(len(runtime_lex), 2)
+        self.assertIn("Streaming Latency (Lexicon-Only)", {g.name for g in runtime_lex})
+        self.assertFalse(all(g.passed for g in runtime_lex))
 
     def test_run_mixed_bench_passes_models_dir_only_when_neural_enabled(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -360,8 +367,9 @@ class TestEvalSuiteContract(unittest.TestCase):
             p50_ms=7.0,
             p95_ms=9.0,
         )
-        hard, tracked = evaluate_gates(heldout_ok, streaming_ok, sessions_split, formatting_ok)
+        hard, tracked, runtime = evaluate_gates(heldout_ok, streaming_ok, sessions_split, formatting_ok)
         self.assertTrue(all(g.passed for g in hard))
+        self.assertTrue(all(g.passed for g in runtime))
         sess_target = [g for g in tracked if g.name == "Session Learning / Forgetting"][0]
         self.assertTrue(sess_target.passed)
         self.assertIn("Effective 96.0% (48/50)", sess_target.actual)
@@ -602,14 +610,19 @@ class TestEvalSuiteContract(unittest.TestCase):
             },
         }
 
-        gates = evaluate_regression_gates(base, regressed)
-        self.assertEqual(len(gates), 5)
-        self.assertTrue(all(not g.passed for g in gates))
+        acc_gates, rt_gates = evaluate_regression_gates(base, regressed)
+        self.assertEqual(len(acc_gates), 4)
+        self.assertEqual(len(rt_gates), 1)
+        self.assertTrue(all(not g.passed for g in acc_gates))
+        self.assertTrue(all(not g.passed for g in rt_gates))
         comp = build_comparison(base, regressed, baseline_label="base.json")
-        self.assertTrue(comp["review_required"])
+        self.assertTrue(comp["accuracy_review_required"])
+        self.assertTrue(comp["runtime_review_required"])
         md = "\n".join(render_comparison_markdown(comp))
-        self.assertIn("REVIEW REQUIRED", md)
-        self.assertIn("Tier-2 Quality & Tier-3 Performance Regression Gates", md)
+        self.assertIn("ACCURACY REVIEW REQUIRED", md)
+        self.assertIn("RUNTIME NOTICE", md)
+        self.assertIn("Tier-2 Accuracy Regression Gates", md)
+        self.assertIn("Tier-3 Runtime Performance Notices", md)
         self.assertIn("User Action-Cost Delta", md)
         self.assertIn("4-Class Prefix Stability Delta", md)
 
@@ -972,7 +985,9 @@ class TestEvalSuiteContract(unittest.TestCase):
         # 1. PASS case: both within +10.0% budget (and exact boundary passes)
         base = {"interaction": {"engine_rss_mb": 500.0, "first_keystroke_ms": 20.0}}
         curr_pass = {"interaction": {"engine_rss_mb": 545.0, "first_keystroke_ms": 21.8}}
-        gates_pass = {g.name: g for g in evaluate_regression_gates(base, curr_pass)}
+        acc_pass, rt_pass = evaluate_regression_gates(base, curr_pass)
+        self.assertEqual(acc_pass, [])
+        gates_pass = {g.name: g for g in rt_pass}
         self.assertIn("Tier-3: Engine RSS Memory Regression", gates_pass)
         self.assertIn("Tier-3: Cold-Start First-Keystroke Regression", gates_pass)
         self.assertTrue(gates_pass["Tier-3: Engine RSS Memory Regression"].passed)
@@ -981,7 +996,8 @@ class TestEvalSuiteContract(unittest.TestCase):
         self.assertEqual(gates_pass["Tier-3: Cold-Start First-Keystroke Regression"].level, "tier3_perf")
 
         comp_pass = build_comparison(base, curr_pass, baseline_label="base.json")
-        self.assertFalse(comp_pass["review_required"])
+        self.assertFalse(comp_pass["accuracy_review_required"])
+        self.assertFalse(comp_pass["runtime_review_required"])
         md_pass = "\n".join(render_comparison_markdown(comp_pass))
         self.assertIn("| Tier-3: Engine RSS Memory Regression | `rise <= +10.0%` | 500.00->545.00 MB (+9.0%) | **PASS** |", md_pass)
         self.assertIn(
@@ -990,31 +1006,36 @@ class TestEvalSuiteContract(unittest.TestCase):
         )
 
         curr_boundary = {"interaction": {"engine_rss_mb": 550.0, "first_keystroke_ms": 22.0}}
-        gates_boundary = {g.name: g for g in evaluate_regression_gates(base, curr_boundary)}
+        _, rt_boundary = evaluate_regression_gates(base, curr_boundary)
+        gates_boundary = {g.name: g for g in rt_boundary}
         self.assertTrue(gates_boundary["Tier-3: Engine RSS Memory Regression"].passed)
         self.assertTrue(gates_boundary["Tier-3: Cold-Start First-Keystroke Regression"].passed)
 
         # 2. Cold-start noise floor (+1.0 ms): 5.0 -> 5.8 ms (+16%, +0.8 ms) PASSES; 5.0 -> 6.5 ms (+30%, +1.5 ms) FAILS
         base_fast = {"interaction": {"engine_rss_mb": 400.0, "first_keystroke_ms": 5.0}}
         curr_jitter = {"interaction": {"engine_rss_mb": 400.0, "first_keystroke_ms": 5.8}}
-        gates_jitter = {g.name: g for g in evaluate_regression_gates(base_fast, curr_jitter)}
+        _, rt_jitter = evaluate_regression_gates(base_fast, curr_jitter)
+        gates_jitter = {g.name: g for g in rt_jitter}
         self.assertTrue(gates_jitter["Tier-3: Cold-Start First-Keystroke Regression"].passed)
 
         curr_small_regress = {"interaction": {"engine_rss_mb": 400.0, "first_keystroke_ms": 6.5}}
-        gates_small_regress = {g.name: g for g in evaluate_regression_gates(base_fast, curr_small_regress)}
+        _, rt_small_regress = evaluate_regression_gates(base_fast, curr_small_regress)
+        gates_small_regress = {g.name: g for g in rt_small_regress}
         self.assertFalse(gates_small_regress["Tier-3: Cold-Start First-Keystroke Regression"].passed)
         self.assertIn("REGRESSION:", gates_small_regress["Tier-3: Cold-Start First-Keystroke Regression"].actual)
 
-        # 3. FAIL case: both RSS (+12%) and Cold-Start (+15%) regress -> review_required & Markdown rows
+        # 3. FAIL case: both RSS (+12%) and Cold-Start (+15%) regress -> runtime_review_required only (NOT accuracy)
         curr_fail = {"interaction": {"engine_rss_mb": 560.0, "first_keystroke_ms": 23.0}}
-        gates_fail = {g.name: g for g in evaluate_regression_gates(base, curr_fail)}
+        _, rt_fail = evaluate_regression_gates(base, curr_fail)
+        gates_fail = {g.name: g for g in rt_fail}
         self.assertFalse(gates_fail["Tier-3: Engine RSS Memory Regression"].passed)
         self.assertIn("REGRESSION: 500.00->560.00 MB (+12.0%)", gates_fail["Tier-3: Engine RSS Memory Regression"].actual)
         self.assertFalse(gates_fail["Tier-3: Cold-Start First-Keystroke Regression"].passed)
         self.assertIn("REGRESSION: 20.00->23.00 ms (+3.00 ms, +15.0%)", gates_fail["Tier-3: Cold-Start First-Keystroke Regression"].actual)
 
         comp_fail = build_comparison(base, curr_fail, baseline_label="base.json")
-        self.assertTrue(comp_fail["review_required"])
+        self.assertFalse(comp_fail["accuracy_review_required"])
+        self.assertTrue(comp_fail["runtime_review_required"])
         md_fail = build_scorecard_markdown(
             hard_gates=[],
             tracked_targets=[],
@@ -1042,12 +1063,13 @@ class TestEvalSuiteContract(unittest.TestCase):
         self.assertIn("| Engine RSS (MB) | 560.00 MB |", md_fail)
         self.assertIn("| Tier-3: Engine RSS Memory Regression | `rise <= +10.0%` |", md_fail)
         self.assertIn("| Tier-3: Cold-Start First-Keystroke Regression | `rise <= max(+10.0%, +1.0 ms)` |", md_fail)
-        self.assertIn("**REVIEW REQUIRED**", md_fail)
+        self.assertIn("**RUNTIME NOTICE**", md_fail)
+        self.assertNotIn("ACCURACY REVIEW REQUIRED", md_fail)
 
         # 4. Missing / None / non-positive interaction metrics gracefully omit gates & Engine RSS row
         base_missing = {"interaction": {"engine_rss_mb": None, "first_keystroke_ms": 0.0}}
-        self.assertEqual(evaluate_regression_gates(base_missing, curr_fail), [])
-        self.assertEqual(evaluate_regression_gates({}, curr_fail), [])
+        self.assertEqual(evaluate_regression_gates(base_missing, curr_fail), ([], []))
+        self.assertEqual(evaluate_regression_gates({}, curr_fail), ([], []))
 
         md_no_rss = build_scorecard_markdown(
             hard_gates=[],
@@ -1175,6 +1197,313 @@ class TestEvalSuiteContract(unittest.TestCase):
             self.assertNotIn(sentinel_predicted, json_raw)
             self.assertNotIn(sentinel_expected, md_raw)
             self.assertNotIn(sentinel_predicted, md_raw)
+
+    def test_no_neural_strict_passes_when_lexicon_latency_slow_and_strict_runtime_blocks(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            bench_bin = tmp / "mixed-bench"
+            bench_bin.write_text("", encoding="utf-8")
+            lexicon_bin = tmp / "lexicon.bin"
+            lexicon_bin.write_text("", encoding="utf-8")
+            scheme = tmp / "xiaohe.json"
+            scheme.write_text("{}", encoding="utf-8")
+            heldout_ds = tmp / "heldout.jsonl"
+            heldout_ds.write_text('{"id":"1","raw_code":"nihc","expected":"你好"}\n', encoding="utf-8")
+            sessions_ds = tmp / "sessions.jsonl"
+            sessions_ds.write_text('{"id":"s1","steps":[]}\n', encoding="utf-8")
+            formatting_ds = tmp / "formatting.jsonl"
+            formatting_ds.write_text('{"id":"f1","expected":"a"}\n', encoding="utf-8")
+
+            def fake_subproc(cmd, **_kwargs):
+                if "--help" in cmd:
+                    return subprocess.CompletedProcess(
+                        cmd, 0, stdout="--mode --lexicon-bin --scheme --dataset --output --summary-json", stderr=""
+                    )
+                if "--output" in cmd:
+                    Path(cmd[cmd.index("--output") + 1]).write_text(
+                        json.dumps({"id": "1", "predicted": "你好", "top_candidates": ["你好"], "exact": True, "latency_ms": 1.0}) + "\n",
+                        encoding="utf-8",
+                    )
+                if "--summary-json" in cmd:
+                    sum_p = Path(cmd[cmd.index("--summary-json") + 1])
+                    mode = cmd[cmd.index("--mode") + 1]
+                    if mode == "streaming":
+                        # Exceeds lexicon-only 0.25 ms P95 budget (0.50 ms), but all accuracy gates pass
+                        payload = {
+                            "total_cases": 1,
+                            "total_keystrokes": 4,
+                            "preedit_fidelity": 1.0,
+                            "preedit_fidelity_hits": 4,
+                            "prefix_stability": 1.0,
+                            "candidate_monotonicity": 1.0,
+                            "monotonic_hits": 4,
+                            "keystroke_p50_us": 200.0,
+                            "keystroke_p95_us": 500.0,
+                            "keystroke_p99_us": 800.0,
+                        }
+                    elif mode == "session":
+                        payload = {"total": 10, "passed": 10, "pass_rate": 1.0, "categories": {}}
+                    elif mode == "formatting":
+                        payload = {"total": 10, "passed": 10, "pass_rate": 1.0, "categories": {}}
+                    else:
+                        payload = {"total": 1, "top1": 1, "top5": 1, "cn_target_total": 1, "cn_hijack_fp": 0, "p50_ms": 0.2, "p95_ms": 0.5}
+                    sum_p.write_text(json.dumps(payload), encoding="utf-8")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            base_argv = [
+                "--profile", "quick",
+                "--no-neural",
+                "--bench-bin", str(bench_bin),
+                "--lexicon-bin", str(lexicon_bin),
+                "--scheme", str(scheme),
+                "--streaming-dataset", str(heldout_ds),
+                "--fluency-dataset", str(tmp / "missing_fl.jsonl"),
+                "--sessions-dataset", str(sessions_ds),
+                "--formatting-dataset", str(formatting_ds),
+                "--no-archive",
+            ]
+            out_md = tmp / "lex.md"
+            out_json = tmp / "lex.json"
+            with mock.patch("mixed_ml.eval_suite.runners.subprocess.run", side_effect=fake_subproc), mock.patch(
+                "mixed_ml.eval_suite.models.DEFAULT_STATIC_DATASETS", [("benchmark_heldout", heldout_ds)]
+            ):
+                rc_strict = main([*base_argv, "--strict", "--output", str(out_md), "--json-output", str(out_json)])
+                rc_strict_rt = main([*base_argv, "--strict-runtime", "--output", str(tmp / "lex2.md"), "--json-output", str(tmp / "lex2.json")])
+
+            self.assertEqual(rc_strict, 0)
+            self.assertEqual(rc_strict_rt, 1)
+            payload = json.loads(out_json.read_text(encoding="utf-8"))
+            hard_names = {g["name"] for g in payload["hard_gates"]}
+            rt_names = {g["name"] for g in payload["runtime_gates"]}
+            self.assertNotIn("Streaming Latency (Lexicon-Only)", hard_names)
+            self.assertIn("Streaming Latency (Lexicon-Only)", rt_names)
+            self.assertIn("Per-Keystroke Latency P95", rt_names)
+            md_text = out_md.read_text(encoding="utf-8")
+            self.assertIn("## Runtime Appendix (Non-Blocking for Accuracy)", md_text)
+            self.assertLess(md_text.index("## Runtime Appendix"), md_text.index("Streaming Latency (Lexicon-Only)"))
+
+    def test_comparison_splits_accuracy_vs_runtime_flags_banners_tables_and_legacy_archive(self) -> None:
+        base = {
+            "static": {
+                "benchmark_heldout": {
+                    "MixedInput (Full)": {
+                        "total": 100,
+                        "top1": 80,
+                        "case_insensitive_top1": 85,
+                        "cer": 0.05,
+                        "cn_target_total": 50,
+                        "cn_hijack_fp": 0,
+                        "p50_ms": 6.0,
+                        "p95_ms": 8.0,
+                    }
+                }
+            },
+            "interaction": {"engine_rss_mb": 400.0, "first_keystroke_ms": 10.0},
+        }
+        runtime_only_regress = {
+            "static": {
+                "benchmark_heldout": {
+                    "MixedInput (Full)": {
+                        "total": 100,
+                        "top1": 80,
+                        "case_insensitive_top1": 85,
+                        "cer": 0.05,
+                        "cn_target_total": 50,
+                        "cn_hijack_fp": 0,
+                        "p50_ms": 7.5,
+                        "p95_ms": 11.0,  # +37.5% latency regression
+                    }
+                }
+            },
+            "interaction": {"engine_rss_mb": 460.0, "first_keystroke_ms": 15.0},
+        }
+
+        comp_rt = build_comparison(base, runtime_only_regress, baseline_label="old_archive.json")
+        self.assertFalse(comp_rt["accuracy_review_required"])
+        self.assertTrue(comp_rt["runtime_review_required"])
+        md_rt = "\n".join(render_comparison_markdown(comp_rt))
+        self.assertNotIn("ACCURACY REVIEW REQUIRED", md_rt)
+        self.assertIn("RUNTIME NOTICE", md_rt)
+        self.assertIn("| Slice | Top-1 / Pass / Stability | CI-Top1 | CER |", md_rt)
+        self.assertNotIn("| Slice | Top-1 / Pass / Stability | CI-Top1 | CER | P50 | P95 |", md_rt)
+        self.assertIn("### Runtime Latency Delta", md_rt)
+        self.assertIn("| Slice | P50 | P95 |", md_rt)
+
+        # Older archived comparison dict lacking split keys still renders cleanly
+        legacy_comp = {
+            "baseline": "legacy.json",
+            "rows": [
+                {
+                    "metric": "Dim 1 · `benchmark_heldout`",
+                    "top1": (80.0, 79.0),
+                    "ci_top1": (85.0, 84.0),
+                    "cer": (0.05, 0.06),
+                    "p50_ms": (6.0, 6.2),
+                    "p95_ms": (8.0, 9.5),
+                }
+            ],
+            "regression_checks": [
+                {"name": "Tier-2: Dev Top-1 Regression", "rule": "delta >= -0.50 pp", "actual": "REGRESSION", "passed": False, "level": "tier2_quality"},
+                {"name": "Tier-3: P95 Latency Regression", "rule": "rise <= +10.0%", "actual": "REGRESSION", "passed": False, "level": "tier3_perf"},
+            ],
+            "review_required": True,
+        }
+        legacy_md = "\n".join(render_comparison_markdown(legacy_comp))
+        self.assertIn("ACCURACY REVIEW REQUIRED", legacy_md)
+        self.assertIn("RUNTIME NOTICE", legacy_md)
+        self.assertIn("### Runtime Latency Delta", legacy_md)
+
+    def test_scorecard_runtime_appendix_separation_and_no_latency_in_accuracy_tables(self) -> None:
+        from mixed_ml.eval_suite import StaticSystemMetrics, build_scorecard_markdown
+        from mixed_ml.eval_suite.models import GateResult
+
+        static_m = StaticSystemMetrics(
+            system="MixedInput (Full)",
+            dataset="benchmark_heldout",
+            total=10,
+            top1=9,
+            top5=10,
+            cn_target_total=5,
+            cn_hijack_fp=0,
+            p50_ms=4.2,
+            p95_ms=6.5,
+            case_insensitive_top1=9,
+            cer=0.02,
+        )
+        streaming_m = {
+            "total_cases": 10,
+            "total_keystrokes": 40,
+            "preedit_fidelity": 1.0,
+            "prefix_stability": 0.9,
+            "even_to_odd_stability": 0.9,
+            "candidate_monotonicity": 1.0,
+            "keystroke_p50_us": 5000.0,
+            "keystroke_p95_us": 7000.0,
+            "keystroke_p99_us": 8000.0,
+            "neural_stage_timings": {
+                "stage1_ane_p50_us": 2000.0,
+                "stage1_ane_p95_us": 2800.0,
+                "stage1_beam_p50_us": 500.0,
+                "stage1_beam_p95_us": 700.0,
+                "fallback_wait_p50_us": 100.0,
+                "sanitize_merge_p50_us": 120.0,
+                "rescorer_p50_us": 2100.0,
+                "rescorer_p95_us": 3000.0,
+                "post_rank_p50_us": 80.0,
+                "post_rank_p95_us": 120.0,
+                "prefix_p50_us": 90.0,
+                "prefix_p95_us": 140.0,
+            },
+        }
+        md = build_scorecard_markdown(
+            hard_gates=[GateResult("Preedit Fidelity", "== 100.0%", "100.00%", True, level="hard")],
+            tracked_targets=[GateResult("Session Learning / Forgetting", ">= 95.0%", "96.0%", True, level="tracked")],
+            runtime_gates=[GateResult("Per-Keystroke Latency P95", "<= 8.00 ms", "P95=7.00 ms", True, level="tracked")],
+            system_order=["MixedInput (Full)"],
+            static_results={"benchmark_heldout": {"MixedInput (Full)": static_m}},
+            skipped_baselines={},
+            streaming_results={"MixedInput (Full)": streaming_m},
+            fluency_no_fuzzy=None,
+            fluency_full=static_m,
+            all_no_fuzzy=None,
+            all_full=None,
+            all_cases=[],
+            session_summary=None,
+            formatting_summary=None,
+            noise_mode="filtered",
+            sealed_ood_summary={
+                "dataset": "benchmark_sealed_ood",
+                "overall": {"MixedInput (Full)": {"total": 10, "top1": 8, "case_insensitive_top1": 8, "top5": 9, "cer": 0.04, "cn_target_total": 4, "cn_hijack_fp": 0, "p50_ms": 5.0, "p95_ms": 7.0}},
+            },
+            paragraph_summary={
+                "total_paragraphs": 2,
+                "total_sentences": 6,
+                "first_sentence_total": 2,
+                "first_sentence_real_top1": 2,
+                "followup_sentence_total": 4,
+                "followup_sentence_real_top1": 3,
+                "followup_sentence_oracle_top1": 4,
+                "real_top1": 5,
+                "real_ci_top1": 5,
+                "real_top5": 6,
+                "real_cer": 0.02,
+                "oracle_top1": 6,
+                "oracle_ci_top1": 6,
+                "oracle_top5": 6,
+                "oracle_cer": 0.0,
+                "p50_ms": 5.5,
+                "p95_ms": 8.0,
+            },
+            external_cs_summary={
+                "conversion_stats": [{"name": "lfang1_cs", "source_rows": 10, "converted": 10}],
+                "variants": ["MixedInput (Full)"],
+                "results": {
+                    "lfang1_cs": {
+                        "MixedInput (Full)": {"total": 10, "top1": 8, "case_insensitive_top1": 8, "top5": 9, "cer": 0.03, "cn_target_total": 0, "cn_hijack_fp": 0, "p50_ms": 6.0, "p95_ms": 9.0}
+                    }
+                },
+            },
+            interaction_summary={"total_cases": 1, "total_keystrokes": 4, "cold_handshake_ms": 10.0, "first_keystroke_ms": 8.0},
+        )
+
+        appendix_idx = md.index("## Runtime Appendix (Non-Blocking for Accuracy)")
+        accuracy_part = md[:appendix_idx]
+        runtime_part = md[appendix_idx:]
+
+        self.assertNotIn("P50 / P95", accuracy_part)
+        self.assertNotIn("KS P50 / P95 / P99", accuracy_part)
+        self.assertNotIn("Real Mach XPC Interaction Benchmark", accuracy_part)
+        self.assertNotIn("Neural Stage Latency Breakdown", accuracy_part)
+        self.assertIn("Real Mach XPC Interaction Benchmark", runtime_part)
+        self.assertIn("Neural Stage Latency Breakdown", runtime_part)
+        self.assertIn("Per-Keystroke Latency P95", runtime_part)
+        self.assertIn("Decode & Streaming Latency Summary", runtime_part)
+
+    def test_instrumented_static_runs_excluded_from_tier3_latency_gates(self) -> None:
+        from mixed_ml.eval_suite.models import compute_static_from_predictions
+
+        cases = [{"id": "c1", "category": "cat", "expected": "你好"}]
+        preds = {"c1": {"id": "c1", "predicted": "你好", "top_candidates": ["你好"], "exact": True, "latency_ms": 42.0}}
+        traced_m = compute_static_from_predictions(
+            "MixedInput (Full)",
+            "benchmark_heldout",
+            cases,
+            preds,
+            summary_json={"total": 1, "top1": 1, "top5": 1, "instrumentation_active": True},
+        )
+        self.assertTrue(traced_m.instrumentation_active)
+        self.assertIsNone(traced_m.p50_ms)
+        self.assertIsNone(traced_m.p95_ms)
+
+        # Even if a traced summary also carries a contaminated numeric p95_ms, Tier-3 skips it
+        base = {
+            "static": {
+                "benchmark_heldout": {
+                    "MixedInput (Full)": {"total": 10, "top1": 9, "cer": 0.02, "p50_ms": 5.0, "p95_ms": 8.0}
+                }
+            }
+        }
+        curr_traced = {
+            "static": {
+                "benchmark_heldout": {
+                    "MixedInput (Full)": {
+                        "total": 10,
+                        "top1": 9,
+                        "cer": 0.02,
+                        "instrumentation_active": True,
+                        "p50_ms": 25.0,
+                        "p95_ms": 45.0,
+                    }
+                }
+            }
+        }
+        acc_gates, rt_gates = evaluate_regression_gates(base, curr_traced)
+        self.assertTrue(all(g.passed for g in acc_gates))
+        self.assertEqual(rt_gates, [])
+        comp = build_comparison(base, curr_traced, baseline_label="base.json")
+        self.assertFalse(comp["accuracy_review_required"])
+        self.assertFalse(comp["runtime_review_required"])
+        self.assertEqual(comp["runtime_rows"], [])
 
 
 if __name__ == "__main__":

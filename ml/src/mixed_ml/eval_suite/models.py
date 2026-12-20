@@ -57,8 +57,8 @@ class StaticSystemMetrics:
     top5: int
     cn_target_total: int
     cn_hijack_fp: int
-    p50_ms: float
-    p95_ms: float
+    p50_ms: Optional[float]
+    p95_ms: Optional[float]
     kspc: Optional[float] = None
     prefix_reach_hits: Optional[int] = None
     prefix_reach_total: Optional[int] = None
@@ -77,6 +77,7 @@ class StaticSystemMetrics:
     by_category: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     predictions: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     skipped_reason: Optional[str] = None
+    instrumentation_active: bool = False
 
     @property
     def top1_pct(self) -> float:
@@ -216,8 +217,9 @@ def compute_static_from_predictions(
             b["cn_fp"] += int(is_fp)
 
     sorted_lat = sorted(latencies)
-    p50 = sorted_lat[len(sorted_lat) // 2] if sorted_lat else 0.0
-    p95 = sorted_lat[min(len(sorted_lat) - 1, int(len(sorted_lat) * 0.95))] if sorted_lat else 0.0
+    p50: Optional[float] = sorted_lat[len(sorted_lat) // 2] if sorted_lat else 0.0
+    p95: Optional[float] = sorted_lat[min(len(sorted_lat) - 1, int(len(sorted_lat) * 0.95))] if sorted_lat else 0.0
+    instrumentation_active = False
 
     kspc: Optional[float] = None
     pr_hits: Optional[int] = None
@@ -264,10 +266,15 @@ def compute_static_from_predictions(
             catastrophic_errors = int(summary_json["catastrophic_errors"])
         if "catastrophic_error_rate" in summary_json:
             catastrophic_error_rate = float(summary_json["catastrophic_error_rate"])
-        if "p50_ms" in summary_json:
-            p50 = float(summary_json["p50_ms"])
-        if "p95_ms" in summary_json:
-            p95 = float(summary_json["p95_ms"])
+        instrumentation_active = bool(summary_json.get("instrumentation_active", False))
+        if instrumentation_active:
+            p50 = None
+            p95 = None
+        else:
+            if summary_json.get("p50_ms") is not None:
+                p50 = float(summary_json["p50_ms"])
+            if summary_json.get("p95_ms") is not None:
+                p95 = float(summary_json["p95_ms"])
         if not preds_by_id and "total" in summary_json:
             total = int(summary_json["total"])
             top1 = int(summary_json.get("top1", 0))
@@ -362,4 +369,5 @@ def compute_static_from_predictions(
         catastrophic_error_rate=catastrophic_error_rate,
         by_category=by_cat,
         predictions=preds_by_id,
+        instrumentation_active=instrumentation_active,
     )
