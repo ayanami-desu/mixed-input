@@ -54,6 +54,7 @@ extension WordLatticeDecoder {
         let overlaySnap: EnglishOverlaySnapshot?
         let topK: Int
         let exactLongEnCovered: [Bool]
+        let alphaRunLength: [Int]
 
         var allEdges: [LatticeEdge]
         var outgoingStart: [Int]
@@ -107,6 +108,17 @@ extension WordLatticeDecoder {
         let L = lowerBytes.count
         let overlaySnap = lexicon?.englishOverlaySnapshot()
         let exactLongEnCovered = computeExactLongEnglishMask(lowerBytes: lowerBytes)
+        var alphaRunLength = Array(repeating: 0, count: L)
+        var alphaRun = 0
+        for i in stride(from: L - 1, through: 0, by: -1) {
+            let b = lowerBytes[i]
+            if b >= UInt8(ascii: "a") && b <= UInt8(ascii: "z") {
+                alphaRun += 1
+                alphaRunLength[i] = alphaRun
+            } else {
+                alphaRun = 0
+            }
+        }
 
         let precedingCjkID: UInt16 = {
             guard let lastCh = context.precedingText.last, MixedTextFormatter.isCJK(lastCh) else { return 0 }
@@ -136,6 +148,7 @@ extension WordLatticeDecoder {
             overlaySnap: overlaySnap,
             topK: topK,
             exactLongEnCovered: exactLongEnCovered,
+            alphaRunLength: alphaRunLength,
             allEdges: allEdges,
             outgoingStart: Array(repeating: 0, count: L + 1),
             outgoingCount: Array(repeating: 0, count: L + 1),
@@ -154,16 +167,18 @@ extension WordLatticeDecoder {
             let b0 = state.lowerBytes[pos]
             let isAlpha0 = (b0 >= UInt8(ascii: "a") && b0 <= UInt8(ascii: "z"))
 
+            var exactBaseCnMask: UInt32 = 0
             if isAlpha0 {
-                let (hasExact2, hasExact4) = addChineseEdges(at: pos, state: &state)
+                let (hasExact2, hasExact4, baseCnMask) = addChineseEdges(at: pos, state: &state)
+                exactBaseCnMask = baseCnMask
                 if enableFuzzyTyping && !state.exactLongEnCovered[pos] {
                     addFuzzyShuangpinEdges(at: pos, hasExact2: hasExact2, hasExact4: hasExact4, state: &state)
                 }
             }
             addMixedCompoundEdges(at: pos, isAlpha0: isAlpha0, state: &state)
             let exactEnLengths = addEnglishEdges(at: pos, isAlpha0: isAlpha0, state: &state)
-            if enableFuzzyTyping && isAlpha0 && (L - pos) >= KeyboardGeometry.minEnglishFuzzyLength {
-                addFuzzyEnglishEdges(at: pos, exactEnLengths: exactEnLengths, state: &state)
+            if enableFuzzyTyping && state.alphaRunLength[pos] >= KeyboardGeometry.minEnglishFuzzyLength {
+                addFuzzyEnglishEdges(at: pos, exactEnLengths: exactEnLengths, exactBaseCnMask: exactBaseCnMask, state: &state)
             }
             addLiteralFallbackEdge(at: pos, isAlpha0: isAlpha0, edgeBase: edgeBase, state: &state)
 
@@ -216,16 +231,17 @@ extension WordLatticeDecoder {
         return covered
     }
 
-    private func addChineseEdges(at pos: Int, state: inout GraphBuildState) -> (hasExact2: Bool, hasExact4: Bool) {
+    private func addChineseEdges(at pos: Int, state: inout GraphBuildState) -> (hasExact2: Bool, hasExact4: Bool, exactBaseCnMask: UInt32) {
         let remaining = state.length - pos
         let maxCnLen = min(remaining, 12)
         var hasExact2 = false
         var hasExact4 = false
+        var exactBaseCnMask: UInt32 = 0
 
         // 1. Exact Chinese multi-char & single-char syllables (even lengths 2..min(12, remaining)).
         var len = 2
         while len <= maxCnLen {
-            let slice = asciiSlice(state.lowerStr, pos: pos, len: len)
+            let slice = asciiSlice(state.lowerBytes, pos: pos, len: len)
             let lim: Int
             if pos == 0 && len == state.length {
                 lim = max(state.topK, 24)
@@ -238,7 +254,17 @@ extension WordLatticeDecoder {
             } else {
                 lim = config.cnLongWordLimit
             }
-            let entries = lookupChineseMerged(code: slice, memSnap: state.memSnap, limit: lim)
+            let (entries, hasBaseHit) = lookupChineseMergedWithBaseHit(
+                lowerBytes: state.lowerBytes,
+                start: pos,
+                len: len,
+                code: slice,
+                memSnap: state.memSnap,
+                limit: lim
+            )
+            if hasBaseHit {
+                exactBaseCnMask |= (UInt32(1) << UInt32(len))
+            }
             if !entries.isEmpty {
                 if len == 2 { hasExact2 = true }
                 if len == 4 { hasExact4 = true }
@@ -252,7 +278,7 @@ extension WordLatticeDecoder {
 
         // 2. Odd-length trailing Chinese prefix words (e.g. `dvl` -> `对了`, `vegegsn` -> `这个功能`).
         if remaining >= 3 && remaining <= 9 && remaining % 2 == 1 {
-            let slice = asciiSlice(state.lowerStr, pos: pos, len: remaining)
+            let slice = asciiSlice(state.lowerBytes, pos: pos, len: remaining)
             let multiBonus = Double((remaining + 1) / 2 - 1) * config.multiCharWordBonus
             for entry in lookupChineseOddMerged(prefix: slice, memSnap: state.memSnap, limit: 6) {
                 addChineseWordEdge(entry: entry, pos: pos, len: remaining, rawSlice: slice, extraScore: multiBonus + config.cnSegmentPenalty - 0.10, includeInternal: true, state: &state)
@@ -268,7 +294,7 @@ extension WordLatticeDecoder {
             }
         }
 
-        return (hasExact2, hasExact4)
+        return (hasExact2, hasExact4, exactBaseCnMask)
     }
 
     @inline(__always)
@@ -299,10 +325,10 @@ extension WordLatticeDecoder {
     }
 
     private func addFuzzyShuangpinEdges(at pos: Int, hasExact2: Bool, hasExact4: Bool, state: inout GraphBuildState) {
-        let remaining = state.length - pos
+        let alphaRun = state.alphaRunLength[pos]
 
-        if remaining >= 4 && !hasExact4 && !state.exactLongEnCovered[pos + 2] {
-            let sp4 = asciiSlice(state.lowerStr, pos: pos, len: 4)
+        if alphaRun >= 4 && !hasExact4 && !state.exactLongEnCovered[pos + 2] {
+            let sp4 = asciiSlice(state.lowerBytes, pos: pos, len: 4)
             let bothHalvesValid = scheme.isValidExactLowerPair(state.lowerBytes[pos], state.lowerBytes[pos + 1])
                 && scheme.isValidExactLowerPair(state.lowerBytes[pos + 2], state.lowerBytes[pos + 3])
             let validExtraPen = bothHalvesValid ? config.validSyllableFuzzyPenalty : 0.0
@@ -331,8 +357,8 @@ extension WordLatticeDecoder {
             }
         }
 
-        if remaining >= 2 && !hasExact2 {
-            let sp2 = asciiSlice(state.lowerStr, pos: pos, len: 2)
+        if alphaRun >= 2 && !hasExact2 {
+            let sp2 = asciiSlice(state.lowerBytes, pos: pos, len: 2)
             let isValidXiaohePair = scheme.isValidExactLowerPair(state.lowerBytes[pos], state.lowerBytes[pos + 1])
             let suppressForExactEn2 = !isValidXiaohePair && hasExactTwoKeyEnglish(
                 lowerBytes: state.lowerBytes,
@@ -379,7 +405,7 @@ extension WordLatticeDecoder {
             }
         }
         if let lex = lexicon, isAlpha0, remaining >= 3 {
-            let slice3 = asciiSlice(state.lowerStr, pos: pos, len: 3)
+            let slice3 = asciiSlice(state.lowerBytes, pos: pos, len: 3)
             for entry in lex.lookupChinese(spCode: slice3, limit: 2) where entry.text.contains(where: \.isASCII) {
                 let rawSlice = String(state.rawChars[pos..<(pos + 3)])
                 let (firstID, lastID) = analyzeBoundaryChars(entry.text)
@@ -497,7 +523,7 @@ extension WordLatticeDecoder {
             for elen in 1...min(remaining, 5) {
                 let b = lowerBytes[pos + elen - 1]
                 if !(b >= UInt8(ascii: "a") && b <= UInt8(ascii: "z")) { break }
-                let slice = asciiSlice(state.lowerStr, pos: pos, len: elen)
+                let slice = asciiSlice(state.lowerBytes, pos: pos, len: elen)
                 if Self.knownDotExtensions.contains(slice) {
                     let rawSlice = String(state.rawChars[pos..<(pos + elen)])
                     state.addEdge(LatticeEdge(
@@ -578,49 +604,77 @@ extension WordLatticeDecoder {
         return exactEnLengths
     }
 
-    private func addFuzzyEnglishEdges(at pos: Int, exactEnLengths: Set<Int>, state: inout GraphBuildState) {
+    private func addFuzzyEnglishEdges(
+        at pos: Int,
+        exactEnLengths: Set<Int>,
+        exactBaseCnMask: UInt32,
+        state: inout GraphBuildState
+    ) {
         let L = state.length
-        let maxFuzzyEn = min(L - pos, 16)
-        for elen in KeyboardGeometry.minEnglishFuzzyLength...maxFuzzyEn {
+        let minLen = KeyboardGeometry.minEnglishFuzzyLength
+        let maxFuzzyEn = min(state.alphaRunLength[pos], 16)
+        guard maxFuzzyEn >= minLen else { return }
+
+        var allUpper = true
+        for k in 0..<(minLen - 1) {
+            let b = state.rawBytes[pos + k]
+            if b < 65 || b > 90 { allUpper = false }
+        }
+
+        var eligibleMask: UInt32 = 0
+        var maxEligibleLen = 0
+        for elen in minLen...maxFuzzyEn {
+            let b = state.rawBytes[pos + elen - 1]
+            if b < 65 || b > 90 { allUpper = false }
+            if allUpper { continue }
             if exactEnLengths.contains(elen) { continue }
-            var allAlpha = true
-            for i in pos..<(pos + elen) {
-                let b = state.lowerBytes[i]
-                if !(b >= UInt8(ascii: "a") && b <= UInt8(ascii: "z")) { allAlpha = false; break }
-            }
-            if !allAlpha { break }
 
             if elen % 2 == 0 {
-                let cnSlice = asciiSlice(state.lowerStr, pos: pos, len: elen)
-                if let mmap = mmapLexicon, !mmap.lookupChinese(spCode: cnSlice, limit: 1).isEmpty { continue }
-                if let lex = lexicon, !lex.lookupChinese(spCode: cnSlice, limit: 1).isEmpty { continue }
-            }
-
-            var fuzzyHits: [(entry: LexiconEntry, penalty: Double)] = []
-            if let mmap = mmapLexicon {
-                state.rawBytes.withUnsafeBufferPointer { rBuf in
-                    state.lowerBytes.withUnsafeBufferPointer { lBuf in
-                        fuzzyHits.append(contentsOf: mmap.lookupEnglishFuzzy(rawBytes: rBuf, lowerBytes: lBuf, start: pos, end: pos + elen, limit: 2))
+                if elen <= 12 {
+                    if (exactBaseCnMask & (UInt32(1) << UInt32(elen))) != 0 { continue }
+                } else {
+                    var hasBaseCn = false
+                    if let mmap = mmapLexicon {
+                        state.lowerBytes.withUnsafeBufferPointer { lBuf in
+                            mmap.forEachChinese(lowerBytes: lBuf, start: pos, end: pos + elen, limit: 1) { _ in
+                                hasBaseCn = true
+                            }
+                        }
                     }
+                    if !hasBaseCn, let lex = lexicon {
+                        let cnSlice = asciiSlice(state.lowerBytes, pos: pos, len: elen)
+                        hasBaseCn = !lex.lookupChinese(spCode: cnSlice, limit: 1).isEmpty
+                    }
+                    if hasBaseCn { continue }
                 }
             }
-            if let overlaySnap = state.overlaySnap, overlaySnap.hasFuzzyEntries {
-                state.rawBytes.withUnsafeBufferPointer { rBuf in
-                    state.lowerBytes.withUnsafeBufferPointer { lBuf in
-                        fuzzyHits.append(contentsOf: overlaySnap.lookupFuzzy(rawBytes: rBuf, lowerBytes: lBuf, start: pos, end: pos + elen, limit: 2))
-                    }
-                }
-            }
-            guard !fuzzyHits.isEmpty else { continue }
 
+            eligibleMask |= (UInt32(1) << UInt32(elen))
+            maxEligibleLen = elen
+        }
+        guard eligibleMask != 0 else { return }
+
+        @inline(__always)
+        func emitFuzzyHits(_ fuzzyHits: [(entry: LexiconEntry, penalty: Double)], elen: Int, state: inout GraphBuildState) {
+            guard !fuzzyHits.isEmpty else { return }
             let rawSlice = String(state.rawChars[pos..<(pos + elen)])
             var seenFuzzy = Set<String>()
             for hit in fuzzyHits.prefix(3) where seenFuzzy.insert(hit.entry.text).inserted {
                 if hit.entry.text.count <= 4 && !hit.entry.isProperNoun { continue }
-                let hitLower = hit.entry.text.lowercased()
-                if hitLower.count > elen, pos + hitLower.count <= L,
-                   asciiSlice(state.lowerStr, pos: pos, len: hitLower.count) == hitLower {
-                    continue
+                let hitUTF8 = hit.entry.text.utf8
+                let hitByteCount = hitUTF8.count
+                if hitByteCount > elen, pos + hitByteCount <= L {
+                    var matches = true
+                    var idx = pos
+                    for b in hitUTF8 {
+                        let lb: UInt8 = (b >= 65 && b <= 90) ? (b + 32) : b
+                        if state.lowerBytes[idx] != lb {
+                            matches = false
+                            break
+                        }
+                        idx += 1
+                    }
+                    if matches { continue }
                 }
                 state.addEdge(LatticeEdge(
                     start: pos,
@@ -634,6 +688,55 @@ extension WordLatticeDecoder {
                     isFuzzy: true,
                     fuzzyPenalty: abs(hit.penalty)
                 ))
+            }
+        }
+
+        if let overlaySnap = state.overlaySnap, overlaySnap.hasFuzzyEntries {
+            var mmapHitsByLen = Array(repeating: [(entry: LexiconEntry, penalty: Double)](), count: maxEligibleLen + 1)
+            if let mmap = mmapLexicon {
+                state.rawBytes.withUnsafeBufferPointer { rBuf in
+                    state.lowerBytes.withUnsafeBufferPointer { lBuf in
+                        mmap.stepEnglishFuzzyMatches(
+                            rawBytes: rBuf,
+                            lowerBytes: lBuf,
+                            startingAt: pos,
+                            maxLength: maxEligibleLen,
+                            minLength: minLen,
+                            eligibleLengthMask: eligibleMask,
+                            limit: 2
+                        ) { elen, hits in
+                            mmapHitsByLen[elen] = hits
+                        }
+                    }
+                }
+            }
+            for elen in minLen...maxEligibleLen {
+                guard (eligibleMask & (UInt32(1) << UInt32(elen))) != 0 else { continue }
+                var fuzzyHits = mmapHitsByLen[elen]
+                state.rawBytes.withUnsafeBufferPointer { rBuf in
+                    state.lowerBytes.withUnsafeBufferPointer { lBuf in
+                        fuzzyHits.append(contentsOf: overlaySnap.lookupFuzzy(rawBytes: rBuf, lowerBytes: lBuf, start: pos, end: pos + elen, limit: 2))
+                    }
+                }
+                emitFuzzyHits(fuzzyHits, elen: elen, state: &state)
+            }
+        } else if let mmap = mmapLexicon {
+            let rawBytes = state.rawBytes
+            let lowerBytes = state.lowerBytes
+            rawBytes.withUnsafeBufferPointer { rBuf in
+                lowerBytes.withUnsafeBufferPointer { lBuf in
+                    mmap.stepEnglishFuzzyMatches(
+                        rawBytes: rBuf,
+                        lowerBytes: lBuf,
+                        startingAt: pos,
+                        maxLength: maxEligibleLen,
+                        minLength: minLen,
+                        eligibleLengthMask: eligibleMask,
+                        limit: 2
+                    ) { elen, hits in
+                        emitFuzzyHits(hits, elen: elen, state: &state)
+                    }
+                }
             }
         }
     }

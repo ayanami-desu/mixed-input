@@ -170,4 +170,159 @@ final class WordLatticeDecoderTests: XCTestCase {
         }
         print(String(format: "[WordLatticeDecoderTests] 6/6 long-clause targets recalled in Top-32, max=%.3f ms", maxMs))
     }
+
+    private func buildMmapLexiconFixture(in dir: URL) throws -> MmapLexicon {
+        let dict8105 = dir.appendingPathComponent("8105.dict.yaml")
+        try """
+        ---
+        name: 8105
+        ...
+        我\two\t5000000
+        们\tmen\t4000000
+        可\tke\t6000000
+        以\tyi\t6000000
+        用\tyong\t4500000
+        来\tlai\t5000000
+        写\txie\t3500000
+        代\tdai\t3000000
+        码\tma\t3000000
+        的\tde\t9000000
+        了\tle\t3480000
+        在\tzai\t5000000
+        里\tli\t3000000
+        """.write(to: dict8105, atomically: true, encoding: .utf8)
+
+        let dictBase = dir.appendingPathComponent("base.dict.yaml")
+        try """
+        ---
+        name: base
+        ...
+        我们\two men\t3500000
+        可以\tke yi\t3200000
+        代码\tdai ma\t2800000
+        什么样子\tshen me yang zi\t80000
+        """.write(to: dictBase, atomically: true, encoding: .utf8)
+
+        let enDict = dir.appendingPathComponent("en.dict.yaml")
+        try """
+        ---
+        name: en
+        ...
+        Claude\tclaude\t12000
+        PyTorch\tpytorch\t12000
+        Kubernetes\tkubernetes\t13000
+        Google\tgoogle\t14000
+        https\thttps\t11000
+        Swift\tswift\t12000
+        """.write(to: enDict, atomically: true, encoding: .utf8)
+
+        let outBin = dir.appendingPathComponent("lexicon.bin")
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        proc.arguments = [
+            "python3", "-m", "mixed_ml.lexicon_compiler",
+            "--binary-output", outBin.path,
+            "--scheme", repoRootURL().appendingPathComponent("config/shuangpin/xiaohe.json").path,
+            "--rime-dict", dict8105.path,
+            "--rime-dict", dictBase.path,
+            "--rime-en-dict", enDict.path,
+            "--cn-dict", repoRootURL().appendingPathComponent("config/cn_dicts/tech_cn_supplement.txt").path,
+            "--en-dict", repoRootURL().appendingPathComponent("config/en_dicts/tech_supplement.txt").path,
+        ]
+        var env = ProcessInfo.processInfo.environment
+        env["PYTHONPATH"] = repoRootURL().appendingPathComponent("ml/src").path
+        proc.environment = env
+        let pipe = Pipe()
+        proc.standardError = pipe
+        try proc.run()
+        proc.waitUntilExit()
+        if proc.terminationStatus != 0 {
+            let err = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            XCTFail("lexicon_compiler failed: \(err)")
+        }
+        return try XCTUnwrap(MmapLexicon(url: outBin))
+    }
+
+    /// Verify `exactBaseCnMask` boundary (UserMemory phrase must not suppress fuzzy English),
+    /// uppercase prefix non-early-termination (`CLAUdee`), overlay fuzzy ordering, and
+    /// 24–64 key mixed input recall + `buildNs` latency regression guard.
+    func testIncrementalGraphReuseEdgeCasesAndLongInputBuildLatency() throws {
+        let dir = try makeTempDir("lattice-incremental")
+        let scheme = try loadXiaoheScheme()
+        let mmapLex = try buildMmapLexiconFixture(in: dir)
+
+        // 1. UserMemory-only 4-char phrase at `calu` (NOT in base mmapLexicon) must NOT suppress
+        //    fuzzy English matching at 6-char `calude` or 4-char `swft` if a 4-char user phrase exists.
+        let mem = UserMemory(sqliteURL: nil, hanziToCodes: [:])
+        mem.recordSelection(rawCode: "swif", selectedText: "测试")
+
+        let overlayStore = LexiconStore()
+        overlayStore.setWorkspaceSafeOverlay([
+            "mycustomtool": "MyCustomTool",
+        ])
+
+        let decoder = WordLatticeDecoder(
+            scheme: scheme,
+            lexicon: overlayStore,
+            mmapLexicon: mmapLex,
+            userMemory: mem,
+            enableFuzzyTyping: true
+        )
+
+        // 4-char `swif` has a UserMemory phrase ("测试") but NO base lexicon CN phrase ->
+        // fuzzy English "Swift" must still be recalled.
+        let userPhraseCands = decoder.decode(rawCode: "swif", context: TypingContext(), topK: 8)
+        XCTAssertTrue(
+            userPhraseCands.contains(where: { $0.text == "Swift" }),
+            "UserMemory-only phrase must not mask base CN check for fuzzy English; got \(userPhraseCands.map(\.text))"
+        )
+
+        // All-uppercase 4-char prefix "CLAU" followed by lowercase "dee" must still recall "Claude".
+        let upperPrefixCands = decoder.decode(rawCode: "CLAUdee", context: TypingContext(), topK: 8)
+        XCTAssertTrue(
+            upperPrefixCands.contains(where: { $0.text == "Claude" }),
+            "Expected uppercase-prefix fuzzy recall 'Claude' for 'CLAUdee', got \(upperPrefixCands.map(\.text))"
+        )
+
+        // Overlay fuzzy entry ("mycustomtooll" -> "MyCustomTool") must still be recalled alongside mmapLexicon.
+        let overlayFuzzyCands = decoder.decode(rawCode: "womfmycustomtooll", context: TypingContext(), topK: 8)
+        XCTAssertTrue(
+            overlayFuzzyCands.contains(where: { $0.text == "我们 MyCustomTool" }),
+            "Expected overlay fuzzy recall '我们 MyCustomTool', got \(overlayFuzzyCands.map(\.text))"
+        )
+
+        // 2. Long mixed CN-EN inputs (24 to 64 keys): verify recall, monotonic scores, and buildNs budget.
+        let longCases: [(raw: String, mustContainSubstring: String)] = [
+            ("womfkeyiysclaudelaxpddma", "我们"),
+            ("womfyspytorhc123laxpddmade", "PyTorch"),
+            ("womfkeyiysclaudeequxpddmakuberneteswomfkeyiysgooglede", "我们"),
+            ("womfkeyiysclaudelaxpddma123womfkeyiyskuberenteslaxpddmawomfswif", "Kubernetes"),
+        ]
+
+        // Warmup
+        _ = decoder.decode(rawCode: longCases[0].raw, context: TypingContext(), topK: 15)
+
+        #if DEBUG
+        let maxBuildMs = 80.0
+        #else
+        let maxBuildMs = 8.0
+        #endif
+        var maxObservedBuildMs = 0.0
+        for item in longCases {
+            var metrics: WordLatticeDecoder.LatticeDecodeMetrics? = WordLatticeDecoder.LatticeDecodeMetrics()
+            let cands = decoder.decode(rawCode: item.raw, context: TypingContext(), topK: 15, metrics: &metrics)
+            XCTAssertFalse(cands.isEmpty, "Expected non-empty candidates for '\(item.raw)'")
+            for i in 1..<cands.count {
+                XCTAssertGreaterThanOrEqual(cands[i - 1].score, cands[i].score - 1e-9)
+            }
+            XCTAssertTrue(
+                cands.contains(where: { $0.text.contains(item.mustContainSubstring) }),
+                "Expected substring '\(item.mustContainSubstring)' in Top-15 for '\(item.raw)'; top5=\(cands.prefix(5).map(\.text))"
+            )
+            let buildMs = Double(try XCTUnwrap(metrics).buildNs) / 1_000_000.0
+            maxObservedBuildMs = max(maxObservedBuildMs, buildMs)
+            XCTAssertLessThan(buildMs, maxBuildMs, "Graph build exceeded \(maxBuildMs) ms (\(buildMs) ms) on len=\(item.raw.count)")
+        }
+        print(String(format: "[WordLatticeDecoderTests] 24-64 key mixed inputs passed, maxBuildMs=%.3f ms", maxObservedBuildMs))
+    }
 }
