@@ -37,6 +37,8 @@ public protocol InputEngine: Sendable {
         precedingText: String,
         appPrior: AppLanguagePrior
     )
+    func recordSelectionsWithFeedback(_ selections: [SelectionFeedbackItem])
+    func revertSelectionsWithFeedback(_ selections: [SelectionFeedbackItem])
     func observeTopicText(_ text: String)
     func prewarmContext(_ precedingText: String)
 }
@@ -53,6 +55,28 @@ public extension InputEngine {
     }
     func revertSelectionWithFeedback(rawCode: String, chosenText: String, skippedTopTexts: [String], precedingText: String, appPrior: AppLanguagePrior) {
         revertSelection(rawCode: rawCode, selectedText: chosenText)
+    }
+    func recordSelectionsWithFeedback(_ selections: [SelectionFeedbackItem]) {
+        for item in selections {
+            recordSelectionWithFeedback(
+                rawCode: item.rawCode,
+                chosenText: item.chosenText,
+                skippedTopTexts: item.skippedTopTexts,
+                precedingText: item.precedingText,
+                appPrior: item.appPrior
+            )
+        }
+    }
+    func revertSelectionsWithFeedback(_ selections: [SelectionFeedbackItem]) {
+        for item in selections {
+            revertSelectionWithFeedback(
+                rawCode: item.rawCode,
+                chosenText: item.chosenText,
+                skippedTopTexts: item.skippedTopTexts,
+                precedingText: item.precedingText,
+                appPrior: item.appPrior
+            )
+        }
     }
     func observeTopicText(_ text: String) {}
     func prewarmContext(_ precedingText: String) {}
@@ -195,6 +219,14 @@ public final class LexiconEngine: InputEngine, @unchecked Sendable {
             precedingText: precedingText,
             appPrior: appPrior
         )
+    }
+
+    public func recordSelectionsWithFeedback(_ selections: [SelectionFeedbackItem]) {
+        userMemory.recordSelectionsWithFeedback(selections)
+    }
+
+    public func revertSelectionsWithFeedback(_ selections: [SelectionFeedbackItem]) {
+        userMemory.revertSelectionsWithFeedback(selections)
     }
 
     public func observeTopicText(_ text: String) {

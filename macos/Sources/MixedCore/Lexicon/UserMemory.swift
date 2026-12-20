@@ -85,6 +85,7 @@ public final class UserMemory: @unchecked Sendable {
     }
 
     public static let globalScope = "global"
+    public static let defaultCompactionThreshold = 256
     private static let maxSingleCharUnconditionedAppMargin = 1.0
     private static let maxSingleCharUnconditionedGlobalMargin = 0.8
     static let maxSingleCharUnconditionedCombinedBonus = 1.2
@@ -105,11 +106,17 @@ public final class UserMemory: @unchecked Sendable {
     #endif
 
     private let mutationLock = NSLock()
-    private var userFreqByCode: [String: [String: UserFreqRecord]] = [:]
-    private var userPhrasesByCode: [String: [LexiconEntry]] = [:]
-    private var margins: [UserMemorySnapshot.MarginKey: UserMemorySnapshot.MarginRecord] = [:]
-    private var marginRawCodes: Set<String> = []
-    private var forgottenTimestamps: [UserMemorySnapshot.ForgottenKey: Int64] = [:]
+    private var baseLayer: UserMemoryBaseLayer
+    private var deltaLayer = UserMemoryDeltaLayer()
+    private let compactionThreshold: Int
+    private var freqCodeCount: Int = 0
+    private var phraseCodeCount: Int = 0
+    private var marginCodeCount: Int = 0
+    private var forgottenCount: Int = 0
+    private var userCodeLengthCounts = [Int](repeating: 0, count: 32)
+    private var marginCodeLengthCounts = [Int](repeating: 0, count: 32)
+    private var userCodeLengthMask: UInt32 = 0
+    private var marginCodeLengthMask: UInt32 = 0
     private var topicIndex: [String: [UserMemorySnapshot.TopicHit]] = [:]
     private var topicQueue: [TopicQueueItem] = []
     private var topicQueueHead: Int = 0
@@ -139,6 +146,7 @@ public final class UserMemory: @unchecked Sendable {
     ) {
         self.config = config
         self.sqliteURL = sqliteURL
+        self.compactionThreshold = Self.defaultCompactionThreshold
         self._nowProvider = nowProvider
         let validator = PhoneticValidator(hanziToCodes: hanziToCodes, lookup: phoneticLookup)
         self.phoneticValidator = validator
@@ -147,20 +155,28 @@ public final class UserMemory: @unchecked Sendable {
         self.persistence = engine
 
         let loaded = engine?.loadAllSync() ?? SQLitePersistenceEngine.LoadedData()
-        self.userFreqByCode = loaded.freq
-        self.margins = loaded.margins
-        self.marginRawCodes = Set(loaded.margins.keys.map(\.rawCode))
-        self.forgottenTimestamps = loaded.forgotten
-        self.userPhrasesByCode = Self.buildUserPhrases(from: loaded.freq, forgotten: loaded.forgotten, validator: validator)
+        let initialBase = Self.buildBaseLayer(from: loaded, validator: validator)
+        self.baseLayer = initialBase
+        let initialStats = Self.computeStats(from: initialBase)
+        self.freqCodeCount = initialStats.freqCodeCount
+        self.phraseCodeCount = initialStats.phraseCodeCount
+        self.marginCodeCount = initialStats.marginCodeCount
+        self.forgottenCount = initialStats.forgottenCount
+        self.userCodeLengthCounts = initialStats.userCodeLengthCounts
+        self.marginCodeLengthCounts = initialStats.marginCodeLengthCounts
+        self.userCodeLengthMask = initialStats.userCodeLengthMask
+        self.marginCodeLengthMask = initialStats.marginCodeLengthMask
 
         let snap = UserMemorySnapshot(
             version: 1,
             config: config,
-            userFreqByCode: userFreqByCode,
-            userPhrasesByCode: userPhrasesByCode,
-            margins: margins,
-            marginRawCodes: marginRawCodes,
-            forgottenTimestamps: forgottenTimestamps,
+            base: initialBase,
+            delta: UserMemoryDeltaLayer(),
+            hasUserMargins: initialStats.marginCodeCount > 0,
+            hasForgotten: initialStats.forgottenCount > 0,
+            hasUserFreqOrPhrases: initialStats.freqCodeCount > 0 || initialStats.phraseCodeCount > 0,
+            userCodeLengthMask: initialStats.userCodeLengthMask,
+            marginCodeLengthMask: initialStats.marginCodeLengthMask,
             topicIndex: [:],
             activeTopicCount: 0,
             phoneticValidator: validator,
@@ -199,7 +215,19 @@ public final class UserMemory: @unchecked Sendable {
     private func updateValidator(_ transform: (PhoneticValidator) -> PhoneticValidator) {
         mutationLock.withLock {
             phoneticValidator = transform(phoneticValidator)
-            userPhrasesByCode = Self.buildUserPhrases(from: userFreqByCode, forgotten: forgottenTimestamps, validator: phoneticValidator)
+            compactDeltaLocked()
+            let rebuiltPhrases = Self.buildUserPhrases(
+                from: baseLayer.userFreqByCode,
+                forgotten: baseLayer.forgottenTimestamps,
+                validator: phoneticValidator
+            )
+            baseLayer = UserMemoryBaseLayer(
+                userFreqByCode: baseLayer.userFreqByCode,
+                userPhrasesByCode: rebuiltPhrases,
+                marginsByCode: baseLayer.marginsByCode,
+                forgottenTimestamps: baseLayer.forgottenTimestamps
+            )
+            rebuildCountersFromBaseLocked()
             publishSnapshotLocked()
         }
     }
@@ -220,6 +248,7 @@ public final class UserMemory: @unchecked Sendable {
         mutationLock.withLock {
             let nowTs = timestamp ?? Int64(_nowProvider().timeIntervalSince1970)
             applyUserFreqSelectionLocked(rawCode: key, text: text, timestamp: nowTs, ops: &ops)
+            maybeCompactDeltaLocked()
             publishSnapshotLocked()
         }
         persistence?.enqueue(ops)
@@ -230,7 +259,10 @@ public final class UserMemory: @unchecked Sendable {
         var ops: [SQLitePersistenceEngine.WriteOp] = []
         mutationLock.withLock {
             revertUserFreqSelectionLocked(rawCode: key, text: text, ops: &ops)
-            if !ops.isEmpty { publishSnapshotLocked() }
+            if !ops.isEmpty {
+                maybeCompactDeltaLocked()
+                publishSnapshotLocked()
+            }
         }
         persistence?.enqueue(ops)
     }
@@ -294,49 +326,46 @@ public final class UserMemory: @unchecked Sendable {
         appPrior: AppLanguagePrior = .balanced,
         now: Date? = nil
     ) {
-        guard let plan = makeFeedbackPlan(
-            rawCode: rawCode, chosenText: chosenText, skippedTopTexts: skippedTopTexts,
-            precedingText: precedingText, appPrior: appPrior
-        ) else { return }
+        recordSelectionsWithFeedback(
+            [
+                SelectionFeedbackItem(
+                    rawCode: rawCode,
+                    chosenText: chosenText,
+                    skippedTopTexts: skippedTopTexts,
+                    precedingText: precedingText,
+                    appPrior: appPrior
+                )
+            ],
+            now: now
+        )
+    }
+
+    /// Record a batch of committed selections under a single `mutationLock` acquisition and single snapshot publish.
+    public func recordSelectionsWithFeedback(
+        _ selections: [SelectionFeedbackItem],
+        now: Date? = nil
+    ) {
+        guard !selections.isEmpty else { return }
+        let plans = selections.compactMap {
+            makeFeedbackPlan(
+                rawCode: $0.rawCode,
+                chosenText: $0.chosenText,
+                skippedTopTexts: $0.skippedTopTexts,
+                precedingText: $0.precedingText,
+                appPrior: $0.appPrior
+            )
+        }
+        guard !plans.isEmpty else { return }
 
         var ops: [SQLitePersistenceEngine.WriteOp] = []
         mutationLock.withLock {
             let effectiveNow = now ?? _nowProvider()
             let nowTs = Int64(effectiveNow.timeIntervalSince1970)
             let topicTs = effectiveNow.timeIntervalSince1970
-
-            if !plan.isScopedShortEnAcronym {
-                applyUserFreqSelectionLocked(rawCode: plan.key, text: plan.chosen, timestamp: nowTs, ops: &ops)
+            for plan in plans {
+                applyFeedbackPlanLocked(plan, nowTs: nowTs, topicTs: topicTs, ops: &ops)
             }
-            if plan.shouldUpdateUnconditioned {
-                let appKey = UserMemorySnapshot.MarginKey(appScope: plan.appScope, prevToken: "", rawCode: plan.key, text: plan.chosen)
-                ops.append(.upsertMargin(appKey, applyMarginDeltaLocked(for: appKey, delta: plan.appStep, countDelta: 1, maxMargin: plan.appMax, nowTs: nowTs)))
-            }
-            if !plan.prevToken.isEmpty {
-                let bigramKey = UserMemorySnapshot.MarginKey(appScope: plan.appScope, prevToken: plan.prevToken, rawCode: plan.key, text: plan.chosen)
-                ops.append(.upsertMargin(bigramKey, applyMarginDeltaLocked(for: bigramKey, delta: config.positiveStepEta, countDelta: 1, maxMargin: config.maxPositiveMargin, nowTs: nowTs)))
-            }
-            if !plan.isScopedShortEnAcronym && plan.shouldUpdateUnconditioned {
-                let globalKey = UserMemorySnapshot.MarginKey(appScope: Self.globalScope, prevToken: "", rawCode: plan.key, text: plan.chosen)
-                ops.append(.upsertMargin(globalKey, applyMarginDeltaLocked(for: globalKey, delta: plan.globalStep, countDelta: 1, maxMargin: plan.globalMax, nowTs: nowTs)))
-            }
-            for skipped in plan.uniqueSkipped {
-                if !Self.isTwoCharSingleChineseCode(rawCode: plan.key, text: skipped) {
-                    let skipAppKey = UserMemorySnapshot.MarginKey(appScope: plan.appScope, prevToken: "", rawCode: plan.key, text: skipped)
-                    ops.append(.upsertMargin(skipAppKey, applyMarginDeltaLocked(for: skipAppKey, delta: -config.negativeStepEta, countDelta: 0, maxMargin: config.maxPositiveMargin, nowTs: nowTs)))
-                }
-                if !plan.prevToken.isEmpty {
-                    let skipBigramKey = UserMemorySnapshot.MarginKey(appScope: plan.appScope, prevToken: plan.prevToken, rawCode: plan.key, text: skipped)
-                    ops.append(.upsertMargin(skipBigramKey, applyMarginDeltaLocked(for: skipBigramKey, delta: -config.negativeStepEta, countDelta: 0, maxMargin: config.maxPositiveMargin, nowTs: nowTs)))
-                }
-            }
-            if !plan.isScopedShortEnAcronym {
-                let topicTokens = Self.extractTopicTokens(from: plan.chosen)
-                if !topicTokens.isEmpty {
-                    pruneExpiredTopicsLocked(nowTs: topicTs)
-                    for token in topicTokens { appendTopicTokenLocked(key: token.key, weight: token.weight, timestamp: topicTs) }
-                }
-            }
+            maybeCompactDeltaLocked()
             publishSnapshotLocked()
         }
         persistence?.enqueue(ops)
@@ -350,36 +379,37 @@ public final class UserMemory: @unchecked Sendable {
         precedingText: String = "",
         appPrior: AppLanguagePrior = .balanced
     ) {
-        guard let plan = makeFeedbackPlan(
-            rawCode: rawCode, chosenText: chosenText, skippedTopTexts: skippedTopTexts,
-            precedingText: precedingText, appPrior: appPrior
-        ) else { return }
+        revertSelectionsWithFeedback([
+            SelectionFeedbackItem(
+                rawCode: rawCode,
+                chosenText: chosenText,
+                skippedTopTexts: skippedTopTexts,
+                precedingText: precedingText,
+                appPrior: appPrior
+            )
+        ])
+    }
+
+    /// Roll back a batch of committed selections under a single `mutationLock` acquisition and single snapshot publish.
+    public func revertSelectionsWithFeedback(_ selections: [SelectionFeedbackItem]) {
+        guard !selections.isEmpty else { return }
+        let plans = selections.compactMap {
+            makeFeedbackPlan(
+                rawCode: $0.rawCode,
+                chosenText: $0.chosenText,
+                skippedTopTexts: $0.skippedTopTexts,
+                precedingText: $0.precedingText,
+                appPrior: $0.appPrior
+            )
+        }
+        guard !plans.isEmpty else { return }
 
         var ops: [SQLitePersistenceEngine.WriteOp] = []
         mutationLock.withLock {
-            if !plan.isScopedShortEnAcronym { revertUserFreqSelectionLocked(rawCode: plan.key, text: plan.chosen, ops: &ops) }
-            if plan.shouldUpdateUnconditioned {
-                revertMarginLocked(for: UserMemorySnapshot.MarginKey(appScope: plan.appScope, prevToken: "", rawCode: plan.key, text: plan.chosen), delta: -plan.appStep, countDelta: -1, ops: &ops)
+            for plan in plans {
+                revertFeedbackPlanLocked(plan, ops: &ops)
             }
-            if !plan.prevToken.isEmpty {
-                revertMarginLocked(for: UserMemorySnapshot.MarginKey(appScope: plan.appScope, prevToken: plan.prevToken, rawCode: plan.key, text: plan.chosen), delta: -config.positiveStepEta, countDelta: -1, ops: &ops)
-            }
-            if !plan.isScopedShortEnAcronym && plan.shouldUpdateUnconditioned {
-                revertMarginLocked(for: UserMemorySnapshot.MarginKey(appScope: Self.globalScope, prevToken: "", rawCode: plan.key, text: plan.chosen), delta: -plan.globalStep, countDelta: -1, ops: &ops)
-            }
-            for skipped in plan.uniqueSkipped {
-                if !Self.isTwoCharSingleChineseCode(rawCode: plan.key, text: skipped) {
-                    revertMarginLocked(for: UserMemorySnapshot.MarginKey(appScope: plan.appScope, prevToken: "", rawCode: plan.key, text: skipped), delta: config.negativeStepEta, countDelta: 0, ops: &ops)
-                }
-                if !plan.prevToken.isEmpty {
-                    revertMarginLocked(for: UserMemorySnapshot.MarginKey(appScope: plan.appScope, prevToken: plan.prevToken, rawCode: plan.key, text: skipped), delta: config.negativeStepEta, countDelta: 0, ops: &ops)
-                }
-            }
-            if !plan.isScopedShortEnAcronym {
-                for token in Self.extractTopicTokens(from: plan.chosen) {
-                    removeLatestTopicTokenLocked(key: token.key)
-                }
-            }
+            maybeCompactDeltaLocked()
             publishSnapshotLocked()
         }
         persistence?.enqueue(ops)
@@ -404,34 +434,40 @@ public final class UserMemory: @unchecked Sendable {
             removeUserPhraseInMemoryLocked(rawCode: key, text: text)
 
             if targetScope == nil {
+                var freqBucket = currentFreqBucketLocked(for: key)
                 if isBuiltIn {
                     let demoted = UserFreqRecord(count: -1, lastUsedTs: nowTs, category: UserMemoryCategory.classify(text))
-                    userFreqByCode[key, default: [:]][text] = demoted
+                    freqBucket[text] = demoted
+                    setFreqBucketLocked(freqBucket, for: key)
                     ops.append(.upsertUserFreq(rawCode: key, text: text, record: demoted))
-                } else if userFreqByCode[key]?.removeValue(forKey: text) != nil {
-                    if userFreqByCode[key]?.isEmpty == true { userFreqByCode.removeValue(forKey: key) }
+                } else if freqBucket.removeValue(forKey: text) != nil {
+                    setFreqBucketLocked(freqBucket, for: key)
                     ops.append(.deleteUserFreq(rawCode: key, text: text))
                 }
-                forgottenTimestamps[UserMemorySnapshot.ForgottenKey(rawCode: key, text: text)] = nowTs
+                setForgottenLocked(nowTs, for: UserMemorySnapshot.ForgottenKey(rawCode: key, text: text))
                 ops.append(.upsertForgotten(rawCode: key, text: text, forgottenTs: nowTs))
             }
 
-            let beforeCount = margins.count
+            var marginBucket = currentMarginBucketLocked(for: key)
+            let beforeCount = marginBucket.count
             var clearedNegativeKeys: [UserMemorySnapshot.MarginKey] = []
-            margins = margins.filter { entryKey, rec in
-                guard entryKey.rawCode == key else { return true }
-                let scopeMatches = targetScope.map { entryKey.appScope == $0 } ?? true
-                guard scopeMatches else { return true }
-                if entryKey.text == text { return false }
-                // Also clear negative suppression margins on competing candidates for the same `rawCode`
-                // (e.g. `sess_17`: forgetting a wrongly selected phrase restores the skipped default).
-                if rec.margin < 0.0 {
-                    clearedNegativeKeys.append(entryKey)
-                    return false
+            if beforeCount > 0 {
+                marginBucket = marginBucket.filter { entryKey, rec in
+                    let scopeMatches = targetScope.map { entryKey.appScope == $0 } ?? true
+                    guard scopeMatches else { return true }
+                    if entryKey.text == text { return false }
+                    // Also clear negative suppression margins on competing candidates for the same `rawCode`
+                    // (e.g. `sess_17`: forgetting a wrongly selected phrase restores the skipped default).
+                    if rec.margin < 0.0 {
+                        clearedNegativeKeys.append(entryKey)
+                        return false
+                    }
+                    return true
                 }
-                return true
+                if marginBucket.count != beforeCount {
+                    setMarginBucketLocked(marginBucket, for: key)
+                }
             }
-            if margins.count != beforeCount { marginRawCodes = Set(margins.keys.map(\.rawCode)) }
 
             if let targetScope {
                 ops.append(.deleteMarginsByScopeCodeText(appScope: targetScope, rawCode: key, text: text))
@@ -446,6 +482,7 @@ public final class UserMemory: @unchecked Sendable {
             for negKey in clearedNegativeKeys {
                 ops.append(.deleteMargin(negKey))
             }
+            maybeCompactDeltaLocked()
             publishSnapshotLocked()
         }
         persistence?.enqueue(ops)
@@ -457,18 +494,25 @@ public final class UserMemory: @unchecked Sendable {
         var ops: [SQLitePersistenceEngine.WriteOp] = []
         mutationLock.withLock {
             removeUserPhraseInMemoryLocked(rawCode: key, text: target)
-            if userFreqByCode[key]?.removeValue(forKey: target) != nil, userFreqByCode[key]?.isEmpty == true {
-                userFreqByCode.removeValue(forKey: key)
+            var freqBucket = currentFreqBucketLocked(for: key)
+            if freqBucket.removeValue(forKey: target) != nil {
+                setFreqBucketLocked(freqBucket, for: key)
             }
-            forgottenTimestamps.removeValue(forKey: UserMemorySnapshot.ForgottenKey(rawCode: key, text: target))
-            let beforeCount = margins.count
-            margins = margins.filter { !($0.key.rawCode == key && $0.key.text == target) }
-            if margins.count != beforeCount { marginRawCodes = Set(margins.keys.map(\.rawCode)) }
+            setForgottenLocked(nil, for: UserMemorySnapshot.ForgottenKey(rawCode: key, text: target))
+            var marginBucket = currentMarginBucketLocked(for: key)
+            let beforeCount = marginBucket.count
+            if beforeCount > 0 {
+                marginBucket = marginBucket.filter { $0.key.text != target }
+                if marginBucket.count != beforeCount {
+                    setMarginBucketLocked(marginBucket, for: key)
+                }
+            }
             ops.append(contentsOf: [
                 .deleteUserFreq(rawCode: key, text: target),
                 .deleteForgotten(rawCode: key, text: target),
                 .deleteMarginsByCodeText(rawCode: key, text: target),
             ])
+            maybeCompactDeltaLocked()
             publishSnapshotLocked()
         }
         persistence?.enqueue(ops)
@@ -501,9 +545,10 @@ public final class UserMemory: @unchecked Sendable {
 
     public func clearAll() {
         mutationLock.withLock {
-            userFreqByCode.removeAll(); userPhrasesByCode.removeAll()
-            margins.removeAll(); marginRawCodes.removeAll()
-            forgottenTimestamps.removeAll(); topicIndex.removeAll()
+            baseLayer = UserMemoryBaseLayer()
+            deltaLayer = UserMemoryDeltaLayer()
+            rebuildCountersFromBaseLocked()
+            topicIndex.removeAll()
             topicQueue.removeAll(); topicQueueHead = 0; activeTopicCount = 0
             publishSnapshotLocked()
         }
@@ -518,15 +563,296 @@ public final class UserMemory: @unchecked Sendable {
         applyLoadedData(persistence.loadAllSync())
     }
 
+    /// Force delta compaction into a fresh immutable base layer (internal helper for deterministic tests).
+    internal func compactDeltaNow() {
+        mutationLock.withLock {
+            compactDeltaLocked()
+            publishSnapshotLocked()
+        }
+    }
+
+    // MARK: - Private Storage, Compaction & Length-Mask Helpers (Must hold `mutationLock`)
+
+    private struct BaseLayerStats {
+        var freqCodeCount = 0
+        var phraseCodeCount = 0
+        var marginCodeCount = 0
+        var forgottenCount = 0
+        var userCodeLengthCounts = [Int](repeating: 0, count: 32)
+        var marginCodeLengthCounts = [Int](repeating: 0, count: 32)
+        var userCodeLengthMask: UInt32 = 0
+        var marginCodeLengthMask: UInt32 = 0
+    }
+
+    private static func buildBaseLayer(
+        from loaded: SQLitePersistenceEngine.LoadedData,
+        validator: PhoneticValidator
+    ) -> UserMemoryBaseLayer {
+        var freq: [String: [String: UserFreqRecord]] = [:]
+        freq.reserveCapacity(loaded.freq.count)
+        for (code, map) in loaded.freq where !map.isEmpty {
+            freq[code] = map
+        }
+        var marginsByCode: [String: [UserMemorySnapshot.MarginKey: UserMemorySnapshot.MarginRecord]] = [:]
+        for (key, rec) in loaded.margins {
+            marginsByCode[key.rawCode, default: [:]][key] = rec
+        }
+        let phrases = buildUserPhrases(from: freq, forgotten: loaded.forgotten, validator: validator)
+        return UserMemoryBaseLayer(
+            userFreqByCode: freq,
+            userPhrasesByCode: phrases,
+            marginsByCode: marginsByCode,
+            forgottenTimestamps: loaded.forgotten
+        )
+    }
+
+    private static func computeStats(from base: UserMemoryBaseLayer) -> BaseLayerStats {
+        var stats = BaseLayerStats()
+        stats.freqCodeCount = base.userFreqByCode.count
+        stats.phraseCodeCount = base.userPhrasesByCode.count
+        stats.marginCodeCount = base.marginsByCode.count
+        stats.forgottenCount = base.forgottenTimestamps.count
+
+        for code in base.userFreqByCode.keys {
+            let b = min(code.utf8.count, 31)
+            if stats.userCodeLengthCounts[b] == 0 { stats.userCodeLengthMask |= (1 &<< UInt32(b)) }
+            stats.userCodeLengthCounts[b] += 1
+        }
+        for code in base.userPhrasesByCode.keys {
+            let b = min(code.utf8.count, 31)
+            if stats.userCodeLengthCounts[b] == 0 { stats.userCodeLengthMask |= (1 &<< UInt32(b)) }
+            stats.userCodeLengthCounts[b] += 1
+        }
+        for k in base.forgottenTimestamps.keys {
+            let b = min(k.rawCode.utf8.count, 31)
+            if stats.userCodeLengthCounts[b] == 0 { stats.userCodeLengthMask |= (1 &<< UInt32(b)) }
+            stats.userCodeLengthCounts[b] += 1
+        }
+        for code in base.marginsByCode.keys {
+            let b = min(code.utf8.count, 31)
+            if stats.marginCodeLengthCounts[b] == 0 { stats.marginCodeLengthMask |= (1 &<< UInt32(b)) }
+            stats.marginCodeLengthCounts[b] += 1
+        }
+        return stats
+    }
+
+    private func rebuildCountersFromBaseLocked() {
+        let stats = Self.computeStats(from: baseLayer)
+        freqCodeCount = stats.freqCodeCount
+        phraseCodeCount = stats.phraseCodeCount
+        marginCodeCount = stats.marginCodeCount
+        forgottenCount = stats.forgottenCount
+        userCodeLengthCounts = stats.userCodeLengthCounts
+        marginCodeLengthCounts = stats.marginCodeLengthCounts
+        userCodeLengthMask = stats.userCodeLengthMask
+        marginCodeLengthMask = stats.marginCodeLengthMask
+    }
+
+    @inline(__always)
+    private func incrementUserCodeLengthLocked(_ code: String) {
+        let b = min(code.utf8.count, 31)
+        if userCodeLengthCounts[b] == 0 { userCodeLengthMask |= (1 &<< UInt32(b)) }
+        userCodeLengthCounts[b] += 1
+    }
+
+    @inline(__always)
+    private func decrementUserCodeLengthLocked(_ code: String) {
+        let b = min(code.utf8.count, 31)
+        let next = max(0, userCodeLengthCounts[b] - 1)
+        userCodeLengthCounts[b] = next
+        if next == 0 { userCodeLengthMask &= ~(1 &<< UInt32(b)) }
+    }
+
+    @inline(__always)
+    private func incrementMarginCodeLengthLocked(_ code: String) {
+        let b = min(code.utf8.count, 31)
+        if marginCodeLengthCounts[b] == 0 { marginCodeLengthMask |= (1 &<< UInt32(b)) }
+        marginCodeLengthCounts[b] += 1
+    }
+
+    @inline(__always)
+    private func decrementMarginCodeLengthLocked(_ code: String) {
+        let b = min(code.utf8.count, 31)
+        let next = max(0, marginCodeLengthCounts[b] - 1)
+        marginCodeLengthCounts[b] = next
+        if next == 0 { marginCodeLengthMask &= ~(1 &<< UInt32(b)) }
+    }
+
+    private func currentFreqBucketLocked(for rawCode: String) -> [String: UserFreqRecord] {
+        switch deltaLayer.freqByCode[rawCode] {
+        case .value(let map): return map
+        case .tombstone: return [:]
+        case nil: return baseLayer.userFreqByCode[rawCode] ?? [:]
+        }
+    }
+
+    private func setFreqBucketLocked(_ map: [String: UserFreqRecord], for rawCode: String) {
+        let wasPresent: Bool = switch deltaLayer.freqByCode[rawCode] {
+        case .value: true
+        case .tombstone: false
+        case nil: baseLayer.userFreqByCode[rawCode] != nil
+        }
+        let isPresent = !map.isEmpty
+        if isPresent {
+            deltaLayer.freqByCode[rawCode] = .value(map)
+        } else if baseLayer.userFreqByCode[rawCode] != nil {
+            deltaLayer.freqByCode[rawCode] = .tombstone
+        } else {
+            deltaLayer.freqByCode.removeValue(forKey: rawCode)
+        }
+        if !wasPresent && isPresent {
+            freqCodeCount += 1
+            incrementUserCodeLengthLocked(rawCode)
+        } else if wasPresent && !isPresent {
+            freqCodeCount = max(0, freqCodeCount - 1)
+            decrementUserCodeLengthLocked(rawCode)
+        }
+    }
+
+    private func currentPhraseBucketLocked(for rawCode: String) -> [LexiconEntry] {
+        switch deltaLayer.phrasesByCode[rawCode] {
+        case .value(let list): return list
+        case .tombstone: return []
+        case nil: return baseLayer.userPhrasesByCode[rawCode] ?? []
+        }
+    }
+
+    private func setPhraseBucketLocked(_ list: [LexiconEntry], for rawCode: String) {
+        let wasPresent: Bool = switch deltaLayer.phrasesByCode[rawCode] {
+        case .value: true
+        case .tombstone: false
+        case nil: baseLayer.userPhrasesByCode[rawCode] != nil
+        }
+        let isPresent = !list.isEmpty
+        if isPresent {
+            deltaLayer.phrasesByCode[rawCode] = .value(list)
+        } else if baseLayer.userPhrasesByCode[rawCode] != nil {
+            deltaLayer.phrasesByCode[rawCode] = .tombstone
+        } else {
+            deltaLayer.phrasesByCode.removeValue(forKey: rawCode)
+        }
+        if !wasPresent && isPresent {
+            phraseCodeCount += 1
+            incrementUserCodeLengthLocked(rawCode)
+        } else if wasPresent && !isPresent {
+            phraseCodeCount = max(0, phraseCodeCount - 1)
+            decrementUserCodeLengthLocked(rawCode)
+        }
+    }
+
+    private func currentMarginBucketLocked(for rawCode: String) -> [UserMemorySnapshot.MarginKey: UserMemorySnapshot.MarginRecord] {
+        switch deltaLayer.marginsByCode[rawCode] {
+        case .value(let map): return map
+        case .tombstone: return [:]
+        case nil: return baseLayer.marginsByCode[rawCode] ?? [:]
+        }
+    }
+
+    private func setMarginBucketLocked(_ map: [UserMemorySnapshot.MarginKey: UserMemorySnapshot.MarginRecord], for rawCode: String) {
+        let wasPresent: Bool = switch deltaLayer.marginsByCode[rawCode] {
+        case .value: true
+        case .tombstone: false
+        case nil: baseLayer.marginsByCode[rawCode] != nil
+        }
+        let isPresent = !map.isEmpty
+        if isPresent {
+            deltaLayer.marginsByCode[rawCode] = .value(map)
+        } else if baseLayer.marginsByCode[rawCode] != nil {
+            deltaLayer.marginsByCode[rawCode] = .tombstone
+        } else {
+            deltaLayer.marginsByCode.removeValue(forKey: rawCode)
+        }
+        if !wasPresent && isPresent {
+            marginCodeCount += 1
+            incrementMarginCodeLengthLocked(rawCode)
+        } else if wasPresent && !isPresent {
+            marginCodeCount = max(0, marginCodeCount - 1)
+            decrementMarginCodeLengthLocked(rawCode)
+        }
+    }
+
+    @discardableResult
+    private func setForgottenLocked(_ ts: Int64?, for key: UserMemorySnapshot.ForgottenKey) -> Bool {
+        let wasPresent: Bool = switch deltaLayer.forgotten[key] {
+        case .value: true
+        case .tombstone: false
+        case nil: baseLayer.forgottenTimestamps[key] != nil
+        }
+        let isPresent = (ts != nil)
+        if let ts {
+            deltaLayer.forgotten[key] = .value(ts)
+        } else if baseLayer.forgottenTimestamps[key] != nil {
+            deltaLayer.forgotten[key] = .tombstone
+        } else {
+            deltaLayer.forgotten.removeValue(forKey: key)
+        }
+        if !wasPresent && isPresent {
+            forgottenCount += 1
+            incrementUserCodeLengthLocked(key.rawCode)
+        } else if wasPresent && !isPresent {
+            forgottenCount = max(0, forgottenCount - 1)
+            decrementUserCodeLengthLocked(key.rawCode)
+        }
+        return wasPresent
+    }
+
+    private func maybeCompactDeltaLocked() {
+        if deltaLayer.dirtyKeyCount >= compactionThreshold {
+            compactDeltaLocked()
+        }
+    }
+
+    private func compactDeltaLocked() {
+        guard !deltaLayer.isEmpty else { return }
+
+        var nextFreq = baseLayer.userFreqByCode
+        for (code, entry) in deltaLayer.freqByCode {
+            switch entry {
+            case .value(let map): nextFreq[code] = map
+            case .tombstone: nextFreq.removeValue(forKey: code)
+            }
+        }
+
+        var nextPhrases = baseLayer.userPhrasesByCode
+        for (code, entry) in deltaLayer.phrasesByCode {
+            switch entry {
+            case .value(let list): nextPhrases[code] = list
+            case .tombstone: nextPhrases.removeValue(forKey: code)
+            }
+        }
+
+        var nextMargins = baseLayer.marginsByCode
+        for (code, entry) in deltaLayer.marginsByCode {
+            switch entry {
+            case .value(let map): nextMargins[code] = map
+            case .tombstone: nextMargins.removeValue(forKey: code)
+            }
+        }
+
+        var nextForgotten = baseLayer.forgottenTimestamps
+        for (key, entry) in deltaLayer.forgotten {
+            switch entry {
+            case .value(let ts): nextForgotten[key] = ts
+            case .tombstone: nextForgotten.removeValue(forKey: key)
+            }
+        }
+
+        baseLayer = UserMemoryBaseLayer(
+            userFreqByCode: nextFreq,
+            userPhrasesByCode: nextPhrases,
+            marginsByCode: nextMargins,
+            forgottenTimestamps: nextForgotten
+        )
+        deltaLayer = UserMemoryDeltaLayer()
+    }
+
     // MARK: - Private Mutation Helpers (Must hold `mutationLock`)
 
     private func applyLoadedData(_ loaded: SQLitePersistenceEngine.LoadedData) {
         mutationLock.withLock {
-            userFreqByCode = loaded.freq
-            margins = loaded.margins
-            marginRawCodes = Set(loaded.margins.keys.map(\.rawCode))
-            forgottenTimestamps = loaded.forgotten
-            userPhrasesByCode = Self.buildUserPhrases(from: loaded.freq, forgotten: loaded.forgotten, validator: phoneticValidator)
+            baseLayer = Self.buildBaseLayer(from: loaded, validator: phoneticValidator)
+            deltaLayer = UserMemoryDeltaLayer()
+            rebuildCountersFromBaseLocked()
             publishSnapshotLocked()
         }
     }
@@ -536,11 +862,13 @@ public final class UserMemory: @unchecked Sendable {
         let next = UserMemorySnapshot(
             version: snapshotVersion,
             config: config,
-            userFreqByCode: userFreqByCode,
-            userPhrasesByCode: userPhrasesByCode,
-            margins: margins,
-            marginRawCodes: marginRawCodes,
-            forgottenTimestamps: forgottenTimestamps,
+            base: baseLayer,
+            delta: deltaLayer,
+            hasUserMargins: marginCodeCount > 0,
+            hasForgotten: forgottenCount > 0,
+            hasUserFreqOrPhrases: freqCodeCount > 0 || phraseCodeCount > 0,
+            userCodeLengthMask: userCodeLengthMask,
+            marginCodeLengthMask: marginCodeLengthMask,
             topicIndex: topicIndex,
             activeTopicCount: activeTopicCount,
             phoneticValidator: phoneticValidator,
@@ -553,49 +881,126 @@ public final class UserMemory: @unchecked Sendable {
         #endif
     }
 
+    private func applyFeedbackPlanLocked(
+        _ plan: FeedbackPlan,
+        nowTs: Int64,
+        topicTs: TimeInterval,
+        ops: inout [SQLitePersistenceEngine.WriteOp]
+    ) {
+        if !plan.isScopedShortEnAcronym {
+            applyUserFreqSelectionLocked(rawCode: plan.key, text: plan.chosen, timestamp: nowTs, ops: &ops)
+        }
+        if plan.shouldUpdateUnconditioned {
+            let appKey = UserMemorySnapshot.MarginKey(appScope: plan.appScope, prevToken: "", rawCode: plan.key, text: plan.chosen)
+            ops.append(.upsertMargin(appKey, applyMarginDeltaLocked(for: appKey, delta: plan.appStep, countDelta: 1, maxMargin: plan.appMax, nowTs: nowTs)))
+        }
+        if !plan.prevToken.isEmpty {
+            let bigramKey = UserMemorySnapshot.MarginKey(appScope: plan.appScope, prevToken: plan.prevToken, rawCode: plan.key, text: plan.chosen)
+            ops.append(.upsertMargin(bigramKey, applyMarginDeltaLocked(for: bigramKey, delta: config.positiveStepEta, countDelta: 1, maxMargin: config.maxPositiveMargin, nowTs: nowTs)))
+        }
+        if !plan.isScopedShortEnAcronym && plan.shouldUpdateUnconditioned {
+            let globalKey = UserMemorySnapshot.MarginKey(appScope: Self.globalScope, prevToken: "", rawCode: plan.key, text: plan.chosen)
+            ops.append(.upsertMargin(globalKey, applyMarginDeltaLocked(for: globalKey, delta: plan.globalStep, countDelta: 1, maxMargin: plan.globalMax, nowTs: nowTs)))
+        }
+        for skipped in plan.uniqueSkipped {
+            if !Self.isTwoCharSingleChineseCode(rawCode: plan.key, text: skipped) {
+                let skipAppKey = UserMemorySnapshot.MarginKey(appScope: plan.appScope, prevToken: "", rawCode: plan.key, text: skipped)
+                ops.append(.upsertMargin(skipAppKey, applyMarginDeltaLocked(for: skipAppKey, delta: -config.negativeStepEta, countDelta: 0, maxMargin: config.maxPositiveMargin, nowTs: nowTs)))
+            }
+            if !plan.prevToken.isEmpty {
+                let skipBigramKey = UserMemorySnapshot.MarginKey(appScope: plan.appScope, prevToken: plan.prevToken, rawCode: plan.key, text: skipped)
+                ops.append(.upsertMargin(skipBigramKey, applyMarginDeltaLocked(for: skipBigramKey, delta: -config.negativeStepEta, countDelta: 0, maxMargin: config.maxPositiveMargin, nowTs: nowTs)))
+            }
+        }
+        if !plan.isScopedShortEnAcronym {
+            let topicTokens = Self.extractTopicTokens(from: plan.chosen)
+            if !topicTokens.isEmpty {
+                pruneExpiredTopicsLocked(nowTs: topicTs)
+                for token in topicTokens { appendTopicTokenLocked(key: token.key, weight: token.weight, timestamp: topicTs) }
+            }
+        }
+    }
+
+    private func revertFeedbackPlanLocked(
+        _ plan: FeedbackPlan,
+        ops: inout [SQLitePersistenceEngine.WriteOp]
+    ) {
+        if !plan.isScopedShortEnAcronym { revertUserFreqSelectionLocked(rawCode: plan.key, text: plan.chosen, ops: &ops) }
+        if plan.shouldUpdateUnconditioned {
+            revertMarginLocked(for: UserMemorySnapshot.MarginKey(appScope: plan.appScope, prevToken: "", rawCode: plan.key, text: plan.chosen), delta: -plan.appStep, countDelta: -1, ops: &ops)
+        }
+        if !plan.prevToken.isEmpty {
+            revertMarginLocked(for: UserMemorySnapshot.MarginKey(appScope: plan.appScope, prevToken: plan.prevToken, rawCode: plan.key, text: plan.chosen), delta: -config.positiveStepEta, countDelta: -1, ops: &ops)
+        }
+        if !plan.isScopedShortEnAcronym && plan.shouldUpdateUnconditioned {
+            revertMarginLocked(for: UserMemorySnapshot.MarginKey(appScope: Self.globalScope, prevToken: "", rawCode: plan.key, text: plan.chosen), delta: -plan.globalStep, countDelta: -1, ops: &ops)
+        }
+        for skipped in plan.uniqueSkipped {
+            if !Self.isTwoCharSingleChineseCode(rawCode: plan.key, text: skipped) {
+                revertMarginLocked(for: UserMemorySnapshot.MarginKey(appScope: plan.appScope, prevToken: "", rawCode: plan.key, text: skipped), delta: config.negativeStepEta, countDelta: 0, ops: &ops)
+            }
+            if !plan.prevToken.isEmpty {
+                revertMarginLocked(for: UserMemorySnapshot.MarginKey(appScope: plan.appScope, prevToken: plan.prevToken, rawCode: plan.key, text: skipped), delta: config.negativeStepEta, countDelta: 0, ops: &ops)
+            }
+        }
+        if !plan.isScopedShortEnAcronym {
+            for token in Self.extractTopicTokens(from: plan.chosen) {
+                removeLatestTopicTokenLocked(key: token.key)
+            }
+        }
+    }
+
     private func applyUserFreqSelectionLocked(rawCode: String, text: String, timestamp: Int64, ops: inout [SQLitePersistenceEngine.WriteOp]) {
         let category = UserMemoryCategory.classify(text)
-        var rec = userFreqByCode[rawCode]?[text] ?? UserFreqRecord(count: 0, lastUsedTs: 0, category: category)
+        var bucket = currentFreqBucketLocked(for: rawCode)
+        var rec = bucket[text] ?? UserFreqRecord(count: 0, lastUsedTs: 0, category: category)
         rec.count = (rec.count < 0) ? 1 : (rec.count + 1)
         rec.lastUsedTs = max(rec.lastUsedTs + 1, timestamp)
         rec.category = category
-        userFreqByCode[rawCode, default: [:]][text] = rec
+        bucket[text] = rec
+        setFreqBucketLocked(bucket, for: rawCode)
         ops.append(.upsertUserFreq(rawCode: rawCode, text: text, record: rec))
 
-        if forgottenTimestamps.removeValue(forKey: UserMemorySnapshot.ForgottenKey(rawCode: rawCode, text: text)) != nil {
+        if setForgottenLocked(nil, for: UserMemorySnapshot.ForgottenKey(rawCode: rawCode, text: text)) {
             ops.append(.deleteForgotten(rawCode: rawCode, text: text))
         }
         upsertUserPhraseInMemoryLocked(rawCode: rawCode, text: text, count: rec.count)
     }
 
     private func revertUserFreqSelectionLocked(rawCode: String, text: String, ops: inout [SQLitePersistenceEngine.WriteOp]) {
-        guard var rec = userFreqByCode[rawCode]?[text], rec.count > 0 else { return }
+        var bucket = currentFreqBucketLocked(for: rawCode)
+        guard var rec = bucket[text], rec.count > 0 else { return }
         rec.count -= 1
         if rec.count <= 0 {
-            userFreqByCode[rawCode]?.removeValue(forKey: text)
-            if userFreqByCode[rawCode]?.isEmpty == true { userFreqByCode.removeValue(forKey: rawCode) }
+            bucket.removeValue(forKey: text)
+            setFreqBucketLocked(bucket, for: rawCode)
             removeUserPhraseInMemoryLocked(rawCode: rawCode, text: text)
             ops.append(.deleteUserFreq(rawCode: rawCode, text: text))
         } else {
-            userFreqByCode[rawCode]?[text] = rec
+            bucket[text] = rec
+            setFreqBucketLocked(bucket, for: rawCode)
             upsertUserPhraseInMemoryLocked(rawCode: rawCode, text: text, count: rec.count)
             ops.append(.upsertUserFreq(rawCode: rawCode, text: text, record: rec))
         }
     }
 
     private func removeUserPhraseInMemoryLocked(rawCode: String, text: String) {
-        guard var list = userPhrasesByCode[rawCode] else { return }
+        var list = currentPhraseBucketLocked(for: rawCode)
+        guard !list.isEmpty else { return }
+        let before = list.count
         list.removeAll { $0.text == text }
-        userPhrasesByCode[rawCode] = list.isEmpty ? nil : list
+        if list.count != before {
+            setPhraseBucketLocked(list, for: rawCode)
+        }
     }
 
     private func upsertUserPhraseInMemoryLocked(rawCode: String, text: String, count: Int) {
         guard Self.isLearnableUserChinesePhrase(rawCode: rawCode, text: text),
               phoneticValidator.passesGuard(rawCode: rawCode, text: text) else { return }
         let entry = LexiconEntry(text: text, weight: Self.calibratedUserPhraseWeight(count: count, charCount: text.count), isEnglish: false)
-        var list = userPhrasesByCode[rawCode] ?? []
+        var list = currentPhraseBucketLocked(for: rawCode)
         if let idx = list.firstIndex(where: { $0.text == text }) { list[idx] = entry } else { list.append(entry) }
-        userPhrasesByCode[rawCode] = list
+        setPhraseBucketLocked(list, for: rawCode)
     }
 
     private static func buildUserPhrases(
@@ -616,25 +1021,28 @@ public final class UserMemory: @unchecked Sendable {
     }
 
     private func applyMarginDeltaLocked(for key: UserMemorySnapshot.MarginKey, delta: Double, countDelta: Int, maxMargin: Double, nowTs: Int64) -> UserMemorySnapshot.MarginRecord {
-        var rec = margins[key] ?? UserMemorySnapshot.MarginRecord(margin: 0.0, count: 0, lastUsedTs: 0)
+        var bucket = currentMarginBucketLocked(for: key.rawCode)
+        var rec = bucket[key] ?? UserMemorySnapshot.MarginRecord(margin: 0.0, count: 0, lastUsedTs: 0)
         rec.margin = min(maxMargin, max(config.minNegativeMargin, rec.margin + delta))
         rec.count = max(0, rec.count + countDelta)
         rec.lastUsedTs = max(rec.lastUsedTs, nowTs)
-        margins[key] = rec
-        marginRawCodes.insert(key.rawCode)
+        bucket[key] = rec
+        setMarginBucketLocked(bucket, for: key.rawCode)
         return rec
     }
 
     private func revertMarginLocked(for key: UserMemorySnapshot.MarginKey, delta: Double, countDelta: Int, ops: inout [SQLitePersistenceEngine.WriteOp]) {
-        guard var rec = margins[key] else { return }
+        var bucket = currentMarginBucketLocked(for: key.rawCode)
+        guard var rec = bucket[key] else { return }
         rec.margin = min(config.maxPositiveMargin, max(config.minNegativeMargin, rec.margin + delta))
         rec.count = max(0, rec.count + countDelta)
         if rec.count == 0 && abs(rec.margin) < 1e-6 {
-            margins.removeValue(forKey: key)
-            if !margins.keys.contains(where: { $0.rawCode == key.rawCode }) { marginRawCodes.remove(key.rawCode) }
+            bucket.removeValue(forKey: key)
+            setMarginBucketLocked(bucket, for: key.rawCode)
             ops.append(.deleteMargin(key))
         } else {
-            margins[key] = rec
+            bucket[key] = rec
+            setMarginBucketLocked(bucket, for: key.rawCode)
             ops.append(.upsertMargin(key, rec))
         }
     }

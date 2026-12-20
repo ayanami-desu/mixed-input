@@ -432,6 +432,14 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
         )
     }
 
+    public func recordSelectionsWithFeedback(_ selections: [SelectionFeedbackItem]) {
+        fallback.recordSelectionsWithFeedback(selections)
+    }
+
+    public func revertSelectionsWithFeedback(_ selections: [SelectionFeedbackItem]) {
+        fallback.revertSelectionsWithFeedback(selections)
+    }
+
     public func observeTopicText(_ text: String) {
         fallback.observeTopicText(text)
     }

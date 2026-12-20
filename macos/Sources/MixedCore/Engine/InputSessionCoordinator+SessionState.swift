@@ -275,6 +275,8 @@ extension InputSessionHost {
         if recordLearning && !result.learnedSelections.isEmpty {
             var feedbackRecords: [FeedbackRecord] = []
             feedbackRecords.reserveCapacity(result.learnedSelections.count)
+            var feedbackBatch: [SelectionFeedbackItem] = []
+            feedbackBatch.reserveCapacity(result.learnedSelections.count)
             let engine = engineProvider()
 
             for (idx, learned) in result.learnedSelections.enumerated() {
@@ -287,17 +289,20 @@ extension InputSessionHost {
                    canApplyFinalStepSkipped {
                     skipped = finalStepSkipped
                 }
-                engine?.recordSelectionWithFeedback(
-                    rawCode: learned.rawCode,
-                    chosenText: learned.text,
-                    skippedTopTexts: skipped,
-                    precedingText: ctx.precedingText,
-                    appPrior: ctx.appPrior
+                feedbackBatch.append(
+                    SelectionFeedbackItem(
+                        rawCode: learned.rawCode,
+                        chosenText: learned.text,
+                        skippedTopTexts: skipped,
+                        precedingText: ctx.precedingText,
+                        appPrior: ctx.appPrior
+                    )
                 )
                 feedbackRecords.append(
                     FeedbackRecord(rawCode: learned.rawCode, chosenText: learned.text, skippedTopTexts: skipped)
                 )
             }
+            engine?.recordSelectionsWithFeedback(feedbackBatch)
 
             let nowTs = nowProvider()
             state.lastLearnedCommit = LearnedCommitState(
@@ -362,8 +367,8 @@ extension InputSessionHost {
         pending.deletedChars += 1
         if pending.deletedChars >= pending.committedLength {
             let engine = engineProvider()
-            for record in pending.records {
-                engine?.revertSelectionWithFeedback(
+            let revertBatch = pending.records.map { record in
+                SelectionFeedbackItem(
                     rawCode: record.rawCode,
                     chosenText: record.chosenText,
                     skippedTopTexts: record.skippedTopTexts,
@@ -371,6 +376,7 @@ extension InputSessionHost {
                     appPrior: pending.appPrior
                 )
             }
+            engine?.revertSelectionsWithFeedback(revertBatch)
             if let first = pending.records.first {
                 state.recentUndoneCommit = (rawCode: first.rawCode, text: first.chosenText, timestamp: now)
             }
