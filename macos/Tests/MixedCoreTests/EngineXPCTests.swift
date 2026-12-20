@@ -137,14 +137,14 @@ final class EngineXPCTests: XCTestCase {
             XCTAssertTrue(lastResp.isComposing)
         }
 
-        guard let idxBiru = lastResp.candidatePanel?.candidates.firstIndex(of: "比如") else {
+        guard let idxBiru = lastResp.candidatePanel?.candidates?.firstIndex(of: "比如") else {
             return XCTFail("Expected `比如` prefix candidate, got \(lastResp.candidatePanel?.candidates ?? [])")
         }
         let afterBiru = host.handleSessionCommand(SessionCommandRequest(sessionID: sid, command: .selectCandidate(index: idxBiru)))
         XCTAssertTrue(afterBiru.isComposing)
         XCTAssertEqual(afterBiru.markedText?.text, "比如xl've'yh")
 
-        guard let idxXiang = afterBiru.candidatePanel?.candidates.firstIndex(of: "像") else {
+        guard let idxXiang = afterBiru.candidatePanel?.candidates?.firstIndex(of: "像") else {
             return XCTFail("Expected `像` prefix candidate, got \(afterBiru.candidatePanel?.candidates ?? [])")
         }
         let afterXiang = host.handleSessionCommand(SessionCommandRequest(sessionID: sid, command: .selectCandidate(index: idxXiang)))
@@ -214,13 +214,13 @@ final class EngineXPCTests: XCTestCase {
         let atKeyile = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .keyDown, keyCode: 123))
         XCTAssertEqual(atKeyile.markedText?.text, "ke'yi'le'ma")
         XCTAssertEqual(atKeyile.markedText?.utf16CursorLocation, 8)
-        XCTAssertEqual(atKeyile.candidatePanel?.candidates.first, "可以了")
+        XCTAssertEqual(atKeyile.candidatePanel?.candidates?.first, "可以了")
 
         // Selecting top candidate `可以了` locks prefix and keeps remaining tail `ma` active (`可以了ma`)
         let afterPick = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .keyDown, keyCode: 49, characters: " "))
         XCTAssertTrue(afterPick.isComposing)
         XCTAssertEqual(afterPick.markedText?.text, "可以了ma")
-        XCTAssertEqual(afterPick.candidatePanel?.candidates.first, "吗")
+        XCTAssertEqual(afterPick.candidatePanel?.candidates?.first, "吗")
 
         // Moving caret to mid-string and typing punctuation still commits the full phrase cleanly (never drops or duplicates tail)
         _ = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, kind: .keyDown, keyCode: 53, characters: "\u{1B}"))
@@ -621,7 +621,7 @@ final class EngineXPCTests: XCTestCase {
                         displayedPreedit = marked.text
                     }
                     if let panel = resp.candidatePanel {
-                        candidateWindowVisible = panel.visible && !panel.candidates.isEmpty
+                        candidateWindowVisible = panel.visible && panel.totalCandidateCount > 0
                     }
                 }
             }
@@ -777,7 +777,7 @@ final class EngineXPCTests: XCTestCase {
         ))
         XCTAssertNotNil(respO)
         XCTAssertEqual(respO?.markedText?.text, "wo")
-        XCTAssertEqual(respO?.candidatePanel?.candidates.first, "我")
+        XCTAssertEqual(respO?.candidatePanel?.candidates?.first, "我")
 
         let idSpace = shell.nextIdentity()
         let respCommit = client.handleKeyEvent(ShellKeyEvent(
@@ -1007,10 +1007,130 @@ final class EngineXPCTests: XCTestCase {
             lastResp = client.awaitCandidates(AwaitCandidatesRequest(sessionID: verifySid, generation: 1, sequence: 4))
         }
         XCTAssertEqual(
-            lastResp?.candidatePanel?.candidates.first,
+            lastResp?.candidatePanel?.candidates?.first,
             "测试 \(targetReloads)",
             "Post-reload decode must serve candidates from the newly reloaded engine instance"
         )
     }
     #endif
+
+    func testCandidatePanelUpdateCodableBackwardCompatibilityAndDeltaRoundTrip() throws {
+        // Legacy payload without candidateRevision / totalCandidateCount / windowStartIndex
+        let legacyJSON = """
+        {"visible": true, "candidates": ["你好", "拟好"], "selectedIndex": 1, "isExpanded": false}
+        """.data(using: .utf8)!
+        let decodedLegacy = try JSONDecoder().decode(CandidatePanelUpdate.self, from: legacyJSON)
+        XCTAssertTrue(decodedLegacy.visible)
+        XCTAssertEqual(decodedLegacy.candidates, ["你好", "拟好"])
+        XCTAssertEqual(decodedLegacy.selectedIndex, 1)
+        XCTAssertFalse(decodedLegacy.isExpanded)
+        XCTAssertEqual(decodedLegacy.candidateRevision, 0)
+        XCTAssertEqual(decodedLegacy.totalCandidateCount, 2)
+        XCTAssertEqual(decodedLegacy.windowStartIndex, 0)
+
+        // Delta payload with candidates == nil
+        let delta = CandidatePanelUpdate(
+            visible: true,
+            candidates: nil,
+            selectedIndex: 3,
+            isExpanded: false,
+            candidateRevision: 42,
+            totalCandidateCount: 210,
+            windowStartIndex: 0
+        )
+        let encodedDelta = try JSONEncoder().encode(delta)
+        let decodedDelta = try JSONDecoder().decode(CandidatePanelUpdate.self, from: encodedDelta)
+        XCTAssertEqual(decodedDelta, delta)
+        XCTAssertNil(decodedDelta.candidates)
+        XCTAssertEqual(decodedDelta.totalCandidateCount, 210)
+    }
+
+    func testCollapsedPageSliceAndRevisionKeyedSelectionDeltaOmission() {
+        let twentyFive = (0..<25).map { idx in
+            makeCandidate("词\(idx)", rawCode: "ni", score: Double(100 - idx))
+        }
+        let engine = StubInputEngine(map: [
+            "n": [makeCandidate("你", rawCode: "n")],
+            "ni": twentyFive,
+        ])
+        let host = InputSessionHost(settings: AppSettingsSnapshot(), engineProvider: { engine })
+        let sid = "slice-delta-session"
+
+        _ = host.handleKeyEvent(ShellKeyEvent(
+            sessionID: sid, generation: 1, sequence: 1, kind: .keyDown, keyCode: 0,
+            characters: "n", charactersIgnoringModifiers: "n", pageSize: 7
+        ))
+        let typed = host.handleKeyEvent(ShellKeyEvent(
+            sessionID: sid, generation: 1, sequence: 2, kind: .keyDown, keyCode: 0,
+            characters: "i", charactersIgnoringModifiers: "i", pageSize: 7
+        ))
+
+        guard let initialPanel = typed.candidatePanel else {
+            return XCTFail("Expected collapsed panel update on typing")
+        }
+        XCTAssertTrue(initialPanel.visible)
+        XCTAssertFalse(initialPanel.isExpanded)
+        XCTAssertEqual(initialPanel.candidates?.count, 7, "Collapsed mode must emit at most pageSize (7) candidates")
+        XCTAssertEqual(initialPanel.candidates, (0..<7).map { "词\($0)" })
+        XCTAssertEqual(initialPanel.totalCandidateCount, 25)
+        XCTAssertEqual(initialPanel.windowStartIndex, 0)
+        XCTAssertGreaterThan(initialPanel.candidateRevision, 0)
+        let rev = initialPanel.candidateRevision
+
+        // Selection move within collapsed page: zero candidate strings serialized
+        let move1 = host.handleKeyEvent(ShellKeyEvent(
+            sessionID: sid, generation: 1, sequence: 3, kind: .keyDown, keyCode: 124, pageSize: 7
+        ))
+        XCTAssertEqual(move1.candidatePanel?.selectedIndex, 1)
+        XCTAssertNil(move1.candidatePanel?.candidates, "Selection move within delivered slice must omit candidates")
+        XCTAssertEqual(move1.candidatePanel?.candidateRevision, rev)
+        XCTAssertEqual(move1.candidatePanel?.totalCandidateCount, 25)
+        XCTAssertEqual(move1.candidatePanel?.windowStartIndex, 0)
+
+        // Expand from collapsed mode: sends full 25-candidate list once for this revision
+        let expanded = host.handleSessionCommand(SessionCommandRequest(
+            sessionID: sid, generation: 1, sequence: 4, command: .toggleExpanded(pageSize: 7)
+        ))
+        XCTAssertEqual(expanded.candidatePanel?.isExpanded, true)
+        XCTAssertEqual(expanded.candidatePanel?.candidates?.count, 25)
+        XCTAssertEqual(expanded.candidatePanel?.totalCandidateCount, 25)
+        XCTAssertEqual(expanded.candidatePanel?.windowStartIndex, 0)
+        XCTAssertEqual(expanded.candidatePanel?.candidateRevision, rev)
+
+        // Selection move inside expanded grid: zero candidate strings serialized
+        let expandedMove = host.handleKeyEvent(ShellKeyEvent(
+            sessionID: sid, generation: 1, sequence: 5, kind: .keyDown, keyCode: 124, pageSize: 7
+        ))
+        XCTAssertEqual(expandedMove.candidatePanel?.isExpanded, true)
+        XCTAssertEqual(expandedMove.candidatePanel?.selectedIndex, 2)
+        XCTAssertNil(expandedMove.candidatePanel?.candidates, "Selection move inside expanded grid must omit candidates")
+        XCTAssertEqual(expandedMove.candidatePanel?.candidateRevision, rev)
+
+        // Collapse back: full list already delivered for this revision -> zero candidate strings serialized
+        let collapsedBack = host.handleSessionCommand(SessionCommandRequest(
+            sessionID: sid, generation: 1, sequence: 6, command: .toggleExpanded(pageSize: 7)
+        ))
+        XCTAssertEqual(collapsedBack.candidatePanel?.isExpanded, false)
+        XCTAssertNil(collapsedBack.candidatePanel?.candidates, "Collapse-back after full delivery must omit candidates")
+        XCTAssertEqual(collapsedBack.candidatePanel?.candidateRevision, rev)
+        XCTAssertEqual(collapsedBack.candidatePanel?.totalCandidateCount, 25)
+
+        // Clear composition & new generation must reset delivery tracking and resend fresh slice
+        let esc = host.handleKeyEvent(ShellKeyEvent(
+            sessionID: sid, generation: 1, sequence: 7, kind: .keyDown, keyCode: 53,
+            characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}"
+        ))
+        XCTAssertEqual(esc.candidatePanel, .hidden)
+
+        _ = host.handleKeyEvent(ShellKeyEvent(
+            sessionID: sid, generation: 2, sequence: 1, kind: .keyDown, keyCode: 0,
+            characters: "n", charactersIgnoringModifiers: "n", pageSize: 7
+        ))
+        let freshTyped = host.handleKeyEvent(ShellKeyEvent(
+            sessionID: sid, generation: 2, sequence: 2, kind: .keyDown, keyCode: 0,
+            characters: "i", charactersIgnoringModifiers: "i", pageSize: 7
+        ))
+        XCTAssertEqual(freshTyped.candidatePanel?.candidates?.count, 7)
+        XCTAssertEqual(freshTyped.candidatePanel?.totalCandidateCount, 25)
+    }
 }

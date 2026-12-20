@@ -161,10 +161,23 @@ final class EmojiSuggestionsTests: XCTestCase {
         _ = sendAndAwait(driver, keyCode: 34, chars: "i")
         _ = sendAndAwait(driver, keyCode: 15, chars: "r")
         let panelResp = sendAndAwait(driver, keyCode: 14, chars: "e")
-        let candidates = panelResp.candidatePanel?.candidates ?? []
-        // Index 6 should be 🔥, index 7 should be 费人
-        XCTAssertEqual(candidates[6], "🔥")
-        XCTAssertEqual(candidates[7], "费人")
+        let collapsedCandidates = panelResp.candidatePanel?.candidates ?? []
+        XCTAssertEqual(collapsedCandidates.count, 7)
+        XCTAssertEqual(panelResp.candidatePanel?.totalCandidateCount, 8)
+        // Index 6 should be 🔥 in collapsed slice
+        XCTAssertEqual(collapsedCandidates[6], "🔥")
+
+        // Expand to verify index 7 ("费人") is delivered in full list
+        driver.sequence += 1
+        let expandedResp = host.handleSessionCommand(SessionCommandRequest(
+            sessionID: driver.sessionID,
+            generation: 1,
+            sequence: driver.sequence,
+            command: .toggleExpanded(pageSize: 7)
+        ))
+        let expandedCandidates = expandedResp.candidatePanel?.candidates ?? []
+        XCTAssertEqual(expandedCandidates.count, 8)
+        XCTAssertEqual(expandedCandidates[7], "费人")
 
         // Select index 7 ("费人") via command
         driver.sequence += 1

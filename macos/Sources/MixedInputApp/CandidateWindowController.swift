@@ -189,6 +189,9 @@ final class CandidateWindowController {
 
     // Cached layout state for zero-rebuild in-place spring pill sliding
     private var renderedCandidates: [String] = []
+    private var renderedCandidateRevision: UInt64 = 0
+    private var renderedTotalCandidateCount: Int = 0
+    private var renderedWindowStartIndex: Int = 0
     private var renderedExpanded: Bool = false
     private var renderedCollapsedPage: Int = -1
     private var renderedSelectedIndex: Int = 0
@@ -284,17 +287,52 @@ final class CandidateWindowController {
     }
 
     func show(
-        candidates: [String],
+        candidates: [String]?,
         selectedIndex: Int,
         isExpanded: Bool = false,
+        candidateRevision: UInt64 = 0,
+        totalCandidateCount: Int? = nil,
+        windowStartIndex: Int = 0,
         panelVersion: UInt64 = 0,
         near cursorRect: NSRect,
         onSelect: @escaping (Int) -> Void,
         onToggleExpand: @escaping () -> Void = {}
     ) {
-        guard !candidates.isEmpty else {
+        let effectiveTotalCount: Int
+        if let totalCandidateCount {
+            effectiveTotalCount = max(0, totalCandidateCount)
+        } else if let candidates {
+            effectiveTotalCount = candidates.count
+        } else {
+            effectiveTotalCount = renderedTotalCandidateCount
+        }
+
+        guard effectiveTotalCount > 0 else {
             hide()
             return
+        }
+
+        let activeCandidates: [String]
+        let activeWindowStartIndex: Int
+        let isDeltaReuse: Bool
+        if let incoming = candidates {
+            guard !incoming.isEmpty else {
+                hide()
+                return
+            }
+            activeCandidates = incoming
+            activeWindowStartIndex = max(0, windowStartIndex)
+            isDeltaReuse = false
+        } else {
+            // Defensive guard: never index into an empty or revision-mismatched cache on delta updates.
+            guard !renderedCandidates.isEmpty,
+                  (candidateRevision == 0 || candidateRevision == renderedCandidateRevision) else {
+                hide()
+                return
+            }
+            activeCandidates = renderedCandidates
+            activeWindowStartIndex = renderedWindowStartIndex
+            isDeltaReuse = true
         }
 
         self.currentPanelVersion = panelVersion
@@ -302,20 +340,50 @@ final class CandidateWindowController {
         self.onToggleExpand = onToggleExpand
 
         let cols = Self.pageSize
-        let safeSelected = min(max(0, selectedIndex), candidates.count - 1)
-        let firstRowFit = computeFirstRowLayout(candidates: candidates, near: cursorRect)
+        let safeSelected = min(max(0, selectedIndex), effectiveTotalCount - 1)
+        let firstRowFit: CollapsedBarLayout?
+        let effectiveFirstRowSize: Int
+        if activeWindowStartIndex == 0 {
+            let computed = computeFirstRowLayout(
+                candidates: activeCandidates,
+                totalCandidateCount: effectiveTotalCount,
+                near: cursorRect
+            )
+            firstRowFit = computed
+            effectiveFirstRowSize = computed.visibleCount
+        } else {
+            firstRowFit = nil
+            effectiveFirstRowSize = (candidateRevision > 0 && candidateRevision == renderedCandidateRevision)
+                ? renderedFirstRowSize
+                : cols
+        }
         let pagination = CandidateRowPagination(
-            totalCount: candidates.count,
-            firstRowSize: firstRowFit.visibleCount,
+            totalCount: effectiveTotalCount,
+            firstRowSize: effectiveFirstRowSize,
             pageSize: cols
         )
         Self.firstRowSizeStorage.withLock { $0 = pagination.firstRowSize }
-        let effectiveExpanded = isExpanded && pagination.hasMultipleRows
+        let canRenderExpanded = isExpanded
+            && pagination.hasMultipleRows
+            && activeWindowStartIndex == 0
+            && activeCandidates.count >= effectiveTotalCount
+            && firstRowFit != nil
+        let effectiveExpanded = canRenderExpanded
         let currentPage = pagination.rowIndex(for: safeSelected)
 
         let wasVisible = panel.isVisible
         let wasExpanded = renderedExpanded
-        let sameCandidates = (candidates == renderedCandidates) && (renderedFirstRowSize == pagination.firstRowSize)
+        let sameRevision: Bool
+        if isDeltaReuse {
+            sameRevision = true
+        } else if candidateRevision > 0 && candidateRevision == renderedCandidateRevision {
+            sameRevision = (activeWindowStartIndex == renderedWindowStartIndex)
+                && (activeCandidates.count == renderedCandidates.count)
+                && (effectiveTotalCount == renderedTotalCandidateCount)
+        } else {
+            sameRevision = false
+        }
+        let sameCandidates = sameRevision && (renderedFirstRowSize == pagination.firstRowSize)
 
         // Fast path 1: same collapsed bar page, only selection moved -> slide highlight pill with spring damping.
         if wasVisible && sameCandidates && !effectiveExpanded && !wasExpanded && currentPage == renderedCollapsedPage {
@@ -345,7 +413,12 @@ final class CandidateWindowController {
             collapsedChevronButton?.contentTintColor = Self.secondaryTextColor
         }
 
-        renderedCandidates = candidates
+        if !isDeltaReuse {
+            renderedCandidates = activeCandidates
+            renderedWindowStartIndex = activeWindowStartIndex
+        }
+        renderedCandidateRevision = candidateRevision
+        renderedTotalCandidateCount = effectiveTotalCount
         renderedExpanded = effectiveExpanded
         renderedCollapsedPage = currentPage
         renderedSelectedIndex = safeSelected
@@ -354,7 +427,8 @@ final class CandidateWindowController {
         if !effectiveExpanded {
             clearExpandedHierarchy()
             renderCollapsedBar(
-                candidates: candidates,
+                candidates: activeCandidates,
+                windowStartIndex: activeWindowStartIndex,
                 selectedIndex: safeSelected,
                 pagination: pagination,
                 firstRowLayout: firstRowFit,
@@ -363,11 +437,11 @@ final class CandidateWindowController {
                 animateFromCollapse: isExpandCollapseTransition,
                 previousPillRect: previousSelectedRectInPanel
             )
-        } else {
+        } else if let firstRowFit {
             collapsedContainer?.removeFromSuperview()
             clearExpandedHierarchy()
             renderExpandedScrollableGrid(
-                candidates: candidates,
+                candidates: activeCandidates,
                 selectedIndex: safeSelected,
                 pagination: pagination,
                 firstRowLayout: firstRowFit,
@@ -387,6 +461,9 @@ final class CandidateWindowController {
         onToggleExpand = nil
         clearExpandedHierarchy()
         renderedCandidates = []
+        renderedCandidateRevision = 0
+        renderedTotalCandidateCount = 0
+        renderedWindowStartIndex = 0
         renderedExpanded = false
         renderedCollapsedPage = -1
         renderedSelectedIndex = 0
@@ -615,14 +692,18 @@ final class CandidateWindowController {
         )
     }
 
-    private func computeFirstRowLayout(candidates: [String], near cursorRect: NSRect) -> CollapsedBarLayout {
+    private func computeFirstRowLayout(
+        candidates: [String],
+        totalCandidateCount: Int,
+        near cursorRect: NSRect
+    ) -> CollapsedBarLayout {
         let cols = Self.pageSize
         let maxCount = min(cols, candidates.count)
         let naturalWidths = (0..<maxCount).map {
             Double(max(measuredRegularTextWidth(candidates[$0]) + Self.cellChromeWidth, 30))
         }
         let maxBar = Double(Self.maxBarWidth(near: cursorRect))
-        let estRows = max(1, (candidates.count + cols - 1) / cols)
+        let estRows = max(1, (totalCandidateCount + cols - 1) / cols)
         let pageText = "\(estRows)/\(estRows)"
         let estAccessoryWidth = Double(
             ceil((pageText as NSString).size(withAttributes: Self.indicatorMeasureAttrs).width)
@@ -642,9 +723,9 @@ final class CandidateWindowController {
                 minPanelWidth: 96
             )
         }
-        if candidates.count <= cols {
+        if totalCandidateCount <= cols {
             let singleRow = computeLayout(0)
-            if singleRow.visibleCount == candidates.count {
+            if singleRow.visibleCount == totalCandidateCount {
                 return singleRow
             }
         }
@@ -655,9 +736,10 @@ final class CandidateWindowController {
 
     private func renderCollapsedBar(
         candidates: [String],
+        windowStartIndex: Int,
         selectedIndex: Int,
         pagination: CandidateRowPagination,
-        firstRowLayout: CollapsedBarLayout,
+        firstRowLayout: CollapsedBarLayout?,
         near cursorRect: NSRect,
         wasVisible: Bool,
         animateFromCollapse: Bool,
@@ -688,11 +770,19 @@ final class CandidateWindowController {
             let cell = collapsedCellPool[slot]
             if slot < visibleCount {
                 let globalIdx = pageStart + slot
-                let text = candidates[globalIdx]
+                let localIdx = globalIdx - windowStartIndex
+                guard localIdx >= 0 && localIdx < candidates.count else {
+                    if !cell.isHidden { cell.isHidden = true }
+                    continue
+                }
+                let text = candidates[localIdx]
                 let isSelected = (globalIdx == selectedIndex)
-                let cellWidth: CGFloat = (currentPage == 0 && slot < firstRowLayout.cellWidths.count)
-                    ? CGFloat(firstRowLayout.cellWidths[slot])
-                    : max(measuredRegularTextWidth(text) + Self.cellChromeWidth, 30)
+                let cellWidth: CGFloat
+                if currentPage == 0, let firstRowLayout, slot < firstRowLayout.cellWidths.count {
+                    cellWidth = CGFloat(firstRowLayout.cellWidths[slot])
+                } else {
+                    cellWidth = max(measuredRegularTextWidth(text) + Self.cellChromeWidth, 30)
+                }
                 let cellFrame = NSRect(x: cursorX, y: cellY, width: cellWidth, height: Self.cellPillHeight)
 
                 cell.configure(text: text, number: slot + 1, globalIndex: globalIdx, isSelected: isSelected)

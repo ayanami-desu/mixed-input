@@ -312,18 +312,57 @@ public struct MarkedTextUpdate: Sendable, Equatable, Codable {
 
 public struct CandidatePanelUpdate: Sendable, Equatable, Codable {
     public let visible: Bool
-    /// Display strings only (`CandidateWindowController` needs no decoding metadata).
-    public let candidates: [String]
+    /// Display strings for the active slice (or full list when expanded).
+    /// `nil` indicates a delta update reusing the previously delivered candidates for `candidateRevision`.
+    public let candidates: [String]?
     public let selectedIndex: Int
     public let isExpanded: Bool
+    public let candidateRevision: UInt64
+    public let totalCandidateCount: Int
+    public let windowStartIndex: Int
 
-    public static let hidden = CandidatePanelUpdate(visible: false, candidates: [], selectedIndex: 0, isExpanded: false)
+    public static let hidden = CandidatePanelUpdate(
+        visible: false,
+        candidates: [],
+        selectedIndex: 0,
+        isExpanded: false,
+        candidateRevision: 0,
+        totalCandidateCount: 0,
+        windowStartIndex: 0
+    )
 
-    public init(visible: Bool, candidates: [String], selectedIndex: Int, isExpanded: Bool) {
+    public init(
+        visible: Bool,
+        candidates: [String]?,
+        selectedIndex: Int,
+        isExpanded: Bool,
+        candidateRevision: UInt64 = 0,
+        totalCandidateCount: Int? = nil,
+        windowStartIndex: Int = 0
+    ) {
         self.visible = visible
         self.candidates = candidates
         self.selectedIndex = selectedIndex
         self.isExpanded = isExpanded
+        self.candidateRevision = candidateRevision
+        self.totalCandidateCount = totalCandidateCount ?? (candidates?.count ?? 0)
+        self.windowStartIndex = windowStartIndex
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case visible, candidates, selectedIndex, isExpanded
+        case candidateRevision, totalCandidateCount, windowStartIndex
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        visible = try c.decode(Bool.self, forKey: .visible)
+        candidates = try c.decodeIfPresent([String].self, forKey: .candidates)
+        selectedIndex = try c.decode(Int.self, forKey: .selectedIndex)
+        isExpanded = try c.decode(Bool.self, forKey: .isExpanded)
+        candidateRevision = try c.decodeIfPresent(UInt64.self, forKey: .candidateRevision) ?? 0
+        totalCandidateCount = try c.decodeIfPresent(Int.self, forKey: .totalCandidateCount) ?? (candidates?.count ?? 0)
+        windowStartIndex = try c.decodeIfPresent(Int.self, forKey: .windowStartIndex) ?? 0
     }
 }
 

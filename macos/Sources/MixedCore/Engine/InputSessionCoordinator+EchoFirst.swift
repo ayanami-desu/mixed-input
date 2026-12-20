@@ -194,7 +194,7 @@ extension InputSessionHost {
             builder.consumed = true
             builder.cacheHit = true
             builder.candidateCount = cached.count
-            presentActivePanelLocked(state: state, builder: &builder)
+            presentActivePanelLocked(state: &state, builder: &builder)
             emitDecodeSignpostEnd(
                 decSp,
                 decodeCode: decodeCode,
@@ -259,7 +259,7 @@ extension InputSessionHost {
                 builder.cacheHit = false
                 builder.candidatesPending = false
                 builder.panelVersion = event.sequence
-                presentActivePanelLocked(state: freshState, builder: &builder)
+                presentActivePanelLocked(state: &freshState, builder: &builder)
                 freshState.hasUnpresentedPanelUpdate = false
                 saveSessionLocked(freshState, id: event.sessionID)
                 let timings = event.collectTimings ? makeEngineTimings(
@@ -480,7 +480,7 @@ extension InputSessionHost {
                 state.normalPanel.set(cached, decodedRawCode: decodeCode)
                 markPanelRenderedLocked(state: &state, builder: &builder, sequence: sequence)
                 state.hasUnpresentedPanelUpdate = false
-                presentActivePanelLocked(state: state, builder: &builder)
+                presentActivePanelLocked(state: &state, builder: &builder)
                 if let decSp {
                     emitDecodeSignpostEnd(decSp, decodeCode: decodeCode, candidateCount: cached.count, hitCache: true, stageTimings: DecodeStageTimings())
                 }
@@ -555,7 +555,7 @@ extension InputSessionHost {
                 builder.candidateCount = decodedResult.candidates.count
                 builder.cacheHit = false
             }
-            presentActivePanelLocked(state: freshState, builder: &builder)
+            presentActivePanelLocked(state: &freshState, builder: &builder)
             state = freshState
 
         case .commitAll(let fallbackContext, let trailingPunctuation, let invertPunctuationWidth):
@@ -795,26 +795,26 @@ extension InputSessionHost {
         lock.lock()
         defer { lock.unlock() }
         let currentGen = activeGenerationBySession[request.sessionID] ?? 0
-        guard let state = sessions[request.sessionID],
+        guard var state = sessions[request.sessionID],
               (request.generation == 0 || (request.generation == currentGen && state.generation == request.generation)),
               state.session.isComposing,
               state.latestDecodeSequence == request.sequence,
               state.latestRenderedSequence == request.sequence else {
             return .staleDropped(generation: request.generation, sequence: request.sequence)
         }
-        return buildAwaitCandidatesResponseLocked(state: state, request: request)
+        let response = buildAwaitCandidatesResponseLocked(state: &state, request: request)
+        saveSessionLocked(state, id: request.sessionID)
+        return response
     }
 
     func buildAwaitCandidatesResponseLocked(
-        state: SessionState,
+        state: inout SessionState,
         request: AwaitCandidatesRequest
     ) -> ShellActionResponse {
-        let texts = state.normalPanel.candidates.map(\.text)
-        let panel = CandidatePanelUpdate(
-            visible: !texts.isEmpty,
-            candidates: texts,
-            selectedIndex: state.normalPanel.selectedIndex,
-            isExpanded: state.normalPanel.isExpanded
+        let panel = makePanelUpdateLocked(
+            state: &state,
+            pageSize: state.lastPageSize,
+            firstRowSize: state.lastFirstRowSize
         )
         let timings = (request.collectTimings && state.lastCompletedDecodeSequence == request.sequence)
             ? state.lastCompletedDecodeTimings
