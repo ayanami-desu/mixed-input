@@ -689,7 +689,7 @@ def build_scorecard_markdown(
             if all_no_fuzzy and all_full:
                 delta_all = all_full.top1_pct - all_no_fuzzy.top1_pct
                 lines.append(
-                    f"| `benchmark_all` (exact regression check) | {pct_str(all_no_fuzzy.top1, all_no_fuzzy.total)} "
+                    f"| `benchmark_dev_core` (exact regression check) | {pct_str(all_no_fuzzy.top1, all_no_fuzzy.total)} "
                     f"| {pct_str(all_full.top1, all_full.total)} | {delta_all:+.1f} pp "
                     f"| {pct_str(all_no_fuzzy.cn_hijack_fp, all_no_fuzzy.cn_target_total)} "
                     f"| {pct_str(all_full.cn_hijack_fp, all_full.cn_target_total)} |"
@@ -724,7 +724,7 @@ def build_scorecard_markdown(
             if all_no_fuzzy and all_full:
                 lines.extend(
                     _build_false_correction_audit_lines(
-                        label="benchmark_all",
+                        label="benchmark_dev_core",
                         cases=all_cases,
                         no_fuzzy=all_no_fuzzy,
                         full=all_full,

@@ -76,13 +76,20 @@ class TestXiaoheShuangpin(unittest.TestCase):
             self.assertEqual(reader.lookup_english("pytorch", limit=1)[0].text, "PyTorch")
 
     def test_benchmark_schema_integrity(self) -> None:
-        all_rows = [
+        dev_core_rows = [
             json.loads(line)
-            for line in (ROOT / "data" / "benchmark_all.jsonl").read_text(encoding="utf-8").splitlines()
+            for line in (ROOT / "data" / "benchmark_dev_core.jsonl").read_text(encoding="utf-8").splitlines()
             if line.strip()
         ]
-        self.assertGreaterEqual(len(all_rows), 250)
-        for row in all_rows:
+        heldout_rows = [
+            json.loads(line)
+            for line in (ROOT / "data" / "benchmark_heldout.jsonl").read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        self.assertGreaterEqual(len(dev_core_rows), 160)
+        self.assertGreaterEqual(len(heldout_rows), 120)
+        self.assertEqual({r["id"] for r in dev_core_rows} & {r["id"] for r in heldout_rows}, set())
+        for row in dev_core_rows + heldout_rows:
             self.assertTrue(row["raw_code"])
             self.assertTrue(row["expected"])
 

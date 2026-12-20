@@ -51,7 +51,7 @@ DEFAULT_CACHE_PATH = Path("/tmp/wild_blind_raw_cache.json")
 LEAK_CHECK_FILES: Tuple[Path, ...] = (
     REPO_ROOT / "ml" / "data" / "real_multisource_train.jsonl",
     REPO_ROOT / "ml" / "data" / "real_multisource_heldout.jsonl",
-    REPO_ROOT / "ml" / "data" / "benchmark_all.jsonl",
+    REPO_ROOT / "ml" / "data" / "benchmark_dev_core.jsonl",
     REPO_ROOT / "ml" / "data" / "benchmark_heldout.jsonl",
     REPO_ROOT / "ml" / "data" / "benchmark_real_pain.jsonl",
     REPO_ROOT / "ml" / "data" / "benchmark_fluency_v2.jsonl",

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -24,8 +25,9 @@ DEFAULT_SCHEME = BENCH_ROOT / "config" / "shuangpin" / "xiaohe.json"
 DEFAULT_HOTWORDS = BENCH_ROOT / "config" / "user_hotwords.example.yaml"
 DEFAULT_NOISE = BENCH_ROOT / "ml" / "data" / "workspace_noise_500.txt"
 
+DEFAULT_DEV_CORE_DATASET = BENCH_ROOT / "ml" / "data" / "benchmark_dev_core.jsonl"
 DEFAULT_STATIC_DATASETS: List[Tuple[str, Path]] = [
-    ("benchmark_all", BENCH_ROOT / "ml" / "data" / "benchmark_all.jsonl"),
+    ("benchmark_dev_core", DEFAULT_DEV_CORE_DATASET),
     ("benchmark_heldout", BENCH_ROOT / "ml" / "data" / "benchmark_heldout.jsonl"),
     ("benchmark_real_pain", BENCH_ROOT / "ml" / "data" / "benchmark_real_pain.jsonl"),
 ]
@@ -40,12 +42,31 @@ DEFAULT_STREAMING_DATASET = BENCH_ROOT / "ml" / "data" / "benchmark_heldout.json
 DEFAULT_SESSIONS_DATASET = BENCH_ROOT / "ml" / "data" / "benchmark_sessions.jsonl"
 DEFAULT_FORMATTING_DATASET = BENCH_ROOT / "ml" / "data" / "benchmark_formatting.jsonl"
 DEFAULT_SEALED_OOD_DATASET = BENCH_ROOT / "ml" / "data" / "benchmark_sealed_ood.jsonl"
+DEFAULT_WILD_NOISY_SOURCE = DEFAULT_SEALED_OOD_DATASET
 DEFAULT_PARAGRAPHS_DATASET = BENCH_ROOT / "ml" / "data" / "benchmark_paragraphs.jsonl"
 DEFAULT_ARCHIVE_DIR = BENCH_ROOT / "ml" / "artifacts" / "eval"
 DEFAULT_EXTERNAL_CACHE_DIR = BENCH_ROOT / "ml" / "cache" / "external_benchmarks"
 DEFAULT_STREAMING_WILD_LIMIT = 500
-DEFAULT_WILD_NOISY_SEED = 20261209
+DEFAULT_WILD_NOISY_SEED: Optional[int] = None
 DEFAULT_WILD_NOISY_LIMIT = 500
+
+DEV_PROFILE_DIM7_FORBIDDEN_SOURCES: Tuple[Path, ...] = (
+    DEFAULT_DEV_CORE_DATASET,
+    BENCH_ROOT / "ml" / "data" / "benchmark_heldout.jsonl",
+    BENCH_ROOT / "ml" / "data" / "benchmark_real_pain.jsonl",
+    DEFAULT_WILD_DATASET,
+    DEFAULT_MULTISOURCE_DATASET,
+    BENCH_ROOT / "ml" / "data" / "real_multisource_train.jsonl",
+    DEFAULT_FLUENCY_DATASET,
+    DEFAULT_CN_HIJACK_DATASET,
+)
+
+
+def resolve_wild_noisy_seed(explicit_seed: Optional[int] = None) -> int:
+    """Return explicit seed for deterministic debugging, or a fresh run-scoped seed when omitted."""
+    if explicit_seed is not None:
+        return int(explicit_seed)
+    return secrets.randbelow((1 << 31) - 1) + 1
 
 
 @dataclass(frozen=True)

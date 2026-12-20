@@ -233,88 +233,88 @@
 {"id": "cnhg_233", "category": "en_preceding_cn_followup", "context": "查看 Prometheus 监控", "raw_code": "zowjbjyelqllturjvhle", "expected": "昨晚半夜流量突然涨了"}
 {"id": "cnhg_234", "category": "en_preceding_cn_followup", "context": "配置 Grafana 面板", "raw_code": "bahexbvibndzfhuhqu", "expected": "把核心指标都放上去"}
 {"id": "cnhg_235", "category": "en_preceding_cn_followup", "context": "用 FFmpeg 转码", "raw_code": "hxvijihumwyzufmesyui", "expected": "画质几乎没有什么损失"}
-{"id": "cnhg_236", "category": "workspace_noise_pressure", "context": "在 Xcode 里看", "raw_code": "keys", "expected": "可用", "app_prior": "englishHeavy"}
-{"id": "cnhg_237", "category": "workspace_noise_pressure", "context": "代码提交前检查", "raw_code": "code", "expected": "错的", "app_prior": "englishHeavy"}
-{"id": "cnhg_238", "category": "workspace_noise_pressure", "context": "这个接口", "raw_code": "name", "expected": "那么", "app_prior": "englishHeavy"}
-{"id": "cnhg_239", "category": "workspace_noise_pressure", "context": "先在本地", "raw_code": "cell", "expected": "测量", "app_prior": "englishHeavy"}
-{"id": "cnhg_240", "category": "workspace_noise_pressure", "context": "这行逻辑", "raw_code": "rule", "expected": "入了", "app_prior": "englishHeavy"}
-{"id": "cnhg_241", "category": "workspace_noise_pressure", "context": "把旧模块", "raw_code": "idle", "expected": "拆了", "app_prior": "englishHeavy"}
-{"id": "cnhg_242", "category": "workspace_noise_pressure", "context": "前端页面", "raw_code": "ui", "expected": "是", "app_prior": "englishHeavy"}
-{"id": "cnhg_243", "category": "workspace_noise_pressure", "context": "后端服务", "raw_code": "go", "expected": "过", "app_prior": "englishHeavy"}
-{"id": "cnhg_244", "category": "workspace_noise_pressure", "context": "模型评估", "raw_code": "diff", "expected": "低分", "app_prior": "englishHeavy"}
-{"id": "cnhg_245", "category": "workspace_noise_pressure", "context": "不要总", "raw_code": "to", "expected": "拖", "app_prior": "englishHeavy"}
-{"id": "cnhg_246", "category": "workspace_noise_pressure", "context": "缓存命中率", "raw_code": "do", "expected": "多", "app_prior": "englishHeavy"}
-{"id": "cnhg_247", "category": "workspace_noise_pressure", "context": "这次改动", "raw_code": "cd", "expected": "才", "app_prior": "englishHeavy"}
-{"id": "cnhg_248", "category": "workspace_noise_pressure", "context": "接口返回", "raw_code": "ci", "expected": "此", "app_prior": "englishHeavy"}
-{"id": "cnhg_249", "category": "workspace_noise_pressure", "context": "数据表", "raw_code": "cs", "expected": "从", "app_prior": "englishHeavy"}
-{"id": "cnhg_250", "category": "workspace_noise_pressure", "context": "线上日志", "raw_code": "is", "expected": "冲", "app_prior": "englishHeavy"}
-{"id": "cnhg_251", "category": "workspace_noise_pressure", "context": "内存占用", "raw_code": "if", "expected": "沉", "app_prior": "englishHeavy"}
-{"id": "cnhg_252", "category": "workspace_noise_pressure", "context": "团队意见", "raw_code": "ts", "expected": "同", "app_prior": "englishHeavy"}
-{"id": "cnhg_253", "category": "workspace_noise_pressure", "context": "测试结果", "raw_code": "pk", "expected": "平", "app_prior": "englishHeavy"}
+{"id": "cnhg_236", "category": "workspace_noise_pressure", "context": "把日志先", "raw_code": "jilu", "expected": "记录", "app_prior": "englishHeavy"}
+{"id": "cnhg_237", "category": "workspace_noise_pressure", "context": "这个方案", "raw_code": "kexk", "expected": "可行", "app_prior": "englishHeavy"}
+{"id": "cnhg_238", "category": "workspace_noise_pressure", "context": "先检查下", "raw_code": "buuu", "expected": "部署", "app_prior": "englishHeavy"}
+{"id": "cnhg_239", "category": "workspace_noise_pressure", "context": "页面加载", "raw_code": "sudu", "expected": "速度", "app_prior": "englishHeavy"}
+{"id": "cnhg_240", "category": "workspace_noise_pressure", "context": "接口返回", "raw_code": "geui", "expected": "格式", "app_prior": "englishHeavy"}
+{"id": "cnhg_241", "category": "workspace_noise_pressure", "context": "参数类型", "raw_code": "pipw", "expected": "匹配", "app_prior": "englishHeavy"}
+{"id": "cnhg_242", "category": "workspace_noise_pressure", "context": "把权限先", "raw_code": "kdfh", "expected": "开放", "app_prior": "englishHeavy"}
+{"id": "cnhg_243", "category": "workspace_noise_pressure", "context": "系统运行", "raw_code": "wfdk", "expected": "稳定", "app_prior": "englishHeavy"}
+{"id": "cnhg_244", "category": "workspace_noise_pressure", "context": "这个版本", "raw_code": "fabu", "expected": "发布", "app_prior": "englishHeavy"}
+{"id": "cnhg_245", "category": "workspace_noise_pressure", "context": "先把缓存", "raw_code": "qkks", "expected": "清空", "app_prior": "englishHeavy"}
+{"id": "cnhg_246", "category": "workspace_noise_pressure", "context": "记得及时", "raw_code": "ggxb", "expected": "更新", "app_prior": "englishHeavy"}
+{"id": "cnhg_247", "category": "workspace_noise_pressure", "context": "把配置先", "raw_code": "dciu", "expected": "导出", "app_prior": "englishHeavy"}
+{"id": "cnhg_248", "category": "workspace_noise_pressure", "context": "重新执行", "raw_code": "gzjm", "expected": "构建", "app_prior": "englishHeavy"}
+{"id": "cnhg_249", "category": "workspace_noise_pressure", "context": "这个模块", "raw_code": "fuze", "expected": "负责", "app_prior": "englishHeavy"}
+{"id": "cnhg_250", "category": "workspace_noise_pressure", "context": "先把任务", "raw_code": "quxn", "expected": "取消", "app_prior": "englishHeavy"}
+{"id": "cnhg_251", "category": "workspace_noise_pressure", "context": "看看具体", "raw_code": "cowu", "expected": "错误", "app_prior": "englishHeavy"}
+{"id": "cnhg_252", "category": "workspace_noise_pressure", "context": "把路径先", "raw_code": "tihr", "expected": "替换", "app_prior": "englishHeavy"}
+{"id": "cnhg_253", "category": "workspace_noise_pressure", "context": "先把窗口", "raw_code": "grbi", "expected": "关闭", "app_prior": "englishHeavy"}
 {"id": "cnhg_254", "category": "workspace_noise_pressure", "context": "文件目录", "raw_code": "dv", "expected": "对", "app_prior": "englishHeavy"}
-{"id": "cnhg_255", "category": "workspace_noise_pressure", "context": "排查问题", "raw_code": "vi", "expected": "只", "app_prior": "englishHeavy"}
-{"id": "cnhg_256", "category": "workspace_noise_pressure", "context": "版本发布", "raw_code": "tile", "expected": "提了", "app_prior": "englishHeavy"}
-{"id": "cnhg_257", "category": "workspace_noise_pressure", "context": "功能上线", "raw_code": "like", "expected": "立刻", "app_prior": "englishHeavy"}
-{"id": "cnhg_258", "category": "workspace_noise_pressure", "context": "报错信息", "raw_code": "lima", "expected": "立马", "app_prior": "englishHeavy"}
-{"id": "cnhg_259", "category": "workspace_noise_pressure", "context": "参数配置", "raw_code": "buys", "expected": "不用", "app_prior": "englishHeavy"}
-{"id": "cnhg_260", "category": "workspace_noise_pressure", "context": "只有一", "raw_code": "buff", "expected": "部分", "app_prior": "englishHeavy"}
-{"id": "cnhg_261", "category": "workspace_noise_pressure", "context": "走一遍", "raw_code": "gold", "expected": "过来", "app_prior": "englishHeavy"}
-{"id": "cnhg_262", "category": "workspace_noise_pressure", "context": "系统", "raw_code": "cole", "expected": "错了", "app_prior": "englishHeavy"}
-{"id": "cnhg_263", "category": "workspace_noise_pressure", "context": "脚本跑完", "raw_code": "mile", "expected": "迷了", "app_prior": "englishHeavy"}
-{"id": "cnhg_264", "category": "workspace_noise_pressure", "context": "文档写了", "raw_code": "puts", "expected": "普通", "app_prior": "englishHeavy"}
-{"id": "cnhg_265", "category": "workspace_noise_pressure", "context": "设计稿", "raw_code": "pole", "expected": "破了", "app_prior": "englishHeavy"}
-{"id": "cnhg_266", "category": "workspace_noise_pressure", "context": "算法模型", "raw_code": "keysxk", "expected": "可用性", "app_prior": "englishHeavy"}
-{"id": "cnhg_267", "category": "workspace_noise_pressure", "context": "开发分支", "raw_code": "uibuui", "expected": "是不是", "app_prior": "englishHeavy"}
-{"id": "cnhg_268", "category": "workspace_noise_pressure", "context": "检查一下", "raw_code": "namedo", "expected": "那么多", "app_prior": "englishHeavy"}
-{"id": "cnhg_269", "category": "workspace_noise_pressure", "context": "测试环境", "raw_code": "iabudo", "expected": "差不多", "app_prior": "englishHeavy"}
-{"id": "cnhg_270", "category": "workspace_noise_pressure", "context": "需求评审", "raw_code": "tilexp", "expected": "提了些", "app_prior": "englishHeavy"}
+{"id": "cnhg_255", "category": "workspace_noise_pressure", "context": "后台进程", "raw_code": "tviu", "expected": "退出", "app_prior": "englishHeavy"}
+{"id": "cnhg_256", "category": "workspace_noise_pressure", "context": "这个指标", "raw_code": "yiih", "expected": "异常", "app_prior": "englishHeavy"}
+{"id": "cnhg_257", "category": "workspace_noise_pressure", "context": "先把文件", "raw_code": "yaso", "expected": "压缩", "app_prior": "englishHeavy"}
+{"id": "cnhg_258", "category": "workspace_noise_pressure", "context": "数据已经", "raw_code": "hvfu", "expected": "恢复", "app_prior": "englishHeavy"}
+{"id": "cnhg_259", "category": "workspace_noise_pressure", "context": "这个流程", "raw_code": "jmhx", "expected": "简化", "app_prior": "englishHeavy"}
+{"id": "cnhg_260", "category": "workspace_noise_pressure", "context": "先把服务", "raw_code": "tkvi", "expected": "停止", "app_prior": "englishHeavy"}
+{"id": "cnhg_261", "category": "workspace_noise_pressure", "context": "代码已经", "raw_code": "hebk", "expected": "合并", "app_prior": "englishHeavy"}
+{"id": "cnhg_262", "category": "workspace_noise_pressure", "context": "这里容易", "raw_code": "istu", "expected": "冲突", "app_prior": "englishHeavy"}
+{"id": "cnhg_263", "category": "workspace_noise_pressure", "context": "先把问题", "raw_code": "dkww", "expected": "定位", "app_prior": "englishHeavy"}
+{"id": "cnhg_264", "category": "workspace_noise_pressure", "context": "这个工具", "raw_code": "uiys", "expected": "实用", "app_prior": "englishHeavy"}
+{"id": "cnhg_265", "category": "workspace_noise_pressure", "context": "先把代码", "raw_code": "tijn", "expected": "提交", "app_prior": "englishHeavy"}
+{"id": "cnhg_266", "category": "workspace_noise_pressure", "context": "需要手动", "raw_code": "iufa", "expected": "触发", "app_prior": "englishHeavy"}
+{"id": "cnhg_267", "category": "workspace_noise_pressure", "context": "这个节点", "raw_code": "lixm", "expected": "离线", "app_prior": "englishHeavy"}
+{"id": "cnhg_268", "category": "workspace_noise_pressure", "context": "先把镜像", "raw_code": "laqu", "expected": "拉取", "app_prior": "englishHeavy"}
+{"id": "cnhg_269", "category": "workspace_noise_pressure", "context": "数据正在", "raw_code": "qmyi", "expected": "迁移", "app_prior": "englishHeavy"}
+{"id": "cnhg_270", "category": "workspace_noise_pressure", "context": "这个功能", "raw_code": "zjtk", "expected": "暂停", "app_prior": "englishHeavy"}
 {"id": "cnhg_271", "category": "workspace_noise_pressure", "context": "仓库代码", "raw_code": "coleaa", "expected": "错了啊", "app_prior": "englishHeavy"}
 {"id": "cnhg_272", "category": "workspace_noise_pressure", "context": "上线前", "raw_code": "ceyice", "expected": "测一测", "app_prior": "englishHeavy"}
 {"id": "cnhg_273", "category": "workspace_noise_pressure", "context": "核心路径", "raw_code": "gobuqu", "expected": "过不去", "app_prior": "englishHeavy"}
-{"id": "cnhg_274", "category": "workspace_noise_pressure", "context": "数据指标", "raw_code": "cellvi", "expected": "测量值", "app_prior": "englishHeavy"}
+{"id": "cnhg_274", "category": "workspace_noise_pressure", "context": "先把依赖", "raw_code": "ugji", "expected": "升级", "app_prior": "englishHeavy"}
 {"id": "cnhg_275", "category": "workspace_noise_pressure", "context": "这个项目", "raw_code": "ytldythc", "expected": "越来越好", "app_prior": "englishHeavy"}
-{"id": "cnhg_276", "category": "workspace_noise_pressure", "context": "任务队列", "raw_code": "pillzo", "expected": "批量做", "app_prior": "englishHeavy"}
+{"id": "cnhg_276", "category": "workspace_noise_pressure", "context": "这里可以", "raw_code": "fuys", "expected": "复用", "app_prior": "englishHeavy"}
 {"id": "cnhg_277", "category": "workspace_noise_pressure", "context": "服务响应", "raw_code": "mjledm", "expected": "慢了点", "app_prior": "englishHeavy"}
 {"id": "cnhg_278", "category": "workspace_noise_pressure", "context": "日志级别", "raw_code": "uecole", "expected": "设错了", "app_prior": "englishHeavy"}
 {"id": "cnhg_279", "category": "workspace_noise_pressure", "context": "编译选项", "raw_code": "buysgd", "expected": "不用改", "app_prior": "englishHeavy"}
 {"id": "cnhg_280", "category": "workspace_noise_pressure", "context": "用户反馈", "raw_code": "vemeuo", "expected": "这么说", "app_prior": "englishHeavy"}
-{"id": "cnhg_281", "category": "user_memory_pressure", "context": "今天写代码发现方案", "raw_code": "keys", "expected": "可用", "topic_history": ["TypeScript", "VS Code", "React"]}
-{"id": "cnhg_282", "category": "user_memory_pressure", "context": "我觉得这段逻辑是", "raw_code": "code", "expected": "错的", "topic_history": ["VS Code", "Python", "Git"]}
-{"id": "cnhg_283", "category": "user_memory_pressure", "context": "既然这样的话", "raw_code": "name", "expected": "那么", "topic_history": ["Docker", "Kubernetes", "Go"]}
-{"id": "cnhg_284", "category": "user_memory_pressure", "context": "快点走几步", "raw_code": "gold", "expected": "过来", "topic_history": ["Go", "Rust", "Linux"]}
-{"id": "cnhg_285", "category": "user_memory_pressure", "context": "这个参数其实", "raw_code": "buys", "expected": "不用", "topic_history": ["UI", "UX", "Figma"]}
-{"id": "cnhg_286", "category": "user_memory_pressure", "context": "先拿工具重新", "raw_code": "cell", "expected": "测量", "topic_history": ["PyTorch", "Tensor", "CUDA"]}
-{"id": "cnhg_287", "category": "user_memory_pressure", "context": "收到通知之后", "raw_code": "like", "expected": "立刻", "topic_history": ["Slack", "Linear", "GitHub"]}
-{"id": "cnhg_288", "category": "user_memory_pressure", "context": "他看完报告后", "raw_code": "lima", "expected": "立马", "topic_history": ["macOS", "Swift", "Xcode"]}
-{"id": "cnhg_289", "category": "user_memory_pressure", "context": "目前只完成了这", "raw_code": "buff", "expected": "部分", "topic_history": ["CoreML", "ANE", "Metal"]}
-{"id": "cnhg_290", "category": "user_memory_pressure", "context": "这确实就", "raw_code": "ui", "expected": "是", "topic_history": ["UI", "CSS", "HTML"]}
-{"id": "cnhg_291", "category": "user_memory_pressure", "context": "他刚才已经走", "raw_code": "go", "expected": "过", "topic_history": ["Go", "gRPC", "Redis"]}
-{"id": "cnhg_292", "category": "user_memory_pressure", "context": "大家对此意见相", "raw_code": "ts", "expected": "同", "topic_history": ["TypeScript", "Node", "Vite"]}
-{"id": "cnhg_293", "category": "user_memory_pressure", "context": "直到现在我", "raw_code": "cd", "expected": "才", "topic_history": ["CI", "CD", "GitHub"]}
-{"id": "cnhg_294", "category": "user_memory_pressure", "context": "今天真是好", "raw_code": "tm", "expected": "天", "topic_history": ["TM", "PM", "QA"]}
-{"id": "cnhg_295", "category": "user_memory_pressure", "context": "我们刚", "raw_code": "cs", "expected": "从", "topic_history": ["CS", "OS", "DB"]}
-{"id": "cnhg_296", "category": "user_memory_pressure", "context": "这个界面显得太", "raw_code": "puts", "expected": "普通", "topic_history": ["Python", "FastAPI", "SQL"]}
-{"id": "cnhg_297", "category": "user_memory_pressure", "context": "其实这题他答", "raw_code": "cole", "expected": "错了", "topic_history": ["Java", "Spring", "Maven"]}
-{"id": "cnhg_298", "category": "user_memory_pressure", "context": "这里比刚才还", "raw_code": "do", "expected": "多", "topic_history": ["Docker", "Compose", "Nginx"]}
-{"id": "cnhg_299", "category": "user_memory_pressure", "context": "别再继续往后", "raw_code": "to", "expected": "拖", "topic_history": ["Todo", "Linear", "Jira"]}
-{"id": "cnhg_300", "category": "user_memory_pressure", "context": "把旧的版本全", "raw_code": "idle", "expected": "拆了", "topic_history": ["ID", "UUID", "JSON"]}
-{"id": "cnhg_301", "category": "user_memory_pressure", "context": "大家", "raw_code": "uibuui", "expected": "是不是", "topic_history": ["UI", "React"], "prior_user_selection": {"raw_code": "react", "chosen": "React", "skipped": ["热啊"]}}
-{"id": "cnhg_302", "category": "user_memory_pressure", "context": "这个功能", "raw_code": "keysxk", "expected": "可用性", "topic_history": ["API", "SDK"], "prior_user_selection": {"raw_code": "sdk", "chosen": "SDK", "skipped": ["是的"]}}
-{"id": "cnhg_303", "category": "user_memory_pressure", "context": "明天再", "raw_code": "goldba", "expected": "过来吧", "topic_history": ["Go", "Docker"], "prior_user_selection": {"raw_code": "docker", "chosen": "Docker", "skipped": ["多可"]}}
-{"id": "cnhg_304", "category": "user_memory_pressure", "context": "我觉得", "raw_code": "codedo", "expected": "错得多", "topic_history": ["VS Code", "Lint"], "prior_user_selection": {"raw_code": "vscode", "chosen": "VS Code", "skipped": ["中错的"]}}
-{"id": "cnhg_305", "category": "user_memory_pressure", "context": "怎么会", "raw_code": "namedo", "expected": "那么多", "topic_history": ["TypeScript", "JSX"], "prior_user_selection": {"raw_code": "jsx", "chosen": "JSX", "skipped": ["就是"]}}
-{"id": "cnhg_306", "category": "user_memory_pressure", "context": "这个", "raw_code": "iabudo", "expected": "差不多", "topic_history": ["Python", "NumPy"], "prior_user_selection": {"raw_code": "python", "chosen": "Python", "skipped": ["拼音"]}}
-{"id": "cnhg_307", "category": "user_memory_pressure", "context": "以后", "raw_code": "buysle", "expected": "不用了", "topic_history": ["Webpack", "Vite"], "prior_user_selection": {"raw_code": "vite", "chosen": "Vite", "skipped": ["直特"]}}
-{"id": "cnhg_308", "category": "user_memory_pressure", "context": "先把", "raw_code": "cellvi", "expected": "测量值", "topic_history": ["Metric", "Grafana"], "prior_user_selection": {"raw_code": "grafana", "chosen": "Grafana", "skipped": []}}
-{"id": "cnhg_309", "category": "user_memory_pressure", "context": "他说", "raw_code": "putshx", "expected": "普通话", "topic_history": ["TTS", "ASR"], "prior_user_selection": {"raw_code": "tts", "chosen": "TTS", "skipped": []}}
-{"id": "cnhg_310", "category": "user_memory_pressure", "context": "这次", "raw_code": "diffgo", "expected": "低分过", "topic_history": ["Benchmark", "Eval"], "prior_user_selection": {"raw_code": "eval", "chosen": "Eval", "skipped": []}}
-{"id": "cnhg_311", "category": "user_memory_pressure", "context": "这个旧方案", "raw_code": "idleba", "expected": "拆了吧", "topic_history": ["Refactor", "PR"], "prior_user_selection": {"raw_code": "refactor", "chosen": "Refactor", "skipped": []}}
-{"id": "cnhg_312", "category": "user_memory_pressure", "context": "赶紧", "raw_code": "likequ", "expected": "立刻去", "topic_history": ["Slack", "Zoom"], "prior_user_selection": {"raw_code": "slack", "chosen": "Slack", "skipped": []}}
-{"id": "cnhg_313", "category": "user_memory_pressure", "context": "别等了", "raw_code": "limazz", "expected": "立马走", "topic_history": ["Raycast", "Alfred"], "prior_user_selection": {"raw_code": "raycast", "chosen": "Raycast", "skipped": []}}
-{"id": "cnhg_314", "category": "user_memory_pressure", "context": "这明显", "raw_code": "nicole", "expected": "你错了", "topic_history": ["Swift", "Xcode"], "prior_user_selection": {"raw_code": "swift", "chosen": "Swift", "skipped": []}}
-{"id": "cnhg_315", "category": "user_memory_pressure", "context": "请问收货", "raw_code": "divine", "expected": "地址呢", "topic_history": ["HTTP", "URL"], "prior_user_selection": {"raw_code": "http", "chosen": "HTTP", "skipped": []}}
-{"id": "cnhg_316", "category": "user_memory_pressure", "context": "终于", "raw_code": "cdnale", "expected": "采纳了", "topic_history": ["RFC", "PR"], "prior_user_selection": {"raw_code": "github", "chosen": "GitHub", "skipped": []}}
-{"id": "cnhg_317", "category": "user_memory_pressure", "context": "现在", "raw_code": "pillzo", "expected": "批量做", "topic_history": ["Batch", "CUDA"], "prior_user_selection": {"raw_code": "cuda", "chosen": "CUDA", "skipped": ["粗大"]}}
-{"id": "cnhg_318", "category": "user_memory_pressure", "context": "不要", "raw_code": "movekj", "expected": "摸着看", "topic_history": ["Move", "Rust"], "prior_user_selection": {"raw_code": "rust", "chosen": "Rust", "skipped": []}}
-{"id": "cnhg_319", "category": "user_memory_pressure", "context": "刚才", "raw_code": "tilexp", "expected": "提了些", "topic_history": ["Tile", "Metal"], "prior_user_selection": {"raw_code": "metal", "chosen": "Metal", "skipped": []}}
-{"id": "cnhg_320", "category": "user_memory_pressure", "context": "这件事", "raw_code": "bugs", "expected": "不公", "topic_history": ["Bug", "Fix"], "prior_user_selection": {"raw_code": "bug", "chosen": "Bug", "skipped": ["不顾"]}}
+{"id": "cnhg_281", "category": "user_memory_pressure", "context": "先把日志", "raw_code": "golv", "expected": "过滤", "topic_history": ["TypeScript", "VS Code", "React"]}
+{"id": "cnhg_282", "category": "user_memory_pressure", "context": "这个字段", "raw_code": "bitm", "expected": "必填", "topic_history": ["VS Code", "Python", "Git"]}
+{"id": "cnhg_283", "category": "user_memory_pressure", "context": "先把表格", "raw_code": "pdxu", "expected": "排序", "topic_history": ["Docker", "Kubernetes", "Go"]}
+{"id": "cnhg_284", "category": "user_memory_pressure", "context": "这个按钮", "raw_code": "jbys", "expected": "禁用", "topic_history": ["Go", "Rust", "Linux"]}
+{"id": "cnhg_285", "category": "user_memory_pressure", "context": "先把内容", "raw_code": "fuvi", "expected": "复制", "topic_history": ["UI", "UX", "Figma"]}
+{"id": "cnhg_286", "category": "user_memory_pressure", "context": "这里需要", "raw_code": "jxmi", "expected": "加密", "topic_history": ["PyTorch", "Tensor", "CUDA"]}
+{"id": "cnhg_287", "category": "user_memory_pressure", "context": "这个步骤", "raw_code": "tngo", "expected": "跳过", "topic_history": ["Slack", "Linear", "GitHub"]}
+{"id": "cnhg_288", "category": "user_memory_pressure", "context": "先把状态", "raw_code": "isvi", "expected": "重置", "topic_history": ["macOS", "Swift", "Xcode"]}
+{"id": "cnhg_289", "category": "user_memory_pressure", "context": "这里会有", "raw_code": "syhc", "expected": "损耗", "topic_history": ["CoreML", "ANE", "Metal"]}
+{"id": "cnhg_290", "category": "user_memory_pressure", "context": "先把连接", "raw_code": "drkd", "expected": "断开", "topic_history": ["UI", "CSS", "HTML"]}
+{"id": "cnhg_291", "category": "user_memory_pressure", "context": "这个命令", "raw_code": "wuxn", "expected": "无效", "topic_history": ["Go", "gRPC", "Redis"]}
+{"id": "cnhg_292", "category": "user_memory_pressure", "context": "先把记录", "raw_code": "ujiu", "expected": "删除", "topic_history": ["TypeScript", "Node", "Vite"]}
+{"id": "cnhg_293", "category": "user_memory_pressure", "context": "先把数据", "raw_code": "ffye", "expected": "分页", "topic_history": ["CI", "CD", "GitHub"]}
+{"id": "cnhg_294", "category": "user_memory_pressure", "context": "这个方案", "raw_code": "kcpu", "expected": "靠谱", "topic_history": ["TM", "PM", "QA"]}
+{"id": "cnhg_295", "category": "user_memory_pressure", "context": "先把内存", "raw_code": "uifh", "expected": "释放", "topic_history": ["CS", "OS", "DB"]}
+{"id": "cnhg_296", "category": "user_memory_pressure", "context": "这里可以", "raw_code": "bkfa", "expected": "并发", "topic_history": ["Python", "FastAPI", "SQL"]}
+{"id": "cnhg_297", "category": "user_memory_pressure", "context": "先把目录", "raw_code": "iljm", "expected": "创建", "topic_history": ["Java", "Spring", "Maven"]}
+{"id": "cnhg_298", "category": "user_memory_pressure", "context": "这个列表", "raw_code": "wwks", "expected": "为空", "topic_history": ["Docker", "Compose", "Nginx"]}
+{"id": "cnhg_299", "category": "user_memory_pressure", "context": "先把脚本", "raw_code": "yyxk", "expected": "运行", "topic_history": ["Todo", "Linear", "Jira"]}
+{"id": "cnhg_300", "category": "user_memory_pressure", "context": "这里需要", "raw_code": "xnyj", "expected": "校验", "topic_history": ["ID", "UUID", "JSON"]}
+{"id": "cnhg_301", "category": "user_memory_pressure", "context": "先把资源", "raw_code": "hvuz", "expected": "回收", "topic_history": ["UI", "React"], "prior_user_selection": {"raw_code": "react", "chosen": "React", "skipped": ["热啊"]}}
+{"id": "cnhg_302", "category": "user_memory_pressure", "context": "这个过程", "raw_code": "hcui", "expected": "耗时", "topic_history": ["API", "SDK"], "prior_user_selection": {"raw_code": "sdk", "chosen": "SDK", "skipped": ["是的"]}}
+{"id": "cnhg_303", "category": "user_memory_pressure", "context": "先把网络", "raw_code": "qphr", "expected": "切换", "topic_history": ["Go", "Docker"], "prior_user_selection": {"raw_code": "docker", "chosen": "Docker", "skipped": ["多可"]}}
+{"id": "cnhg_304", "category": "user_memory_pressure", "context": "这里存在", "raw_code": "lzds", "expected": "漏洞", "topic_history": ["VS Code", "Lint"], "prior_user_selection": {"raw_code": "vscode", "chosen": "VS Code", "skipped": ["中错的"]}}
+{"id": "cnhg_305", "category": "user_memory_pressure", "context": "先把任务", "raw_code": "fffa", "expected": "分发", "topic_history": ["TypeScript", "JSX"], "prior_user_selection": {"raw_code": "jsx", "chosen": "JSX", "skipped": ["就是"]}}
+{"id": "cnhg_306", "category": "user_memory_pressure", "context": "这里需要", "raw_code": "sodk", "expected": "锁定", "topic_history": ["Python", "NumPy"], "prior_user_selection": {"raw_code": "python", "chosen": "Python", "skipped": ["拼音"]}}
+{"id": "cnhg_307", "category": "user_memory_pressure", "context": "先把消息", "raw_code": "tvss", "expected": "推送", "topic_history": ["Webpack", "Vite"], "prior_user_selection": {"raw_code": "vite", "chosen": "Vite", "skipped": ["直特"]}}
+{"id": "cnhg_308", "category": "user_memory_pressure", "context": "这个设计", "raw_code": "heli", "expected": "合理", "topic_history": ["Metric", "Grafana"], "prior_user_selection": {"raw_code": "grafana", "chosen": "Grafana", "skipped": []}}
+{"id": "cnhg_309", "category": "user_memory_pressure", "context": "先把数据", "raw_code": "qkxi", "expected": "清洗", "topic_history": ["TTS", "ASR"], "prior_user_selection": {"raw_code": "tts", "chosen": "TTS", "skipped": []}}
+{"id": "cnhg_310", "category": "user_memory_pressure", "context": "这里可以", "raw_code": "kovj", "expected": "扩展", "topic_history": ["Benchmark", "Eval"], "prior_user_selection": {"raw_code": "eval", "chosen": "Eval", "skipped": []}}
+{"id": "cnhg_311", "category": "user_memory_pressure", "context": "先把请求", "raw_code": "ljjp", "expected": "拦截", "topic_history": ["Refactor", "PR"], "prior_user_selection": {"raw_code": "refactor", "chosen": "Refactor", "skipped": []}}
+{"id": "cnhg_312", "category": "user_memory_pressure", "context": "这个逻辑", "raw_code": "yjjb", "expected": "严谨", "topic_history": ["Slack", "Zoom"], "prior_user_selection": {"raw_code": "slack", "chosen": "Slack", "skipped": []}}
+{"id": "cnhg_313", "category": "user_memory_pressure", "context": "先把服务", "raw_code": "isqi", "expected": "重启", "topic_history": ["Raycast", "Alfred"], "prior_user_selection": {"raw_code": "raycast", "chosen": "Raycast", "skipped": []}}
+{"id": "cnhg_314", "category": "user_memory_pressure", "context": "这里需要", "raw_code": "dvqi", "expected": "对齐", "topic_history": ["Swift", "Xcode"], "prior_user_selection": {"raw_code": "swift", "chosen": "Swift", "skipped": []}}
+{"id": "cnhg_315", "category": "user_memory_pressure", "context": "先把文件", "raw_code": "duqu", "expected": "读取", "topic_history": ["HTTP", "URL"], "prior_user_selection": {"raw_code": "http", "chosen": "HTTP", "skipped": []}}
+{"id": "cnhg_316", "category": "user_memory_pressure", "context": "这个参数", "raw_code": "morf", "expected": "默认", "topic_history": ["RFC", "PR"], "prior_user_selection": {"raw_code": "github", "chosen": "GitHub", "skipped": []}}
+{"id": "cnhg_317", "category": "user_memory_pressure", "context": "先把内容", "raw_code": "vjtp", "expected": "粘贴", "topic_history": ["Batch", "CUDA"], "prior_user_selection": {"raw_code": "cuda", "chosen": "CUDA", "skipped": ["粗大"]}}
+{"id": "cnhg_318", "category": "user_memory_pressure", "context": "这里可以", "raw_code": "tnui", "expected": "调试", "topic_history": ["Move", "Rust"], "prior_user_selection": {"raw_code": "rust", "chosen": "Rust", "skipped": []}}
+{"id": "cnhg_319", "category": "user_memory_pressure", "context": "先把配置", "raw_code": "zdru", "expected": "载入", "topic_history": ["Tile", "Metal"], "prior_user_selection": {"raw_code": "metal", "chosen": "Metal", "skipped": []}}
+{"id": "cnhg_320", "category": "user_memory_pressure", "context": "这个过程", "raw_code": "vuse", "expected": "阻塞", "topic_history": ["Bug", "Fix"], "prior_user_selection": {"raw_code": "bug", "chosen": "Bug", "skipped": ["不顾"]}}

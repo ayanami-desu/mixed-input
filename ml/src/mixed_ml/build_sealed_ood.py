@@ -75,7 +75,7 @@ ALL_EXISTING_DATASETS: Tuple[Path, ...] = (
     REPO_ROOT / "ml" / "data" / "real_multisource_train.jsonl",
     REPO_ROOT / "ml" / "data" / "real_multisource_heldout.jsonl",
     REPO_ROOT / "ml" / "data" / "benchmark_wild_blind.jsonl",
-    REPO_ROOT / "ml" / "data" / "benchmark_all.jsonl",
+    REPO_ROOT / "ml" / "data" / "benchmark_dev_core.jsonl",
     REPO_ROOT / "ml" / "data" / "benchmark_heldout.jsonl",
     REPO_ROOT / "ml" / "data" / "benchmark_real_pain.jsonl",
     REPO_ROOT / "ml" / "data" / "benchmark_fluency_v2.jsonl",

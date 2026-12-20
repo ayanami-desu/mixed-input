@@ -77,7 +77,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--with-interaction", action="store_true", help="Run real Mach XPC interaction benchmark (Dim 2C: Echo-First, Candidate Paint, Backspace cache, Burst)")
     parser.add_argument("--interaction-gap-ms", type=int, default=0, help="Inter-keystroke delay in ms for --with-interaction ANE DVFS sweep (default: 0)")
     parser.add_argument("--no-trace", action="store_true", help="Disable automatic DecodeTrace stage drop-off capture on benchmark_heldout")
-    parser.add_argument("--trace-all", action="store_true", help="Capture DecodeTrace stage drop-off on all Core static datasets (benchmark_all, benchmark_heldout, benchmark_real_pain)")
+    parser.add_argument("--trace-all", action="store_true", help="Capture DecodeTrace stage drop-off on all Core static datasets (benchmark_dev_core, benchmark_heldout, benchmark_real_pain)")
     parser.add_argument("--strict-assets", action="store_true", help="Abort if neural lexicon/rescorer fail to load instead of silently degrading (auto-enabled by --strict)")
     parser.add_argument("--stream-limit", type=int, default=210, help="Candidate budget for streaming evaluation (default: 210, matching production InputSessionCoordinator)")
     parser.add_argument("--sealed-with-env", action="store_true", help="Pass global hotwords & workspace noise into Dim 6/8 sealed runs (default: clean zero-hotword/zero-noise sealed runs)")
@@ -105,9 +105,24 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--sessions-dataset", type=Path, default=models.DEFAULT_SESSIONS_DATASET)
     parser.add_argument("--formatting-dataset", type=Path, default=models.DEFAULT_FORMATTING_DATASET)
     parser.add_argument("--sealed-dataset", type=Path, default=models.DEFAULT_SEALED_OOD_DATASET)
-    parser.add_argument("--wild-noisy-seed", type=int, default=models.DEFAULT_WILD_NOISY_SEED, help=f"RNG seed for Dim 7 Wild-Noisy in milestone profile (default: {models.DEFAULT_WILD_NOISY_SEED})")
+    parser.add_argument(
+        "--wild-noisy-seed",
+        type=int,
+        default=models.DEFAULT_WILD_NOISY_SEED,
+        help="Explicit RNG seed for Dim 7 Wild-Noisy deterministic debugging (default: fresh run-scoped rotating seed)",
+    )
     parser.add_argument("--wild-noisy-limit", type=int, default=models.DEFAULT_WILD_NOISY_LIMIT)
-    parser.add_argument("--wild-noisy-source", type=Path, default=models.DEFAULT_WILD_DATASET)
+    parser.add_argument(
+        "--wild-noisy-source",
+        type=Path,
+        default=models.DEFAULT_WILD_NOISY_SOURCE,
+        help="Clean source JSONL for Dim 7 Wild-Noisy lockbox (default: ml/data/benchmark_sealed_ood.jsonl)",
+    )
+    parser.add_argument(
+        "--allow-dev-wild-noisy-source",
+        action="store_true",
+        help="Explicitly allow dev-profile datasets as --wild-noisy-source (debugging only; rejected by default in lockbox runs)",
+    )
     parser.add_argument("--paragraphs-dataset", type=Path, default=models.DEFAULT_PARAGRAPHS_DATASET)
     parser.add_argument("--local-replay", type=Path, default=None, help="Optional local-only replay JSONL (cold-start against lexicon.bin)")
 
@@ -249,14 +264,14 @@ def _run_dim1_static(
     if not ctx.args.no_trace and ctx.use_neural and "--trace-json" in ctx.bench_flags:
         trace_targets.add("benchmark_heldout")
         if ctx.args.trace_all:
-            trace_targets.update({"benchmark_all", "benchmark_real_pain"})
+            trace_targets.update({"benchmark_dev_core", "benchmark_real_pain"})
 
     for ds_name, ds_path in static_datasets:
         if not ds_path.exists():
             continue
         cases = load_jsonl(ds_path)
         dataset_coverage.append(build_coverage_entry(ds_name, "Dim 1 (Static)", cases, kind="decoding"))
-        if ds_name == "benchmark_all":
+        if ds_name == "benchmark_dev_core":
             all_cases_cache = cases
         if wild_dataset_name and ds_name == wild_dataset_name:
             wild_cases_cache = cases
@@ -534,7 +549,32 @@ def _run_dim6_sealed_ood(ctx: EvalContext, dataset_coverage: List[Dict[str, Any]
     return {"dataset": ctx.args.sealed_dataset.stem, "overall": sealed_overall, "by_domain": sealed_by_domain}
 
 
+def _validate_wild_noisy_source(
+    source_path: Path,
+    *,
+    allow_dev_source: bool = False,
+    wild_dataset: Optional[Path] = None,
+) -> None:
+    """Reject dev-profile or training datasets in Dim 7 lockbox unless explicitly overridden."""
+    if allow_dev_source:
+        return
+    resolved = source_path.resolve()
+    forbidden: Set[Path] = {p.resolve() for p in models.DEV_PROFILE_DIM7_FORBIDDEN_SOURCES}
+    if wild_dataset is not None:
+        forbidden.add(wild_dataset.resolve())
+    if resolved in forbidden:
+        raise ValueError(
+            f"Dim 7 Wild-Noisy lockbox refuses dev/train source '{source_path.name}'. "
+            "Use benchmark_sealed_ood.jsonl or pass --allow-dev-wild-noisy-source to override."
+        )
+
+
 def _run_dim7_wild_noisy(ctx: EvalContext, dataset_coverage: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    _validate_wild_noisy_source(
+        ctx.args.wild_noisy_source,
+        allow_dev_source=bool(getattr(ctx.args, "allow_dev_wild_noisy_source", False)),
+        wild_dataset=getattr(ctx.args, "wild_dataset", None),
+    )
     if not ctx.args.wild_noisy_source.exists():
         return None
     ml_src = str(BENCH_ROOT / "ml" / "src")
@@ -542,22 +582,24 @@ def _run_dim7_wild_noisy(ctx: EvalContext, dataset_coverage: List[Dict[str, Any]
         sys.path.insert(0, ml_src)
     from mixed_ml.wild_noisy import generate_wild_noisy_dataset
 
-    noisy_path = ctx.work_dir / f"wild_noisy_seed_{ctx.args.wild_noisy_seed}.jsonl"
+    resolved_seed = models.resolve_wild_noisy_seed(ctx.args.wild_noisy_seed)
+    noisy_path = ctx.work_dir / f"wild_noisy_seed_{resolved_seed}.jsonl"
     gen_stats = generate_wild_noisy_dataset(
         source_jsonl=ctx.args.wild_noisy_source,
         out_jsonl=noisy_path,
-        seed=ctx.args.wild_noisy_seed,
+        seed=resolved_seed,
         limit=ctx.args.wild_noisy_limit,
     )
     noisy_cases = load_jsonl(noisy_path)
     dataset_coverage.append(
-        build_coverage_entry(f"wild_noisy(seed={ctx.args.wild_noisy_seed})", "Dim 7 (Wild-Noisy)", noisy_cases, kind="decoding")
+        build_coverage_entry(f"wild_noisy(seed={resolved_seed})", "Dim 7 (Wild-Noisy)", noisy_cases, kind="decoding")
     )
+    clean_sealed = not ctx.args.sealed_with_env
     wn_preds: Dict[str, Dict[str, Dict[str, Any]]] = {}
     for sys_label, extra in (("no_fuzzy", ["--no-fuzzy"]), ("full", [])):
         out_p = ctx.work_dir / f"bench_{sys_label}_wild_noisy.jsonl"
         sum_p = ctx.work_dir / f"bench_{sys_label}_wild_noisy_sum.json"
-        rows, _ = _run_bench(ctx, "static", noisy_path, extra, out_p, sum_p)
+        rows, _ = _run_bench(ctx, "static", noisy_path, extra, out_p, sum_p, clean_env=clean_sealed)
         wn_preds[sys_label] = {str(r["id"]): r for r in (rows or [])}
 
     slices_out: Dict[str, Any] = {}
@@ -586,8 +628,9 @@ def _run_dim7_wild_noisy(ctx: EvalContext, dataset_coverage: List[Dict[str, Any]
         and not bool((wn_preds["full"].get(str(c["id"])) or {}).get("exact", False))
     )
     return {
-        "seed": ctx.args.wild_noisy_seed,
+        "seed": resolved_seed,
         "source": ctx.args.wild_noisy_source.stem,
+        "source_path": str(ctx.args.wild_noisy_source),
         "gen_stats": gen_stats,
         "slices": slices_out,
         "clean_false_corrections": clean_fc,
@@ -791,7 +834,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
         if run_lockbox:
             sealed_ood_summary = _run_dim6_sealed_ood(ctx, dataset_coverage)
-            wild_noisy_summary = _run_dim7_wild_noisy(ctx, dataset_coverage)
+            try:
+                wild_noisy_summary = _run_dim7_wild_noisy(ctx, dataset_coverage)
+            except ValueError as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                return 2
             paragraph_summary = _run_dim8_paragraphs(ctx, dataset_coverage)
 
         if run_external:
@@ -815,8 +862,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     else:
         hard_gates, tracked_targets = [], []
 
-    all_no_fuzzy = static_results.get("benchmark_all", {}).get("MixedInput (No-Fuzzy)")
-    all_full = static_results.get("benchmark_all", {}).get("MixedInput (Full)")
+    all_no_fuzzy = static_results.get("benchmark_dev_core", {}).get("MixedInput (No-Fuzzy)")
+    all_full = static_results.get("benchmark_dev_core", {}).get("MixedInput (Full)")
 
     # Extract engine diagnostics from streaming or session summary (emitted by mixed-bench)
     engine_diagnostics: Optional[Dict[str, Any]] = None
@@ -911,7 +958,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "with_4way_fuzzy": bool(args.with_4way_fuzzy),
             "with_interaction": bool(args.with_interaction),
             "interaction_gap_ms": int(args.interaction_gap_ms) if args.with_interaction else None,
-            "wild_noisy_seed": args.wild_noisy_seed if run_lockbox else None,
+            "wild_noisy_seed": wild_noisy_summary["seed"] if wild_noisy_summary else None,
+            "wild_noisy_source": (
+                wild_noisy_summary.get("source_path") if wild_noisy_summary else str(args.wild_noisy_source)
+            ) if run_lockbox else None,
         },
         engine_diagnostics=engine_diagnostics,
         hotwords_audit=hotwords_audit,

@@ -469,6 +469,7 @@ class TestEvalSuiteContract(unittest.TestCase):
         rows = [json.loads(l) for l in lines]
         ids = set()
         dedup_keys = set()
+        unique_pairs = set()
         categories = set()
 
         lex_path = Path.home() / "Library" / "Application Support" / "MixedInput" / "lexicon.bin"
@@ -508,8 +509,11 @@ class TestEvalSuiteContract(unittest.TestCase):
             dkey = (row.get("context", ""), raw_code, expected, row.get("app_prior", ""))
             self.assertNotIn(dkey, dedup_keys, f"Duplicate case key {dkey}")
             dedup_keys.add(dkey)
+            self.assertNotIn((raw_code, expected), unique_pairs, f"Duplicate (raw_code, expected) pair in {cid}")
+            unique_pairs.add((raw_code, expected))
             categories.add(str(row["category"]))
 
+        self.assertGreaterEqual(len(unique_pairs), 300)
         self.assertGreaterEqual(len(categories), 6)
 
     def test_clopper_pearson_and_3tier_regression_gates(self) -> None:
@@ -1175,6 +1179,139 @@ class TestEvalSuiteContract(unittest.TestCase):
             self.assertNotIn(sentinel_predicted, json_raw)
             self.assertNotIn(sentinel_expected, md_raw)
             self.assertNotIn(sentinel_predicted, md_raw)
+
+    def test_dim7_lockbox_isolation_rotating_seed_and_dev_source_rejection(self) -> None:
+        from mixed_ml.eval_suite import models as eval_models
+
+        static_names = [name for name, _ in eval_models.DEFAULT_STATIC_DATASETS]
+        self.assertIn("benchmark_dev_core", static_names)
+        self.assertIn("benchmark_heldout", static_names)
+        self.assertNotIn("benchmark_all", static_names)
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            bench_bin = tmp / "mixed-bench"
+            bench_bin.write_text("", encoding="utf-8")
+            lexicon_bin = tmp / "lexicon.bin"
+            lexicon_bin.write_text("", encoding="utf-8")
+            scheme = tmp / "xiaohe.json"
+            scheme.write_text("{}", encoding="utf-8")
+            models_dir = tmp / "models" / "neural"
+            models_dir.mkdir(parents=True)
+
+            heldout_ds = tmp / "heldout.jsonl"
+            heldout_ds.write_text('{"id":"h1","raw_code":"nihc","expected":"你好"}\n', encoding="utf-8")
+            sessions_ds = tmp / "sessions.jsonl"
+            sessions_ds.write_text('{"id":"s1","steps":[]}\n', encoding="utf-8")
+            formatting_ds = tmp / "formatting.jsonl"
+            formatting_ds.write_text('{"id":"f1","expected":"a"}\n', encoding="utf-8")
+
+            sealed_ds = tmp / "benchmark_sealed_ood.jsonl"
+            sealed_rows = [
+                {"id": f"sood_{i:04d}", "domain": "colloquial", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "vegegsnghfuiys", "expected": "这个功能很好用"}
+                for i in range(1, 9)
+            ]
+            sealed_ds.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in sealed_rows) + "\n", encoding="utf-8")
+
+            captured_dim7_inputs: list[bytes] = []
+
+            def fake_subproc(cmd, **_kwargs):
+                if "--help" in cmd:
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        stdout="--mode --lexicon-bin --scheme --dataset --models-dir --output --summary-json --sealed --no-fuzzy",
+                        stderr="",
+                    )
+                mode = cmd[cmd.index("--mode") + 1]
+                ds_arg = Path(cmd[cmd.index("--dataset") + 1]) if "--dataset" in cmd else None
+                if ds_arg and ds_arg.name.startswith("wild_noisy_seed_") and "--no-fuzzy" not in cmd:
+                    captured_dim7_inputs.append(ds_arg.read_bytes())
+                if "--output" in cmd:
+                    out_p = Path(cmd[cmd.index("--output") + 1])
+                    rows = [json.loads(l) for l in ds_arg.read_text(encoding="utf-8").splitlines() if l.strip()] if ds_arg else []
+                    out_p.write_text(
+                        "\n".join(
+                            json.dumps({"id": r["id"], "predicted": r["expected"], "top_candidates": [r["expected"]], "exact": True, "cer_edits": 0, "latency_ms": 5.0}, ensure_ascii=False)
+                            for r in rows
+                        ) + "\n",
+                        encoding="utf-8",
+                    )
+                if "--summary-json" in cmd:
+                    sum_p = Path(cmd[cmd.index("--summary-json") + 1])
+                    if mode == "streaming":
+                        payload = {"total_cases": 1, "total_keystrokes": 4, "preedit_fidelity": 1.0, "preedit_fidelity_hits": 4, "candidate_monotonicity": 1.0, "monotonic_hits": 4, "keystroke_p50_us": 5000.0, "keystroke_p95_us": 6000.0, "keystroke_p99_us": 7000.0}
+                    elif mode == "session":
+                        payload = {"total": 1, "passed": 1, "pass_rate": 1.0, "categories": {}}
+                    elif mode == "formatting":
+                        payload = {"total": 1, "passed": 1, "pass_rate": 1.0, "categories": {}}
+                    else:
+                        payload = {"total": 1, "top1": 1, "top5": 1, "case_insensitive_top1": 1, "cer": 0.0, "cn_target_total": 1, "cn_hijack_fp": 0, "p50_ms": 5.0, "p95_ms": 6.0}
+                    sum_p.write_text(json.dumps(payload), encoding="utf-8")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            base_argv = [
+                "--profile", "milestone",
+                "--bench-bin", str(bench_bin),
+                "--lexicon-bin", str(lexicon_bin),
+                "--scheme", str(scheme),
+                "--models-dir", str(models_dir),
+                "--streaming-dataset", str(heldout_ds),
+                "--fluency-dataset", str(tmp / "missing_fl.jsonl"),
+                "--cn-hijack-dataset", str(tmp / "missing_guard.jsonl"),
+                "--sessions-dataset", str(sessions_ds),
+                "--formatting-dataset", str(formatting_ds),
+                "--sealed-dataset", str(sealed_ds),
+                "--paragraphs-dataset", str(tmp / "missing_para.jsonl"),
+                "--wild-noisy-limit", "8",
+                "--no-archive",
+            ]
+
+            with mock.patch("mixed_ml.eval_suite.runners.subprocess.run", side_effect=fake_subproc), mock.patch(
+                "mixed_ml.eval_suite.models.DEFAULT_STATIC_DATASETS", [("benchmark_heldout", heldout_ds)]
+            ), mock.patch(
+                "mixed_ml.eval_suite.models.DEFAULT_WILD_DATASET", tmp / "missing_wild.jsonl"
+            ), mock.patch(
+                "mixed_ml.eval_suite.models.DEFAULT_MULTISOURCE_DATASET", tmp / "missing_ms.jsonl"
+            ), mock.patch(
+                "mixed_ml.eval_suite.models.DEFAULT_WILD_NOISY_SOURCE", sealed_ds
+            ), mock.patch(
+                "mixed_ml.eval_suite.cli._run_dim9_external_cs", return_value={"skipped_reason": "test"}
+            ):
+                # 1. Default milestone run uses sealed source and a non-static run-scoped seed recorded in fingerprint
+                out_json_1 = tmp / "m1.json"
+                out_json_2 = tmp / "m2.json"
+                rc1 = main([*base_argv, "--output", str(tmp / "m1.md"), "--json-output", str(out_json_1)])
+                rc2 = main([*base_argv, "--output", str(tmp / "m2.md"), "--json-output", str(out_json_2)])
+                self.assertEqual(rc1, 0)
+                self.assertEqual(rc2, 0)
+                p1 = json.loads(out_json_1.read_text(encoding="utf-8"))
+                p2 = json.loads(out_json_2.read_text(encoding="utf-8"))
+                seed1 = p1["fingerprint"]["config"]["wild_noisy_seed"]
+                seed2 = p2["fingerprint"]["config"]["wild_noisy_seed"]
+                self.assertIsInstance(seed1, int)
+                self.assertIsInstance(seed2, int)
+                self.assertNotEqual(seed1, 20261209)
+                self.assertNotEqual(seed1, seed2)
+                self.assertEqual(p1["fingerprint"]["config"]["wild_noisy_source"], str(sealed_ds))
+                self.assertEqual(p1["wild_noisy"]["seed"], seed1)
+                self.assertEqual(p1["wild_noisy"]["source"], "benchmark_sealed_ood")
+
+                # 2. Explicit --wild-noisy-seed reproduces byte-identical Dim 7 inputs
+                captured_dim7_inputs.clear()
+                rc3 = main([*base_argv, "--wild-noisy-seed", "77777", "--output", str(tmp / "m3.md"), "--json-output", str(tmp / "m3.json")])
+                rc4 = main([*base_argv, "--wild-noisy-seed", "77777", "--output", str(tmp / "m4.md"), "--json-output", str(tmp / "m4.json")])
+                self.assertEqual(rc3, 0)
+                self.assertEqual(rc4, 0)
+                self.assertEqual(len(captured_dim7_inputs), 2)
+                self.assertEqual(captured_dim7_inputs[0], captured_dim7_inputs[1])
+
+                # 3. Dev-profile source rejected without override, accepted with --allow-dev-wild-noisy-source
+                dev_wild_src = eval_models.BENCH_ROOT / "ml" / "data" / "benchmark_wild_blind.jsonl"
+                rc_rej = main([*base_argv, "--wild-noisy-source", str(dev_wild_src), "--output", str(tmp / "rej.md"), "--json-output", str(tmp / "rej.json")])
+                self.assertEqual(rc_rej, 2)
+                rc_ok = main([*base_argv, "--wild-noisy-source", str(dev_wild_src), "--allow-dev-wild-noisy-source", "--wild-noisy-seed", "42", "--output", str(tmp / "ok.md"), "--json-output", str(tmp / "ok.json")])
+                self.assertEqual(rc_ok, 0)
 
 
 if __name__ == "__main__":
