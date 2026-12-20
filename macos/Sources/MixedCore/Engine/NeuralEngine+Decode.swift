@@ -127,6 +127,13 @@ extension NeuralEngine {
         let tCollect0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
         let memSnap = userMemory.snapshot()
         let rawLower = rawCode.lowercased()
+        let casingContext = CanonicalCasingResolver.ResolveContext(
+            rawCode: rawCode,
+            rawLower: rawLower,
+            lexicon: fallback.lexicon,
+            mmapLexicon: fallback.mmapLexicon,
+            userMemory: memSnap
+        )
         var unknownEnCache: [String: Bool] = [:]
         @inline(__always)
         func cachedHasUnknownEn(_ text: String) -> Bool {
@@ -144,15 +151,8 @@ extension NeuralEngine {
             context: context,
             memSnap: memSnap,
             formatter: fallback.decoder.formatter,
-            resolveCasing: { [fallback] text, segs in
-                CanonicalCasingResolver.resolve(
-                    text: text,
-                    rawCode: rawCode,
-                    lexicon: fallback.lexicon,
-                    mmapLexicon: fallback.mmapLexicon,
-                    userMemory: memSnap,
-                    segments: segs
-                )
+            resolveCasing: { text, segs in
+                casingContext.resolve(text: text, segments: segs)
             },
             isMalformedEn: { [self] text in hasMalformedEnglishCasing(text, rawCode: rawCode) },
             hasUnknownEn: cachedHasUnknownEn,
