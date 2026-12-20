@@ -918,7 +918,8 @@ extension InputSessionHost {
                 fallbackContext: fallbackContext,
                 builder: &builder,
                 fullSpanOverride: fullSpanOverride,
-                sequence: sequence
+                sequence: sequence,
+                shouldPrewarm: false
             )
             postCommitContext = baseCtx.appendingPrecedingText(committedOutput)
         }

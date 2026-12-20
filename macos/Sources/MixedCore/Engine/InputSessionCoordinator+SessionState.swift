@@ -195,7 +195,8 @@ extension InputSessionHost {
         fallbackContext: TypingContext?,
         builder: inout ResponseBuilder,
         fullSpanOverride: [Candidate]? = nil,
-        sequence: UInt64 = 0
+        sequence: UInt64 = 0,
+        shouldPrewarm: Bool = true
     ) -> String {
         let isViewingPrefixOnly = state.session.activeDecodeCode.count < state.session.remainingRawCode.count
         let panelMatchesRemaining = !isViewingPrefixOnly && state.normalPanel.decodedRawCode == state.session.remainingRawCode
@@ -241,6 +242,7 @@ extension InputSessionHost {
             finalStepSkipped: skippedTopTexts,
             finalStepRawCode: stepRawCode,
             finalStepText: stepText,
+            shouldPrewarm: shouldPrewarm,
             builder: &builder
         )
         state.latestDecodeSequence = sequence
@@ -258,6 +260,7 @@ extension InputSessionHost {
         finalStepSkipped: [String] = [],
         finalStepRawCode: String = "",
         finalStepText: String = "",
+        shouldPrewarm: Bool = true,
         builder: inout ResponseBuilder
     ) -> String {
         let ctx = state.sessionBaseContext ?? fallbackContext ?? TypingContext()
@@ -270,7 +273,9 @@ extension InputSessionHost {
         builder.commits.append(CommitTextAction(text: finalOutput))
         builder.contextBufferCommands.append(.append(finalOutput))
         onCommittedWorkspaceText(finalOutput)
-        engineProvider()?.prewarmContext(ctx.appendingPrecedingText(finalOutput).precedingText)
+        if shouldPrewarm {
+            engineProvider()?.prewarmContext(ctx.appendingPrecedingText(finalOutput).precedingText)
+        }
 
         if recordLearning && !result.learnedSelections.isEmpty {
             var feedbackRecords: [FeedbackRecord] = []

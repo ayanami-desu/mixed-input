@@ -60,6 +60,9 @@ extension NeuralEngine {
         isCancelled: (@Sendable () -> Bool)?
     ) -> [Candidate] {
         #if canImport(CoreML)
+        beginForegroundDecode()
+        defer { endForegroundDecode() }
+
         guard !rawCode.isEmpty, rawCode.count <= Self.maxKeys else {
             return decodeViaFallback(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes, timings: timings, trace: trace, stageLabel: "fallback")
         }

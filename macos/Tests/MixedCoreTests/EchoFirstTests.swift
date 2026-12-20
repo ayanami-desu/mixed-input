@@ -561,6 +561,34 @@ final class EchoFirstTests: XCTestCase {
         XCTAssertTrue(engine.recordedFeedbacks.isEmpty, "Timeout fallback commit must not record learning")
     }
 
+    func testPunctuationCommitDispatchesSinglePrewarmWithFinalContext() {
+        let engine = StubInputEngine(
+            map: [
+                "nihc": [makeCandidate("你好", rawCode: "nihc")],
+            ]
+        )
+        let host = InputSessionHost(settings: AppSettingsSnapshot(), engineProvider: { engine })
+        let driver = SessionDriver(host: host, sessionID: "punct-single-prewarm")
+        let baseCtx = TypingContext(precedingText: "刚才")
+
+        for ch in ["n", "i", "h", "c"] {
+            _ = driver.sendKey(chars: ch, context: baseCtx)
+        }
+        _ = host.awaitCandidates(AwaitCandidatesRequest(sessionID: driver.sessionID, generation: 1, sequence: driver.sequence))
+        XCTAssertTrue(engine.prewarmedContexts.isEmpty, "Typing without committing should not prewarm")
+
+        // Press comma to commit both the active composition ("你好") and full-width Chinese punctuation ("，").
+        let punctResp = driver.sendKey(keyCode: 43, chars: ",", context: baseCtx)
+        XCTAssertTrue(punctResp.consumed)
+        XCTAssertFalse(punctResp.isComposing)
+        XCTAssertEqual(punctResp.commits.map(\.text), ["你好", "，"])
+        XCTAssertEqual(
+            engine.prewarmedContexts,
+            ["刚才你好，"],
+            "completePunctuationLocked must suppress intermediate prewarm and dispatch exactly one prewarm with composition + punctuation"
+        )
+    }
+
     func testShellEchoFirstInvariantsInMixedInputControllerSource() throws {
         let controllerSrc = try PropertyTestHelpers.loadSwiftSources(inRelativeDir: "macos/Sources/MixedInputApp")
         XCTAssertTrue(controllerSrc.contains("activeController"), "Invariant I1: shell must guard singleton CandidateWindowController with activeController")

@@ -20,10 +20,9 @@ extension NeuralRescorer {
         fullPrefixIDs.reserveCapacity(1 + keptCtxIDs.count)
         fullPrefixIDs.append(contentsOf: keptCtxIDs)
 
-        predictLock.lock()
-        defer { predictLock.unlock() }
-        if kv.activeSlot.coversPrefix(fullPrefixIDs) { return }
-        _ = prefillSlotLocked(prefixIDs: fullPrefixIDs, into: kv.activeSlot, prefill: kv.prefill)
+        _ = kv.slotCoordinator.prewarm(prefixIDs: fullPrefixIDs) { targetSlot in
+            self.prefillSlotLocked(prefixIDs: fullPrefixIDs, into: targetSlot, prefill: kv.prefill)
+        }
     }
 
     func readScalarLSE(_ array: MLMultiArray, at index: Int) -> Double? {
@@ -43,6 +42,8 @@ extension NeuralRescorer {
         return val.isFinite ? val : nil
     }
 
+    /// Execute `kv_prefill` into `slot` while caller holds `prefillLock` (and does NOT hold `slotStateLock`).
+    /// Slot metadata (`isValid`, `cachedPrefixIDs`) is published atomically by `slotCoordinator` under `slotStateLock`.
     func prefillSlotLocked(
         prefixIDs: [Int32],
         into slot: KVCacheSlot,
@@ -91,15 +92,10 @@ extension NeuralRescorer {
         }
         prefill.prevUsedNodes = P
 
+        testPrefillDelayHook?()
+
         let ok: Bool = autoreleasepool {
             (try? prefill.model.prediction(from: prefill.inputProvider, options: slot.prefillOptions)) != nil
-        }
-        if ok {
-            slot.cachedPrefixIDs = Array(prefixIDs.prefix(P))
-            slot.isValid = true
-        } else {
-            slot.isValid = false
-            slot.cachedPrefixIDs.removeAll(keepingCapacity: true)
         }
         return ok
     }
@@ -116,7 +112,6 @@ extension NeuralRescorer {
         let maxEdges = kv.score.maxEdges
         let maxCandToks = max(1, min(maxEdges + 1, trieLen + 1))
 
-        let slot: KVCacheSlot
         let fullPrefixIDs: [Int32]
         let P: Int
         var candTokLists: [[Int32]] = []
@@ -125,7 +120,6 @@ extension NeuralRescorer {
 
         if context.isEmpty {
             guard kv.bosSlot.isValid else { return nil }
-            slot = kv.bosSlot
             fullPrefixIDs = emptyPrefixIDs
             P = 1
             candTokLists.reserveCapacity(count)
@@ -155,7 +149,6 @@ extension NeuralRescorer {
             pref.reserveCapacity(1 + keptCtxIDs.count)
             pref.append(contentsOf: keptCtxIDs)
             fullPrefixIDs = pref
-            slot = kv.activeSlot
 
             var keptFullLists: [[Int32]] = []
             keptFullLists.reserveCapacity(count)
@@ -217,12 +210,24 @@ extension NeuralRescorer {
             return Array(repeating: -100.0, count: count)
         }
 
-        predictLock.lock()
-        defer { predictLock.unlock() }
-
-        if !slot.coversPrefix(fullPrefixIDs) {
-            guard prefillSlotLocked(prefixIDs: fullPrefixIDs, into: slot, prefill: kv.prefill) else {
+        let slot: KVCacheSlot
+        let shouldUnpinSlot: Bool
+        if context.isEmpty {
+            // Immutable post-warmup bosSlot: zero lock contention with background prewarm.
+            slot = kv.bosSlot
+            shouldUnpinSlot = false
+        } else {
+            guard let pinned = kv.slotCoordinator.acquirePinnedSlot(covering: fullPrefixIDs, runPrefill: { targetSlot in
+                self.prefillSlotLocked(prefixIDs: fullPrefixIDs, into: targetSlot, prefill: kv.prefill)
+            }) else {
                 return nil
+            }
+            slot = pinned
+            shouldUnpinSlot = true
+        }
+        defer {
+            if shouldUnpinSlot {
+                kv.slotCoordinator.unpinSlot(slot)
             }
         }
 
@@ -233,20 +238,18 @@ extension NeuralRescorer {
 
         let sc = kv.score
         let totalCols = cap + trieLen
-        let posPtr = sc.posArray.dataPointer.bindMemory(to: Int32.self, capacity: trieLen)
-        let maskPtr = sc.attnMaskArray.dataPointer.bindMemory(to: Float16.self, capacity: trieLen * totalCols)
-        let sPosPtr = sc.scorePosArray.dataPointer.bindMemory(to: Int32.self, capacity: maxEdges)
         let negInf = Float16(-10000.0)
         let zero16 = Float16(0.0)
 
         var anyANECall = false
+        var rootLogitsScratch: [Double] = []
 
         for plan in plans {
             let rootCount = plan.rootTargetIDs.count
-            if sc.rootLogitsScratch.count < rootCount {
-                sc.rootLogitsScratch = Array(repeating: 0.0, count: rootCount)
+            if rootLogitsScratch.count < rootCount {
+                rootLogitsScratch = Array(repeating: 0.0, count: rootCount)
             }
-            let rootOK = sc.rootLogitsScratch.withUnsafeMutableBufferPointer { outBuf -> Bool in
+            let rootOK = rootLogitsScratch.withUnsafeMutableBufferPointer { outBuf -> Bool in
                 guard let outBase = outBuf.baseAddress else { return false }
                 return embedTable.computeTargetLogitsFromRow(
                     prefixHArray: slot.prefixH,
@@ -258,7 +261,7 @@ extension NeuralRescorer {
             guard rootOK else { return nil }
             var rootLPs = Array(repeating: 0.0, count: rootCount)
             for r in 0..<rootCount {
-                rootLPs[r] = sc.rootLogitsScratch[r] - rootLSE
+                rootLPs[r] = rootLogitsScratch[r] - rootLSE
             }
 
             let usedNodes = plan.usedNodes
@@ -267,96 +270,103 @@ extension NeuralRescorer {
 
             if usedNodes > 0 && usedEdges > 0 {
                 anyANECall = true
-                let prevUsed = sc.prevUsedNodes
-                let dirtyTrieCols = max(usedNodes, prevUsed)
+                let chunkLPs: [Double]? = scoreLock.withLock {
+                    let posPtr = sc.posArray.dataPointer.bindMemory(to: Int32.self, capacity: trieLen)
+                    let maskPtr = sc.attnMaskArray.dataPointer.bindMemory(to: Float16.self, capacity: trieLen * totalCols)
+                    let sPosPtr = sc.scorePosArray.dataPointer.bindMemory(to: Int32.self, capacity: maxEdges)
+                    let prevUsed = sc.prevUsedNodes
+                    let dirtyTrieCols = max(usedNodes, prevUsed)
 
-                for idx in 0..<usedNodes {
-                    let node = plan.addedNodes[idx]
-                    sc.nodeTokenIDs[idx] = node.tokenID
-                    posPtr[idx] = node.depth
-                    let rowOff = idx * totalCols
+                    for idx in 0..<usedNodes {
+                        let node = plan.addedNodes[idx]
+                        sc.nodeTokenIDs[idx] = node.tokenID
+                        posPtr[idx] = node.depth
+                        let rowOff = idx * totalCols
 
-                    if node.parentSlot < 0 {
-                        // Direct child of cached prefix root: attends to k_hist[0..<P] and self (cap + idx).
-                        for col in 0..<P { maskPtr[rowOff + col] = zero16 }
-                        for col in P..<cap { maskPtr[rowOff + col] = negInf }
-                        for col in 0..<dirtyTrieCols { maskPtr[rowOff + cap + col] = negInf }
-                        maskPtr[rowOff + cap + idx] = zero16
-                    } else {
-                        let parentOff = node.parentSlot * totalCols
-                        maskPtr.advanced(by: rowOff).update(from: maskPtr.advanced(by: parentOff), count: cap + idx)
-                        maskPtr[rowOff + cap + idx] = zero16
-                        if idx + 1 < dirtyTrieCols {
-                            for col in (idx + 1)..<dirtyTrieCols {
-                                maskPtr[rowOff + cap + col] = negInf
+                        if node.parentSlot < 0 {
+                            // Direct child of cached prefix root: attends to k_hist[0..<P] and self (cap + idx).
+                            for col in 0..<P { maskPtr[rowOff + col] = zero16 }
+                            for col in P..<cap { maskPtr[rowOff + col] = negInf }
+                            for col in 0..<dirtyTrieCols { maskPtr[rowOff + cap + col] = negInf }
+                            maskPtr[rowOff + cap + idx] = zero16
+                        } else {
+                            let parentOff = node.parentSlot * totalCols
+                            maskPtr.advanced(by: rowOff).update(from: maskPtr.advanced(by: parentOff), count: cap + idx)
+                            maskPtr[rowOff + cap + idx] = zero16
+                            if idx + 1 < dirtyTrieCols {
+                                for col in (idx + 1)..<dirtyTrieCols {
+                                    maskPtr[rowOff + cap + col] = negInf
+                                }
                             }
                         }
                     }
-                }
 
-                if usedNodes < prevUsed {
-                    for slotIdx in usedNodes..<prevUsed {
+                    if usedNodes < prevUsed {
+                        for slotIdx in usedNodes..<prevUsed {
+                            posPtr[slotIdx] = 0
+                            let rowOff = slotIdx * totalCols
+                            maskPtr[rowOff] = zero16
+                            for col in 1..<cap { maskPtr[rowOff + col] = negInf }
+                            for col in 0..<prevUsed { maskPtr[rowOff + cap + col] = negInf }
+                        }
+                    }
+                    for slotIdx in max(usedNodes, prevUsed)..<trieLen {
                         posPtr[slotIdx] = 0
-                        let rowOff = slotIdx * totalCols
-                        maskPtr[rowOff] = zero16
-                        for col in 1..<cap { maskPtr[rowOff + col] = negInf }
-                        for col in 0..<prevUsed { maskPtr[rowOff + cap + col] = negInf }
                     }
-                }
-                for slotIdx in max(usedNodes, prevUsed)..<trieLen {
-                    posPtr[slotIdx] = 0
-                }
 
-                for e in 0..<usedEdges {
-                    let edge = plan.trieEdges[e]
-                    sPosPtr[e] = edge.scorePos
-                    sc.targetTokenIDs[e] = edge.targetID
-                }
-                for e in usedEdges..<maxEdges {
-                    sPosPtr[e] = 0
-                    sc.targetTokenIDs[e] = 0
-                }
-
-                sc.nodeTokenIDs.withUnsafeBufferPointer { idsBuf in
-                    if let base = idsBuf.baseAddress {
-                        embedTable.fillInputEmbeddings(
-                            tokenIDs: base,
-                            usedNodes: usedNodes,
-                            clearUpTo: prevUsed,
-                            into: sc.embedsArray
-                        )
+                    for e in 0..<usedEdges {
+                        let edge = plan.trieEdges[e]
+                        sPosPtr[e] = edge.scorePos
+                        sc.targetTokenIDs[e] = edge.targetID
                     }
-                }
-                sc.prevUsedNodes = usedNodes
-
-                trieLPs = Array(repeating: 0.0, count: usedEdges)
-                let ok: Bool = autoreleasepool {
-                    guard let outProvider = try? sc.model.prediction(from: slot.scoreProvider),
-                          let hSelArray = outProvider.featureValue(for: "h_sel")?.multiArrayValue,
-                          let lseArray = outProvider.featureValue(for: "total_lse")?.multiArrayValue else {
-                        return false
+                    for e in usedEdges..<maxEdges {
+                        sPosPtr[e] = 0
+                        sc.targetTokenIDs[e] = 0
                     }
-                    let logitsOK = sc.targetTokenIDs.withUnsafeBufferPointer { tgtBuf -> Bool in
-                        guard let tgtBase = tgtBuf.baseAddress else { return false }
-                        return sc.edgeLogitsScratch.withUnsafeMutableBufferPointer { outBuf -> Bool in
-                            guard let outBase = outBuf.baseAddress else { return false }
-                            return embedTable.computeTargetLogits(
-                                hSelArray: hSelArray,
-                                targetIDs: tgtBase,
-                                usedEdges: usedEdges,
-                                outLogits: outBase
+
+                    sc.nodeTokenIDs.withUnsafeBufferPointer { idsBuf in
+                        if let base = idsBuf.baseAddress {
+                            embedTable.fillInputEmbeddings(
+                                tokenIDs: base,
+                                usedNodes: usedNodes,
+                                clearUpTo: prevUsed,
+                                into: sc.embedsArray
                             )
                         }
                     }
-                    guard logitsOK else { return false }
-                    return Self.extractEdgeLogProbs(
-                        lseArray: lseArray,
-                        logitsScratch: sc.edgeLogitsScratch,
-                        usedEdges: usedEdges,
-                        into: &trieLPs
-                    )
+                    sc.prevUsedNodes = usedNodes
+
+                    var lps = Array(repeating: 0.0, count: usedEdges)
+                    let ok: Bool = autoreleasepool {
+                        guard let outProvider = try? sc.model.prediction(from: slot.scoreProvider),
+                              let hSelArray = outProvider.featureValue(for: "h_sel")?.multiArrayValue,
+                              let lseArray = outProvider.featureValue(for: "total_lse")?.multiArrayValue else {
+                            return false
+                        }
+                        let logitsOK = sc.targetTokenIDs.withUnsafeBufferPointer { tgtBuf -> Bool in
+                            guard let tgtBase = tgtBuf.baseAddress else { return false }
+                            return sc.edgeLogitsScratch.withUnsafeMutableBufferPointer { outBuf -> Bool in
+                                guard let outBase = outBuf.baseAddress else { return false }
+                                return embedTable.computeTargetLogits(
+                                    hSelArray: hSelArray,
+                                    targetIDs: tgtBase,
+                                    usedEdges: usedEdges,
+                                    outLogits: outBase
+                                )
+                            }
+                        }
+                        guard logitsOK else { return false }
+                        return Self.extractEdgeLogProbs(
+                            lseArray: lseArray,
+                            logitsScratch: sc.edgeLogitsScratch,
+                            usedEdges: usedEdges,
+                            into: &lps
+                        )
+                    }
+                    return ok ? lps : nil
                 }
-                if !ok { return nil }
+                guard let chunkLPs else { return nil }
+                trieLPs = chunkLPs
             }
 
             for item in plan.candEdges {
