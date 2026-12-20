@@ -107,6 +107,7 @@ public final class UserMemory: @unchecked Sendable {
     private let mutationLock = NSLock()
     private var userFreqByCode: [String: [String: UserFreqRecord]] = [:]
     private var userPhrasesByCode: [String: [LexiconEntry]] = [:]
+    private var userPhraseCodesByPrefix: [String: [String]] = [:]
     private var margins: [UserMemorySnapshot.MarginKey: UserMemorySnapshot.MarginRecord] = [:]
     private var marginRawCodes: Set<String> = []
     private var forgottenTimestamps: [UserMemorySnapshot.ForgottenKey: Int64] = [:]
@@ -152,12 +153,14 @@ public final class UserMemory: @unchecked Sendable {
         self.marginRawCodes = Set(loaded.margins.keys.map(\.rawCode))
         self.forgottenTimestamps = loaded.forgotten
         self.userPhrasesByCode = Self.buildUserPhrases(from: loaded.freq, forgotten: loaded.forgotten, validator: validator)
+        self.userPhraseCodesByPrefix = UserMemorySnapshot.buildUserPhraseCodesByPrefix(from: userPhrasesByCode)
 
         let snap = UserMemorySnapshot(
             version: 1,
             config: config,
             userFreqByCode: userFreqByCode,
             userPhrasesByCode: userPhrasesByCode,
+            userPhraseCodesByPrefix: userPhraseCodesByPrefix,
             margins: margins,
             marginRawCodes: marginRawCodes,
             forgottenTimestamps: forgottenTimestamps,
@@ -200,6 +203,7 @@ public final class UserMemory: @unchecked Sendable {
         mutationLock.withLock {
             phoneticValidator = transform(phoneticValidator)
             userPhrasesByCode = Self.buildUserPhrases(from: userFreqByCode, forgotten: forgottenTimestamps, validator: phoneticValidator)
+            userPhraseCodesByPrefix = UserMemorySnapshot.buildUserPhraseCodesByPrefix(from: userPhrasesByCode)
             publishSnapshotLocked()
         }
     }
@@ -501,7 +505,7 @@ public final class UserMemory: @unchecked Sendable {
 
     public func clearAll() {
         mutationLock.withLock {
-            userFreqByCode.removeAll(); userPhrasesByCode.removeAll()
+            userFreqByCode.removeAll(); userPhrasesByCode.removeAll(); userPhraseCodesByPrefix.removeAll()
             margins.removeAll(); marginRawCodes.removeAll()
             forgottenTimestamps.removeAll(); topicIndex.removeAll()
             topicQueue.removeAll(); topicQueueHead = 0; activeTopicCount = 0
@@ -527,6 +531,7 @@ public final class UserMemory: @unchecked Sendable {
             marginRawCodes = Set(loaded.margins.keys.map(\.rawCode))
             forgottenTimestamps = loaded.forgotten
             userPhrasesByCode = Self.buildUserPhrases(from: loaded.freq, forgotten: loaded.forgotten, validator: phoneticValidator)
+            userPhraseCodesByPrefix = UserMemorySnapshot.buildUserPhraseCodesByPrefix(from: userPhrasesByCode)
             publishSnapshotLocked()
         }
     }
@@ -538,6 +543,7 @@ public final class UserMemory: @unchecked Sendable {
             config: config,
             userFreqByCode: userFreqByCode,
             userPhrasesByCode: userPhrasesByCode,
+            userPhraseCodesByPrefix: userPhraseCodesByPrefix,
             margins: margins,
             marginRawCodes: marginRawCodes,
             forgottenTimestamps: forgottenTimestamps,
@@ -586,16 +592,41 @@ public final class UserMemory: @unchecked Sendable {
     private func removeUserPhraseInMemoryLocked(rawCode: String, text: String) {
         guard var list = userPhrasesByCode[rawCode] else { return }
         list.removeAll { $0.text == text }
-        userPhrasesByCode[rawCode] = list.isEmpty ? nil : list
+        if list.isEmpty {
+            userPhrasesByCode.removeValue(forKey: rawCode)
+            if rawCode.count >= 2 {
+                let prefix = String(rawCode.dropLast())
+                if var codes = userPhraseCodesByPrefix[prefix] {
+                    codes.removeAll { $0 == rawCode }
+                    userPhraseCodesByPrefix[prefix] = codes.isEmpty ? nil : codes
+                }
+            }
+        } else {
+            userPhrasesByCode[rawCode] = list
+        }
     }
 
     private func upsertUserPhraseInMemoryLocked(rawCode: String, text: String, count: Int) {
         guard Self.isLearnableUserChinesePhrase(rawCode: rawCode, text: text),
               phoneticValidator.passesGuard(rawCode: rawCode, text: text) else { return }
         let entry = LexiconEntry(text: text, weight: Self.calibratedUserPhraseWeight(count: count, charCount: text.count), isEnglish: false)
-        var list = userPhrasesByCode[rawCode] ?? []
-        if let idx = list.firstIndex(where: { $0.text == text }) { list[idx] = entry } else { list.append(entry) }
-        userPhrasesByCode[rawCode] = list
+        let isNewCode: Bool
+        if var list = userPhrasesByCode[rawCode] {
+            isNewCode = false
+            if let idx = list.firstIndex(where: { $0.text == text }) { list[idx] = entry } else { list.append(entry) }
+            userPhrasesByCode[rawCode] = list
+        } else {
+            isNewCode = true
+            userPhrasesByCode[rawCode] = [entry]
+        }
+        if isNewCode && rawCode.count >= 2 {
+            let prefix = String(rawCode.dropLast())
+            var codes = userPhraseCodesByPrefix[prefix] ?? []
+            if !codes.contains(rawCode) {
+                codes.append(rawCode)
+                userPhraseCodesByPrefix[prefix] = codes
+            }
+        }
     }
 
     private static func buildUserPhrases(

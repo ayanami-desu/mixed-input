@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(SQLite3)
+import SQLite3
+#elseif canImport(CSQLite3)
+import CSQLite3
+#endif
 import XCTest
 @testable import MixedCore
 
@@ -169,5 +174,97 @@ final class WordLatticeDecoderTests: XCTestCase {
             XCTAssertLessThan(ms, maxAllowedMs, "Lattice decode exceeded \(maxAllowedMs) ms (\(ms) ms) on \(item.raw)")
         }
         print(String(format: "[WordLatticeDecoderTests] 6/6 long-clause targets recalled in Top-32, max=%.3f ms", maxMs))
+    }
+
+    /// Verify 9+ key odd-length shuangpin decoding with large UserMemory (10,000 learned phrases)
+    /// recalls odd-prefix user phrases accurately and keeps decode latency near-constant.
+    func testOddPrefixUserPhrasesDecodeCorrectnessAndScalability() throws {
+        let dir = try makeTempDir("lattice-odd-prefix-scale")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let scheme = try loadXiaoheScheme()
+        let lexicon = LexiconStore()
+        lexicon.addChineseEntry(spCode: "wo", text: "我", weight: 5_000_000)
+        lexicon.addChineseEntry(spCode: "mf", text: "们", weight: 4_000_000)
+        lexicon.addChineseEntry(spCode: "qu", text: "去", weight: 3_500_000)
+        lexicon.addChineseEntry(spCode: "kj", text: "看", weight: 3_200_000)
+        lexicon.addChineseEntry(spCode: "womf", text: "我们", weight: 3_000_000)
+
+        let letters = Array("abcdefghijklmnopqrstuvwxyz")
+        func makeMemory(name: String, extraCount: Int) -> UserMemory {
+            let dbURL = dir.appendingPathComponent("\(name).sqlite")
+            do {
+                let initMem = UserMemory(sqliteURL: dbURL)
+                initMem.flushSync()
+            }
+            var records: [UserWordRecord] = [
+                UserWordRecord(rawCode: "womfqukjte", text: "我们去看他", count: 2, lastUsedTs: 2),
+            ]
+            records.reserveCapacity(extraCount + 1)
+            for i in 0..<extraCount {
+                let c0 = letters[i % 26]
+                let c1 = letters[(i / 26) % 26]
+                let c2 = letters[(i / 676) % 26]
+                let c3 = letters[(i / 17576 + i) % 26]
+                let code = String([c0, c1, c2, c3, c1, c2])
+                if code != "womfqu" {
+                    records.append(UserWordRecord(rawCode: code, text: "测试词", count: 1, lastUsedTs: Int64(10 + i)))
+                }
+            }
+            var db: OpaquePointer?
+            XCTAssertEqual(sqlite3_open(dbURL.path, &db), SQLITE_OK)
+            XCTAssertEqual(sqlite3_exec(db, "BEGIN TRANSACTION;", nil, nil, nil), SQLITE_OK)
+            seedUserFreqRecords(records, into: db)
+            XCTAssertEqual(sqlite3_exec(db, "COMMIT;", nil, nil, nil), SQLITE_OK)
+            sqlite3_close(db)
+            return UserMemory(sqliteURL: dbURL)
+        }
+
+        let smallMem = makeMemory(name: "small", extraCount: 100)
+        let largeMem = makeMemory(name: "large", extraCount: 10_000)
+
+        let smallDecoder = WordLatticeDecoder(
+            scheme: scheme,
+            lexicon: lexicon,
+            userMemory: smallMem,
+            enableFuzzyTyping: false
+        )
+        let largeDecoder = WordLatticeDecoder(
+            scheme: scheme,
+            lexicon: lexicon,
+            userMemory: largeMem,
+            enableFuzzyTyping: false
+        )
+
+        // 9-key odd-length input triggers addChineseEdges odd-prefix lookup at remaining = 9, 7, 5, 3.
+        let rawOddInput = "womfqukjt"
+        let smallCands = smallDecoder.decode(rawCode: rawOddInput, context: TypingContext(), topK: 8)
+        let largeCands = largeDecoder.decode(rawCode: rawOddInput, context: TypingContext(), topK: 8)
+
+        XCTAssertTrue(
+            smallCands.contains(where: { $0.text == "我们去看他" }),
+            "Expected odd-prefix user phrase '我们去看他', got \(smallCands.map(\.text))"
+        )
+        XCTAssertEqual(smallCands.map(\.text), largeCands.map(\.text))
+
+        let iterations = 100
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        for _ in 0..<iterations {
+            _ = smallDecoder.decode(rawCode: rawOddInput, context: TypingContext(), topK: 8)
+        }
+        let smallMs = Double(DispatchTime.now().uptimeNanoseconds &- t0) / 1_000_000.0
+
+        let t1 = DispatchTime.now().uptimeNanoseconds
+        for _ in 0..<iterations {
+            _ = largeDecoder.decode(rawCode: rawOddInput, context: TypingContext(), topK: 8)
+        }
+        let largeMs = Double(DispatchTime.now().uptimeNanoseconds &- t1) / 1_000_000.0
+
+        XCTAssertLessThan(
+            largeMs,
+            max(smallMs * 4.0, 80.0),
+            String(format: "9-key odd decode degraded with UserMemory size: 100 phrases=%.3f ms, 10000 phrases=%.3f ms", smallMs, largeMs)
+        )
+        print(String(format: "[WordLatticeDecoderTests] 100x 9-key odd decode: 100 phrases=%.3f ms, 10000 phrases=%.3f ms", smallMs, largeMs))
     }
 }

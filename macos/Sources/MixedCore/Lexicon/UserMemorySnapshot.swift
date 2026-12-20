@@ -122,17 +122,30 @@ public final class UserMemorySnapshot: @unchecked Sendable {
 
     private let userFreqByCode: [String: [String: UserFreqRecord]]
     private let userPhrasesByCode: [String: [LexiconEntry]]
+    private let userPhraseCodesByPrefix: [String: [String]]
     private let margins: [MarginKey: MarginRecord]
     private let forgottenTimestamps: [ForgottenKey: Int64]
     private let topicIndex: [String: [TopicHit]]
     private let phoneticValidator: UserMemory.PhoneticValidator
     private let nowProvider: @Sendable () -> Date
 
+    internal static func buildUserPhraseCodesByPrefix(from userPhrasesByCode: [String: [LexiconEntry]]) -> [String: [String]] {
+        guard !userPhrasesByCode.isEmpty else { return [:] }
+        var index: [String: [String]] = [:]
+        index.reserveCapacity(userPhrasesByCode.count)
+        for (code, entries) in userPhrasesByCode where !entries.isEmpty && code.count >= 2 {
+            let prefix = String(code.dropLast())
+            index[prefix, default: []].append(code)
+        }
+        return index
+    }
+
     internal init(
         version: UInt64,
         config: UserMemory.Config,
         userFreqByCode: [String: [String: UserFreqRecord]],
         userPhrasesByCode: [String: [LexiconEntry]],
+        userPhraseCodesByPrefix: [String: [String]]? = nil,
         margins: [MarginKey: MarginRecord],
         marginRawCodes: Set<String>,
         forgottenTimestamps: [ForgottenKey: Int64],
@@ -145,6 +158,7 @@ public final class UserMemorySnapshot: @unchecked Sendable {
         self.config = config
         self.userFreqByCode = userFreqByCode
         self.userPhrasesByCode = userPhrasesByCode
+        self.userPhraseCodesByPrefix = userPhraseCodesByPrefix ?? Self.buildUserPhraseCodesByPrefix(from: userPhrasesByCode)
         self.margins = margins
         self.marginRawCodes = marginRawCodes
         self.hasUserMargins = !margins.isEmpty
@@ -183,16 +197,24 @@ public final class UserMemorySnapshot: @unchecked Sendable {
     }
 
     public func userPhrases(matchingPrefix spPrefix: String, exactCodeLength: Int) -> [LexiconEntry] {
+        guard !userPhraseCodesByPrefix.isEmpty else { return [] }
         let lower = spPrefix.lowercased()
         guard lower.count >= 2, exactCodeLength == lower.count + 1,
               let lastScalar = lower.unicodeScalars.last,
               lastScalar.value >= 97 && lastScalar.value <= 122,
-              let nextScalar = UnicodeScalar(lastScalar.value + 1) else { return [] }
-        let upper = String(lower.dropLast()) + String(nextScalar)
+              (userCodeLengthMask & (1 &<< UInt32(min(exactCodeLength, 31)))) != 0,
+              let codes = userPhraseCodesByPrefix[lower], !codes.isEmpty else { return [] }
         var out: [LexiconEntry] = []
-        for (code, entries) in userPhrasesByCode where code.count == exactCodeLength && code >= lower && code < upper {
-            for entry in entries where !isForgottenNormalized(rawCode: code, text: entry.text) {
-                out.append(entry)
+        out.reserveCapacity(codes.count)
+        let skipForgottenCheck = forgottenTimestamps.isEmpty
+        for code in codes {
+            guard let entries = userPhrasesByCode[code], !entries.isEmpty else { continue }
+            if skipForgottenCheck {
+                out.append(contentsOf: entries)
+            } else {
+                for entry in entries where !isForgottenNormalized(rawCode: code, text: entry.text) {
+                    out.append(entry)
+                }
             }
         }
         return out

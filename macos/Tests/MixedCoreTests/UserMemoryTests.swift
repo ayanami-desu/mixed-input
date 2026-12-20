@@ -612,4 +612,227 @@ final class UserMemoryTests: XCTestCase {
         let marginEntries: [UserMemoryMarginEntry] = mem.snapshotMarginEntries()
         XCTAssertFalse(marginEntries.isEmpty)
     }
+
+    // MARK: - 11. Odd-Prefix Hash Index Correctness, Lifecycle & Scalability
+
+    func testOddPrefixIndexCorrectnessAndLifecycleParity() throws {
+        let dir = try makeTempDir("odd-prefix-index")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dbURL = dir.appendingPathComponent("user.sqlite")
+
+        let mem = UserMemory(sqliteURL: dbURL)
+
+        // 1. Empty memory returns empty immediately.
+        XCTAssertTrue(mem.snapshot().userPhrases(matchingPrefix: "dvl", exactCodeLength: 4).isEmpty)
+
+        // 2. Seed multiple suffixes under the same prefix (including 'z' suffix and 'z'-ending prefix)
+        //    plus multiple phrases sharing the same rawCode.
+        mem.recordSelection(rawCode: "dvle", selectedText: "对了", timestamp: 100)
+        mem.recordSelection(rawCode: "dvle", selectedText: "对乐", timestamp: 101)
+        mem.recordSelection(rawCode: "dvla", selectedText: "对拉", timestamp: 102)
+        mem.recordSelection(rawCode: "dvlz", selectedText: "对组", timestamp: 103)
+        mem.recordSelection(rawCode: "dvza", selectedText: "对杂", timestamp: 104)
+        mem.recordSelection(rawCode: "dvzz", selectedText: "对资", timestamp: 105)
+        mem.recordSelection(rawCode: "vegegsng", selectedText: "这个功能", timestamp: 106)
+
+        // Repeated frequency update on an existing code must not duplicate code in prefix bucket.
+        mem.recordSelection(rawCode: "dvle", selectedText: "对了", timestamp: 107)
+        mem.recordSelection(rawCode: "dvle", selectedText: "对了", timestamp: 108)
+
+        var snap = mem.snapshot()
+
+        // Case normalization parity
+        let expectedDvl = Set(["对了", "对乐", "对拉", "对组"])
+        for variant in ["dvl", "DVL", "dVl"] {
+            let res = snap.userPhrases(matchingPrefix: variant, exactCodeLength: 4)
+            XCTAssertEqual(res.count, 4, "No duplicate entries expected for prefix \(variant)")
+            XCTAssertEqual(Set(res.map(\.text)), expectedDvl)
+        }
+        // Verify updated frequency weight for "对了" (count == 3) > "对乐" (count == 1)
+        let dvlEntries = snap.userPhrases(matchingPrefix: "dvl", exactCodeLength: 4)
+        let wDuiLe = try XCTUnwrap(dvlEntries.first(where: { $0.text == "对了" })?.weight)
+        let wDuiYue = try XCTUnwrap(dvlEntries.first(where: { $0.text == "对乐" })?.weight)
+        XCTAssertGreaterThan(wDuiLe, wDuiYue)
+
+        // Boundary 'z'-ending prefix (`dvz` -> `dvza`, `dvzz`)
+        let dvzRes = snap.userPhrases(matchingPrefix: "dvz", exactCodeLength: 4)
+        XCTAssertEqual(Set(dvzRes.map(\.text)), Set(["对杂", "对资"]))
+
+        // 8-char code matched by 7-char odd prefix
+        let longRes = snap.userPhrases(matchingPrefix: "vegegsn", exactCodeLength: 8)
+        XCTAssertEqual(longRes.map(\.text), ["这个功能"])
+
+        // Invalid prefix guards & length bitmask pruning
+        XCTAssertTrue(snap.userPhrases(matchingPrefix: "", exactCodeLength: 1).isEmpty)
+        XCTAssertTrue(snap.userPhrases(matchingPrefix: "d", exactCodeLength: 2).isEmpty)
+        XCTAssertTrue(snap.userPhrases(matchingPrefix: "dvl", exactCodeLength: 3).isEmpty)
+        XCTAssertTrue(snap.userPhrases(matchingPrefix: "dvl", exactCodeLength: 5).isEmpty)
+        XCTAssertTrue(snap.userPhrases(matchingPrefix: "dv1", exactCodeLength: 4).isEmpty)
+        XCTAssertTrue(snap.userPhrases(matchingPrefix: "dv-", exactCodeLength: 4).isEmpty)
+        XCTAssertTrue(snap.userPhrases(matchingPrefix: "d中", exactCodeLength: 3).isEmpty)
+        XCTAssertTrue(snap.userPhrases(matchingPrefix: "vegeg", exactCodeLength: 6).isEmpty)
+
+        // 3. Forgetting one phrase of a shared rawCode keeps sibling phrases intact.
+        mem.forgetSelection(rawCode: "dvle", selectedText: "对了", timestamp: 200)
+        snap = mem.snapshot()
+        XCTAssertEqual(Set(snap.userPhrases(matchingPrefix: "dvl", exactCodeLength: 4).map(\.text)), Set(["对乐", "对拉", "对组"]))
+
+        // Forgetting the last phrase of `dvle` removes `dvle` from bucket while keeping `dvla` & `dvlz`.
+        mem.forgetSelection(rawCode: "dvle", selectedText: "对乐", timestamp: 201)
+        snap = mem.snapshot()
+        XCTAssertEqual(Set(snap.userPhrases(matchingPrefix: "dvl", exactCodeLength: 4).map(\.text)), Set(["对拉", "对组"]))
+
+        // 4. Revert selection removes newly added code & cleans up empty prefix bucket.
+        mem.recordSelection(rawCode: "kdui", selectedText: "开始", timestamp: 202)
+        XCTAssertEqual(mem.snapshot().userPhrases(matchingPrefix: "kdu", exactCodeLength: 4).map(\.text), ["开始"])
+        mem.revertSelection(rawCode: "kdui", selectedText: "开始")
+        XCTAssertTrue(mem.snapshot().userPhrases(matchingPrefix: "kdu", exactCodeLength: 4).isEmpty)
+
+        // 5. Phonetic validator update rebuilds odd-prefix index and purges invalid phrases.
+        mem.recordSelection(rawCode: "keiy", selectedText: "可以", timestamp: 203)
+        XCTAssertEqual(mem.snapshot().userPhrases(matchingPrefix: "kei", exactCodeLength: 4).map(\.text), ["可以"])
+        mem.setPhoneticMap(["可": ["ke"], "以": ["yi"]])
+        XCTAssertTrue(mem.snapshot().userPhrases(matchingPrefix: "kei", exactCodeLength: 4).isEmpty)
+
+        // 6. Persistence reload preserves odd-prefix index parity.
+        mem.flushSync()
+        mem.reloadFromDB()
+        snap = mem.snapshot()
+        XCTAssertEqual(Set(snap.userPhrases(matchingPrefix: "dvl", exactCodeLength: 4).map(\.text)), Set(["对拉", "对组"]))
+        XCTAssertEqual(Set(snap.userPhrases(matchingPrefix: "dvz", exactCodeLength: 4).map(\.text)), Set(["对杂", "对资"]))
+        XCTAssertEqual(snap.userPhrases(matchingPrefix: "vegegsn", exactCodeLength: 8).map(\.text), ["这个功能"])
+
+        // 7. clearAll empties odd-prefix index.
+        mem.clearAll()
+        snap = mem.snapshot()
+        XCTAssertTrue(snap.userPhrases(matchingPrefix: "dvl", exactCodeLength: 4).isEmpty)
+        XCTAssertTrue(snap.userPhrases(matchingPrefix: "dvz", exactCodeLength: 4).isEmpty)
+        XCTAssertTrue(snap.userPhrases(matchingPrefix: "vegegsn", exactCodeLength: 8).isEmpty)
+
+        // 8. Direct UserMemorySnapshot init with nil userPhraseCodesByPrefix builds index automatically.
+        let fallbackSnap = UserMemorySnapshot(
+            version: 1,
+            config: UserMemory.Config(),
+            userFreqByCode: [:],
+            userPhrasesByCode: [
+                "dvle": [LexiconEntry(text: "对了", weight: 500_000, isEnglish: false)],
+                "dvlz": [LexiconEntry(text: "对组", weight: 450_000, isEnglish: false)],
+            ],
+            margins: [:],
+            marginRawCodes: [],
+            forgottenTimestamps: [:],
+            topicIndex: [:],
+            activeTopicCount: 0,
+            phoneticValidator: UserMemory.PhoneticValidator(hanziToCodes: [:], lookup: nil),
+            nowProvider: { Date() }
+        )
+        XCTAssertEqual(Set(fallbackSnap.userPhrases(matchingPrefix: "dvl", exactCodeLength: 4).map(\.text)), Set(["对了", "对组"]))
+    }
+
+    func testOddPrefixLookupScalabilityNearConstantTime() throws {
+        let dir = try makeTempDir("odd-prefix-scale")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let letters = Array("abcdefghijklmnopqrstuvwxyz")
+
+        func seedMemory(name: String, count: Int) throws -> UserMemorySnapshot {
+            let dbURL = dir.appendingPathComponent("\(name).sqlite")
+            do {
+                let initMem = UserMemory(sqliteURL: dbURL)
+                initMem.flushSync()
+            }
+            var records: [UserWordRecord] = [
+                UserWordRecord(rawCode: "dvle", text: "对了", count: 2, lastUsedTs: 1),
+                UserWordRecord(rawCode: "womfqu", text: "我们去", count: 2, lastUsedTs: 2),
+                UserWordRecord(rawCode: "vegegsng", text: "这个功能", count: 2, lastUsedTs: 3),
+                UserWordRecord(rawCode: "womfqukjte", text: "我们去看他", count: 2, lastUsedTs: 4),
+            ]
+            records.reserveCapacity(count + 4)
+            for i in 0..<count {
+                let c0 = letters[i % 26]
+                let c1 = letters[(i / 26) % 26]
+                let c2 = letters[(i / 676) % 26]
+                let c3 = letters[(i / 17576 + i) % 26]
+                let code: String
+                let text: String
+                switch i % 4 {
+                case 0:
+                    code = String([c0, c1, c2, c3])
+                    text = "词组"
+                case 1:
+                    code = String([c0, c1, c2, c3, c0, c1])
+                    text = "词组三"
+                case 2:
+                    code = String([c0, c1, c2, c3, c1, c2, c3, c0])
+                    text = "词组四字"
+                default:
+                    code = String([c0, c1, c2, c3, c2, c3, c0, c1, c2, c3])
+                    text = "词组五个字"
+                }
+                records.append(UserWordRecord(rawCode: code, text: text, count: 1, lastUsedTs: Int64(10 + i)))
+            }
+            var db: OpaquePointer?
+            XCTAssertEqual(sqlite3_open(dbURL.path, &db), SQLITE_OK)
+            XCTAssertEqual(sqlite3_exec(db, "BEGIN TRANSACTION;", nil, nil, nil), SQLITE_OK)
+            seedUserFreqRecords(records, into: db)
+            XCTAssertEqual(sqlite3_exec(db, "COMMIT;", nil, nil, nil), SQLITE_OK)
+            sqlite3_close(db)
+
+            let mem = UserMemory(sqliteURL: dbURL)
+            return mem.snapshot()
+        }
+
+        let smallSnap = try seedMemory(name: "small", count: 100)
+        let largeSnap = try seedMemory(name: "large", count: 10_000)
+
+        let queries: [(prefix: String, exactLen: Int, expected: String?)] = [
+            ("dvl", 4, "对了"),
+            ("womfq", 6, "我们去"),
+            ("vegegsn", 8, "这个功能"),
+            ("womfqukjt", 10, "我们去看他"),
+            ("zzzzzzz", 8, nil),
+        ]
+
+        // Verify parity on both scales
+        for q in queries {
+            let smallHits = smallSnap.userPhrases(matchingPrefix: q.prefix, exactCodeLength: q.exactLen)
+            let largeHits = largeSnap.userPhrases(matchingPrefix: q.prefix, exactCodeLength: q.exactLen)
+            if let expected = q.expected {
+                XCTAssertTrue(smallHits.contains(where: { $0.text == expected }))
+                XCTAssertTrue(largeHits.contains(where: { $0.text == expected }))
+            } else {
+                XCTAssertTrue(smallHits.isEmpty)
+                XCTAssertTrue(largeHits.isEmpty)
+            }
+        }
+
+        let iterations = 1_000
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        var smallCount = 0
+        for _ in 0..<iterations {
+            for q in queries {
+                smallCount &+= smallSnap.userPhrases(matchingPrefix: q.prefix, exactCodeLength: q.exactLen).count
+            }
+        }
+        let smallMs = Double(DispatchTime.now().uptimeNanoseconds &- t0) / 1_000_000.0
+
+        let t1 = DispatchTime.now().uptimeNanoseconds
+        var largeCount = 0
+        for _ in 0..<iterations {
+            for q in queries {
+                largeCount &+= largeSnap.userPhrases(matchingPrefix: q.prefix, exactCodeLength: q.exactLen).count
+            }
+        }
+        let largeMs = Double(DispatchTime.now().uptimeNanoseconds &- t1) / 1_000_000.0
+
+        XCTAssertGreaterThan(smallCount, 0)
+        XCTAssertGreaterThanOrEqual(largeCount, smallCount)
+        // With O(1) prefix hash index, 5,000 lookups on 10,000 phrases must stay near-constant
+        // (far below the O(N) linear-scan ~100x slowdown).
+        XCTAssertLessThan(
+            largeMs,
+            max(smallMs * 5.0, 50.0),
+            String(format: "Odd-prefix lookup degraded with lexicon size: small=%.3f ms, large=%.3f ms", smallMs, largeMs)
+        )
+        print(String(format: "[UserMemoryTests] 5000 odd-prefix lookups: 100 phrases=%.3f ms, 10000 phrases=%.3f ms", smallMs, largeMs))
+    }
 }
