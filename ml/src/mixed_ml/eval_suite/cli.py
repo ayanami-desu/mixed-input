@@ -534,6 +534,54 @@ def _run_dim6_sealed_ood(ctx: EvalContext, dataset_coverage: List[Dict[str, Any]
     return {"dataset": ctx.args.sealed_dataset.stem, "overall": sealed_overall, "by_domain": sealed_by_domain}
 
 
+def _merge_weighted_float(pairs: Sequence[Tuple[Optional[float], int]]) -> Optional[float]:
+    num = 0.0
+    den = 0
+    for val, weight in pairs:
+        if val is not None and weight > 0:
+            num += float(val) * weight
+            den += weight
+    return (num / den) if den > 0 else None
+
+
+def _merge_by_language_slices(slice_maps: Sequence[Dict[str, Dict[str, Any]]]) -> Dict[str, Dict[str, Any]]:
+    non_empty = [m for m in slice_maps if isinstance(m, dict) and m]
+    if not non_empty:
+        return {}
+    merged: Dict[str, Dict[str, Any]] = {}
+    for lang in models.LANGUAGE_SLICE_ORDER:
+        entries = [m[lang] for m in non_empty if isinstance(m.get(lang), dict)]
+        total = sum(int(e.get("total", 0)) for e in entries)
+        top1 = sum(int(e.get("top1", 0)) for e in entries)
+        ci_top1 = sum(int(e.get("case_insensitive_top1", e.get("top1", 0))) for e in entries)
+        top5 = sum(int(e.get("top5", 0)) for e in entries)
+        cer_edits = sum(int(e.get("cer_edits", 0)) for e in entries)
+        cer_ref_chars = sum(int(e.get("cer_ref_chars", 0)) for e in entries)
+        cn_target_total = sum(int(e.get("cn_target_total", 0)) for e in entries)
+        cn_hijack_fp = sum(int(e.get("cn_hijack_fp", 0)) for e in entries)
+        cer = (cer_edits / cer_ref_chars) if cer_ref_chars > 0 else 0.0
+        kspc = _merge_weighted_float([(e.get("kspc"), int(e.get("cer_ref_chars", 0))) for e in entries])
+        fp_rate = _merge_weighted_float([(e.get("first_page_success_rate"), int(e.get("total", 0))) for e in entries])
+        mea = _merge_weighted_float([(e.get("mean_extra_actions"), int(e.get("total", 0))) for e in entries])
+        cat_rate = _merge_weighted_float([(e.get("catastrophic_error_rate"), int(e.get("total", 0))) for e in entries])
+        merged[lang] = {
+            "total": total,
+            "top1": top1,
+            "case_insensitive_top1": ci_top1,
+            "top5": top5,
+            "cer_edits": cer_edits,
+            "cer_ref_chars": cer_ref_chars,
+            "cer": round(cer, 6),
+            "kspc": round(kspc, 4) if kspc is not None else None,
+            "first_page_success_rate": round(fp_rate, 6) if fp_rate is not None else None,
+            "mean_extra_actions": round(mea, 4) if mea is not None else None,
+            "catastrophic_error_rate": round(cat_rate, 6) if cat_rate is not None else None,
+            "cn_target_total": cn_target_total,
+            "cn_hijack_fp": cn_hijack_fp,
+        }
+    return merged
+
+
 def _run_dim7_wild_noisy(ctx: EvalContext, dataset_coverage: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     if not ctx.args.wild_noisy_source.exists():
         return None
@@ -553,32 +601,106 @@ def _run_dim7_wild_noisy(ctx: EvalContext, dataset_coverage: List[Dict[str, Any]
     dataset_coverage.append(
         build_coverage_entry(f"wild_noisy(seed={ctx.args.wild_noisy_seed})", "Dim 7 (Wild-Noisy)", noisy_cases, kind="decoding")
     )
-    wn_preds: Dict[str, Dict[str, Dict[str, Any]]] = {}
-    for sys_label, extra in (("no_fuzzy", ["--no-fuzzy"]), ("full", [])):
-        out_p = ctx.work_dir / f"bench_{sys_label}_wild_noisy.jsonl"
-        sum_p = ctx.work_dir / f"bench_{sys_label}_wild_noisy_sum.json"
-        rows, _ = _run_bench(ctx, "static", noisy_path, extra, out_p, sum_p)
-        wn_preds[sys_label] = {str(r["id"]): r for r in (rows or [])}
+
+    noisy_subset = [c for c in noisy_cases if c.get("is_noisy")]
+    clean_subset = [c for c in noisy_cases if not c.get("is_noisy")]
+    subset_specs: List[Tuple[str, List[Dict[str, Any]], Path]] = [
+        ("noisy", noisy_subset, ctx.work_dir / f"wild_noisy_seed_{ctx.args.wild_noisy_seed}_noisy.jsonl"),
+        ("clean", clean_subset, ctx.work_dir / f"wild_noisy_seed_{ctx.args.wild_noisy_seed}_clean.jsonl"),
+    ]
+
+    wn_preds: Dict[str, Dict[str, Dict[str, Any]]] = {"no_fuzzy": {}, "full": {}}
+    slice_sums: Dict[str, Dict[str, Optional[Dict[str, Any]]]] = {
+        "noisy": {"no_fuzzy": None, "full": None},
+        "clean": {"no_fuzzy": None, "full": None},
+    }
+    for skey, subset, sub_path in subset_specs:
+        if not subset:
+            continue
+        sub_path.write_text(
+            "\n".join(json.dumps(r, ensure_ascii=False) for r in subset) + "\n",
+            encoding="utf-8",
+        )
+        for sys_label, extra in (("no_fuzzy", ["--no-fuzzy"]), ("full", [])):
+            out_p = ctx.work_dir / f"bench_{sys_label}_wild_noisy_{skey}.jsonl"
+            sum_p = ctx.work_dir / f"bench_{sys_label}_wild_noisy_{skey}_sum.json"
+            rows, sum_json = _run_bench(ctx, "static", sub_path, extra, out_p, sum_p)
+            slice_sums[skey][sys_label] = sum_json
+            for r in rows or []:
+                wn_preds[sys_label][str(r["id"])] = r
 
     slices_out: Dict[str, Any] = {}
-    for skey, subset in [
-        ("noisy", [c for c in noisy_cases if c.get("is_noisy")]),
-        ("clean", [c for c in noisy_cases if not c.get("is_noisy")]),
-        ("overall", noisy_cases),
-    ]:
+    slice_ref_chars: Dict[str, int] = {}
+    for skey, subset in (("noisy", noisy_subset), ("clean", clean_subset)):
         nf_t1 = sum(1 for c in subset if bool((wn_preds["no_fuzzy"].get(str(c["id"])) or {}).get("exact", False)))
         f_t1 = sum(1 for c in subset if bool((wn_preds["full"].get(str(c["id"])) or {}).get("exact", False)))
         ref_chars = sum(len(str(c["expected"])) for c in subset)
+        slice_ref_chars[skey] = ref_chars
         nf_ed = sum(int((wn_preds["no_fuzzy"].get(str(c["id"])) or {}).get("cer_edits", 0)) for c in subset)
         f_ed = sum(int((wn_preds["full"].get(str(c["id"])) or {}).get("cer_edits", 0)) for c in subset)
+        nf_sum = slice_sums[skey]["no_fuzzy"] or {}
+        f_sum = slice_sums[skey]["full"] or {}
+        full_metrics = compute_static_from_predictions(
+            "MixedInput (Full)",
+            f"wild_noisy_{skey}",
+            subset,
+            {str(c["id"]): wn_preds["full"][str(c["id"])] for c in subset if str(c["id"]) in wn_preds["full"]},
+            f_sum or None,
+        )
         slices_out[skey] = {
             "total": len(subset),
             "no_fuzzy_top1": nf_t1,
             "full_top1": f_t1,
             "no_fuzzy_cer": (nf_ed / ref_chars) if ref_chars else 0.0,
             "full_cer": (f_ed / ref_chars) if ref_chars else 0.0,
+            "no_fuzzy_kspc": float(nf_sum["kspc"]) if nf_sum.get("kspc") is not None else None,
+            "full_kspc": float(f_sum["kspc"]) if f_sum.get("kspc") is not None else None,
+            "no_fuzzy_mean_extra_actions": (
+                float(nf_sum["mean_extra_actions"]) if nf_sum.get("mean_extra_actions") is not None else None
+            ),
+            "full_mean_extra_actions": (
+                float(f_sum["mean_extra_actions"]) if f_sum.get("mean_extra_actions") is not None else None
+            ),
+            "by_language": full_metrics.by_language,
         }
-    clean_subset = [c for c in noisy_cases if not c.get("is_noisy")]
+
+    overall_ref_chars = sum(len(str(c["expected"])) for c in noisy_cases)
+    overall_nf_t1 = sum(1 for c in noisy_cases if bool((wn_preds["no_fuzzy"].get(str(c["id"])) or {}).get("exact", False)))
+    overall_f_t1 = sum(1 for c in noisy_cases if bool((wn_preds["full"].get(str(c["id"])) or {}).get("exact", False)))
+    overall_nf_ed = sum(int((wn_preds["no_fuzzy"].get(str(c["id"])) or {}).get("cer_edits", 0)) for c in noisy_cases)
+    overall_f_ed = sum(int((wn_preds["full"].get(str(c["id"])) or {}).get("cer_edits", 0)) for c in noisy_cases)
+    overall_nf_kspc = _merge_weighted_float([
+        (slices_out["noisy"].get("no_fuzzy_kspc"), slice_ref_chars.get("noisy", 0)),
+        (slices_out["clean"].get("no_fuzzy_kspc"), slice_ref_chars.get("clean", 0)),
+    ])
+    overall_f_kspc = _merge_weighted_float([
+        (slices_out["noisy"].get("full_kspc"), slice_ref_chars.get("noisy", 0)),
+        (slices_out["clean"].get("full_kspc"), slice_ref_chars.get("clean", 0)),
+    ])
+    overall_nf_mea = _merge_weighted_float([
+        (slices_out["noisy"].get("no_fuzzy_mean_extra_actions"), slices_out["noisy"]["total"]),
+        (slices_out["clean"].get("no_fuzzy_mean_extra_actions"), slices_out["clean"]["total"]),
+    ])
+    overall_f_mea = _merge_weighted_float([
+        (slices_out["noisy"].get("full_mean_extra_actions"), slices_out["noisy"]["total"]),
+        (slices_out["clean"].get("full_mean_extra_actions"), slices_out["clean"]["total"]),
+    ])
+    slices_out["overall"] = {
+        "total": len(noisy_cases),
+        "no_fuzzy_top1": overall_nf_t1,
+        "full_top1": overall_f_t1,
+        "no_fuzzy_cer": (overall_nf_ed / overall_ref_chars) if overall_ref_chars else 0.0,
+        "full_cer": (overall_f_ed / overall_ref_chars) if overall_ref_chars else 0.0,
+        "no_fuzzy_kspc": round(overall_nf_kspc, 4) if overall_nf_kspc is not None else None,
+        "full_kspc": round(overall_f_kspc, 4) if overall_f_kspc is not None else None,
+        "no_fuzzy_mean_extra_actions": round(overall_nf_mea, 4) if overall_nf_mea is not None else None,
+        "full_mean_extra_actions": round(overall_f_mea, 4) if overall_f_mea is not None else None,
+        "by_language": _merge_by_language_slices([
+            slices_out["noisy"].get("by_language") or {},
+            slices_out["clean"].get("by_language") or {},
+        ]),
+    }
+
     clean_fc = sum(
         1
         for c in clean_subset

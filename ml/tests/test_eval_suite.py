@@ -16,9 +16,15 @@ from mixed_ml.eval_suite import (
     DEFAULT_CN_HIJACK_DATASET,
     DEFAULT_EXTERNAL_CACHE_DIR,
     DEFAULT_MODELS_DIR,
+    LANGUAGE_SLICE_ORDER,
     PROFILES,
+    StaticSystemMetrics,
     build_comparison,
+    build_scorecard_markdown,
+    classify_target_language,
     clopper_pearson_upper,
+    compute_static_from_predictions,
+    contains_cjk,
     evaluate_gates,
     evaluate_regression_gates,
     main,
@@ -603,7 +609,8 @@ class TestEvalSuiteContract(unittest.TestCase):
         }
 
         gates = evaluate_regression_gates(base, regressed)
-        self.assertEqual(len(gates), 5)
+        self.assertEqual(len(gates), 6)
+        self.assertIn("Tier-2: Mean Extra Actions Regression", [g.name for g in gates])
         self.assertTrue(all(not g.passed for g in gates))
         comp = build_comparison(base, regressed, baseline_label="base.json")
         self.assertTrue(comp["review_required"])
@@ -1175,6 +1182,540 @@ class TestEvalSuiteContract(unittest.TestCase):
             self.assertNotIn(sentinel_predicted, json_raw)
             self.assertNotIn(sentinel_expected, md_raw)
             self.assertNotIn(sentinel_predicted, md_raw)
+
+    def test_classify_target_language_and_cjk_ranges(self) -> None:
+        self.assertEqual(LANGUAGE_SLICE_ORDER, ("pure_cn", "mixed", "pure_en"))
+        self.assertEqual(classify_target_language("今天天气不错"), "pure_cn")
+        self.assertEqual(classify_target_language("你好！2026年。"), "pure_cn")
+        self.assertEqual(classify_target_language(""), "pure_cn")
+        self.assertEqual(classify_target_language("我们用 Python 写代码"), "mixed")
+        self.assertEqual(classify_target_language("Go 写"), "mixed")
+        self.assertEqual(classify_target_language("hello world 123"), "pure_en")
+        self.assertEqual(classify_target_language("OpenAI-API"), "pure_en")
+        # CJK Extension A (U+3400) and CJK Compatibility Ideograph (U+F900)
+        self.assertTrue(contains_cjk("\u3400"))
+        self.assertTrue(contains_cjk("\uf900"))
+        self.assertEqual(classify_target_language("test \u3400"), "mixed")
+        self.assertFalse(contains_cjk("hello 123 !@#"))
+
+    def test_compute_static_by_language_summary_first_and_prediction_fallback(self) -> None:
+        from mixed_ml.eval_suite.scorecard import _static_metric_to_dict
+
+        cases = [
+            {"id": "c1", "category": "pure_cn", "expected": "你好"},
+            {"id": "c2", "category": "mixed", "expected": "用 Python"},
+            {"id": "c3", "category": "pure_en", "expected": "hello"},
+        ]
+        preds = [
+            {"id": "c1", "predicted": "你好", "exact": True, "case_insensitive_exact": True, "top_candidates": ["你好"], "latency_ms": 5.0},
+            {"id": "c2", "predicted": "用 python", "exact": False, "case_insensitive_exact": True, "top_candidates": ["用 python", "用 Python"], "latency_ms": 6.0},
+            {"id": "c3", "predicted": "hallo", "exact": False, "case_insensitive_exact": False, "top_candidates": ["hallo"], "latency_ms": 7.0},
+        ]
+
+        preds_by_id = {p["id"]: p for p in preds}
+
+        # 1. Summary-first path: takes summary_json.by_language verbatim (including KSPC/action-cost)
+        summary_with_lang = {
+            "total": 3,
+            "top1": 1,
+            "case_insensitive_top1": 2,
+            "top5": 2,
+            "cer": 0.1,
+            "kspc": 1.15,
+            "by_language": {
+                "pure_cn": {"total": 1, "top1": 1, "case_insensitive_top1": 1, "top5": 1, "cer": 0.0, "kspc": 1.05, "mean_extra_actions": 0.0},
+                "mixed": {"total": 1, "top1": 0, "case_insensitive_top1": 1, "top5": 1, "cer": 0.125, "kspc": 1.25, "mean_extra_actions": 1.0},
+                "pure_en": {"total": 1, "top1": 0, "case_insensitive_top1": 0, "top5": 0, "cer": 0.2, "kspc": 1.40, "mean_extra_actions": 4.0},
+            },
+        }
+        m_summary = compute_static_from_predictions("MixedInput (Full)", "test_ds", cases, preds_by_id, summary_json=summary_with_lang)
+        self.assertEqual(m_summary.by_language["pure_cn"]["kspc"], 1.05)
+        self.assertEqual(m_summary.by_language["mixed"]["mean_extra_actions"], 1.0)
+        self.assertEqual(m_summary.by_language["pure_en"]["cer"], 0.2)
+        d_summary = _static_metric_to_dict(m_summary)
+        self.assertIn("by_language", d_summary)
+        self.assertEqual(d_summary["by_language"]["pure_cn"]["kspc"], 1.05)
+
+        # 2. Fallback path: computes by_language from predictions when summary_json omits it
+        m_fallback = compute_static_from_predictions("MixedInput (Full)", "test_ds", cases, preds_by_id, summary_json=None)
+        self.assertEqual(set(m_fallback.by_language.keys()), {"pure_cn", "mixed", "pure_en"})
+        self.assertEqual(m_fallback.by_language["pure_cn"]["total"], 1)
+        self.assertEqual(m_fallback.by_language["pure_cn"]["top1"], 1)
+        self.assertEqual(m_fallback.by_language["pure_cn"]["cn_target_total"], 1)
+        self.assertEqual(m_fallback.by_language["pure_cn"]["cn_hijack_fp"], 0)
+        self.assertEqual(m_fallback.by_language["mixed"]["total"], 1)
+        self.assertEqual(m_fallback.by_language["mixed"]["top1"], 0)
+        self.assertEqual(m_fallback.by_language["mixed"]["case_insensitive_top1"], 1)
+        self.assertEqual(m_fallback.by_language["mixed"]["top5"], 1)
+        self.assertEqual(m_fallback.by_language["pure_en"]["total"], 1)
+        self.assertEqual(m_fallback.by_language["pure_en"]["cer_edits"], 1)
+        self.assertEqual(m_fallback.by_language["pure_en"]["cer_ref_chars"], 5)
+        self.assertAlmostEqual(m_fallback.by_language["pure_en"]["cer"], 0.2)
+        self.assertIsNone(m_fallback.by_language["pure_cn"]["kspc"])
+
+    def test_dim7_wild_noisy_retains_kspc_and_by_language_across_noisy_clean_overall(self) -> None:
+        from mixed_ml.eval_suite.cli import EvalContext, _run_dim7_wild_noisy
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            ds = tmp / "wild.jsonl"
+            ds.write_text(
+                "\n".join([
+                    json.dumps({"id": "w1", "raw_code": "nihc", "expected": "你好"}, ensure_ascii=False),
+                    json.dumps({"id": "w2", "raw_code": "goxp", "expected": "Go 写"}, ensure_ascii=False),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            noisy_cases = [
+                {"id": "w1", "raw_code": "nihx", "expected": "你好", "is_noisy": True, "noise_type": "typo"},
+                {"id": "w2", "raw_code": "goxp", "expected": "Go 写", "is_noisy": False, "noise_type": "clean"},
+            ]
+
+            def fake_generate(*, source_jsonl, out_jsonl, seed, limit):
+                out_jsonl.write_text(
+                    "\n".join(json.dumps(c, ensure_ascii=False) for c in noisy_cases) + "\n",
+                    encoding="utf-8",
+                )
+                return {"total": 2, "noisy": 1, "clean": 1}
+
+            def fake_run_bench(ctx, mode, dataset_path, extra_args, out_jsonl, summary_json, **_kwargs):
+                no_fuzzy = "--no-fuzzy" in extra_args
+                rows = [json.loads(line) for line in Path(dataset_path).read_text(encoding="utf-8").splitlines() if line.strip()]
+                is_noisy_run = rows[0]["id"] == "w1"
+                preds = [{
+                    "id": rows[0]["id"],
+                    "predicted": rows[0]["expected"],
+                    "exact": not (is_noisy_run and no_fuzzy),
+                    "top_candidates": [rows[0]["expected"]],
+                }]
+                if is_noisy_run:
+                    kspc = 1.60 if no_fuzzy else 1.20
+                    extra = 0.80 if no_fuzzy else 0.20
+                    top1 = 0 if no_fuzzy else 1
+                    by_lang = {
+                        "pure_cn": {
+                            "total": 1, "top1": top1, "case_insensitive_top1": top1, "top5": 1,
+                            "cer_edits": 1 if no_fuzzy else 0, "cer_ref_chars": 2, "cer": 0.5 if no_fuzzy else 0.0,
+                            "kspc": kspc, "first_page_success_rate": 1.0, "mean_extra_actions": extra,
+                            "catastrophic_error_rate": 0.0, "cn_target_total": 1, "cn_hijack_fp": 0,
+                        },
+                        "mixed": {"total": 0},
+                        "pure_en": {"total": 0},
+                    }
+                    summary = {
+                        "total": 1, "top1": top1, "cer_edits": 1 if no_fuzzy else 0, "cer_ref_chars": 2,
+                        "cer": 0.5 if no_fuzzy else 0.0, "kspc": kspc, "mean_extra_actions": extra,
+                        "by_language": by_lang,
+                    }
+                else:
+                    kspc = 1.10
+                    extra = 0.05
+                    by_lang = {
+                        "pure_cn": {"total": 0},
+                        "mixed": {
+                            "total": 1, "top1": 1, "case_insensitive_top1": 1, "top5": 1,
+                            "cer_edits": 0, "cer_ref_chars": 4, "cer": 0.0,
+                            "kspc": kspc, "first_page_success_rate": 1.0, "mean_extra_actions": extra,
+                            "catastrophic_error_rate": 0.0, "cn_target_total": 0, "cn_hijack_fp": 0,
+                        },
+                        "pure_en": {"total": 0},
+                    }
+                    summary = {
+                        "total": 1, "top1": 1, "cer_edits": 0, "cer_ref_chars": 4,
+                        "cer": 0.0, "kspc": kspc, "mean_extra_actions": extra,
+                        "by_language": by_lang,
+                    }
+                if summary_json is not None:
+                    summary_json.write_text(json.dumps(summary), encoding="utf-8")
+                return preds, summary
+
+            args = parse_args(["--profile", "milestone", "--wild-noisy-source", str(ds)])
+            ctx = EvalContext(
+                args=args,
+                lexicon_bin_path=tmp / "lexicon.bin",
+                models_dir=None,
+                hotwords_path=None,
+                noise_path=None,
+                bench_flags=set(),
+                use_neural=False,
+                variants=(("MixedInput (Full)", ()),),
+                rime_single_ok=False,
+                work_dir=tmp,
+            )
+            coverage = []
+            with mock.patch("mixed_ml.wild_noisy.generate_wild_noisy_dataset", side_effect=fake_generate), mock.patch(
+                "mixed_ml.eval_suite.cli._run_bench", side_effect=fake_run_bench
+            ):
+                res = _run_dim7_wild_noisy(ctx, coverage)
+
+            self.assertIsNotNone(res)
+            slices = res["slices"]
+            self.assertEqual(slices["noisy"]["no_fuzzy_kspc"], 1.60)
+            self.assertEqual(slices["noisy"]["full_kspc"], 1.20)
+            self.assertEqual(slices["clean"]["full_kspc"], 1.10)
+            # Weighted overall KSPC: (1.20 * 2 + 1.10 * 4) / (2 + 4) = 6.80 / 6 -> rounded to 4 decimals
+            self.assertAlmostEqual(slices["overall"]["full_kspc"], (1.20 * 2 + 1.10 * 4) / 6.0, places=4)
+            self.assertIn("pure_cn", slices["noisy"]["by_language"])
+            self.assertIn("mixed", slices["clean"]["by_language"])
+            self.assertEqual(slices["overall"]["by_language"]["pure_cn"]["total"], 1)
+            self.assertEqual(slices["overall"]["by_language"]["mixed"]["total"], 1)
+
+    def test_scorecard_renders_kspc_and_by_language_tables_across_dims_1_3_6_7_8_9(self) -> None:
+        sample_lang = {
+            "pure_cn": {"total": 40, "top1": 36, "case_insensitive_top1": 36, "top5": 39, "cer": 0.02, "kspc": 1.12, "mean_extra_actions": 0.10, "cn_target_total": 40, "cn_hijack_fp": 0},
+            "mixed": {"total": 30, "top1": 24, "case_insensitive_top1": 25, "top5": 28, "cer": 0.05, "kspc": 1.28, "mean_extra_actions": 0.25, "cn_target_total": 0, "cn_hijack_fp": 0},
+            "pure_en": {"total": 10, "top1": 9, "case_insensitive_top1": 10, "top5": 10, "cer": 0.03, "kspc": 1.15, "mean_extra_actions": 0.05, "cn_target_total": 0, "cn_hijack_fp": 0},
+        }
+        static_m = StaticSystemMetrics(
+            system="MixedInput (Full)",
+            dataset="benchmark_heldout",
+            total=80,
+            top1=69,
+            case_insensitive_top1=71,
+            top5=77,
+            cer_edits=10,
+            cer_ref_chars=400,
+            cer=0.025,
+            kspc=1.18,
+            first_page_hits=76,
+            first_page_success_rate=0.95,
+            mean_extra_actions=0.15,
+            catastrophic_error_rate=0.01,
+            cn_target_total=40,
+            cn_hijack_fp=0,
+            p50_ms=5.0,
+            p95_ms=8.0,
+            by_language=sample_lang,
+        )
+        fluency_m = StaticSystemMetrics(
+            system="MixedInput (Full)",
+            dataset="benchmark_fluency",
+            total=50,
+            top1=44,
+            case_insensitive_top1=45,
+            top5=48,
+            cer=0.02,
+            kspc=1.14,
+            mean_extra_actions=0.12,
+            cn_target_total=25,
+            cn_hijack_fp=0,
+            p50_ms=4.5,
+            p95_ms=7.0,
+            by_language=sample_lang,
+        )
+        md = build_scorecard_markdown(
+            hard_gates=[],
+            tracked_targets=[],
+            system_order=["MixedInput (Full)"],
+            static_results={"benchmark_heldout": {"MixedInput (Full)": static_m}},
+            skipped_baselines={},
+            streaming_results={},
+            fluency_no_fuzzy=fluency_m,
+            fluency_full=fluency_m,
+            all_no_fuzzy=None,
+            all_full=None,
+            all_cases=[],
+            session_summary=None,
+            formatting_summary=None,
+            noise_mode="filtered",
+            sealed_ood_summary={
+                "overall": {
+                    "MixedInput (Full)": {
+                        "total": 80,
+                        "top1": 69,
+                        "case_insensitive_top1": 71,
+                        "top5": 77,
+                        "cer": 0.025,
+                        "kspc": 1.18,
+                        "cn_target_total": 40,
+                        "cn_hijack_fp": 0,
+                        "p50_ms": 5.0,
+                        "p95_ms": 8.0,
+                        "by_language": sample_lang,
+                    }
+                }
+            },
+            wild_noisy_summary={
+                "source": "wild.jsonl",
+                "seed": 42,
+                "slices": {
+                    "noisy": {"total": 40, "no_fuzzy_top1": 28, "full_top1": 34, "no_fuzzy_cer": 0.12, "full_cer": 0.06, "no_fuzzy_kspc": 1.50, "full_kspc": 1.25, "by_language": sample_lang},
+                    "clean": {"total": 40, "no_fuzzy_top1": 36, "full_top1": 36, "no_fuzzy_cer": 0.03, "full_cer": 0.03, "no_fuzzy_kspc": 1.12, "full_kspc": 1.12, "by_language": sample_lang},
+                    "overall": {"total": 80, "no_fuzzy_top1": 64, "full_top1": 70, "no_fuzzy_cer": 0.075, "full_cer": 0.045, "no_fuzzy_kspc": 1.31, "full_kspc": 1.185, "by_language": sample_lang},
+                },
+            },
+            paragraph_summary={
+                "total_paragraphs": 10,
+                "total_sentences": 60,
+                "real_top1": 48,
+                "real_ci_top1": 49,
+                "real_top5": 56,
+                "real_cer": 0.04,
+                "real_kspc": 1.22,
+                "real_first_page_success_rate": 0.93,
+                "real_mean_extra_actions": 0.18,
+                "oracle_top1": 51,
+                "oracle_ci_top1": 52,
+                "oracle_top5": 58,
+                "oracle_cer": 0.03,
+                "oracle_kspc": 1.17,
+                "oracle_first_page_success_rate": 0.96,
+                "oracle_mean_extra_actions": 0.12,
+                "by_language": {
+                    "pure_cn": {"sentences": 30, "real_top1": 26, "oracle_top1": 27, "real_cer": 0.03, "oracle_cer": 0.02, "real_kspc": 1.15, "oracle_kspc": 1.11, "real_mean_extra_actions": 0.12, "oracle_mean_extra_actions": 0.08},
+                    "mixed": {"sentences": 25, "real_top1": 18, "oracle_top1": 20, "real_cer": 0.05, "oracle_cer": 0.04, "real_kspc": 1.30, "oracle_kspc": 1.24, "real_mean_extra_actions": 0.25, "oracle_mean_extra_actions": 0.18},
+                    "pure_en": {"sentences": 5, "real_top1": 4, "oracle_top1": 4, "real_cer": 0.02, "oracle_cer": 0.02, "real_kspc": 1.12, "oracle_kspc": 1.10, "real_mean_extra_actions": 0.05, "oracle_mean_extra_actions": 0.04},
+                },
+                "by_domain": {"tech": {"paragraphs": 10, "sentences": 60, "real_top1": 48, "oracle_top1": 51, "real_cer": 0.04, "oracle_cer": 0.03, "real_kspc": 1.22, "oracle_kspc": 1.17}},
+            },
+            external_cs_summary={
+                "variants": ["MixedInput (Full)"],
+                "conversion_stats": [{"name": "asru", "source_rows": 80, "converted": 80}],
+                "results": {
+                    "asru": {
+                        "MixedInput (Full)": {
+                            "total": 80, "top1": 65, "case_insensitive_top1": 66, "top5": 74, "cer": 0.06, "kspc": 1.24,
+                            "cn_target_total": 40, "cn_hijack_fp": 0, "p50_ms": 6.0, "p95_ms": 9.0,
+                            "by_language": sample_lang,
+                        }
+                    }
+                },
+            },
+        )
+        # Existing Dim 1 column headers preserved alongside KSPC & by_language sections
+        self.assertIn("| System | Top-1 | CI-Top1 | Top-5 | CER | KSPC | PrefixReach@7 | CN-Hijack FPR (95% UCB) | P50 / P95 |", md)
+        self.assertIn("#### Language-Slice Breakdown (`benchmark_heldout`, `MixedInput (Full)`)", md)
+        self.assertIn("### `benchmark_fluency_v2` Language-Slice Breakdown (`MixedInput (Full)`)", md)
+        self.assertIn("### Sealed OOD Language-Slice Breakdown (`MixedInput (Full)`)", md)
+        self.assertIn("### Wild-Noisy Language-Slice Breakdown (`MixedInput (Full)`)", md)
+        self.assertIn("### Paragraph Language-Slice Breakdown", md)
+        self.assertIn("### Language-Slice Breakdown — `asru` (`MixedInput (Full)`)", md)
+        self.assertIn("| `pure_cn` |", md)
+        self.assertIn("| `mixed` |", md)
+        self.assertIn("| `pure_en` |", md)
+
+    def test_tier2_language_slice_kspc_and_lockbox_regression_gates(self) -> None:
+        # Blended Top-1 IMPROVES (+2.0pp), but mixed Top-1 drops (-3.0pp) and KSPC rises (+0.040).
+        # pure_en has only 8 cases (< 20) and drops sharply, so it must NOT trigger a failure.
+        base = {
+            "static": {
+                "benchmark_heldout": {
+                    "MixedInput (Full)": {
+                        "total": 108,
+                        "top1": 80,
+                        "cer": 0.040,
+                        "kspc": 1.150,
+                        "mean_extra_actions": 0.15,
+                        "cn_target_total": 50,
+                        "cn_hijack_fp": 0,
+                        "by_language": {
+                            "pure_cn": {"total": 50, "top1": 40, "cer": 0.030, "kspc": 1.100, "mean_extra_actions": 0.10},
+                            "mixed": {"total": 50, "top1": 34, "cer": 0.050, "kspc": 1.200, "mean_extra_actions": 0.20},
+                            "pure_en": {"total": 8, "top1": 6, "cer": 0.020, "kspc": 1.100, "mean_extra_actions": 0.10},
+                        },
+                    }
+                }
+            },
+            "sealed_ood": {
+                "overall": {
+                    "MixedInput (Full)": {
+                        "total": 100, "top1": 85, "cer": 0.030, "kspc": 1.150, "mean_extra_actions": 0.15,
+                        "cn_target_total": 50, "cn_hijack_fp": 0,
+                    }
+                }
+            },
+            "wild_noisy": {
+                "slices": {
+                    "overall": {
+                        "total": 100, "full_top1": 80, "full_cer": 0.050, "full_kspc": 1.200, "full_mean_extra_actions": 0.20,
+                    }
+                }
+            },
+            "paragraph": {
+                "total_sentences": 100, "real_top1": 80, "real_cer": 0.040, "real_kspc": 1.180, "real_mean_extra_actions": 0.15,
+            },
+            "external_cs": {
+                "results": {
+                    "asru": {
+                        "MixedInput (Full)": {
+                            "total": 100, "top1": 75, "cer": 0.060, "kspc": 1.220, "mean_extra_actions": 0.20,
+                            "cn_target_total": 50, "cn_hijack_fp": 0,
+                        }
+                    }
+                }
+            },
+        }
+        curr = {
+            "static": {
+                "benchmark_heldout": {
+                    "MixedInput (Full)": {
+                        "total": 108,
+                        "top1": 83,  # Blended IMPROVED (+2.8pp)
+                        "cer": 0.038,
+                        "kspc": 1.190,  # +0.040 > +0.020 -> FAIL
+                        "mean_extra_actions": 0.15,
+                        "cn_target_total": 50,
+                        "cn_hijack_fp": 0,
+                        "by_language": {
+                            "pure_cn": {"total": 50, "top1": 46, "cer": 0.025, "kspc": 1.100, "mean_extra_actions": 0.10},
+                            "mixed": {"total": 50, "top1": 31, "cer": 0.060, "kspc": 1.240, "mean_extra_actions": 0.20},  # -6.0pp & CER +1.0pp -> FAIL
+                            "pure_en": {"total": 8, "top1": 2, "cer": 0.400, "kspc": 1.900, "mean_extra_actions": 2.0},  # n=8 < 20 -> SKIP
+                        },
+                    }
+                }
+            },
+            "sealed_ood": {
+                "overall": {
+                    "MixedInput (Full)": {
+                        "total": 100, "top1": 82, "cer": 0.030, "kspc": 1.150, "mean_extra_actions": 0.15,  # -3.0pp -> FAIL
+                        "cn_target_total": 50, "cn_hijack_fp": 1,  # +1 FP -> FAIL
+                    }
+                }
+            },
+            "wild_noisy": {
+                "slices": {
+                    "overall": {
+                        "total": 100, "full_top1": 80, "full_cer": 0.050, "full_kspc": 1.235, "full_mean_extra_actions": 0.20,  # KSPC +0.035 -> FAIL
+                    }
+                }
+            },
+            "paragraph": {
+                "total_sentences": 100, "real_top1": 78, "real_cer": 0.040, "real_kspc": 1.180, "real_mean_extra_actions": 0.15,  # -2.0pp -> FAIL
+            },
+            "external_cs": {
+                "results": {
+                    "asru": {
+                        "MixedInput (Full)": {
+                            "total": 100, "top1": 75, "cer": 0.070, "kspc": 1.220, "mean_extra_actions": 0.20,  # CER +1.0pp -> FAIL
+                            "cn_target_total": 50, "cn_hijack_fp": 0,
+                        }
+                    }
+                }
+            },
+        }
+
+        gates = {g.name: g for g in evaluate_regression_gates(base, curr)}
+        # Blended Top-1 passed, but mixed Top-1, slice CER, KSPC, and lockbox gates failed
+        self.assertTrue(gates["Tier-2: Dev Top-1 Regression"].passed)
+        self.assertTrue(gates["Tier-2: Pure-CN Top-1 Regression"].passed)
+        self.assertFalse(gates["Tier-2: Mixed-Language Top-1 Regression"].passed)
+        self.assertFalse(gates["Tier-2: Language-Slice CER Regression"].passed)
+        self.assertFalse(gates["Tier-2: KSPC Regression"].passed)
+        self.assertFalse(gates["Tier-2: Lockbox Top-1 Regression"].passed)
+        self.assertFalse(gates["Tier-2: Lockbox CER Regression"].passed)
+        self.assertFalse(gates["Tier-2: Lockbox New CN-Hijack FP"].passed)
+        # pure_en (n=8 < 20) must NOT appear in any failure detail
+        for g in gates.values():
+            self.assertNotIn("pure_en", g.actual)
+
+        comp = build_comparison(base, curr, baseline_label="base.json")
+        self.assertTrue(comp["review_required"])
+        md = "\n".join(render_comparison_markdown(comp))
+        self.assertIn("### Language-Slice Delta", md)
+        self.assertIn("KSPC", md)
+
+    def test_legacy_baseline_backward_compatibility_skips_missing_checks(self) -> None:
+        # Archived legacy baseline lacks by_language, paragraph real_kspc, wild_noisy overall, sealed_ood, external_cs
+        legacy_base = {
+            "static": {
+                "benchmark_heldout": {
+                    "MixedInput (Full)": {
+                        "total": 100,
+                        "top1": 85,
+                        "cer": 0.030,
+                        "cn_target_total": 50,
+                        "cn_hijack_fp": 0,
+                    }
+                }
+            },
+            "paragraph": {
+                "total_sentences": 60,
+                "real_top1": 48,
+                "real_cer": 0.040,
+            },
+        }
+        new_curr = {
+            "static": {
+                "benchmark_heldout": {
+                    "MixedInput (Full)": {
+                        "total": 100,
+                        "top1": 86,
+                        "cer": 0.028,
+                        "kspc": 1.16,
+                        "mean_extra_actions": 0.14,
+                        "cn_target_total": 50,
+                        "cn_hijack_fp": 0,
+                        "by_language": {
+                            "pure_cn": {"total": 50, "top1": 44, "cer": 0.02, "kspc": 1.12, "mean_extra_actions": 0.10},
+                            "mixed": {"total": 50, "top1": 42, "cer": 0.035, "kspc": 1.20, "mean_extra_actions": 0.18},
+                            "pure_en": {"total": 0},
+                        },
+                    }
+                }
+            },
+            "sealed_ood": {"overall": {"MixedInput (Full)": {"total": 50, "top1": 44, "cer": 0.03, "kspc": 1.15}}},
+            "paragraph": {
+                "total_sentences": 60,
+                "real_top1": 49,
+                "real_cer": 0.038,
+                "real_kspc": 1.19,
+                "real_mean_extra_actions": 0.14,
+            },
+        }
+
+        gates = evaluate_regression_gates(legacy_base, new_curr)
+        self.assertTrue(all(g.passed for g in gates))
+        comp = build_comparison(legacy_base, new_curr, baseline_label="legacy.json")
+        self.assertFalse(comp["review_required"])
+        self.assertTrue(comp["skipped_gates"])
+        md = "\n".join(render_comparison_markdown(comp))
+        self.assertIn("Skipped Backward-Compat Checks", md)
+
+    def test_sealed_privacy_runs_pass_sealed_and_write_zero_prediction_files(self) -> None:
+        from mixed_ml.external_cs_eval import run_mixed_bench_static
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            bench_bin = tmp / "mixed-bench"
+            bench_bin.write_text("", encoding="utf-8")
+            lexicon_bin = tmp / "lexicon.bin"
+            lexicon_bin.write_text("", encoding="utf-8")
+            scheme = tmp / "xiaohe.json"
+            scheme.write_text("{}", encoding="utf-8")
+            ds_path = tmp / "asru.jsonl"
+            ds_path.write_text('{"id":"a1","raw_code":"nihc","expected":"你好"}\n', encoding="utf-8")
+            sum_path = tmp / "asru_summary.json"
+
+            seen_cmds = []
+
+            def fake_subproc(cmd, **_kwargs):
+                seen_cmds.append(cmd)
+                if "--summary-json" in cmd:
+                    sum_p = Path(cmd[cmd.index("--summary-json") + 1])
+                    sum_p.write_text(json.dumps({
+                        "total": 1, "top1": 1, "top5": 1, "cer": 0.0, "kspc": 1.0,
+                        "by_language": {"pure_cn": {"total": 1, "top1": 1, "kspc": 1.0}},
+                    }), encoding="utf-8")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with mock.patch("mixed_ml.external_cs_eval.subprocess.run", side_effect=fake_subproc):
+                res = run_mixed_bench_static(
+                    binary=bench_bin,
+                    dataset_path=ds_path,
+                    summary_json_path=sum_path,
+                    lexicon_bin=lexicon_bin,
+                    scheme_path=scheme,
+                    models_dir=None,
+                    sealed=True,
+                )
+
+            self.assertEqual(res["total"], 1)
+            self.assertEqual(res["by_language"]["pure_cn"]["kspc"], 1.0)
+            self.assertEqual(len(seen_cmds), 1)
+            self.assertIn("--sealed", seen_cmds[0])
+            self.assertNotIn("--output", seen_cmds[0])
+            # Only the input dataset JSONL exists; zero prediction JSONL files written
+            self.assertEqual([p.name for p in tmp.glob("*.jsonl")], ["asru.jsonl"])
 
 
 if __name__ == "__main__":

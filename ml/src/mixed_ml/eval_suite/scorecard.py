@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from .compare import render_comparison_markdown
 from .gates import _streaming_latency_ms
 from .models import (
+    LANGUAGE_SLICE_ORDER,
     GateResult,
     StaticSystemMetrics,
     contains_ascii_letter,
@@ -16,6 +17,111 @@ from .models import (
     pct_str,
     pct_val,
 )
+
+
+def _fmt_kspc(val: Any) -> str:
+    if val is None or isinstance(val, bool):
+        return "N/A"
+    try:
+        return f"{float(val):.3f}"
+    except (TypeError, ValueError):
+        return "N/A"
+
+
+def _fmt_opt_rate_pct(val: Any, decimals: int = 1) -> str:
+    if val is None or isinstance(val, bool):
+        return "N/A"
+    try:
+        return f"{float(val) * 100.0:.{decimals}f}%"
+    except (TypeError, ValueError):
+        return "N/A"
+
+
+def _fmt_opt_float(val: Any, decimals: int = 3) -> str:
+    if val is None or isinstance(val, bool):
+        return "N/A"
+    try:
+        return f"{float(val):.{decimals}f}"
+    except (TypeError, ValueError):
+        return "N/A"
+
+
+def _render_language_slice_table(
+    by_language: Optional[Dict[str, Any]],
+    heading: str,
+) -> List[str]:
+    if not isinstance(by_language, dict) or not by_language:
+        return []
+    if not any(
+        isinstance(by_language.get(lang), dict) and int((by_language.get(lang) or {}).get("total", 0)) > 0
+        for lang in LANGUAGE_SLICE_ORDER
+    ):
+        return []
+    lines: List[str] = [
+        heading,
+        "",
+        "| Language Slice | N | Top-1 | CI-Top1 | Top-5 | CER | KSPC | FirstPage@7 | Mean Extra Actions | CN-Hijack FPR |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for lang in LANGUAGE_SLICE_ORDER:
+        sl = by_language.get(lang) if isinstance(by_language.get(lang), dict) else {}
+        n = int(sl.get("total", 0))
+        if n <= 0:
+            lines.append(f"| `{lang}` | 0 | - | - | - | - | - | - | - | - |")
+            continue
+        t1 = int(sl.get("top1", 0))
+        ci1 = int(sl.get("case_insensitive_top1", t1))
+        t5 = int(sl.get("top5", 0))
+        cer_s = _fmt_opt_rate_pct(sl.get("cer"), decimals=2)
+        kspc_s = _fmt_kspc(sl.get("kspc"))
+        fp7_s = _fmt_opt_rate_pct(sl.get("first_page_success_rate"), decimals=1)
+        mea_s = _fmt_opt_float(sl.get("mean_extra_actions"), decimals=3)
+        cn_tot = int(sl.get("cn_target_total", 0))
+        cn_fp = int(sl.get("cn_hijack_fp", 0))
+        fpr_s = pct_str(cn_fp, cn_tot) if cn_tot > 0 else "-"
+        lines.append(
+            f"| `{lang}` | {n:,} | {pct_str(t1, n)} | {pct_str(ci1, n)} | {pct_str(t5, n)} "
+            f"| {cer_s} | {kspc_s} | {fp7_s} | {mea_s} | {fpr_s} |"
+        )
+    lines.append("")
+    return lines
+
+
+def _render_paragraph_language_slice_table(
+    by_language: Optional[Dict[str, Any]],
+    heading: str,
+) -> List[str]:
+    if not isinstance(by_language, dict) or not by_language:
+        return []
+    if not any(
+        isinstance(by_language.get(lang), dict) and int((by_language.get(lang) or {}).get("sentences", 0)) > 0
+        for lang in LANGUAGE_SLICE_ORDER
+    ):
+        return []
+    lines: List[str] = [
+        heading,
+        "",
+        "| Language Slice | Sentences | Real Top-1 | Real CI-Top1 | Real CER | Real KSPC | Oracle Top-1 | Oracle CER | Oracle KSPC |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for lang in LANGUAGE_SLICE_ORDER:
+        sl = by_language.get(lang) if isinstance(by_language.get(lang), dict) else {}
+        n = int(sl.get("sentences", 0))
+        if n <= 0:
+            lines.append(f"| `{lang}` | 0 | - | - | - | - | - | - | - |")
+            continue
+        lines.append(
+            f"| `{lang}` | {n:,} "
+            f"| {pct_str(int(sl.get('real_top1', 0)), n)} "
+            f"| {pct_str(int(sl.get('real_ci_top1', 0)), n)} "
+            f"| {_fmt_opt_rate_pct(sl.get('real_cer'), decimals=2)} "
+            f"| {_fmt_kspc(sl.get('real_kspc'))} "
+            f"| {pct_str(int(sl.get('oracle_top1', 0)), n)} "
+            f"| {_fmt_opt_rate_pct(sl.get('oracle_cer'), decimals=2)} "
+            f"| {_fmt_kspc(sl.get('oracle_kspc'))} |"
+        )
+    lines.append("")
+    return lines
 
 
 def _build_static_category_breakdown_lines(
@@ -188,8 +294,8 @@ def _build_external_cs_lines(external_cs_summary: Dict[str, Any]) -> List[str]:
     lines.extend([
         "### Aggregate Accuracy & Latency",
         "",
-        "| Benchmark Slice | System | N | Top-1 | CI-Top1 | Top-5 | CER | CN-Hijack FPR | P50 / P95 |",
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|",
+        "| Benchmark Slice | System | N | Top-1 | CI-Top1 | Top-5 | CER | KSPC | CN-Hijack FPR | P50 / P95 |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ])
     for st in conv_stats:
         ds_name = str(st["name"])
@@ -203,6 +309,7 @@ def _build_external_cs_lines(external_cs_summary: Dict[str, Any]) -> List[str]:
             ci1 = int(s.get("case_insensitive_top1", t1))
             t5 = int(s.get("top5", 0))
             cer = float(s.get("cer", 0.0)) * 100.0
+            kspc_s = _fmt_kspc(s.get("kspc"))
             cn_tot = int(s.get("cn_target_total", 0))
             cn_fp = int(s.get("cn_hijack_fp", 0))
             cn_str = pct_str(cn_fp, cn_tot) if cn_tot > 0 else "-"
@@ -210,7 +317,7 @@ def _build_external_cs_lines(external_cs_summary: Dict[str, Any]) -> List[str]:
             p95 = float(s.get("p95_ms", 0.0))
             lines.append(
                 f"| `{ds_name}` | `{label}` | {total:,} | {pct_str(t1, total)} | {pct_str(ci1, total)} "
-                f"| {pct_str(t5, total)} | {cer:.2f}% | {cn_str} | {p50:.3f} / {p95:.3f} ms |"
+                f"| {pct_str(t5, total)} | {cer:.2f}% | {kspc_s} | {cn_str} | {p50:.3f} / {p95:.3f} ms |"
             )
     lines.append("")
 
@@ -220,14 +327,20 @@ def _build_external_cs_lines(external_cs_summary: Dict[str, Any]) -> List[str]:
         s = (results_by_ds.get(ds_name) or {}).get(primary_label)
         if not s:
             continue
+        lines.extend(
+            _render_language_slice_table(
+                s.get("by_language"),
+                f"### Language-Slice Breakdown — `{ds_name}` (`{primary_label}`)",
+            )
+        )
         by_cat = s.get("categories") or s.get("by_category") or {}
         if len(by_cat) <= 1:
             continue
         lines.extend([
             f"### Per-Category Breakdown — `{ds_name}` (`{primary_label}`)",
             "",
-            "| Category | N | Top-1 | CI-Top1 | Top-5 | CER | CN-FP |",
-            "|---|---:|---:|---:|---:|---:|---:|",
+            "| Category | N | Top-1 | CI-Top1 | Top-5 | CER | KSPC | CN-FP |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|",
         ])
         for cat_name in sorted(by_cat.keys()):
             c = by_cat[cat_name]
@@ -236,12 +349,13 @@ def _build_external_cs_lines(external_cs_summary: Dict[str, Any]) -> List[str]:
             cci = int(c.get("case_insensitive_top1", c1))
             c5 = int(c.get("top5", 0))
             ccer = float(c.get("cer", 0.0)) * 100.0
+            ckspc = _fmt_kspc(c.get("kspc"))
             ccn_t = int(c.get("cn_target_total", 0))
             ccn_fp = int(c.get("cn_hijack_fp", 0))
             ccn_str = pct_str(ccn_fp, ccn_t) if ccn_t > 0 else "-"
             lines.append(
                 f"| `{cat_name}` | {ct:,} | {pct_str(c1, ct)} | {pct_str(cci, ct)} "
-                f"| {pct_str(c5, ct)} | {ccer:.2f}% | {ccn_str} |"
+                f"| {pct_str(c5, ct)} | {ccer:.2f}% | {ckspc} | {ccn_str} |"
             )
         lines.append("")
     return lines
@@ -637,6 +751,14 @@ def build_scorecard_markdown(
                     *action_rows,
                     "",
                 ])
+            full_ds_metric = ds_results.get("MixedInput (Full)")
+            if full_ds_metric and not full_ds_metric.skipped_reason:
+                lines.extend(
+                    _render_language_slice_table(
+                        full_ds_metric.by_language,
+                        f"#### Language-Slice Breakdown (`{ds_name}`, `MixedInput (Full)`)",
+                    )
+                )
             if ds_name in {wild_dataset_name, multisource_dataset_name, "benchmark_wild_blind", "benchmark_cn_hijack_guard"}:
                 lines.extend(_build_static_category_breakdown_lines(ds_name, ds_results))
             if trace_summaries and ds_name in trace_summaries:
@@ -676,15 +798,16 @@ def build_scorecard_markdown(
         if fluency_no_fuzzy is not None:
             lines.extend(["## Dimension 3 — Error Tolerance vs False Correction (`No-Fuzzy` vs `Full`)", ""])
             lines.extend([
-                "| Dataset | MixedInput (No-Fuzzy) Top-1 | MixedInput (Full) Top-1 | Δ Top-1 | No-Fuzzy CN-FPR | Full CN-FPR |",
-                "|---|---:|---:|---:|---:|---:|",
+                "| Dataset | MixedInput (No-Fuzzy) Top-1 | MixedInput (Full) Top-1 | Δ Top-1 | No-Fuzzy CN-FPR | Full CN-FPR | No-Fuzzy KSPC | Full KSPC |",
+                "|---|---:|---:|---:|---:|---:|---:|---:|",
             ])
             delta_fl = fluency_full.top1_pct - fluency_no_fuzzy.top1_pct
             lines.append(
                 f"| `benchmark_fluency_v2` | {pct_str(fluency_no_fuzzy.top1, fluency_no_fuzzy.total)} "
                 f"| {pct_str(fluency_full.top1, fluency_full.total)} | {delta_fl:+.1f} pp "
                 f"| {pct_str(fluency_no_fuzzy.cn_hijack_fp, fluency_no_fuzzy.cn_target_total)} "
-                f"| {pct_str(fluency_full.cn_hijack_fp, fluency_full.cn_target_total)} |"
+                f"| {pct_str(fluency_full.cn_hijack_fp, fluency_full.cn_target_total)} "
+                f"| {_fmt_kspc(fluency_no_fuzzy.kspc)} | {_fmt_kspc(fluency_full.kspc)} |"
             )
             if all_no_fuzzy and all_full:
                 delta_all = all_full.top1_pct - all_no_fuzzy.top1_pct
@@ -692,12 +815,13 @@ def build_scorecard_markdown(
                     f"| `benchmark_all` (exact regression check) | {pct_str(all_no_fuzzy.top1, all_no_fuzzy.total)} "
                     f"| {pct_str(all_full.top1, all_full.total)} | {delta_all:+.1f} pp "
                     f"| {pct_str(all_no_fuzzy.cn_hijack_fp, all_no_fuzzy.cn_target_total)} "
-                    f"| {pct_str(all_full.cn_hijack_fp, all_full.cn_target_total)} |"
+                    f"| {pct_str(all_full.cn_hijack_fp, all_full.cn_target_total)} "
+                    f"| {_fmt_kspc(all_no_fuzzy.kspc)} | {_fmt_kspc(all_full.kspc)} |"
                 )
             lines.extend(["", "### `benchmark_fluency_v2` Category Breakdown", ""])
             lines.extend([
-                "| Category | N | No-Fuzzy Top-1 | Full Top-1 | Δ Top-1 | Full CN-FP |",
-                "|---|---:|---:|---:|---:|---:|",
+                "| Category | N | No-Fuzzy Top-1 | Full Top-1 | Δ Top-1 | Full KSPC | Full CN-FP |",
+                "|---|---:|---:|---:|---:|---:|---:|",
             ])
             cats = sorted(set(fluency_no_fuzzy.by_category.keys()) | set(fluency_full.by_category.keys()))
             for cat in cats:
@@ -709,7 +833,7 @@ def build_scorecard_markdown(
                 fp_s = f"{c1['cn_fp']}/{c1['cn_total']}" if c1["cn_total"] else "-"
                 lines.append(
                     f"| `{cat}` | {n} | {pct_str(c0['top1'], c0['total'])} | {pct_str(c1['top1'], c1['total'])} "
-                    f"| {p1 - p0:+.1f} pp | {fp_s} |"
+                    f"| {p1 - p0:+.1f} pp | {_fmt_kspc(c1.get('kspc'))} | {fp_s} |"
                 )
             if fluency_cases:
                 lines.extend(
@@ -740,32 +864,32 @@ def build_scorecard_markdown(
             )
             cer_s = f"{fluency_full.cer * 100.0:.2f}%" if fluency_full.cer is not None else "N/A"
             lines.extend([
-                "| Dataset | Full Top-1 | CI-Top1 | Top-5 | CER | CN-FPR | P50 / P95 |",
-                "|---|---:|---:|---:|---:|---:|---:|",
+                "| Dataset | Full Top-1 | CI-Top1 | Top-5 | CER | KSPC | CN-FPR | P50 / P95 |",
+                "|---|---:|---:|---:|---:|---:|---:|---:|",
                 f"| `benchmark_fluency_v2` | {pct_str(fluency_full.top1, fluency_full.total)} | {ci_s} "
-                f"| {pct_str(fluency_full.top5, fluency_full.total)} | {cer_s} "
+                f"| {pct_str(fluency_full.top5, fluency_full.total)} | {cer_s} | {_fmt_kspc(fluency_full.kspc)} "
                 f"| {pct_str(fluency_full.cn_hijack_fp, fluency_full.cn_target_total)} "
                 f"| {fluency_full.p50_ms:.3f} / {fluency_full.p95_ms:.3f} ms |",
                 "",
                 "### `benchmark_fluency_v2` Category Breakdown *(pass `--with-no-fuzzy` for ablation delta)*",
                 "",
-                "| Category | N | Full Top-1 | Full Top-5 | CN-FP |",
-                "|---|---:|---:|---:|---:|",
+                "| Category | N | Full Top-1 | Full Top-5 | KSPC | CN-FP |",
+                "|---|---:|---:|---:|---:|---:|",
             ])
             for cat in sorted(fluency_full.by_category.keys()):
                 c1 = fluency_full.by_category[cat]
                 n = int(c1.get("total", 0))
                 fp_s = f"{c1['cn_fp']}/{c1['cn_total']}" if c1.get("cn_total") else "-"
                 lines.append(
-                    f"| `{cat}` | {n} | {pct_str(int(c1['top1']), n)} | {pct_str(int(c1['top5']), n)} | {fp_s} |"
+                    f"| `{cat}` | {n} | {pct_str(int(c1['top1']), n)} | {pct_str(int(c1['top5']), n)} | {_fmt_kspc(c1.get('kspc'))} | {fp_s} |"
                 )
         if fluency_4way:
             lines.extend([
                 "",
                 "### 4-Way Fuzzy Ablation Matrix (`benchmark_fluency_v2`)",
                 "",
-                "| Group | Lexicon Fuzzy | Neural Sub-Edit | Top-1 | CI-Top1 | Top-5 | CER | CN-FPR |",
-                "|---|---|---|---:|---:|---:|---:|---:|",
+                "| Group | Lexicon Fuzzy | Neural Sub-Edit | Top-1 | CI-Top1 | Top-5 | CER | KSPC | CN-FPR |",
+                "|---|---|---|---:|---:|---:|---:|---:|---:|",
             ])
             for key, lex_f, neu_f in (
                 ("A: No-Fuzzy (Both Off)", "OFF", "OFF"),
@@ -780,9 +904,17 @@ def build_scorecard_markdown(
                 cer_s = f"{m.cer * 100.0:.2f}%" if m.cer is not None else "N/A"
                 lines.append(
                     f"| `{key}` | {lex_f} | {neu_f} | {pct_str(m.top1, m.total)} | {ci_s} "
-                    f"| {pct_str(m.top5, m.total)} | {cer_s} | {pct_str(m.cn_hijack_fp, m.cn_target_total)} |"
+                    f"| {pct_str(m.top5, m.total)} | {cer_s} | {_fmt_kspc(m.kspc)} | {pct_str(m.cn_hijack_fp, m.cn_target_total)} |"
                 )
-        lines.append("")
+        lang_lines_dim3 = _render_language_slice_table(
+            fluency_full.by_language,
+            "### `benchmark_fluency_v2` Language-Slice Breakdown (`MixedInput (Full)`)",
+        )
+        if lang_lines_dim3:
+            lines.append("")
+            lines.extend(lang_lines_dim3)
+        else:
+            lines.append("")
 
     # Dimension 4
     if session_summary is not None:
@@ -913,8 +1045,8 @@ def build_scorecard_markdown(
         lines.extend([
             f"## Dimension 6 — Sealed Cross-Domain OOD Lockbox (`{sealed_ood_summary.get('dataset', 'benchmark_sealed_ood')}`, aggregate-only)",
             "",
-            "| System | Top-1 | CI-Top1 | Top-5 | CER | CN-Hijack FPR | P50 / P95 |",
-            "|---|---:|---:|---:|---:|---:|---:|",
+            "| System | Top-1 | CI-Top1 | Top-5 | CER | KSPC | CN-Hijack FPR | P50 / P95 |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|",
         ])
         for sys_name in ("MixedInput (No-Fuzzy)", "MixedInput (Full)"):
             ov = (sealed_ood_summary.get("overall") or {}).get(sys_name)
@@ -927,17 +1059,27 @@ def build_scorecard_markdown(
                 f"| {pct_str(int(ov.get('case_insensitive_top1', 0)), tot)} "
                 f"| {pct_str(int(ov.get('top5', 0)), tot)} "
                 f"| {float(ov.get('cer', 0.0)) * 100.0:.2f}% "
+                f"| {_fmt_kspc(ov.get('kspc'))} "
                 f"| {pct_str(int(ov.get('cn_hijack_fp', 0)), cn_tot) if cn_tot else 'N/A'} "
                 f"| {float(ov.get('p50_ms', 0.0)):.3f} / {float(ov.get('p95_ms', 0.0)):.3f} ms |"
             )
+        full_ood = (sealed_ood_summary.get("overall") or {}).get("MixedInput (Full)")
+        if isinstance(full_ood, dict):
+            ood_lang_lines = _render_language_slice_table(
+                full_ood.get("by_language"),
+                "### Sealed OOD Language-Slice Breakdown (`MixedInput (Full)`)",
+            )
+            if ood_lang_lines:
+                lines.append("")
+                lines.extend(ood_lang_lines)
         by_dom = sealed_ood_summary.get("by_domain") or {}
         if by_dom:
             lines.extend([
                 "",
                 "### Sealed OOD Per-Domain Breakdown (`MixedInput (Full)`)",
                 "",
-                "| Domain | N | Top-1 | CI-Top1 | Top-5 | CER | CN-FP |",
-                "|---|---:|---:|---:|---:|---:|---:|",
+                "| Domain | N | Top-1 | CI-Top1 | Top-5 | CER | KSPC | CN-FP |",
+                "|---|---:|---:|---:|---:|---:|---:|---:|",
             ])
             for dom, st in sorted(by_dom.items()):
                 n_d = int(st.get("total", 0))
@@ -947,6 +1089,7 @@ def build_scorecard_markdown(
                     f"| {pct_str(int(st.get('case_insensitive_top1', 0)), n_d)} "
                     f"| {pct_str(int(st.get('top5', 0)), n_d)} "
                     f"| {float(st.get('cer', 0.0)) * 100.0:.2f}% "
+                    f"| {_fmt_kspc(st.get('kspc'))} "
                     f"| {pct_str(int(st.get('cn_hijack_fp', 0)), cn_d) if cn_d else '-'} |"
                 )
         lines.append("")
@@ -956,8 +1099,8 @@ def build_scorecard_markdown(
         lines.extend([
             f"## Dimension 7 — Dynamic Seeded Wild-Noisy Stress (seed=`{wild_noisy_summary.get('seed')}`, source=`{wild_noisy_summary.get('source')}`)",
             "",
-            "| Slice | N | No-Fuzzy Top-1 | Full Top-1 | Δ Top-1 | No-Fuzzy CER | Full CER |",
-            "|---|---:|---:|---:|---:|---:|---:|",
+            "| Slice | N | No-Fuzzy Top-1 | Full Top-1 | Δ Top-1 | No-Fuzzy CER | Full CER | No-Fuzzy KSPC | Full KSPC |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
         ])
         for slice_key, label in [("noisy", "Perturbed (Noisy)"), ("clean", "Clean Control (Guard)"), ("overall", "Overall")]:
             sl = (wild_noisy_summary.get("slices") or {}).get(slice_key)
@@ -970,8 +1113,39 @@ def build_scorecard_markdown(
             lines.append(
                 f"| {label} | {n_s} | {pct_str(nf_t1, n_s)} | {pct_str(f_t1, n_s)} "
                 f"| {delta_pp:+.1f} pp | {float(sl.get('no_fuzzy_cer', 0.0)) * 100.0:.2f}% "
-                f"| {float(sl.get('full_cer', 0.0)) * 100.0:.2f}% |"
+                f"| {float(sl.get('full_cer', 0.0)) * 100.0:.2f}% "
+                f"| {_fmt_kspc(sl.get('no_fuzzy_kspc'))} | {_fmt_kspc(sl.get('full_kspc'))} |"
             )
+        wn_lang_rows: List[str] = []
+        for slice_key, slice_label in [("noisy", "noisy"), ("clean", "clean"), ("overall", "overall")]:
+            sl = (wild_noisy_summary.get("slices") or {}).get(slice_key)
+            by_lang = sl.get("by_language") if isinstance(sl, dict) else None
+            if not isinstance(by_lang, dict) or not by_lang:
+                continue
+            for lang in LANGUAGE_SLICE_ORDER:
+                ls = by_lang.get(lang) if isinstance(by_lang.get(lang), dict) else {}
+                ln = int(ls.get("total", 0))
+                if ln <= 0:
+                    wn_lang_rows.append(f"| `{slice_label}` | `{lang}` | 0 | - | - | - | - | - |")
+                else:
+                    lt1 = int(ls.get("top1", 0))
+                    lci = int(ls.get("case_insensitive_top1", lt1))
+                    cn_t = int(ls.get("cn_target_total", 0))
+                    cn_f = int(ls.get("cn_hijack_fp", 0))
+                    wn_lang_rows.append(
+                        f"| `{slice_label}` | `{lang}` | {ln:,} | {pct_str(lt1, ln)} | {pct_str(lci, ln)} "
+                        f"| {_fmt_opt_rate_pct(ls.get('cer'), decimals=2)} | {_fmt_kspc(ls.get('kspc'))} "
+                        f"| {pct_str(cn_f, cn_t) if cn_t > 0 else '-'} |"
+                    )
+        if wn_lang_rows:
+            lines.extend([
+                "",
+                "### Wild-Noisy Language-Slice Breakdown (`MixedInput (Full)`)",
+                "",
+                "| Split | Language Slice | N | Top-1 | CI-Top1 | CER | KSPC | CN-Hijack FPR |",
+                "|---|---|---:|---:|---:|---:|---:|---:|",
+                *wn_lang_rows,
+            ])
         fc_count = wild_noisy_summary.get("clean_false_corrections")
         fc_tot = wild_noisy_summary.get("clean_total")
         if fc_count is not None and fc_tot:
@@ -998,25 +1172,40 @@ def build_scorecard_markdown(
             f"- Scope: **{n_p} paragraphs / {n_s} sentences** | Per-sentence P50 / P95: **{float(paragraph_summary.get('p50_ms', 0.0)):.3f} / {float(paragraph_summary.get('p95_ms', 0.0)):.3f} ms**",
             f"- First Sentence Top-1: **{pct_str(f_hit, f_tot)}** | Follow-up Sentences Top-1: Real **{pct_str(fu_real, fu_tot)}** vs Oracle **{pct_str(fu_or, fu_tot)}**",
             "",
-            "| Chain | Top-1 | CI-Top1 | Top-5 | CER |",
-            "|---|---:|---:|---:|---:|",
+            "| Chain | Top-1 | CI-Top1 | Top-5 | CER | KSPC | FirstPage@7 | Mean Extra Actions | Catastrophic Err |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
             f"| `real_chain` (actual prev output + TopicCache) | {pct_str(int(paragraph_summary.get('real_top1', 0)), n_s)} "
             f"| {pct_str(int(paragraph_summary.get('real_ci_top1', 0)), n_s)} "
             f"| {pct_str(int(paragraph_summary.get('real_top5', 0)), n_s)} "
-            f"| {float(paragraph_summary.get('real_cer', 0.0)) * 100.0:.2f}% |",
+            f"| {float(paragraph_summary.get('real_cer', 0.0)) * 100.0:.2f}% "
+            f"| {_fmt_kspc(paragraph_summary.get('real_kspc'))} "
+            f"| {_fmt_opt_rate_pct(paragraph_summary.get('real_first_page_success_rate'), decimals=1)} "
+            f"| {_fmt_opt_float(paragraph_summary.get('real_mean_extra_actions'), decimals=3)} "
+            f"| {_fmt_opt_rate_pct(paragraph_summary.get('real_catastrophic_error_rate'), decimals=2)} |",
             f"| `oracle_chain` (gold prev context + TopicCache) | {pct_str(int(paragraph_summary.get('oracle_top1', 0)), n_s)} "
             f"| {pct_str(int(paragraph_summary.get('oracle_ci_top1', 0)), n_s)} "
             f"| {pct_str(int(paragraph_summary.get('oracle_top5', 0)), n_s)} "
-            f"| {float(paragraph_summary.get('oracle_cer', 0.0)) * 100.0:.2f}% |",
+            f"| {float(paragraph_summary.get('oracle_cer', 0.0)) * 100.0:.2f}% "
+            f"| {_fmt_kspc(paragraph_summary.get('oracle_kspc'))} "
+            f"| {_fmt_opt_rate_pct(paragraph_summary.get('oracle_first_page_success_rate'), decimals=1)} "
+            f"| {_fmt_opt_float(paragraph_summary.get('oracle_mean_extra_actions'), decimals=3)} "
+            f"| {_fmt_opt_rate_pct(paragraph_summary.get('oracle_catastrophic_error_rate'), decimals=2)} |",
         ])
+        para_lang_lines = _render_paragraph_language_slice_table(
+            paragraph_summary.get("by_language"),
+            "### Paragraph Language-Slice Breakdown",
+        )
+        if para_lang_lines:
+            lines.append("")
+            lines.extend(para_lang_lines)
         by_dom = paragraph_summary.get("by_domain") or {}
         if by_dom:
             lines.extend([
                 "",
                 "### Paragraph Per-Domain Breakdown",
                 "",
-                "| Domain | Paragraphs | Sentences | Real Top-1 | Real CI-Top1 | Real CER | Oracle Top-1 | Oracle CER |",
-                "|---|---:|---:|---:|---:|---:|---:|---:|",
+                "| Domain | Paragraphs | Sentences | Real Top-1 | Real CI-Top1 | Real CER | Real KSPC | Oracle Top-1 | Oracle CER | Oracle KSPC |",
+                "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
             ])
             for dom, st in sorted(by_dom.items()):
                 ds_n = int(st.get("sentences", 0))
@@ -1025,8 +1214,10 @@ def build_scorecard_markdown(
                     f"| {pct_str(int(st.get('real_top1', 0)), ds_n)} "
                     f"| {pct_str(int(st.get('real_ci_top1', 0)), ds_n)} "
                     f"| {float(st.get('real_cer', 0.0)) * 100.0:.2f}% "
+                    f"| {_fmt_kspc(st.get('real_kspc'))} "
                     f"| {pct_str(int(st.get('oracle_top1', 0)), ds_n)} "
-                    f"| {float(st.get('oracle_cer', 0.0)) * 100.0:.2f}% |"
+                    f"| {float(st.get('oracle_cer', 0.0)) * 100.0:.2f}% "
+                    f"| {_fmt_kspc(st.get('oracle_kspc'))} |"
                 )
         lines.append("")
 

@@ -75,6 +75,7 @@ class StaticSystemMetrics:
     catastrophic_errors: Optional[int] = None
     catastrophic_error_rate: Optional[float] = None
     by_category: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    by_language: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     predictions: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     skipped_reason: Optional[str] = None
 
@@ -134,8 +135,76 @@ class GateResult:
     level: str = "hard"  # "hard" (strict red-line) or "tracked" (monitored target)
 
 
+LANGUAGE_SLICE_ORDER: Tuple[str, ...] = ("pure_cn", "mixed", "pure_en")
+
+
 def contains_ascii_letter(text: str) -> bool:
     return any(ch.isascii() and ch.isalpha() for ch in text)
+
+
+def contains_cjk(text: str) -> bool:
+    return any(
+        0x4E00 <= ord(ch) <= 0x9FFF
+        or 0x3400 <= ord(ch) <= 0x4DBF
+        or 0xF900 <= ord(ch) <= 0xFAFF
+        for ch in text
+    )
+
+
+def classify_target_language(text: str) -> str:
+    """Classify an expected target string as 'pure_cn', 'mixed', or 'pure_en'."""
+    if not contains_ascii_letter(text):
+        return "pure_cn"
+    return "mixed" if contains_cjk(text) else "pure_en"
+
+
+def _char_edit_distance(a: str, b: str) -> int:
+    if a == b:
+        return 0
+    if not a:
+        return len(b)
+    if not b:
+        return len(a)
+    short, long_s = (a, b) if len(a) <= len(b) else (b, a)
+    prev = list(range(len(short) + 1))
+    for i, lc in enumerate(long_s, start=1):
+        curr = [i] + [0] * len(short)
+        for j, sc in enumerate(short, start=1):
+            cost = 0 if lc == sc else 1
+            curr[j] = min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
+        prev = curr
+    return prev[-1]
+
+
+def _normalize_language_slice_dict(raw: Dict[str, Any]) -> Dict[str, Any]:
+    total = int(raw.get("total", 0))
+    cer_edits = int(raw.get("cer_edits", 0))
+    cer_ref_chars = int(raw.get("cer_ref_chars", 0))
+    cer_val = raw.get("cer")
+    if cer_val is None:
+        cer_val = (cer_edits / cer_ref_chars) if cer_ref_chars > 0 else 0.0
+    out: Dict[str, Any] = {
+        "total": total,
+        "top1": int(raw.get("top1", 0)),
+        "case_insensitive_top1": int(raw.get("case_insensitive_top1", raw.get("top1", 0))),
+        "top5": int(raw.get("top5", 0)),
+        "cer_edits": cer_edits,
+        "cer_ref_chars": cer_ref_chars,
+        "cer": float(cer_val),
+        "kspc": float(raw["kspc"]) if raw.get("kspc") is not None else None,
+        "first_page_success_rate": (
+            float(raw["first_page_success_rate"]) if raw.get("first_page_success_rate") is not None else None
+        ),
+        "mean_extra_actions": (
+            float(raw["mean_extra_actions"]) if raw.get("mean_extra_actions") is not None else None
+        ),
+        "catastrophic_error_rate": (
+            float(raw["catastrophic_error_rate"]) if raw.get("catastrophic_error_rate") is not None else None
+        ),
+        "cn_target_total": int(raw.get("cn_target_total", 0)),
+        "cn_hijack_fp": int(raw.get("cn_hijack_fp", 0)),
+    }
+    return out
 
 
 def load_jsonl(path: Path) -> List[Dict[str, Any]]:
@@ -178,6 +247,20 @@ def compute_static_from_predictions(
     cn_hijack_fp = 0
     latencies: List[float] = []
     by_cat: Dict[str, Dict[str, Any]] = {}
+    pred_by_lang: Dict[str, Dict[str, Any]] = {
+        lang: {
+            "total": 0,
+            "top1": 0,
+            "case_insensitive_top1": 0,
+            "top5": 0,
+            "cer_edits": 0,
+            "cer_ref_chars": 0,
+            "first_page_hits": 0,
+            "cn_target_total": 0,
+            "cn_hijack_fp": 0,
+        }
+        for lang in LANGUAGE_SLICE_ORDER
+    }
 
     for case in cases:
         cid = str(case["id"])
@@ -190,8 +273,19 @@ def compute_static_from_predictions(
             is_exact = bool(pred_row["exact"])
         else:
             is_exact = pred_text == expected
+        if pred_row and "case_insensitive_exact" in pred_row:
+            is_ci_exact = bool(pred_row["case_insensitive_exact"])
+        else:
+            is_ci_exact = pred_text.lower() == expected.lower()
         in_top5 = expected in top_cands[:5]
-        is_pure_cn = not contains_ascii_letter(expected)
+        in_first_page = expected in top_cands[:7]
+        if pred_row and "cer_edits" in pred_row:
+            edit_dist = int(pred_row["cer_edits"])
+        else:
+            edit_dist = _char_edit_distance(pred_text, expected)
+        ref_chars = len(expected)
+        lang = classify_target_language(expected)
+        is_pure_cn = lang == "pure_cn"
         is_fp = is_pure_cn and contains_ascii_letter(pred_text)
 
         if pred_row and "latency_ms" in pred_row:
@@ -214,6 +308,18 @@ def compute_static_from_predictions(
         if is_pure_cn:
             b["cn_total"] += 1
             b["cn_fp"] += int(is_fp)
+
+        lb = pred_by_lang[lang]
+        lb["total"] += 1
+        lb["top1"] += int(is_exact)
+        lb["case_insensitive_top1"] += int(is_ci_exact)
+        lb["top5"] += int(in_top5)
+        lb["cer_edits"] += edit_dist
+        lb["cer_ref_chars"] += ref_chars
+        lb["first_page_hits"] += int(in_first_page)
+        if is_pure_cn:
+            lb["cn_target_total"] += 1
+            lb["cn_hijack_fp"] += int(is_fp)
 
     sorted_lat = sorted(latencies)
     p50 = sorted_lat[len(sorted_lat) // 2] if sorted_lat else 0.0
@@ -335,6 +441,37 @@ def compute_static_from_predictions(
                 stats["prefix_reach_hits"] = int(cs["prefix_reach_hits"])
                 stats["prefix_reach_total"] = int(cs["prefix_reach_total"])
 
+    by_language: Dict[str, Dict[str, Any]] = {}
+    summary_langs = (summary_json.get("by_language") or {}) if summary_json else {}
+    if isinstance(summary_langs, dict) and summary_langs:
+        for lang in LANGUAGE_SLICE_ORDER:
+            raw_slice = summary_langs.get(lang)
+            if isinstance(raw_slice, dict):
+                by_language[lang] = _normalize_language_slice_dict(raw_slice)
+            else:
+                by_language[lang] = _normalize_language_slice_dict({"total": 0})
+    elif preds_by_id and cases:
+        for lang in LANGUAGE_SLICE_ORDER:
+            lb = pred_by_lang[lang]
+            lt = int(lb["total"])
+            l_ref = int(lb["cer_ref_chars"])
+            l_ed = int(lb["cer_edits"])
+            by_language[lang] = {
+                "total": lt,
+                "top1": int(lb["top1"]),
+                "case_insensitive_top1": int(lb["case_insensitive_top1"]),
+                "top5": int(lb["top5"]),
+                "cer_edits": l_ed,
+                "cer_ref_chars": l_ref,
+                "cer": (l_ed / l_ref) if l_ref > 0 else 0.0,
+                "kspc": None,
+                "first_page_success_rate": (int(lb["first_page_hits"]) / lt) if lt > 0 else 0.0,
+                "mean_extra_actions": None,
+                "catastrophic_error_rate": None,
+                "cn_target_total": int(lb["cn_target_total"]),
+                "cn_hijack_fp": int(lb["cn_hijack_fp"]),
+            }
+
     return StaticSystemMetrics(
         system=system,
         dataset=dataset_name,
@@ -361,5 +498,6 @@ def compute_static_from_predictions(
         catastrophic_errors=catastrophic_errors,
         catastrophic_error_rate=catastrophic_error_rate,
         by_category=by_cat,
+        by_language=by_language,
         predictions=preds_by_id,
     )

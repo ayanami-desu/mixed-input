@@ -48,6 +48,22 @@ private struct TraceReportSummary: Codable {
     let error_cases: [TraceCaseReport]
 }
 
+private struct LanguageSliceSummary: Codable {
+    let total: Int
+    let top1: Int
+    let case_insensitive_top1: Int
+    let top5: Int
+    let cer_edits: Int
+    let cer_ref_chars: Int
+    let cer: Double
+    let kspc: Double
+    let first_page_success_rate: Double
+    let mean_extra_actions: Double
+    let catastrophic_error_rate: Double
+    let cn_target_total: Int
+    let cn_hijack_fp: Int
+}
+
 private struct StaticModeSummary: Codable {
     let mode: String
     let total: Int
@@ -85,17 +101,7 @@ private struct StaticModeSummary: Codable {
     let prefix_reach_hits: Int
     let prefix_reach_total: Int
     let categories: [String: StaticCategorySummary]
-}
-
-private struct ActionCostMetrics {
-    let keystrokes: Int
-    let prefixReach7: Bool?
-    let firstPageHit: Bool
-    let reachableAt1: Bool
-    let reachableAt2: Bool
-    let reachableAt3: Bool
-    let extraActions: Int
-    let catastrophicError: Bool
+    let by_language: [String: LanguageSliceSummary]
 }
 
 private struct ExtendedCategoryStats {
@@ -105,120 +111,6 @@ private struct ExtendedCategoryStats {
     var reachableAt3Hits = 0
     var totalExtraActions = 0
     var catastrophicErrors = 0
-}
-
-private func simulateKSPCAndActionCost(
-    rawCode: String,
-    expected: String,
-    context: TypingContext,
-    engine: any InputEngine,
-    formatter: MixedTextFormatter
-) -> ActionCostMetrics {
-    let cands63 = engine.decode(rawCode: rawCode, context: context, limit: 63, includePrefixes: true)
-    let panelExactRank = cands63.firstIndex(where: { !$0.isPartial && $0.text == expected })
-    let firstPageHit = panelExactRank.map { $0 < 7 } ?? false
-    let r1 = (panelExactRank == 0)
-    let r2 = panelExactRank.map { $0 < 2 } ?? false
-
-    var prefixRecoverable7 = firstPageHit
-    if !prefixRecoverable7 {
-        for cand in cands63.prefix(7) {
-            var trial = CompositionSession()
-            for ch in rawCode { trial.append(ch) }
-            switch trial.select(candidate: cand, formatter: formatter) {
-            case .committed(let result):
-                if result.text == expected { prefixRecoverable7 = true }
-            case .partialLocked(let locked, _):
-                if !locked.isEmpty && expected.hasPrefix(locked) { prefixRecoverable7 = true }
-            }
-            if prefixRecoverable7 { break }
-        }
-    }
-    let prefixReach7: Bool? = (rawCode.count >= 4) ? prefixRecoverable7 : nil
-    let catastrophicError = !prefixRecoverable7
-
-    if let exactIdx = panelExactRank {
-        let selKeys = (exactIdx < 7) ? 1 : (2 + (exactIdx / 7))
-        let extra = (exactIdx == 0) ? 0 : ((exactIdx < 7) ? 1 : (1 + (exactIdx / 7)))
-        return ActionCostMetrics(
-            keystrokes: rawCode.count + selKeys,
-            prefixReach7: prefixReach7,
-            firstPageHit: firstPageHit,
-            reachableAt1: r1,
-            reachableAt2: r2,
-            reachableAt3: exactIdx < 3,
-            extraActions: extra,
-            catastrophicError: catastrophicError
-        )
-    }
-
-    // Greedily select the longest matching prefix candidate step-by-step using CompositionSession.
-    var session = CompositionSession()
-    for ch in rawCode { session.append(ch) }
-    var selectionKeys = 0
-    var reachedFull = false
-    let maxSteps = rawCode.count + 2
-    var step = 0
-
-    while session.isComposing && step < maxSteps {
-        step += 1
-        let lockedPrefix = session.lockedText(formatter: formatter)
-        let stepCtx = context.appendingPrecedingText(lockedPrefix)
-        let stepCands = (step == 1)
-            ? cands63
-            : engine.decode(rawCode: session.remainingRawCode, context: stepCtx, limit: 63, includePrefixes: true)
-
-        var committedMatch: (rank: Int, session: CompositionSession)? = nil
-        var bestPartial: (consumed: Int, rank: Int, session: CompositionSession)? = nil
-
-        for (rank, cand) in stepCands.enumerated() {
-            var trial = session
-            switch trial.select(candidate: cand, formatter: formatter) {
-            case .committed(let result):
-                if result.text == expected {
-                    committedMatch = (rank, trial)
-                }
-            case .partialLocked(let locked, _):
-                if !locked.isEmpty && expected.hasPrefix(locked) {
-                    if let cur = bestPartial {
-                        if cand.consumedCodeLength > cur.consumed
-                            || (cand.consumedCodeLength == cur.consumed && rank < cur.rank) {
-                            bestPartial = (cand.consumedCodeLength, rank, trial)
-                        }
-                    } else {
-                        bestPartial = (cand.consumedCodeLength, rank, trial)
-                    }
-                }
-            }
-            if committedMatch != nil { break }
-        }
-
-        if let hit = committedMatch {
-            selectionKeys += (hit.rank < 7) ? 1 : (2 + (hit.rank / 7))
-            session = hit.session
-            reachedFull = true
-            break
-        } else if let part = bestPartial {
-            selectionKeys += (part.rank < 7) ? 1 : (2 + (part.rank / 7))
-            session = part.session
-        } else {
-            break
-        }
-    }
-
-    let keystrokes = reachedFull ? (rawCode.count + selectionKeys) : (rawCode.count + expected.count)
-    let extraActions = reachedFull ? max(2, selectionKeys) : max(4, expected.count)
-    let r3 = reachedFull && selectionKeys <= 2
-    return ActionCostMetrics(
-        keystrokes: keystrokes,
-        prefixReach7: prefixReach7,
-        firstPageHit: firstPageHit,
-        reachableAt1: r1,
-        reachableAt2: r2,
-        reachableAt3: r3,
-        extraActions: extraActions,
-        catastrophicError: catastrophicError
-    )
 }
 
 func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: String) throws {
@@ -267,6 +159,12 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
     var fpSamples: [(id: String, expected: String, predicted: String)] = []
     var byCategory: [String: CategoryStats] = [:]
     var extByCategory: [String: ExtendedCategoryStats] = [:]
+    var byLanguage: [String: CategoryStats] = [:]
+    var extByLanguage: [String: ExtendedCategoryStats] = [:]
+    for langKey in languageSliceOrder {
+        byLanguage[langKey] = CategoryStats()
+        extByLanguage[langKey] = ExtendedCategoryStats()
+    }
     var memoryDirty = false
 
     for line in rawText.components(separatedBy: .newlines) {
@@ -344,7 +242,8 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
         let editDist = characterEditDistance(topText, testCase.expected)
         let refChars = testCase.expected.count
 
-        let isPureChineseTarget = !containsASCIILetter(testCase.expected)
+        let langSlice = classifyTargetLanguage(testCase.expected)
+        let isPureChineseTarget = (langSlice == "pure_cn")
         let isHijackFP = isPureChineseTarget && containsASCIILetter(topText)
 
         let actionCost = simulateKSPCAndActionCost(
@@ -412,6 +311,34 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
         extCat.totalExtraActions += actionCost.extraActions
         if actionCost.catastrophicError { extCat.catastrophicErrors += 1 }
         extByCategory[category] = extCat
+
+        var langStats = byLanguage[langSlice, default: CategoryStats()]
+        langStats.total += 1
+        if isExact { langStats.top1 += 1 }
+        if isCaseInsensitiveExact { langStats.caseInsensitiveTop1 += 1 }
+        if inTop5 { langStats.top5 += 1 }
+        langStats.cerEdits += editDist
+        langStats.cerRefChars += refChars
+        if isPureChineseTarget {
+            langStats.cnTargetTotal += 1
+            if isHijackFP { langStats.cnHijackFP += 1 }
+        }
+        langStats.totalKeystrokes += caseKeys
+        langStats.totalExpectedChars += testCase.expected.count
+        if let r = reach7 {
+            langStats.prefixReachTotal += 1
+            if r { langStats.prefixReachHits += 1 }
+        }
+        byLanguage[langSlice] = langStats
+
+        var extLang = extByLanguage[langSlice, default: ExtendedCategoryStats()]
+        if actionCost.firstPageHit { extLang.firstPageHits += 1 }
+        if actionCost.reachableAt1 { extLang.reachableAt1Hits += 1 }
+        if actionCost.reachableAt2 { extLang.reachableAt2Hits += 1 }
+        if actionCost.reachableAt3 { extLang.reachableAt3Hits += 1 }
+        extLang.totalExtraActions += actionCost.extraActions
+        if actionCost.catastrophicError { extLang.catastrophicErrors += 1 }
+        extByLanguage[langSlice] = extLang
 
         if !opts.sealed {
             let record = BenchPredictionOutput(
@@ -498,6 +425,14 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
         stderr
     )
 
+    for langKey in languageSliceOrder {
+        let s = byLanguage[langKey, default: CategoryStats()]
+        let langCERPct = s.cerRefChars > 0 ? (Double(s.cerEdits) * 100.0 / Double(s.cerRefChars)) : 0.0
+        let langKSPC = s.totalExpectedChars > 0 ? (Double(s.totalKeystrokes) / Double(s.totalExpectedChars)) : 0.0
+        let fpNote = s.cnTargetTotal > 0 ? " | CN-FP: \(s.cnHijackFP)/\(s.cnTargetTotal)" : ""
+        fputs("  [lang:\(langKey)]: top1 \(s.top1)/\(s.total), ci_top1 \(s.caseInsensitiveTop1)/\(s.total), top5 \(s.top5)/\(s.total), cer \(String(format: "%.2f", langCERPct))%, kspc \(String(format: "%.3f", langKSPC))\(fpNote)\n", stderr)
+    }
+
     for key in byCategory.keys.sorted() {
         let s = byCategory[key]!
         let catCERPct = s.cerRefChars > 0 ? (Double(s.cerEdits) * 100.0 / Double(s.cerRefChars)) : 0.0
@@ -568,6 +503,29 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
                 prefix_reach_total: s.prefixReachTotal
             )
         }
+        var langSummary: [String: LanguageSliceSummary] = [:]
+        for langKey in languageSliceOrder {
+            let s = byLanguage[langKey, default: CategoryStats()]
+            let ext = extByLanguage[langKey, default: ExtendedCategoryStats()]
+            let langCER = s.cerRefChars > 0 ? Double(s.cerEdits) / Double(s.cerRefChars) : 0.0
+            let langDen = Double(max(1, s.total))
+            let langKSPC = s.totalExpectedChars > 0 ? Double(s.totalKeystrokes) / Double(s.totalExpectedChars) : 0.0
+            langSummary[langKey] = LanguageSliceSummary(
+                total: s.total,
+                top1: s.top1,
+                case_insensitive_top1: s.caseInsensitiveTop1,
+                top5: s.top5,
+                cer_edits: s.cerEdits,
+                cer_ref_chars: s.cerRefChars,
+                cer: roundTo(langCER, decimals: 6),
+                kspc: roundTo(langKSPC, decimals: 4),
+                first_page_success_rate: roundTo(s.total > 0 ? Double(ext.firstPageHits) / langDen : 0.0, decimals: 6),
+                mean_extra_actions: roundTo(s.total > 0 ? Double(ext.totalExtraActions) / langDen : 0.0, decimals: 4),
+                catastrophic_error_rate: roundTo(s.total > 0 ? Double(ext.catastrophicErrors) / langDen : 0.0, decimals: 6),
+                cn_target_total: s.cnTargetTotal,
+                cn_hijack_fp: s.cnHijackFP
+            )
+        }
         let summary = StaticModeSummary(
             mode: "static",
             total: total,
@@ -604,7 +562,8 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
             kspc: roundTo(kspc, decimals: 4),
             prefix_reach_hits: prefixReachHits,
             prefix_reach_total: prefixReachTotal,
-            categories: catSummary
+            categories: catSummary,
+            by_language: langSummary
         )
         try writeJSONSummary(summary, to: summaryPath)
     }

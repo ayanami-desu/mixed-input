@@ -4,7 +4,17 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from .models import GateResult, StaticSystemMetrics, clopper_pearson_upper, contains_ascii_letter
+from .models import (
+    LANGUAGE_SLICE_ORDER,
+    GateResult,
+    StaticSystemMetrics,
+    clopper_pearson_upper,
+    contains_ascii_letter,
+)
+
+MIN_SLICE_GATE_SAMPLES = 20
+MAX_KSPC_RISE = 0.02
+MAX_EXTRA_ACTIONS_RISE = 0.03
 
 
 def _count_mixed_and_cn(cases: Sequence[Dict[str, Any]], kind: str) -> Tuple[int, int]:
@@ -269,6 +279,98 @@ def _positive_float(container: Any, key: str) -> Optional[float]:
     return fval if fval > 0.0 else None
 
 
+def _opt_float(container: Any, key: str) -> Optional[float]:
+    if not isinstance(container, dict):
+        return None
+    val = container.get(key)
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _adapt_wild_noisy_slice(raw: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return None
+    return {
+        "total": int(raw.get("total", 0)),
+        "top1": int(raw.get("full_top1", 0)),
+        "cer": _opt_float(raw, "full_cer"),
+        "kspc": _opt_float(raw, "full_kspc"),
+        "mean_extra_actions": _opt_float(raw, "full_mean_extra_actions"),
+        "by_language": raw.get("by_language") if isinstance(raw.get("by_language"), dict) else None,
+    }
+
+
+def _adapt_paragraph_summary(raw: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return None
+    adapted_langs: Optional[Dict[str, Dict[str, Any]]] = None
+    raw_langs = raw.get("by_language")
+    if isinstance(raw_langs, dict) and raw_langs:
+        adapted_langs = {}
+        for lang in LANGUAGE_SLICE_ORDER:
+            sl = raw_langs.get(lang)
+            if isinstance(sl, dict):
+                adapted_langs[lang] = {
+                    "total": int(sl.get("sentences", 0)),
+                    "top1": int(sl.get("real_top1", 0)),
+                    "cer": _opt_float(sl, "real_cer"),
+                    "kspc": _opt_float(sl, "real_kspc"),
+                    "mean_extra_actions": _opt_float(sl, "real_mean_extra_actions"),
+                }
+    return {
+        "total": int(raw.get("total_sentences", 0)),
+        "top1": int(raw.get("real_top1", 0)),
+        "cer": _opt_float(raw, "real_cer"),
+        "kspc": _opt_float(raw, "real_kspc"),
+        "mean_extra_actions": _opt_float(raw, "real_mean_extra_actions"),
+        "p95_ms": _opt_float(raw, "p95_ms"),
+        "by_language": adapted_langs,
+    }
+
+
+def _collect_lockbox_pairs(
+    baseline: Dict[str, Any],
+    current: Dict[str, Any],
+) -> List[Tuple[str, Dict[str, Any], Dict[str, Any]]]:
+    pairs: List[Tuple[str, Dict[str, Any], Dict[str, Any]]] = []
+
+    # Dim 6: Sealed OOD
+    b_ood = _pick_primary_variant((baseline.get("sealed_ood") or {}).get("overall"))
+    c_ood = _pick_primary_variant((current.get("sealed_ood") or {}).get("overall"))
+    if b_ood and c_ood:
+        pairs.append(("dim6:benchmark_sealed_ood", b_ood, c_ood))
+
+    # Dim 7: Wild-Noisy
+    b_wn_slices = (baseline.get("wild_noisy") or {}).get("slices") or {}
+    c_wn_slices = (current.get("wild_noisy") or {}).get("slices") or {}
+    for skey in ("noisy", "clean", "overall"):
+        b_sl = _adapt_wild_noisy_slice(b_wn_slices.get(skey))
+        c_sl = _adapt_wild_noisy_slice(c_wn_slices.get(skey))
+        if b_sl and c_sl:
+            pairs.append((f"dim7:wild_noisy({skey})", b_sl, c_sl))
+
+    # Dim 8: Paragraphs (real_chain)
+    b_para = _adapt_paragraph_summary(baseline.get("paragraph"))
+    c_para = _adapt_paragraph_summary(current.get("paragraph"))
+    if b_para and c_para:
+        pairs.append(("dim8:benchmark_paragraphs(real)", b_para, c_para))
+
+    # Dim 9: External CS
+    b_ext = (baseline.get("external_cs") or {}).get("results") or {}
+    c_ext = (current.get("external_cs") or {}).get("results") or {}
+    for slice_name in c_ext.keys():
+        b_m = _pick_primary_variant(b_ext.get(slice_name))
+        c_m = _pick_primary_variant(c_ext.get(slice_name))
+        if b_m and c_m:
+            pairs.append((f"dim9:{slice_name}", b_m, c_m))
+
+    return pairs
+
+
 def evaluate_regression_gates(
     baseline: Dict[str, Any],
     current: Dict[str, Any],
@@ -289,6 +391,9 @@ def evaluate_regression_gates(
     c_fl = _pick_primary_variant(current.get("fluency"))
     if b_fl and c_fl:
         static_pairs.append(("benchmark_fluency_v2", b_fl, c_fl))
+
+    lockbox_pairs = _collect_lockbox_pairs(baseline, current)
+    all_pairs = static_pairs + lockbox_pairs
 
     # 1. Tier-2 Quality: Dev Top-1 drop <= 0.5pp
     top1_deltas: List[Tuple[str, float]] = []
@@ -398,6 +503,232 @@ def evaluate_regression_gates(
                 level="tier2_quality",
             )
         )
+
+    # 3b. Tier-2 Quality: Pure-CN & Mixed-Language Top-1 Regression (N >= MIN_SLICE_GATE_SAMPLES)
+    for lang_key, gate_title in (
+        ("pure_cn", "Tier-2: Pure-CN Top-1 Regression"),
+        ("mixed", "Tier-2: Mixed-Language Top-1 Regression"),
+    ):
+        lang_deltas: List[Tuple[str, float]] = []
+        for ds_name, b_m, c_m in all_pairs:
+            b_langs = b_m.get("by_language")
+            c_langs = c_m.get("by_language")
+            if not isinstance(b_langs, dict) or not isinstance(c_langs, dict):
+                continue
+            b_sl = b_langs.get(lang_key)
+            c_sl = c_langs.get(lang_key)
+            if not isinstance(b_sl, dict) or not isinstance(c_sl, dict):
+                continue
+            bt = int(b_sl.get("total") or 0)
+            ct = int(c_sl.get("total") or 0)
+            if bt >= MIN_SLICE_GATE_SAMPLES and ct >= MIN_SLICE_GATE_SAMPLES:
+                delta_pp = (int(c_sl.get("top1", 0)) * 100.0 / ct) - (int(b_sl.get("top1", 0)) * 100.0 / bt)
+                lang_deltas.append((ds_name, delta_pp))
+        if lang_deltas:
+            worst_ds, worst_delta = min(lang_deltas, key=lambda x: x[1])
+            regressed_list = [f"{d} ({v:+.2f} pp)" for d, v in lang_deltas if v < -0.5 - 1e-9]
+            checks.append(
+                GateResult(
+                    name=gate_title,
+                    rule=f"delta >= -0.50 pp (N >= {MIN_SLICE_GATE_SAMPLES})",
+                    actual=(
+                        "REGRESSION: " + ", ".join(regressed_list)
+                        if regressed_list
+                        else f"worst={worst_ds} ({worst_delta:+.2f} pp)"
+                    ),
+                    passed=not regressed_list,
+                    level="tier2_quality",
+                )
+            )
+
+    # 3c. Tier-2 Quality: Per-Language-Slice CER Regression (N >= MIN_SLICE_GATE_SAMPLES)
+    slice_cer_deltas: List[Tuple[str, float]] = []
+    for ds_name, b_m, c_m in all_pairs:
+        b_langs = b_m.get("by_language")
+        c_langs = c_m.get("by_language")
+        if not isinstance(b_langs, dict) or not isinstance(c_langs, dict):
+            continue
+        for lang_key in LANGUAGE_SLICE_ORDER:
+            b_sl = b_langs.get(lang_key)
+            c_sl = c_langs.get(lang_key)
+            if not isinstance(b_sl, dict) or not isinstance(c_sl, dict):
+                continue
+            bt = int(b_sl.get("total") or 0)
+            ct = int(c_sl.get("total") or 0)
+            b_cer = _opt_float(b_sl, "cer")
+            c_cer = _opt_float(c_sl, "cer")
+            if bt >= MIN_SLICE_GATE_SAMPLES and ct >= MIN_SLICE_GATE_SAMPLES and b_cer is not None and c_cer is not None:
+                slice_cer_deltas.append((f"{ds_name}[{lang_key}]", (c_cer - b_cer) * 100.0))
+    if slice_cer_deltas:
+        worst_lbl, worst_rise = max(slice_cer_deltas, key=lambda x: x[1])
+        regressed_list = [f"{d} ({v:+.2f} pp)" for d, v in slice_cer_deltas if v > 0.2 + 1e-9]
+        checks.append(
+            GateResult(
+                name="Tier-2: Language-Slice CER Regression",
+                rule=f"delta <= +0.20 pp (N >= {MIN_SLICE_GATE_SAMPLES})",
+                actual=(
+                    "REGRESSION: " + ", ".join(regressed_list)
+                    if regressed_list
+                    else f"worst={worst_lbl} ({worst_rise:+.2f} pp)"
+                ),
+                passed=not regressed_list,
+                level="tier2_quality",
+            )
+        )
+
+    # 3d. Tier-2 Quality: KSPC Regression (overall + language slices with N >= MIN_SLICE_GATE_SAMPLES)
+    kspc_deltas: List[Tuple[str, float, float, float]] = []
+    for ds_name, b_m, c_m in all_pairs:
+        bk = _positive_float(b_m, "kspc")
+        ck = _positive_float(c_m, "kspc")
+        if bk is not None and ck is not None:
+            kspc_deltas.append((ds_name, bk, ck, ck - bk))
+        b_langs = b_m.get("by_language")
+        c_langs = c_m.get("by_language")
+        if isinstance(b_langs, dict) and isinstance(c_langs, dict):
+            for lang_key in LANGUAGE_SLICE_ORDER:
+                b_sl = b_langs.get(lang_key)
+                c_sl = c_langs.get(lang_key)
+                if not isinstance(b_sl, dict) or not isinstance(c_sl, dict):
+                    continue
+                bt = int(b_sl.get("total") or 0)
+                ct = int(c_sl.get("total") or 0)
+                bsk = _positive_float(b_sl, "kspc")
+                csk = _positive_float(c_sl, "kspc")
+                if bt >= MIN_SLICE_GATE_SAMPLES and ct >= MIN_SLICE_GATE_SAMPLES and bsk is not None and csk is not None:
+                    kspc_deltas.append((f"{ds_name}[{lang_key}]", bsk, csk, csk - bsk))
+    if kspc_deltas:
+        worst_lbl, w_bk, w_ck, w_delta = max(kspc_deltas, key=lambda x: x[3])
+        regressed_kspc = [
+            f"{d} ({b:.3f}->{c:.3f}, {v:+.3f})" for d, b, c, v in kspc_deltas if v > MAX_KSPC_RISE + 1e-9
+        ]
+        checks.append(
+            GateResult(
+                name="Tier-2: KSPC Regression",
+                rule=f"delta <= +{MAX_KSPC_RISE:.3f}",
+                actual=(
+                    "REGRESSION: " + ", ".join(regressed_kspc)
+                    if regressed_kspc
+                    else f"worst={worst_lbl} ({w_bk:.3f}->{w_ck:.3f}, {w_delta:+.3f})"
+                ),
+                passed=not regressed_kspc,
+                level="tier2_quality",
+            )
+        )
+
+    # 3e. Tier-2 Quality: Mean Extra Actions Regression (overall + language slices with N >= MIN_SLICE_GATE_SAMPLES)
+    mea_deltas: List[Tuple[str, float, float, float]] = []
+    for ds_name, b_m, c_m in all_pairs:
+        bm = _opt_float(b_m, "mean_extra_actions")
+        cm = _opt_float(c_m, "mean_extra_actions")
+        if bm is not None and cm is not None:
+            mea_deltas.append((ds_name, bm, cm, cm - bm))
+        b_langs = b_m.get("by_language")
+        c_langs = c_m.get("by_language")
+        if isinstance(b_langs, dict) and isinstance(c_langs, dict):
+            for lang_key in LANGUAGE_SLICE_ORDER:
+                b_sl = b_langs.get(lang_key)
+                c_sl = c_langs.get(lang_key)
+                if not isinstance(b_sl, dict) or not isinstance(c_sl, dict):
+                    continue
+                bt = int(b_sl.get("total") or 0)
+                ct = int(c_sl.get("total") or 0)
+                bsm = _opt_float(b_sl, "mean_extra_actions")
+                csm = _opt_float(c_sl, "mean_extra_actions")
+                if bt >= MIN_SLICE_GATE_SAMPLES and ct >= MIN_SLICE_GATE_SAMPLES and bsm is not None and csm is not None:
+                    mea_deltas.append((f"{ds_name}[{lang_key}]", bsm, csm, csm - bsm))
+    if mea_deltas:
+        worst_lbl, w_bm, w_cm, w_delta = max(mea_deltas, key=lambda x: x[3])
+        regressed_mea = [
+            f"{d} ({b:.3f}->{c:.3f}, {v:+.3f})" for d, b, c, v in mea_deltas if v > MAX_EXTRA_ACTIONS_RISE + 1e-9
+        ]
+        checks.append(
+            GateResult(
+                name="Tier-2: Mean Extra Actions Regression",
+                rule=f"delta <= +{MAX_EXTRA_ACTIONS_RISE:.3f}",
+                actual=(
+                    "REGRESSION: " + ", ".join(regressed_mea)
+                    if regressed_mea
+                    else f"worst={worst_lbl} ({w_bm:.3f}->{w_cm:.3f}, {w_delta:+.3f})"
+                ),
+                passed=not regressed_mea,
+                level="tier2_quality",
+            )
+        )
+
+    # 3f. Tier-2 Quality: Lockbox Dimensions (Dim 6, 7, 8, 9) Top-1, CER, and CN-Hijack FP
+    if lockbox_pairs:
+        lb_top1: List[Tuple[str, float]] = []
+        lb_cer: List[Tuple[str, float]] = []
+        lb_fp_inc: List[str] = []
+        lb_base_fp = 0
+        lb_curr_fp = 0
+        lb_has_fp = False
+        for ds_name, b_m, c_m in lockbox_pairs:
+            bt = int(b_m.get("total") or 0)
+            ct = int(c_m.get("total") or 0)
+            if bt > 0 and ct > 0:
+                delta_pp = (int(c_m.get("top1", 0)) * 100.0 / ct) - (int(b_m.get("top1", 0)) * 100.0 / bt)
+                lb_top1.append((ds_name, delta_pp))
+            b_cer = _opt_float(b_m, "cer")
+            c_cer = _opt_float(c_m, "cer")
+            if b_cer is not None and c_cer is not None:
+                lb_cer.append((ds_name, (c_cer - b_cer) * 100.0))
+            if "cn_hijack_fp" in b_m and "cn_hijack_fp" in c_m:
+                lb_has_fp = True
+                bfp = int(b_m.get("cn_hijack_fp", 0))
+                cfp = int(c_m.get("cn_hijack_fp", 0))
+                lb_base_fp += bfp
+                lb_curr_fp += cfp
+                if cfp > bfp:
+                    lb_fp_inc.append(f"{ds_name} ({bfp}->{cfp})")
+
+        if lb_top1:
+            worst_ds, worst_delta = min(lb_top1, key=lambda x: x[1])
+            regressed_list = [f"{d} ({v:+.2f} pp)" for d, v in lb_top1 if v < -0.5 - 1e-9]
+            checks.append(
+                GateResult(
+                    name="Tier-2: Lockbox Top-1 Regression",
+                    rule="delta >= -0.50 pp",
+                    actual=(
+                        "REGRESSION: " + ", ".join(regressed_list)
+                        if regressed_list
+                        else f"worst={worst_ds} ({worst_delta:+.2f} pp)"
+                    ),
+                    passed=not regressed_list,
+                    level="tier2_quality",
+                )
+            )
+        if lb_cer:
+            worst_ds, worst_rise = max(lb_cer, key=lambda x: x[1])
+            regressed_list = [f"{d} ({v:+.2f} pp)" for d, v in lb_cer if v > 0.2 + 1e-9]
+            checks.append(
+                GateResult(
+                    name="Tier-2: Lockbox CER Regression",
+                    rule="delta <= +0.20 pp",
+                    actual=(
+                        "REGRESSION: " + ", ".join(regressed_list)
+                        if regressed_list
+                        else f"worst={worst_ds} ({worst_rise:+.2f} pp)"
+                    ),
+                    passed=not regressed_list,
+                    level="tier2_quality",
+                )
+            )
+        if lb_has_fp:
+            checks.append(
+                GateResult(
+                    name="Tier-2: Lockbox New CN-Hijack FP",
+                    rule="== 0 new FP",
+                    actual=(
+                        "REGRESSION (counts: " + ", ".join(lb_fp_inc) + ")"
+                        if lb_fp_inc
+                        else f"0 new ({lb_base_fp}->{lb_curr_fp} total)"
+                    ),
+                    passed=not lb_fp_inc,
+                    level="tier2_quality",
+                )
+            )
 
     # 4. Tier-2 Quality: Post-Mutation Session Regression
     b_sess = baseline.get("session")
