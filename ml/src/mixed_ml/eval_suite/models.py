@@ -46,6 +46,7 @@ DEFAULT_EXTERNAL_CACHE_DIR = BENCH_ROOT / "ml" / "cache" / "external_benchmarks"
 DEFAULT_STREAMING_WILD_LIMIT = 500
 DEFAULT_WILD_NOISY_SEED = 20261209
 DEFAULT_WILD_NOISY_LIMIT = 500
+ACTION_COST_SCHEMA_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -74,6 +75,7 @@ class StaticSystemMetrics:
     mean_extra_actions: Optional[float] = None
     catastrophic_errors: Optional[int] = None
     catastrophic_error_rate: Optional[float] = None
+    action_cost_schema_version: Optional[int] = None
     by_category: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     predictions: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     skipped_reason: Optional[str] = None
@@ -234,7 +236,10 @@ def compute_static_from_predictions(
     mean_extra_actions: Optional[float] = None
     catastrophic_errors: Optional[int] = None
     catastrophic_error_rate: Optional[float] = None
+    action_cost_schema_version: Optional[int] = None
     if summary_json:
+        if "action_cost_schema_version" in summary_json and summary_json["action_cost_schema_version"] is not None:
+            action_cost_schema_version = int(summary_json["action_cost_schema_version"])
         if "kspc" in summary_json:
             kspc = float(summary_json["kspc"])
         if "prefix_reach_hits" in summary_json and "prefix_reach_total" in summary_json:
@@ -285,20 +290,6 @@ def compute_static_from_predictions(
             first_page_success_rate = first_page_hits / total
         if reachable_at_1 is None:
             reachable_at_1 = top1 / total
-        if reachable_at_2 is None:
-            r2_hits = sum(
-                1
-                for case in cases
-                if str(case["expected"]) in [str(x) for x in ((preds_by_id.get(str(case["id"])) or {}).get("top_candidates") or [])[:2]]
-            )
-            reachable_at_2 = r2_hits / total
-        if reachable_at_3 is None:
-            r3_hits = sum(
-                1
-                for case in cases
-                if str(case["expected"]) in [str(x) for x in ((preds_by_id.get(str(case["id"])) or {}).get("top_candidates") or [])[:3]]
-            )
-            reachable_at_3 = r3_hits / total
 
     if ci_top1 is None and preds_by_id:
         ci_top1 = sum(
@@ -360,6 +351,7 @@ def compute_static_from_predictions(
         mean_extra_actions=mean_extra_actions,
         catastrophic_errors=catastrophic_errors,
         catastrophic_error_rate=catastrophic_error_rate,
+        action_cost_schema_version=action_cost_schema_version,
         by_category=by_cat,
         predictions=preds_by_id,
     )

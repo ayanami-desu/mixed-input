@@ -1176,6 +1176,177 @@ class TestEvalSuiteContract(unittest.TestCase):
             self.assertNotIn(sentinel_expected, md_raw)
             self.assertNotIn(sentinel_predicted, md_raw)
 
+    def test_external_baseline_omits_action_cost_returns_none_and_renders_na(self) -> None:
+        from mixed_ml.eval_suite import (
+            ACTION_COST_SCHEMA_VERSION,
+            build_json_payload,
+            build_scorecard_markdown,
+            compute_static_from_predictions,
+        )
+
+        cases = [
+            {"id": "c1", "category": "pure_cn", "raw_code": "nihc", "expected": "你好"},
+            {"id": "c2", "category": "pure_cn", "raw_code": "ujjm", "expected": "世界"},
+        ]
+        preds = {
+            "c1": {"id": "c1", "predicted": "泥好", "top_candidates": ["泥好", "你好", "拟好"], "exact": False, "latency_ms": 2.0},
+            "c2": {"id": "c2", "predicted": "事件", "top_candidates": ["事件", "视觉", "世界"], "exact": False, "latency_ms": 2.5},
+        }
+        metrics = compute_static_from_predictions(
+            system="Rime Single-Shot",
+            dataset_name="benchmark_heldout",
+            cases=cases,
+            preds_by_id=preds,
+            summary_json=None,
+        )
+        self.assertEqual(metrics.first_page_hits, 2)
+        self.assertAlmostEqual(metrics.first_page_success_rate, 1.0)
+        self.assertIsNone(metrics.reachable_at_2)
+        self.assertIsNone(metrics.reachable_at_3)
+        self.assertIsNone(metrics.mean_extra_actions)
+        self.assertIsNone(metrics.action_cost_schema_version)
+
+        md = build_scorecard_markdown(
+            hard_gates=[],
+            tracked_targets=[],
+            system_order=["Rime Single-Shot"],
+            static_results={"benchmark_heldout": {"Rime Single-Shot": metrics}},
+            skipped_baselines={},
+            streaming_results={},
+            fluency_no_fuzzy=None,
+            fluency_full=None,
+            all_no_fuzzy=None,
+            all_full=None,
+            all_cases=[],
+            session_summary=None,
+            formatting_summary=None,
+            noise_mode="filtered",
+        )
+        self.assertIn(f"- Action-cost schema: `v{ACTION_COST_SCHEMA_VERSION}`", md)
+        self.assertIn("| `Rime Single-Shot` | 100.0% | 0.0% | N/A | N/A | N/A | N/A |", md)
+
+        payload = build_json_payload(
+            profile="quick",
+            lexicon_bin_path=Path("/tmp/lexicon.bin"),
+            neural_enabled=True,
+            wild_dataset_name=None,
+            dataset_coverage=[],
+            hard_gates=[],
+            tracked_targets=[],
+            static_results={"benchmark_heldout": {"Rime Single-Shot": metrics}},
+            streaming_results={},
+            wild_streaming_results={},
+            fluency_no_fuzzy=None,
+            fluency_full=None,
+            session_summary=None,
+            formatting_summary=None,
+            sealed_ood_summary=None,
+            wild_noisy_summary=None,
+            paragraph_summary=None,
+        )
+        self.assertEqual(payload["action_cost_schema_version"], ACTION_COST_SCHEMA_VERSION)
+        self.assertIsNone(payload["static"]["benchmark_heldout"]["Rime Single-Shot"]["reachable_at_2"])
+        self.assertIsNone(payload["static"]["benchmark_heldout"]["Rime Single-Shot"]["reachable_at_3"])
+
+    def test_action_cost_schema_version_compat_and_comparison(self) -> None:
+        from mixed_ml.eval_suite import ACTION_COST_SCHEMA_VERSION, compute_static_from_predictions
+
+        cases = [{"id": "c1", "category": "pure_cn", "raw_code": "nihc", "expected": "你好"}]
+        preds = {"c1": {"id": "c1", "predicted": "你好", "top_candidates": ["你好"], "exact": True, "latency_ms": 4.0}}
+
+        # Legacy summary without action_cost_schema_version loads cleanly
+        legacy_m = compute_static_from_predictions(
+            system="MixedInput (Full)",
+            dataset_name="benchmark_heldout",
+            cases=cases,
+            preds_by_id=preds,
+            summary_json={
+                "total": 1,
+                "top1": 1,
+                "top5": 1,
+                "first_page_hits": 1,
+                "first_page_success_rate": 1.0,
+                "reachable_at_1": 1.0,
+                "reachable_at_2": 1.0,
+                "reachable_at_3": 1.0,
+                "mean_extra_actions": 0.0,
+                "catastrophic_errors": 0,
+                "catastrophic_error_rate": 0.0,
+            },
+        )
+        self.assertIsNone(legacy_m.action_cost_schema_version)
+        self.assertEqual(legacy_m.reachable_at_2, 1.0)
+        self.assertEqual(legacy_m.reachable_at_3, 1.0)
+
+        # v2 summary preserves action_cost_schema_version
+        v2_m = compute_static_from_predictions(
+            system="MixedInput (Full)",
+            dataset_name="benchmark_heldout",
+            cases=cases,
+            preds_by_id=preds,
+            summary_json={
+                "action_cost_schema_version": ACTION_COST_SCHEMA_VERSION,
+                "total": 1,
+                "top1": 1,
+                "top5": 1,
+                "first_page_hits": 1,
+                "first_page_success_rate": 1.0,
+                "reachable_at_1": 1.0,
+                "reachable_at_2": 1.0,
+                "reachable_at_3": 1.0,
+                "mean_extra_actions": 0.0,
+                "catastrophic_errors": 0,
+                "catastrophic_error_rate": 0.0,
+            },
+        )
+        self.assertEqual(v2_m.action_cost_schema_version, ACTION_COST_SCHEMA_VERSION)
+
+        # Comparison across v1 (legacy) -> v2 labels schema change and handles missing r2/r3 gracefully
+        base_legacy = {
+            "static": {
+                "benchmark_heldout": {
+                    "MixedInput (Full)": {
+                        "total": 100,
+                        "top1": 80,
+                        "p50_ms": 6.0,
+                        "p95_ms": 8.0,
+                        "first_page_success_rate": 0.90,
+                        "reachable_at_2": None,
+                        "reachable_at_3": None,
+                        "mean_extra_actions": 0.40,
+                        "catastrophic_error_rate": 0.03,
+                    }
+                }
+            }
+        }
+        curr_v2 = {
+            "action_cost_schema_version": ACTION_COST_SCHEMA_VERSION,
+            "static": {
+                "benchmark_heldout": {
+                    "MixedInput (Full)": {
+                        "total": 100,
+                        "top1": 80,
+                        "p50_ms": 6.0,
+                        "p95_ms": 8.0,
+                        "first_page_success_rate": 0.90,
+                        "reachable_at_2": 0.95,
+                        "reachable_at_3": 0.98,
+                        "mean_extra_actions": 0.35,
+                        "catastrophic_error_rate": 0.03,
+                        "action_cost_schema_version": ACTION_COST_SCHEMA_VERSION,
+                    }
+                }
+            }
+        }
+        comp = build_comparison(base_legacy, curr_v2, baseline_label="legacy.json")
+        self.assertEqual(
+            comp["action_cost_schema_versions"],
+            {"baseline": None, "current": ACTION_COST_SCHEMA_VERSION},
+        )
+        md = "\n".join(render_comparison_markdown(comp))
+        self.assertIn("Action-cost metric schema changed (`v1 (legacy)` → `v2`)", md)
+        self.assertIn("| Dim 1 · `benchmark_heldout` | 90.0% → 90.0% (`+0.0 pp`) | - | - |", md)
+
 
 if __name__ == "__main__":
     unittest.main()

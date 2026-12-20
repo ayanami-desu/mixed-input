@@ -399,11 +399,15 @@ def _run_dim2b_wild_streaming(
                 static_metric = static_results.get(wild_dataset_name, {}).get(sys_label)
                 if static_metric and static_metric.kspc is not None:
                     sum_json["kspc"] = static_metric.kspc
+                    if static_metric.action_cost_schema_version is not None:
+                        sum_json["action_cost_schema_version"] = static_metric.action_cost_schema_version
             else:
                 kspc_sum_p = ctx.work_dir / f"bench_{tag}_wild_streaming_static_kspc.json"
                 _, kspc_sum = _run_bench(ctx, "static", wild_stream_path, extra, None, kspc_sum_p)
                 if kspc_sum and "kspc" in kspc_sum:
                     sum_json["kspc"] = float(kspc_sum["kspc"])
+                    if kspc_sum.get("action_cost_schema_version") is not None:
+                        sum_json["action_cost_schema_version"] = int(kspc_sum["action_cost_schema_version"])
             wild_streaming_results[sys_label] = sum_json
     return wild_streaming_results
 

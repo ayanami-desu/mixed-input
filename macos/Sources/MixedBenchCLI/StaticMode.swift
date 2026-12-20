@@ -50,6 +50,7 @@ private struct TraceReportSummary: Codable {
 
 private struct StaticModeSummary: Codable {
     let mode: String
+    let action_cost_schema_version: Int
     let total: Int
     let top1: Int
     let case_insensitive_top1: Int
@@ -87,17 +88,6 @@ private struct StaticModeSummary: Codable {
     let categories: [String: StaticCategorySummary]
 }
 
-private struct ActionCostMetrics {
-    let keystrokes: Int
-    let prefixReach7: Bool?
-    let firstPageHit: Bool
-    let reachableAt1: Bool
-    let reachableAt2: Bool
-    let reachableAt3: Bool
-    let extraActions: Int
-    let catastrophicError: Bool
-}
-
 private struct ExtendedCategoryStats {
     var firstPageHits = 0
     var reachableAt1Hits = 0
@@ -105,120 +95,6 @@ private struct ExtendedCategoryStats {
     var reachableAt3Hits = 0
     var totalExtraActions = 0
     var catastrophicErrors = 0
-}
-
-private func simulateKSPCAndActionCost(
-    rawCode: String,
-    expected: String,
-    context: TypingContext,
-    engine: any InputEngine,
-    formatter: MixedTextFormatter
-) -> ActionCostMetrics {
-    let cands63 = engine.decode(rawCode: rawCode, context: context, limit: 63, includePrefixes: true)
-    let panelExactRank = cands63.firstIndex(where: { !$0.isPartial && $0.text == expected })
-    let firstPageHit = panelExactRank.map { $0 < 7 } ?? false
-    let r1 = (panelExactRank == 0)
-    let r2 = panelExactRank.map { $0 < 2 } ?? false
-
-    var prefixRecoverable7 = firstPageHit
-    if !prefixRecoverable7 {
-        for cand in cands63.prefix(7) {
-            var trial = CompositionSession()
-            for ch in rawCode { trial.append(ch) }
-            switch trial.select(candidate: cand, formatter: formatter) {
-            case .committed(let result):
-                if result.text == expected { prefixRecoverable7 = true }
-            case .partialLocked(let locked, _):
-                if !locked.isEmpty && expected.hasPrefix(locked) { prefixRecoverable7 = true }
-            }
-            if prefixRecoverable7 { break }
-        }
-    }
-    let prefixReach7: Bool? = (rawCode.count >= 4) ? prefixRecoverable7 : nil
-    let catastrophicError = !prefixRecoverable7
-
-    if let exactIdx = panelExactRank {
-        let selKeys = (exactIdx < 7) ? 1 : (2 + (exactIdx / 7))
-        let extra = (exactIdx == 0) ? 0 : ((exactIdx < 7) ? 1 : (1 + (exactIdx / 7)))
-        return ActionCostMetrics(
-            keystrokes: rawCode.count + selKeys,
-            prefixReach7: prefixReach7,
-            firstPageHit: firstPageHit,
-            reachableAt1: r1,
-            reachableAt2: r2,
-            reachableAt3: exactIdx < 3,
-            extraActions: extra,
-            catastrophicError: catastrophicError
-        )
-    }
-
-    // Greedily select the longest matching prefix candidate step-by-step using CompositionSession.
-    var session = CompositionSession()
-    for ch in rawCode { session.append(ch) }
-    var selectionKeys = 0
-    var reachedFull = false
-    let maxSteps = rawCode.count + 2
-    var step = 0
-
-    while session.isComposing && step < maxSteps {
-        step += 1
-        let lockedPrefix = session.lockedText(formatter: formatter)
-        let stepCtx = context.appendingPrecedingText(lockedPrefix)
-        let stepCands = (step == 1)
-            ? cands63
-            : engine.decode(rawCode: session.remainingRawCode, context: stepCtx, limit: 63, includePrefixes: true)
-
-        var committedMatch: (rank: Int, session: CompositionSession)? = nil
-        var bestPartial: (consumed: Int, rank: Int, session: CompositionSession)? = nil
-
-        for (rank, cand) in stepCands.enumerated() {
-            var trial = session
-            switch trial.select(candidate: cand, formatter: formatter) {
-            case .committed(let result):
-                if result.text == expected {
-                    committedMatch = (rank, trial)
-                }
-            case .partialLocked(let locked, _):
-                if !locked.isEmpty && expected.hasPrefix(locked) {
-                    if let cur = bestPartial {
-                        if cand.consumedCodeLength > cur.consumed
-                            || (cand.consumedCodeLength == cur.consumed && rank < cur.rank) {
-                            bestPartial = (cand.consumedCodeLength, rank, trial)
-                        }
-                    } else {
-                        bestPartial = (cand.consumedCodeLength, rank, trial)
-                    }
-                }
-            }
-            if committedMatch != nil { break }
-        }
-
-        if let hit = committedMatch {
-            selectionKeys += (hit.rank < 7) ? 1 : (2 + (hit.rank / 7))
-            session = hit.session
-            reachedFull = true
-            break
-        } else if let part = bestPartial {
-            selectionKeys += (part.rank < 7) ? 1 : (2 + (part.rank / 7))
-            session = part.session
-        } else {
-            break
-        }
-    }
-
-    let keystrokes = reachedFull ? (rawCode.count + selectionKeys) : (rawCode.count + expected.count)
-    let extraActions = reachedFull ? max(2, selectionKeys) : max(4, expected.count)
-    let r3 = reachedFull && selectionKeys <= 2
-    return ActionCostMetrics(
-        keystrokes: keystrokes,
-        prefixReach7: prefixReach7,
-        firstPageHit: firstPageHit,
-        reachableAt1: r1,
-        reachableAt2: r2,
-        reachableAt3: r3,
-        extraActions: extraActions,
-        catastrophicError: catastrophicError
-    )
 }
 
 func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: String) throws {
@@ -347,7 +223,7 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
         let isPureChineseTarget = !containsASCIILetter(testCase.expected)
         let isHijackFP = isPureChineseTarget && containsASCIILetter(topText)
 
-        let actionCost = simulateKSPCAndActionCost(
+        let actionCost = StaticActionCostSimulator.simulate(
             rawCode: testCase.raw_code,
             expected: testCase.expected,
             context: ctx,
@@ -570,6 +446,7 @@ func runStaticMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
         }
         let summary = StaticModeSummary(
             mode: "static",
+            action_cost_schema_version: StaticActionCostSimulator.metricSchemaVersion,
             total: total,
             top1: exactHits,
             case_insensitive_top1: caseInsensitiveHits,

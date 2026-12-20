@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from .compare import render_comparison_markdown
 from .gates import _streaming_latency_ms
 from .models import (
+    ACTION_COST_SCHEMA_VERSION,
     GateResult,
     StaticSystemMetrics,
     contains_ascii_letter,
@@ -524,6 +525,7 @@ def build_scorecard_markdown(
         f"- Lexicon mode: `{lexicon_source}`",
         f"- Neural Engine: `{'enabled' if neural_enabled else 'disabled'}`",
         f"- Noise mode: `{noise_mode}`",
+        f"- Action-cost schema: `v{ACTION_COST_SCHEMA_VERSION}`",
         f"- Hard Red-Line Gate Status: {gate_summary}",
         "",
     ]
@@ -1146,6 +1148,7 @@ def build_json_payload(
     return {
         "generated_utc": datetime.now(timezone.utc).isoformat(),
         "profile": profile,
+        "action_cost_schema_version": ACTION_COST_SCHEMA_VERSION,
         "lexicon_bin": str(lexicon_bin_path),
         "neural_enabled": neural_enabled,
         "wild_dataset": wild_dataset_name,

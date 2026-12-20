@@ -67,11 +67,17 @@ def build_comparison(
     base_static = baseline.get("static") or {}
     curr_static = current.get("static") or {}
     action_cost_rows: List[Dict[str, Any]] = []
+    b_ac_ver = baseline.get("action_cost_schema_version")
+    c_ac_ver = current.get("action_cost_schema_version")
     for ds_name in curr_static.keys():
         b_m = _extract_primary_variant(base_static.get(ds_name))
         c_m = _extract_primary_variant(curr_static.get(ds_name))
         if not b_m or not c_m:
             continue
+        if b_ac_ver is None and b_m.get("action_cost_schema_version") is not None:
+            b_ac_ver = b_m.get("action_cost_schema_version")
+        if c_ac_ver is None and c_m.get("action_cost_schema_version") is not None:
+            c_ac_ver = c_m.get("action_cost_schema_version")
         rows.append({
             "metric": f"Dim 1 · `{ds_name}`",
             "top1": (_pct(b_m.get("top1"), b_m.get("total")), _pct(c_m.get("top1"), c_m.get("total"))),
@@ -85,7 +91,13 @@ def build_comparison(
         })
         if any(
             k in b_m and k in c_m and b_m.get(k) is not None and c_m.get(k) is not None
-            for k in ("first_page_success_rate", "mean_extra_actions", "catastrophic_error_rate")
+            for k in (
+                "first_page_success_rate",
+                "reachable_at_2",
+                "reachable_at_3",
+                "mean_extra_actions",
+                "catastrophic_error_rate",
+            )
         ):
             action_cost_rows.append({
                 "metric": f"Dim 1 · `{ds_name}`",
@@ -315,6 +327,11 @@ def build_comparison(
         "baseline": baseline_label,
         "rows": rows,
         "action_cost_rows": action_cost_rows,
+        "action_cost_schema_versions": (
+            {"baseline": b_ac_ver, "current": c_ac_ver}
+            if b_ac_ver is not None or c_ac_ver is not None
+            else None
+        ),
         "stability_rows": stability_rows,
         "regression_checks": reg_checks,
         "review_required": review_required,
@@ -372,6 +389,19 @@ def render_comparison_markdown(comparison: Optional[Dict[str, Any]]) -> List[str
         lines.extend([
             "### User Action-Cost Delta",
             "",
+        ])
+        ac_vers = comparison.get("action_cost_schema_versions")
+        if isinstance(ac_vers, dict) and ac_vers.get("baseline") != ac_vers.get("current"):
+            b_v = ac_vers.get("baseline")
+            c_v = ac_vers.get("current")
+            b_lbl = f"v{b_v}" if b_v is not None else "v1 (legacy)"
+            c_lbl = f"v{c_v}" if c_v is not None else "v1 (legacy)"
+            lines.append(
+                f"> **Note**: Action-cost metric schema changed (`{b_lbl}` → `{c_lbl}`); "
+                "action-cost deltas across schema versions are not directly comparable."
+            )
+            lines.append("")
+        lines.extend([
             "| Slice | FirstPage@7 | Reachable@2 | Reachable@3 | Mean Extra Actions | Catastrophic Err |",
             "|---|---:|---:|---:|---:|---:|",
         ])
