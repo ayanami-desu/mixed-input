@@ -119,21 +119,29 @@ enum CandidatePoolBuilder {
         let hasUserMargins = memSnap.hasUserMargins
         let hasActiveTopics = memSnap.hasActiveTopics
 
-        var proposals: [PooledCandidate] = []
-        proposals.reserveCapacity(rawBeamCands.count + fallbackFullSpan.count + userBoosts.count)
+        struct DraftProposal {
+            var panguText: String
+            let key: String
+            var segmentsHint: [DecodedSegment]?
+            let consumed: Int
+            var s1: Double?
+            var beamLexScore: Double
+            var lexLogP: Double?
+            var edits: Int
+            var origin: CandidateOrigin
+            var isUserHotword: Bool
+            var isExactUserHotword: Bool
+            var isWorkspaceSafe: Bool
+            var latticeRank: Int?
+        }
+
+        var drafts: [DraftProposal] = []
+        drafts.reserveCapacity(rawBeamCands.count + fallbackFullSpan.count + userBoosts.count)
         var indexByKey: [String: Int] = [:]
         indexByKey.reserveCapacity(rawBeamCands.count + fallbackFullSpan.count)
 
-        @inline(__always)
-        func normalizeSurface(_ rawText: String, segments: [DecodedSegment]?) -> String {
-            let pangu = formatter.applyPanguSpacing(rawText)
-            if pangu.contains(where: { $0.isASCII && $0.isLetter }) {
-                let cased = resolveCasing(pangu, segments)
-                return cased == pangu ? pangu : formatter.applyPanguSpacing(cased)
-            }
-            return pangu
-        }
-
+        // Phase 1: Pangu-normalize and semantically deduplicate by `pangu.lowercased()`,
+        // deferring casing resolution and user-signal materialization until unique slots are finalized.
         func upsert(
             rawText: String,
             segmentsHint: [DecodedSegment]?,
@@ -149,94 +157,52 @@ enum CandidatePoolBuilder {
             latticeRank: Int? = nil
         ) {
             guard !rawText.isEmpty else { return }
-            let surface = normalizeSurface(rawText, segments: segmentsHint)
-            guard !surface.isEmpty else { return }
-            let key = surface.lowercased()
+            let pangu = formatter.applyPanguSpacing(rawText)
+            guard !pangu.isEmpty else { return }
+            let key = pangu.lowercased()
 
             if let idx = indexByKey[key] {
-                var existing = proposals[idx]
-                existing.origin.formUnion(origin)
+                drafts[idx].origin.formUnion(origin)
                 if let newRank = latticeRank {
-                    existing.latticeRank = existing.latticeRank.map { min($0, newRank) } ?? newRank
+                    drafts[idx].latticeRank = drafts[idx].latticeRank.map { min($0, newRank) } ?? newRank
                 }
                 // Prefer the surface form with the higher honest decoder score when deduplicating
                 // case-equivalent proposals (preserves `PDF`/`RAM`/`DOM`/`App Store` over low-score lowercase).
                 if let newS1 = s1,
-                   existing.s1 == nil || edits < existing.edits || (edits == existing.edits && newS1 > existing.s1!) {
-                    existing.text = surface
-                    existing.s1 = newS1
-                    existing.beamLexScore = max(existing.beamLexScore, beamLexScore)
+                   drafts[idx].s1 == nil || edits < drafts[idx].edits || (edits == drafts[idx].edits && newS1 > drafts[idx].s1!) {
+                    drafts[idx].panguText = pangu
+                    drafts[idx].segmentsHint = segmentsHint
+                    drafts[idx].s1 = newS1
+                    drafts[idx].beamLexScore = max(drafts[idx].beamLexScore, beamLexScore)
                 }
-                if edits < existing.edits {
-                    existing.edits = edits
+                if edits < drafts[idx].edits {
+                    drafts[idx].edits = edits
                 }
                 if let newLex = lexLogP {
-                    existing.lexLogP = max(existing.lexLogP ?? -1e9, newLex)
+                    drafts[idx].lexLogP = max(drafts[idx].lexLogP ?? -1e9, newLex)
                 }
-                if isUserHotword || isExactUserHotword || isWorkspaceSafe {
-                    existing.user = CandidateUserSignals(
-                        margin: existing.user.margin,
-                        topicCache: existing.user.topicCache,
-                        freqCount: existing.user.freqCount,
-                        forgotten: existing.user.forgotten,
-                        isUserHotword: existing.user.isUserHotword || isUserHotword,
-                        isExactUserHotword: existing.user.isExactUserHotword || isExactUserHotword,
-                        isWorkspaceSafe: existing.user.isWorkspaceSafe || isWorkspaceSafe
-                    )
-                }
-                proposals[idx] = existing
+                if isUserHotword { drafts[idx].isUserHotword = true }
+                if isExactUserHotword { drafts[idx].isExactUserHotword = true }
+                if isWorkspaceSafe { drafts[idx].isWorkspaceSafe = true }
                 return
             }
 
-            let segs = segmentsHint ?? NeuralEngine.buildSegments(text: surface, rawCode: rawCode)
-            let stats = PooledCandidate.structuralStats(of: surface)
-            let unknownEn = stats.hasEn ? hasUnknownEn(surface) : false
-
-            let forgotten = hasForgotten && memSnap.isForgotten(rawCode: rawLower, text: surface)
-            // Exact full-span `rawCode` margin only (no sub-segment inheritance that could let
-            // high-frequency 2-char tails hijack longer whole words).
-            let margin = (!forgotten && edits == 0 && hasUserMargins)
-                ? memSnap.contextMarginBonus(
-                    rawCode: rawLower,
-                    text: surface,
-                    precedingText: context.precedingText,
-                    appPrior: context.appPrior
-                )
-                : 0.0
-            let topic = (!forgotten && edits == 0 && hasActiveTopics) ? memSnap.cacheBonus(forCandidateText: surface, segments: segs) : 0.0
-            let freq = (!forgotten && edits == 0 ? userBoosts[surface]?.count : nil) ?? 0
-
-            let userSignals = CandidateUserSignals(
-                margin: margin,
-                topicCache: topic,
-                freqCount: max(0, freq),
-                forgotten: forgotten,
-                isUserHotword: isUserHotword,
-                isExactUserHotword: isExactUserHotword,
-                isWorkspaceSafe: isWorkspaceSafe
-            )
-
-            let proposal = PooledCandidate(
-                text: surface,
+            indexByKey[key] = drafts.count
+            drafts.append(DraftProposal(
+                panguText: pangu,
                 key: key,
-                segments: segs,
+                segmentsHint: segmentsHint,
                 consumed: consumed,
                 s1: s1,
-                s2: nil,
                 beamLexScore: beamLexScore,
                 lexLogP: lexLogP,
                 edits: edits,
                 origin: origin,
-                user: userSignals,
-                hasEn: stats.hasEn,
-                hasUnknownEn: unknownEn,
-                cnRatio: stats.cnRatio,
-                nSwitches: stats.nSwitches,
-                nSpaces: stats.nSpaces,
+                isUserHotword: isUserHotword,
+                isExactUserHotword: isExactUserHotword,
+                isWorkspaceSafe: isWorkspaceSafe,
                 latticeRank: latticeRank
-            )
-            indexByKey[key] = proposals.count
-            proposals.append(proposal)
+            ))
         }
 
         // 1. Neural beam candidates (clean first, then 1-edit sub-beam).
@@ -318,12 +284,75 @@ enum CandidatePoolBuilder {
             )
         }
 
-        // 4. Fill honest Stage-1 scores via lattice forced alignment for every proposal missing `s1`.
-        for i in proposals.indices where proposals[i].s1 == nil {
-            if let aligned = alignWithLattice(proposals[i].text) {
-                proposals[i].s1 = aligned.score
-                proposals[i].beamLexScore = aligned.lexScore
+        // Phase 2: Materialize each unique semantic slot with single-pass casing resolution,
+        // structural stats, user memory signals, and lattice forced alignment for missing `s1`.
+        var proposals: [PooledCandidate] = []
+        proposals.reserveCapacity(drafts.count)
+
+        for draft in drafts {
+            let surface: String
+            if draft.panguText.contains(where: { $0.isASCII && $0.isLetter }) {
+                let cased = resolveCasing(draft.panguText, draft.segmentsHint)
+                surface = (cased == draft.panguText) ? draft.panguText : formatter.applyPanguSpacing(cased)
+            } else {
+                surface = draft.panguText
             }
+            guard !surface.isEmpty else { continue }
+
+            let segs = draft.segmentsHint ?? NeuralEngine.buildSegments(text: surface, rawCode: rawCode)
+            let stats = PooledCandidate.structuralStats(of: surface)
+            let unknownEn = stats.hasEn ? hasUnknownEn(surface) : false
+
+            let forgotten = hasForgotten && memSnap.isForgotten(rawCode: rawLower, text: surface)
+            // Exact full-span `rawCode` margin only (no sub-segment inheritance that could let
+            // high-frequency 2-char tails hijack longer whole words).
+            let margin = (!forgotten && draft.edits == 0 && hasUserMargins)
+                ? memSnap.contextMarginBonus(
+                    rawCode: rawLower,
+                    text: surface,
+                    precedingText: context.precedingText,
+                    appPrior: context.appPrior
+                )
+                : 0.0
+            let topic = (!forgotten && draft.edits == 0 && hasActiveTopics) ? memSnap.cacheBonus(forCandidateText: surface, segments: segs) : 0.0
+            let freq = (!forgotten && draft.edits == 0 ? userBoosts[surface]?.count : nil) ?? 0
+
+            let userSignals = CandidateUserSignals(
+                margin: margin,
+                topicCache: topic,
+                freqCount: max(0, freq),
+                forgotten: forgotten,
+                isUserHotword: draft.isUserHotword,
+                isExactUserHotword: draft.isExactUserHotword,
+                isWorkspaceSafe: draft.isWorkspaceSafe
+            )
+
+            var finalS1 = draft.s1
+            var finalBeamLexScore = draft.beamLexScore
+            if finalS1 == nil, let aligned = alignWithLattice(surface) {
+                finalS1 = aligned.score
+                finalBeamLexScore = aligned.lexScore
+            }
+
+            proposals.append(PooledCandidate(
+                text: surface,
+                key: draft.key,
+                segments: segs,
+                consumed: draft.consumed,
+                s1: finalS1,
+                s2: nil,
+                beamLexScore: finalBeamLexScore,
+                lexLogP: draft.lexLogP,
+                edits: draft.edits,
+                origin: draft.origin,
+                user: userSignals,
+                hasEn: stats.hasEn,
+                hasUnknownEn: unknownEn,
+                cnRatio: stats.cnRatio,
+                nSwitches: stats.nSwitches,
+                nSpaces: stats.nSpaces,
+                latticeRank: draft.latticeRank
+            ))
         }
 
         return proposals

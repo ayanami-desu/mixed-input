@@ -231,4 +231,323 @@ final class MmapNeuralAssetsTests: XCTestCase {
             XCTAssertGreaterThan(checkedPhrases, 1000)
         }
     }
+
+    private func buildSyntheticMultiStageTokenizerJSON() throws -> Data {
+        var bs: [Int] = []
+        bs.append(contentsOf: 33...126)
+        bs.append(contentsOf: 161...172)
+        bs.append(contentsOf: 174...255)
+        var cs = bs
+        var n = 0
+        let present = Set(bs)
+        for b in 0..<256 {
+            if !present.contains(b) {
+                bs.append(b)
+                cs.append(256 + n)
+                n += 1
+            }
+        }
+        var byteToStr = Array(repeating: "", count: 256)
+        for (b, c) in zip(bs, cs) {
+            if let scalar = UnicodeScalar(c) {
+                byteToStr[b] = String(scalar)
+            }
+        }
+
+        var vocab: [String: Int] = [:]
+        var nextID = 10
+        for b in 0..<256 {
+            vocab[byteToStr[b]] = nextID
+            nextID += 1
+        }
+
+        var merges: [[String]] = []
+        func addMergeChain(_ text: String) {
+            let syms = text.utf8.map { byteToStr[Int($0)] }
+            guard syms.count >= 2 else { return }
+            var cur = syms[0]
+            for i in 1..<syms.count {
+                let rhs = syms[i]
+                let merged = cur + rhs
+                if vocab[merged] == nil {
+                    vocab[merged] = nextID
+                    nextID += 1
+                }
+                merges.append([cur, rhs])
+                cur = merged
+            }
+        }
+
+        for word in [
+            "testing", "test", "ing", "cache", "cached", "memory", "world",
+            "'re", "'ve", "'ll", "'t", "  ", "123", "456",
+            "你", "好", "世", "界", "测", "试", "系", "统", "缓", "存", "上", "文",
+        ] {
+            addMergeChain(word)
+        }
+
+        let payload: [String: Any] = [
+            "added_tokens": [
+                ["id": 1, "content": "<｜hy_begin▁of▁sentence｜>"],
+                ["id": 2, "content": "<｜hy_▁pad▁｜>"],
+            ],
+            "pre_tokenizer": [
+                "type": "Sequence",
+                "pretokenizers": [
+                    [
+                        "type": "Split",
+                        "pattern": [
+                            "Regex": "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+"
+                        ],
+                        "behavior": "Isolated",
+                        "invert": false,
+                    ],
+                    [
+                        "type": "Split",
+                        "pattern": [
+                            "Regex": "\\p{Han}"
+                        ],
+                        "behavior": "Isolated",
+                        "invert": false,
+                    ],
+                ],
+            ],
+            "model": [
+                "vocab": vocab,
+                "merges": merges,
+            ],
+        ]
+        return try JSONSerialization.data(withJSONObject: payload, options: [])
+    }
+
+    private func makeMixedContext(targetChars: Int, suffix: String = "") -> String {
+        guard targetChars > 0 else { return "" }
+        let unit = "我在测试 MixedInput 2026 系统的 Prefix KV-Cache，we're verifying 123456 cache hits & boundary merges. "
+        var out = ""
+        while out.count < targetChars {
+            out.append(unit)
+        }
+        let prefixLen = max(0, targetChars - suffix.count)
+        return String(out.prefix(prefixLen)) + suffix
+    }
+
+    func testPreparedContextIncrementalEncodingSyntheticParity() throws {
+        let dir = try makeTempDir("mxbpe-prepared-parity")
+        let cacheDir = dir.appendingPathComponent("cache", isDirectory: true)
+        let tokURL = dir.appendingPathComponent("rescorer_tokenizer.json")
+        try buildSyntheticMultiStageTokenizerJSON().write(to: tokURL)
+
+        let tok = try XCTUnwrap(ByteLevelBPETokenizer(url: tokURL, cacheDirectory: cacheDir))
+
+        let pureCJK = String(repeating: "测试系统缓存上文", count: 6) // 48 chars, single stage-0 piece (<= 2 fallback)
+        let contexts: [String] = [
+            "",
+            pureCJK,
+            "we'",
+            "hello   ",
+            "test",
+            "num 12",
+            makeMixedContext(targetChars: 48, suffix: "   "),
+            makeMixedContext(targetChars: 48, suffix: "we'"),
+            makeMixedContext(targetChars: 48, suffix: "test"),
+            makeMixedContext(targetChars: 192, suffix: "   "),
+            makeMixedContext(targetChars: 192, suffix: "don'"),
+            makeMixedContext(targetChars: 192, suffix: "cache"),
+            makeMixedContext(targetChars: 192, suffix: " 12"),
+            makeMixedContext(targetChars: 384, suffix: "   "),
+            makeMixedContext(targetChars: 384, suffix: "test"),
+            makeMixedContext(targetChars: 384, suffix: "\n上文"),
+        ]
+
+        let candidates: [String] = [
+            "",
+            "ing",
+            "re",
+            "t",
+            "d",
+            "34",
+            " world",
+            "   memory cache 没释放",
+            "测试系统",
+            "\n换行测试",
+        ]
+
+        // Pure continuous CJK has <= 2 stage-0 pieces and must safely fall back with empty stablePrefixIDs.
+        let preparedCJK = tok.prepareContext(for: pureCJK)
+        XCTAssertTrue(preparedCJK.stablePrefixIDs.isEmpty)
+        XCTAssertEqual(preparedCJK.boundaryTail, pureCJK)
+        XCTAssertEqual(preparedCJK.fullTokenIDs, tok.encode(pureCJK))
+
+        // Multi-piece 192-char context must freeze a non-empty stable prefix and keep a short boundary tail.
+        let sample192 = makeMixedContext(targetChars: 192, suffix: "   ")
+        let prepared192 = tok.prepareContext(for: sample192)
+        XCTAssertFalse(prepared192.stablePrefixIDs.isEmpty)
+        XCTAssertLessThan(prepared192.boundaryTail.count, sample192.count)
+
+        for ctx in contexts {
+            let prepared = tok.prepareContext(for: ctx)
+            XCTAssertEqual(prepared.fullTokenIDs, tok.encode(ctx), "fullTokenIDs mismatch for ctx len=\(ctx.count)")
+
+            for cand in candidates {
+                let expected = tok.encode(ctx + cand)
+                let actual = tok.encode(candidate: cand, appendingTo: prepared)
+                XCTAssertEqual(
+                    actual,
+                    expected,
+                    "Incremental encode mismatch for ctx len=\(ctx.count), cand='\(cand)'"
+                )
+
+                let dropCounts = [
+                    0,
+                    1,
+                    prepared.stablePrefixIDs.count,
+                    prepared.stablePrefixIDs.count + 1,
+                    expected.count + 5,
+                ]
+                for drop in dropCounts {
+                    let expectedDropped = drop >= expected.count ? [] : Array(expected.dropFirst(drop))
+                    let actualDropped = tok.encode(
+                        candidate: cand,
+                        appendingTo: prepared,
+                        dropLeadingCount: drop
+                    )
+                    XCTAssertEqual(
+                        actualDropped,
+                        expectedDropped,
+                        "dropLeadingCount=\(drop) mismatch for ctx len=\(ctx.count), cand='\(cand)'"
+                    )
+                }
+            }
+        }
+    }
+
+    func testLiveProductionTokenizerPreparedContextParity() throws {
+        let liveTokURL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/MixedInput/models/neural/rescorer_tokenizer.json")
+        guard FileManager.default.fileExists(atPath: liveTokURL.path) else {
+            throw XCTSkip("Live rescorer_tokenizer.json not installed")
+        }
+
+        let tok = try XCTUnwrap(ByteLevelBPETokenizer(url: liveTokURL))
+        let contexts: [String] = [
+            "",
+            String(repeating: "今天天气不错", count: 8), // 48 chars pure CJK
+            makeMixedContext(targetChars: 48, suffix: "   "),
+            makeMixedContext(targetChars: 192, suffix: "we'"),
+            makeMixedContext(targetChars: 192, suffix: "cache"),
+            makeMixedContext(targetChars: 384, suffix: " 12"),
+            makeMixedContext(targetChars: 384, suffix: "   "),
+        ]
+        let candidates: [String] = [
+            "",
+            "re",
+            "d",
+            "345",
+            " memory cache 没释放",
+            "美食坊",
+            "把告警推到 Slack 频道",
+            "\n继续测试",
+        ]
+
+        for ctx in contexts {
+            let prepared = tok.prepareContext(for: ctx)
+            XCTAssertEqual(prepared.fullTokenIDs, tok.encode(ctx))
+            for cand in candidates {
+                let expected = tok.encode(ctx + cand)
+                let actual = tok.encode(candidate: cand, appendingTo: prepared)
+                XCTAssertEqual(actual, expected, "Live tokenizer mismatch for ctx len=\(ctx.count), cand='\(cand)'")
+
+                if expected.count > 4 {
+                    let drop = min(expected.count - 1, max(1, prepared.stablePrefixIDs.count))
+                    XCTAssertEqual(
+                        tok.encode(candidate: cand, appendingTo: prepared, dropLeadingCount: drop),
+                        Array(expected.dropFirst(drop))
+                    )
+                }
+            }
+        }
+    }
+
+    func testPreparedContextEncodingBenchmarkAndLockReduction() throws {
+        let dir = try makeTempDir("mxbpe-prepared-bench")
+        let cacheDir = dir.appendingPathComponent("cache", isDirectory: true)
+        let tokURL = dir.appendingPathComponent("rescorer_tokenizer.json")
+        try buildSyntheticMultiStageTokenizerJSON().write(to: tokURL)
+
+        let candidates: [String] = [
+            "memory cache 没释放",
+            "memory cache 美食坊",
+            "testing boundary merge",
+            "cached prefix tokens",
+            "系统缓存命中率",
+            "上文预分词前缀",
+            "123456 benchmark",
+            "world 2026",
+        ]
+
+        for ctxLen in [192, 384] {
+            let ctx = makeMixedContext(targetChars: ctxLen, suffix: "test")
+            let iterations = 20
+
+            // Baseline: full encode(ctx + cand) on each candidate with a fresh context per iteration.
+            let baselineTok = try XCTUnwrap(ByteLevelBPETokenizer(url: tokURL, cacheDirectory: cacheDir))
+            // Warm pieceCache so we measure steady-state keystroke hot path.
+            for cand in candidates {
+                _ = baselineTok.encode(ctx + cand)
+            }
+            let baseLocksBefore = baselineTok.cacheLockAcquisitionCount
+            let baseStart = DispatchTime.now().uptimeNanoseconds
+            var baselineSample: [[Int32]] = []
+            for iter in 0..<iterations {
+                let iterCtx = "\(iter) " + String(ctx.dropFirst(2))
+                var batch: [[Int32]] = []
+                batch.reserveCapacity(candidates.count)
+                for cand in candidates {
+                    batch.append(baselineTok.encode(iterCtx + cand))
+                }
+                if iter == iterations - 1 {
+                    baselineSample = batch
+                }
+            }
+            let baseElapsedUs = Double(DispatchTime.now().uptimeNanoseconds &- baseStart) / 1_000.0
+            let baseLocksDelta = baselineTok.cacheLockAcquisitionCount - baseLocksBefore
+
+            // Optimized: prepareContext once per context, then encode(candidate:appendingTo:) per candidate.
+            let optTok = try XCTUnwrap(ByteLevelBPETokenizer(url: tokURL, cacheDirectory: cacheDir))
+            let warmPrepared = optTok.prepareContext(for: ctx)
+            for cand in candidates {
+                _ = optTok.encode(candidate: cand, appendingTo: warmPrepared)
+            }
+            let optLocksBefore = optTok.cacheLockAcquisitionCount
+            let optStart = DispatchTime.now().uptimeNanoseconds
+            var optSample: [[Int32]] = []
+            for iter in 0..<iterations {
+                let iterCtx = "\(iter) " + String(ctx.dropFirst(2))
+                let prepared = optTok.prepareContext(for: iterCtx)
+                var batch: [[Int32]] = []
+                batch.reserveCapacity(candidates.count)
+                for cand in candidates {
+                    batch.append(optTok.encode(candidate: cand, appendingTo: prepared))
+                }
+                if iter == iterations - 1 {
+                    optSample = batch
+                }
+            }
+            let optElapsedUs = Double(DispatchTime.now().uptimeNanoseconds &- optStart) / 1_000.0
+            let optLocksDelta = optTok.cacheLockAcquisitionCount - optLocksBefore
+
+            XCTAssertEqual(optSample, baselineSample, "Benchmark parity mismatch for ctxLen=\(ctxLen)")
+            XCTAssertLessThan(
+                optLocksDelta,
+                baseLocksDelta,
+                "PreparedContext incremental encoding must acquire cacheLock fewer times than full encode (ctxLen=\(ctxLen))"
+            )
+
+            print(
+                "[Bench ctx=\(ctxLen), 8 cands x \(iterations)] " +
+                "full=\(String(format: "%.1f", baseElapsedUs))us (locks=\(baseLocksDelta)) " +
+                "vs prepared=\(String(format: "%.1f", optElapsedUs))us (locks=\(optLocksDelta))"
+            )
+        }
+    }
 }

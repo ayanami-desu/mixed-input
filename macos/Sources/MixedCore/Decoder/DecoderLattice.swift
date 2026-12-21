@@ -11,12 +11,16 @@ final class DecoderLattice: @unchecked Sendable {
     static let lexPhWeight: Double = 0.45
     static let tailJianpinPenalty: Double = -0.45
 
+    private enum CnDeltaBacking {
+        case strided(NeuralEngine.StridedCnDeltaView)
+        case denseFP16([Float16], vocabSize: Int)
+        case denseFP32([Float32], vocabSize: Int)
+    }
+
     let lowerBytes: [UInt8]
     let modeBuf: [Float32]
     let spaceBuf: [Float32]
-    let cnIsFP16: Bool
-    let cnFP16Buf: [Float16]
-    let cnFP32Buf: [Float32]
+    private let cnDeltaBacking: CnDeltaBacking
     let vocabSize: Int
 
     private let tokToID: [Character: Int32]
@@ -27,6 +31,36 @@ final class DecoderLattice: @unchecked Sendable {
     private let decoderLexicon: MmapDecoderLexicon?
     private let defaultBgLP: Double
     let usesConditionalEnSpaceHead: Bool
+
+    init(
+        lowerBytes: [UInt8],
+        modeBuf: [Float32],
+        spaceBuf: [Float32],
+        cnDeltaView: NeuralEngine.StridedCnDeltaView,
+        vocabSize: Int,
+        tokToID: [Character: Int32],
+        idToFirstScalar: [UInt32],
+        spToIDsByKey: [UInt16: [Int]],
+        initToIDs: [UInt8: [Int]],
+        softNeighborsByKey: [UInt16: [NeuralEngine.SoftNeighborEntry]],
+        decoderLexicon: MmapDecoderLexicon?,
+        defaultBgLP: Double,
+        usesConditionalEnSpaceHead: Bool = false
+    ) {
+        self.lowerBytes = lowerBytes
+        self.modeBuf = modeBuf
+        self.spaceBuf = spaceBuf
+        self.cnDeltaBacking = .strided(cnDeltaView)
+        self.vocabSize = vocabSize
+        self.tokToID = tokToID
+        self.idToFirstScalar = idToFirstScalar
+        self.spToIDsByKey = spToIDsByKey
+        self.initToIDs = initToIDs
+        self.softNeighborsByKey = softNeighborsByKey
+        self.decoderLexicon = decoderLexicon
+        self.defaultBgLP = defaultBgLP
+        self.usesConditionalEnSpaceHead = usesConditionalEnSpaceHead
+    }
 
     init(
         lowerBytes: [UInt8],
@@ -48,9 +82,9 @@ final class DecoderLattice: @unchecked Sendable {
         self.lowerBytes = lowerBytes
         self.modeBuf = modeBuf
         self.spaceBuf = spaceBuf
-        self.cnIsFP16 = cnIsFP16
-        self.cnFP16Buf = cnFP16Buf
-        self.cnFP32Buf = cnFP32Buf
+        self.cnDeltaBacking = cnIsFP16
+            ? .denseFP16(cnFP16Buf, vocabSize: vocabSize)
+            : .denseFP32(cnFP32Buf, vocabSize: vocabSize)
         self.vocabSize = vocabSize
         self.tokToID = tokToID
         self.idToFirstScalar = idToFirstScalar
@@ -64,8 +98,14 @@ final class DecoderLattice: @unchecked Sendable {
 
     @inline(__always)
     func cnDelta(_ t: Int, _ tid: Int) -> Double {
-        let idx = t * vocabSize + tid
-        return cnIsFP16 ? Double(cnFP16Buf[idx]) : Double(cnFP32Buf[idx])
+        switch cnDeltaBacking {
+        case .strided(let view):
+            return view.withUnsafeReader { reader in reader(t, tid) } ?? 0.0
+        case .denseFP16(let buf, let stride):
+            return Double(buf[t * stride + tid])
+        case .denseFP32(let buf, let stride):
+            return Double(buf[t * stride + tid])
+        }
     }
 
     @inline(__always)
@@ -87,6 +127,27 @@ final class DecoderLattice: @unchecked Sendable {
     }
 
     private func score(_ text: String, flexiblePanguAndCasing: Bool) -> (score: Double, lexScore: Double)? {
+        switch cnDeltaBacking {
+        case .strided(let view):
+            return view.withUnsafeReader { cnDelta in
+                score(text, flexiblePanguAndCasing: flexiblePanguAndCasing, cnDelta: cnDelta)
+            } ?? nil
+        case .denseFP16(let buf, let stride):
+            return score(text, flexiblePanguAndCasing: flexiblePanguAndCasing) { t, tid in
+                Double(buf[t * stride + tid])
+            }
+        case .denseFP32(let buf, let stride):
+            return score(text, flexiblePanguAndCasing: flexiblePanguAndCasing) { t, tid in
+                Double(buf[t * stride + tid])
+            }
+        }
+    }
+
+    private func score(
+        _ text: String,
+        flexiblePanguAndCasing: Bool,
+        cnDelta: (Int, Int) -> Double
+    ) -> (score: Double, lexScore: Double)? {
         let L = lowerBytes.count
         guard L > 0, !text.isEmpty else { return nil }
 
@@ -154,7 +215,7 @@ final class DecoderLattice: @unchecked Sendable {
             guard t < L else { return nil }
 
             if MixedTextFormatter.isCJK(ch) {
-                guard let rawTid = tokToID[ch], rawTid > 0 else { return nil }
+                guard let rawTid = tokToID[ch], rawTid > 0, Int(rawTid) < vocabSize else { return nil }
                 let tid = Int(rawTid)
                 guard let (spFlag, spLP) = stepSpaceLP(at: t, nextScript: 1, currentByte: lowerBytes[t]) else { return nil }
                 if spFlag == 1 && lastScript == 1 && !flexiblePanguAndCasing {

@@ -104,7 +104,12 @@ extension NeuralEngine {
             fbGroup.leave()
         }
 
-        let (rawBeamCands, lattice) = runDecoderAndFSAWithLattice(rawCode: rawCode, context: context.precedingText, beamSize: 20, timings: timings)
+        var lattice: DecoderLattice?
+        let rawBeamCands: [FsaCandidate] = {
+            let res = runDecoderAndFSAWithLattice(rawCode: rawCode, context: context.precedingText, beamSize: 20, timings: timings)
+            lattice = res.lattice
+            return res.candidates
+        }()
         let tWait0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
         fbGroup.wait()
         if let timings { timings.pointee.fallbackWaitNs = DispatchTime.now().uptimeNanoseconds &- tWait0 }
@@ -127,6 +132,13 @@ extension NeuralEngine {
         let tCollect0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
         let memSnap = userMemory.snapshot()
         let rawLower = rawCode.lowercased()
+        let casingContext = CanonicalCasingResolver.ResolveContext(
+            rawCode: rawCode,
+            rawLower: rawLower,
+            lexicon: fallback.lexicon,
+            mmapLexicon: fallback.mmapLexicon,
+            userMemory: memSnap
+        )
         var unknownEnCache: [String: Bool] = [:]
         @inline(__always)
         func cachedHasUnknownEn(_ text: String) -> Bool {
@@ -144,20 +156,14 @@ extension NeuralEngine {
             context: context,
             memSnap: memSnap,
             formatter: fallback.decoder.formatter,
-            resolveCasing: { [fallback] text, segs in
-                CanonicalCasingResolver.resolve(
-                    text: text,
-                    rawCode: rawCode,
-                    lexicon: fallback.lexicon,
-                    mmapLexicon: fallback.mmapLexicon,
-                    userMemory: memSnap,
-                    segments: segs
-                )
+            resolveCasing: { text, segs in
+                casingContext.resolve(text: text, segments: segs)
             },
             isMalformedEn: { [self] text in hasMalformedEnglishCasing(text, rawCode: rawCode) },
             hasUnknownEn: cachedHasUnknownEn,
             alignWithLattice: { text in lattice?.scoreAligned(text) }
         )
+        lattice = nil
 
         guard !proposals.isEmpty else {
             return decodeViaFallback(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes, timings: nil, trace: trace, stageLabel: "lexiconFallback")

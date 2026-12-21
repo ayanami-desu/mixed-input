@@ -146,6 +146,7 @@ extension NeuralEngine {
         let tAne0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
         let rawChars = Array(rawCode.prefix(Self.maxKeys))
         let L = rawChars.count
+        guard L > 0 else { return ([], nil) }
         let bucket = selectDecoderBucket(forKeyCount: L)
         let maxCtx = bucket.maxCtx
         let maxKeys = bucket.maxKeys
@@ -196,7 +197,7 @@ extension NeuralEngine {
             }
         }
 
-        let copied: (modeBuf: [Float32], spaceBuf: [Float32], cnIsFP16: Bool, cnFP16Buf: [Float16], cnFP32Buf: [Float32])? = autoreleasepool {
+        let predicted: (modeBuf: [Float32], spaceBuf: [Float32], out: any MLFeatureProvider, cnArr: MLMultiArray)? = autoreleasepool {
             guard let out = try? bucket.model.prediction(from: bucket.inputProvider),
                   let modeArr = out.featureValue(for: "mode_logp")?.multiArrayValue,
                   let spaceArr = out.featureValue(for: "space_logp")?.multiArrayValue,
@@ -205,59 +206,43 @@ extension NeuralEngine {
                   let spaceBuf = Self.copyActiveFloat32Tensor(spaceArr, rows: L, cols: 2) else {
                 return nil
             }
-
-            // Copy only active [L, ...] slices respecting CoreML strides and immediately release IOSurface buffers
-            let cnIsFP16 = (cnArr.dataType == .float16)
-            if cnIsFP16 {
-                guard let cnFP16Buf = Self.copyActiveFloat16Tensor(cnArr, rows: L, cols: vocabSize) else {
-                    return nil
-                }
-                return (modeBuf, spaceBuf, true, cnFP16Buf, [])
-            } else {
-                guard let cnFP32Buf = Self.copyActiveFloat32Tensor(cnArr, rows: L, cols: vocabSize) else {
-                    return nil
-                }
-                return (modeBuf, spaceBuf, false, [], cnFP32Buf)
-            }
+            return (modeBuf, spaceBuf, out, cnArr)
         }
         predictLock.unlock()
         if let timings {
             timings.pointee.stage1AneNs = DispatchTime.now().uptimeNanoseconds &- tAne0
         }
 
-        guard let copied else { return ([], nil) }
-        let modeBuf = copied.modeBuf
-        let spaceBuf = copied.spaceBuf
-        let cnIsFP16 = copied.cnIsFP16
-        let cnFP16Buf = copied.cnFP16Buf
-        let cnFP32Buf = copied.cnFP32Buf
-
-        @inline(__always)
-        func cnDelta(_ t: Int, _ tid: Int) -> Double {
-            let idx = t * vocabSize + tid
-            return cnIsFP16 ? Double(cnFP16Buf[idx]) : Double(cnFP32Buf[idx])
+        guard let predicted,
+              let cnView = StridedCnDeltaView(array: predicted.cnArr, owner: predicted.out, rows: L, cols: vocabSize) else {
+            return ([], nil)
         }
+        let modeBuf = predicted.modeBuf
+        let spaceBuf = predicted.spaceBuf
 
         let tBeam0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
-        let out = fsaBeamDecode(
-            lowerBytes: lowerBytes,
-            shiftFlags: shiftFlags,
-            modeBuf: modeBuf,
-            spaceBuf: spaceBuf,
-            cnDelta: cnDelta,
-            beamSize: beamSize
-        )
+        let decoded: [FsaCandidate]? = autoreleasepool {
+            cnView.withUnsafeReader { cnDelta in
+                fsaBeamDecode(
+                    lowerBytes: lowerBytes,
+                    shiftFlags: shiftFlags,
+                    modeBuf: modeBuf,
+                    spaceBuf: spaceBuf,
+                    cnDelta: cnDelta,
+                    beamSize: beamSize
+                )
+            }
+        }
         if let timings {
             timings.pointee.stage1BeamNs = DispatchTime.now().uptimeNanoseconds &- tBeam0
             timings.pointee.dpNs = timings.pointee.stage1AneNs &+ timings.pointee.stage1BeamNs
         }
+        guard let out = decoded else { return ([], nil) }
         let lattice = DecoderLattice(
             lowerBytes: lowerBytes,
             modeBuf: modeBuf,
             spaceBuf: spaceBuf,
-            cnIsFP16: cnIsFP16,
-            cnFP16Buf: cnFP16Buf,
-            cnFP32Buf: cnFP32Buf,
+            cnDeltaView: cnView,
             vocabSize: vocabSize,
             tokToID: tokToID,
             idToFirstScalar: idToFirstScalar,

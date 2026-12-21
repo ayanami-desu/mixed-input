@@ -76,15 +76,59 @@ extension WordLatticeDecoder {
         }
     }
 
+    private struct ScorePair {
+        var best0: Double
+        var best1: Double
+
+        @inline(__always)
+        mutating func update(_ cand0: Double, _ cand1: Double) {
+            if cand0 > best0 { best0 = cand0 }
+            if cand1 > best1 { best1 = cand1 }
+        }
+
+        @inline(__always)
+        mutating func mergeWithOffset(_ other: ScorePair, offset: Double, validThreshold: Double) {
+            if other.best0 > validThreshold {
+                let cand0 = offset + other.best0
+                if cand0 > best0 { best0 = cand0 }
+            }
+            if other.best1 > validThreshold {
+                let cand1 = offset + other.best1
+                if cand1 > best1 { best1 = cand1 }
+            }
+        }
+    }
+
+    private struct CjkFirstCharGroup {
+        let firstCjkID: UInt16
+        var scores: ScorePair
+    }
+
     /// Exact First-Order Markov Backward Viterbi (`h0` = 0 fuzzy remaining, `h1` = <=1 fuzzy remaining).
+    ///
+    /// Pre-reduces each position's outgoing edges in O(|E_pos|) by transition equivalence class and
+    /// unique `firstCjkID`, lowering per-position complexity from O(|S_pos| × |E_pos|) to
+    /// O(|E_pos| + |S_pos| × |U_pos|) (or O(|E_pos| + |S_pos|) when bigrams are inactive).
     func computeBackwardHeuristics(graph: LatticeGraph) -> BackwardHeuristics {
         let L = graph.length
         let negInf = -1e18
+        let validThreshold = negInf * 0.5
+        let negPair = ScorePair(best0: negInf, best1: negInf)
+
         var h0: [[Double]] = graph.incomingStateLists.map { Array(repeating: negInf, count: $0.count) }
         var h1: [[Double]] = graph.incomingStateLists.map { Array(repeating: negInf, count: $0.count) }
         for i in 0..<h0[L].count {
             h0[L][i] = 0.0
             h1[L][i] = 0.0
+        }
+
+        let hasBigram = (config.bigramWeight != 0.0 && decoderLexicon != nil)
+        let switchPenalty = config.scriptSwitchPenalty
+        var cjkGroups: [CjkFirstCharGroup] = []
+        var cjkGroupIndex: [UInt16: Int] = [:]
+        if hasBigram {
+            cjkGroups.reserveCapacity(32)
+            cjkGroupIndex.reserveCapacity(32)
         }
 
         for pos in stride(from: L - 1, through: 0, by: -1) {
@@ -95,36 +139,125 @@ extension WordLatticeDecoder {
             let eStart = graph.outgoingStart[pos]
             let eEnd = eStart + eCount
 
-            for sIdx in 0..<statesAtPos.count {
-                let stateKey = statesAtPos[sIdx]
-                var best0 = negInf
-                var best1 = negInf
-                for eIdx in eStart..<eEnd {
-                    let edge = graph.allEdges[eIdx]
-                    let nxtPos = edge.end
-                    let nxtStateIdx = Int(edge.endStateIdx)
-                    let step = transitionScore(from: stateKey, isAtStart: pos == 0, to: edge) + edge.edgeScore
-                    if !edge.isFuzzy {
-                        let rem0 = h0[nxtPos][nxtStateIdx]
-                        if rem0 > negInf * 0.5 {
-                            let cand0 = step + rem0
-                            if cand0 > best0 { best0 = cand0 }
-                        }
-                        let rem1 = h1[nxtPos][nxtStateIdx]
-                        if rem1 > negInf * 0.5 {
-                            let cand1 = step + rem1
-                            if cand1 > best1 { best1 = cand1 }
-                        }
-                    } else {
-                        let rem0 = h0[nxtPos][nxtStateIdx]
-                        if rem0 > negInf * 0.5 {
-                            let cand1 = step + rem0
-                            if cand1 > best1 { best1 = cand1 }
-                        }
+            if hasBigram {
+                cjkGroups.removeAll(keepingCapacity: true)
+                cjkGroupIndex.removeAll(keepingCapacity: true)
+            }
+
+            var allBest = negPair
+            var allNonEnBest = negPair
+            var allEnOrLiteralBest = negPair
+            var allEnBest = negPair
+            var allNonEnOrLiteralBest = negPair
+            var noCjkEnBest = negPair
+            var noCjkOtherBest = negPair
+            var cjkAllBest = negPair
+
+            // Pass 1: O(|E_pos|) state-independent edge pre-reduction.
+            for eIdx in eStart..<eEnd {
+                let edge = graph.allEdges[eIdx]
+                let nxtPos = edge.end
+                let nxtStateIdx = Int(edge.endStateIdx)
+
+                var base0 = negInf
+                var base1 = negInf
+                if !edge.isFuzzy {
+                    let rem0 = h0[nxtPos][nxtStateIdx]
+                    if rem0 > validThreshold {
+                        base0 = edge.edgeScore + rem0
+                    }
+                    let rem1 = h1[nxtPos][nxtStateIdx]
+                    if rem1 > validThreshold {
+                        base1 = edge.edgeScore + rem1
+                    }
+                } else {
+                    let rem0 = h0[nxtPos][nxtStateIdx]
+                    if rem0 > validThreshold {
+                        base1 = edge.edgeScore + rem0
                     }
                 }
-                h0[pos][sIdx] = best0
-                h1[pos][sIdx] = best1
+
+                if base0 <= validThreshold && base1 <= validThreshold {
+                    continue
+                }
+
+                allBest.update(base0, base1)
+
+                if !edge.isEnglish && !edge.isLiteralSymbol {
+                    allNonEnBest.update(base0, base1)
+                } else {
+                    allEnOrLiteralBest.update(base0, base1)
+                }
+
+                let isNonLiteralEnglish = edge.isEnglish && !edge.isLiteralSymbol
+                if isNonLiteralEnglish {
+                    allEnBest.update(base0, base1)
+                } else {
+                    allNonEnOrLiteralBest.update(base0, base1)
+                }
+
+                let firstCjkID = edge.firstCjkID
+                if firstCjkID == 0 {
+                    if isNonLiteralEnglish {
+                        noCjkEnBest.update(base0, base1)
+                    } else {
+                        noCjkOtherBest.update(base0, base1)
+                    }
+                } else if hasBigram {
+                    if let gIdx = cjkGroupIndex[firstCjkID] {
+                        cjkGroups[gIdx].scores.update(base0, base1)
+                    } else {
+                        cjkGroupIndex[firstCjkID] = cjkGroups.count
+                        cjkGroups.append(CjkFirstCharGroup(
+                            firstCjkID: firstCjkID,
+                            scores: ScorePair(best0: base0, best1: base1)
+                        ))
+                    }
+                } else {
+                    cjkAllBest.update(base0, base1)
+                }
+            }
+
+            // Pass 2: O(1) for non-positive / no-bigram states, O(|U_pos|) for positive CJK states with bigram.
+            let isAtStart = (pos == 0)
+            for sIdx in 0..<statesAtPos.count {
+                let stateKey = statesAtPos[sIdx]
+                var result: ScorePair
+
+                if stateKey > 0 {
+                    if !hasBigram && isAtStart {
+                        result = allBest
+                    } else {
+                        result = noCjkOtherBest
+                        if isAtStart {
+                            result.update(noCjkEnBest.best0, noCjkEnBest.best1)
+                        } else {
+                            result.mergeWithOffset(noCjkEnBest, offset: switchPenalty, validThreshold: validThreshold)
+                        }
+                        if hasBigram {
+                            let prevID = UInt16(stateKey)
+                            for group in cjkGroups {
+                                let bg = centeredBigramScore(prevID, group.firstCjkID)
+                                result.mergeWithOffset(group.scores, offset: bg, validThreshold: validThreshold)
+                            }
+                        } else {
+                            result.update(cjkAllBest.best0, cjkAllBest.best1)
+                        }
+                    }
+                } else if isAtStart {
+                    result = allBest
+                } else if stateKey == Self.stateEnglish {
+                    result = allEnOrLiteralBest
+                    result.mergeWithOffset(allNonEnBest, offset: switchPenalty, validThreshold: validThreshold)
+                } else if stateKey == Self.stateUnknownCjk {
+                    result = allNonEnOrLiteralBest
+                    result.mergeWithOffset(allEnBest, offset: switchPenalty, validThreshold: validThreshold)
+                } else {
+                    result = allBest
+                }
+
+                h0[pos][sIdx] = result.best0
+                h1[pos][sIdx] = result.best1
             }
         }
         return BackwardHeuristics(h0: h0, h1: h1)

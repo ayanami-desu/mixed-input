@@ -11,7 +11,8 @@ extension NeuralRescorer {
         let maxCtxToks = max(1, kv.prefill.cap - 1)
         let maxCtxChars = max(48, kv.prefill.cap * 3)
         let ctxSlice = context.count > maxCtxChars ? String(context.suffix(maxCtxChars)) : context
-        let rawCtxIDs = cachedContextTokenIDs(for: ctxSlice)
+        let preparedCtx = cachedPreparedContext(for: ctxSlice)
+        let rawCtxIDs = preparedCtx.fullTokenIDs
         let dropCount = max(0, rawCtxIDs.count - maxCtxToks)
         let keptCtxIDs = dropCount > 0 ? Array(rawCtxIDs.dropFirst(dropCount)) : rawCtxIDs
         guard !keptCtxIDs.isEmpty else { return }
@@ -147,7 +148,8 @@ extension NeuralRescorer {
             let maxCtxToks = max(1, cap - 1)
             let maxCtxChars = max(48, cap * 3)
             let ctxSlice = context.count > maxCtxChars ? String(context.suffix(maxCtxChars)) : context
-            let rawCtxIDs = cachedContextTokenIDs(for: ctxSlice)
+            let preparedCtx = cachedPreparedContext(for: ctxSlice)
+            let rawCtxIDs = preparedCtx.fullTokenIDs
             let dropCount = max(0, rawCtxIDs.count - maxCtxToks)
             let keptCtxIDs = dropCount > 0 ? Array(rawCtxIDs.dropFirst(dropCount)) : rawCtxIDs
 
@@ -162,16 +164,22 @@ extension NeuralRescorer {
             var lcpLen = keptCtxIDs.count
 
             for i in 0..<count {
-                let fullRaw = tokenizer.encode(ctxSlice + candidates[i])
                 let keptFull: [Int32]
-                if dropCount == 0 {
-                    keptFull = fullRaw
-                } else if fullRaw.count >= dropCount && fullRaw.prefix(dropCount).elementsEqual(rawCtxIDs.prefix(dropCount)) {
-                    keptFull = Array(fullRaw.dropFirst(dropCount))
+                if dropCount <= preparedCtx.stablePrefixIDs.count {
+                    keptFull = tokenizer.encode(
+                        candidate: candidates[i],
+                        appendingTo: preparedCtx,
+                        dropLeadingCount: dropCount
+                    )
                 } else {
-                    var fallback = keptCtxIDs
-                    fallback.append(contentsOf: tokenizer.encode(candidates[i]))
-                    keptFull = fallback
+                    let fullRaw = tokenizer.encode(candidate: candidates[i], appendingTo: preparedCtx)
+                    if fullRaw.count >= dropCount && fullRaw.prefix(dropCount).elementsEqual(rawCtxIDs.prefix(dropCount)) {
+                        keptFull = Array(fullRaw.dropFirst(dropCount))
+                    } else {
+                        var fallback = keptCtxIDs
+                        fallback.append(contentsOf: tokenizer.encode(candidates[i]))
+                        keptFull = fallback
+                    }
                 }
                 var k = 0
                 let lim = min(lcpLen, keptFull.count)

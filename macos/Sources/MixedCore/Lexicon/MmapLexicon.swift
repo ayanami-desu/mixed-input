@@ -28,11 +28,11 @@ public struct PackedLexiconHit: Sendable, Equatable {
 public final class MmapLexicon: @unchecked Sendable {
     private static let magic: UInt64 = 0x00_31_30_58_45_4C_58_4D, headerSize = 64, entrySize = 12, emptyIndex: UInt32 = 0xFFFF_FFFF
 
-    private let mappedStorage: NSData
-    private let basePtr: UnsafeRawPointer
+    let mappedStorage: NSData
+    let basePtr: UnsafeRawPointer
     public let fileSize: Int, crc32: UInt32, cnEntryCount: Int, enEntryCount: Int
     private let spOff, cnDatOff, cnDatN, cnPoolOff, cnInitOff, cnOddKeysOff, cnOddTriplesOff, cnOddN: Int
-    private let enDatOff, enDatN, enPoolOff, symDatOff, symDatN, symBktOff, symBktN, blobOff, blobLen: Int
+    let enDatOff, enDatN, enPoolOff, symDatOff, symDatN, symBktOff, symBktN, blobOff, blobLen: Int
 
     public init?(url: URL, verifyChecksum: Bool = false) {
         guard let nsData = try? NSData(contentsOf: url, options: .mappedIfSafe), nsData.length >= Self.headerSize else { return nil }
@@ -276,63 +276,6 @@ public final class MmapLexicon: @unchecked Sendable {
         return lookupEnglishFuzzyNormalized(lowerBuf: UnsafeBufferPointer(rebasing: lowerBytes[start..<end]), limit: limit)
     }
 
-    private func lookupEnglishFuzzyNormalized(lowerBuf queryBuf: UnsafeBufferPointer<UInt8>, limit: Int) -> [(entry: LexiconEntry, penalty: Double)] {
-        let qLen = queryBuf.count
-        guard qLen >= 4 else { return [] }
-        return withExtendedLifetime(mappedStorage) {
-            let base = basePtr
-            let enUnits = base.advanced(by: enDatOff)
-            if let exVal = Self.datExactLookupInUnits(enUnits, unitCount: enDatN, bytes: queryBuf) {
-                let poolOff = Int(exVal & 0x3F_FFFF), cnt = min(Int((exVal >> 22) & 0x1FF), enEntryCount - poolOff)
-                for i in 0..<max(0, cnt) {
-                    let hit = Self.readEntry(base: base, poolOffset: enPoolOff, index: poolOff + i)
-                    if hit.flags.contains(.isEnglish) && !hit.flags.contains(.isMixedCnEn) { return [] }
-                }
-            }
-            let symUnits = base.advanced(by: symDatOff)
-            var candidates: [UInt32] = []
-            @inline(__always) func addIdx(_ idx: UInt32) {
-                if !candidates.contains(idx) { candidates.append(idx) }
-            }
-            @inline(__always) func probeSym(_ delBuf: UnsafeBufferPointer<UInt8>) {
-                guard let val = Self.datExactLookupInUnits(symUnits, unitCount: symDatN, bytes: delBuf) else { return }
-                let bOff = Int(val & 0xFF_FFFF), cnt = min(Int((val >> 24) & 0x7F), symBktN - bOff)
-                for i in 0..<max(0, cnt) { addIdx(Self.u32(base, symBktOff + (bOff + i) * 4)) }
-            }
-            probeSym(queryBuf)
-            withUnsafeTemporaryAllocation(of: UInt8.self, capacity: qLen - 1) { sub in
-                for delPos in 0..<qLen {
-                    var outIdx = 0
-                    for k in 0..<qLen where k != delPos { sub[outIdx] = queryBuf[k]; outIdx += 1 }
-                    let subBuf = UnsafeBufferPointer(sub)
-                    if let ex = Self.datExactLookupInUnits(enUnits, unitCount: enDatN, bytes: subBuf) {
-                        let poolOff = Int(ex & 0x3F_FFFF), cnt = min(Int((ex >> 22) & 0x1FF), enEntryCount - poolOff)
-                        for i in 0..<max(0, cnt) { addIdx(UInt32(poolOff + i)) }
-                    }
-                    probeSym(subBuf)
-                }
-            }
-            guard !candidates.isEmpty else { return [] }
-            var scored: [(hit: PackedLexiconHit, penalty: Double, total: Double)] = []
-            scored.reserveCapacity(min(candidates.count, 8))
-            let blobBase = base.assumingMemoryBound(to: UInt8.self).advanced(by: blobOff)
-            for idx in candidates {
-                let hit = Self.readEntry(base: base, poolOffset: enPoolOff, index: Int(idx))
-                guard hit.flags.contains(.isEnglish), !hit.flags.contains(.isMixedCnEn) else { continue }
-                let tOff = Int(hit.textOffset), tLen = Int(hit.textLen)
-                guard tLen > 0, tOff + tLen <= blobLen, abs(qLen - tLen) <= 1,
-                      let pen = Self.classifySingleEditPenalty(typed: queryBuf, intended: UnsafeBufferPointer(start: blobBase.advanced(by: tOff), count: tLen)) else { continue }
-                scored.append((hit, pen, hit.score + pen))
-            }
-            guard !scored.isEmpty else { return [] }
-            scored.sort {
-                if abs($0.total - $1.total) > 1e-9 { return $0.total > $1.total }
-                return decodeString(offset: $0.hit.textOffset, length: $0.hit.textLen) < decodeString(offset: $1.hit.textOffset, length: $1.hit.textLen)
-            }
-            return scored.prefix(limit).map { (entry(from: $0.hit), $0.penalty) }
-        }
-    }
-
     // MARK: - Helpers
 
     private func collect(_ limit: Int, _ body: ((PackedLexiconHit) -> Void) -> Void) -> [LexiconEntry] {
@@ -401,7 +344,7 @@ public final class MmapLexicon: @unchecked Sendable {
         return nil
     }
 
-    @inline(__always) private static func readEntry(base: UnsafeRawPointer, poolOffset: Int, index: Int) -> PackedLexiconHit {
+    @inline(__always) static func readEntry(base: UnsafeRawPointer, poolOffset: Int, index: Int) -> PackedLexiconHit {
         let off = poolOffset + index * entrySize
         return PackedLexiconHit(textOffset: u32(base, off), textLen: UInt16(littleEndian: base.loadUnaligned(fromByteOffset: off + 4, as: UInt16.self)),
                                 flags: EntryFlags(rawValue: UInt16(littleEndian: base.loadUnaligned(fromByteOffset: off + 6, as: UInt16.self))),
@@ -414,9 +357,9 @@ public final class MmapLexicon: @unchecked Sendable {
         }
     }
 
-    @inline(__always) private static func u32(_ p: UnsafeRawPointer, _ off: Int) -> UInt32 { UInt32(littleEndian: p.loadUnaligned(fromByteOffset: off, as: UInt32.self)) }
-    @inline(__always) private static func lowerASCII(_ b: UInt8) -> UInt8 { (b >= 65 && b <= 90) ? (b + 32) : b }
-    @inline(__always) private static func daOffset(_ u: UInt32) -> UInt32 { (u >> 10) << ((u & (1 << 9)) >> 6) }
+    @inline(__always) static func u32(_ p: UnsafeRawPointer, _ off: Int) -> UInt32 { UInt32(littleEndian: p.loadUnaligned(fromByteOffset: off, as: UInt32.self)) }
+    @inline(__always) static func lowerASCII(_ b: UInt8) -> UInt8 { (b >= 65 && b <= 90) ? (b + 32) : b }
+    @inline(__always) static func daOffset(_ u: UInt32) -> UInt32 { (u >> 10) << ((u & (1 << 9)) >> 6) }
     private static let crc32Table: [UInt32] = (0..<256).map { i in
         var c = UInt32(i); for _ in 0..<8 { c = (c & 1) != 0 ? (0xEDB8_8320 ^ (c >> 1)) : (c >> 1) }; return c
     }
