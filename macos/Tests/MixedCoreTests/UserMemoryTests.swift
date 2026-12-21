@@ -64,6 +64,8 @@ final class UserMemoryTests: XCTestCase {
             }
         }
         XCTAssertTrue(indexNames.contains("idx_user_freq_category_recent"))
+        XCTAssertTrue(indexNames.contains("idx_user_freq_count_recent"))
+        XCTAssertTrue(indexNames.contains("idx_user_freq_recent_count"))
         XCTAssertTrue(indexNames.contains("idx_user_context_margin_code"))
 
         // Verify persisted state reloads cleanly in a new UserMemory instance
@@ -549,6 +551,296 @@ final class UserMemoryTests: XCTestCase {
                 }
             }
         }
+    }
+
+    func testUserFreqCompositeIndexQueryPlansAndIdempotentUpgrade() throws {
+        let dir = try makeTempDir("query-plans")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let userURL = dir.appendingPathComponent("user.sqlite")
+
+        do {
+            let initMem = UserMemory(sqliteURL: userURL)
+            initMem.flushSync()
+        }
+
+        // Seed mixed active and demoted records so SQLite has representative rows.
+        do {
+            var db: OpaquePointer?
+            XCTAssertEqual(sqlite3_open(userURL.path, &db), SQLITE_OK)
+            defer { if let db { sqlite3_close(db) } }
+            let records: [UserWordRecord] = (0..<200).map { i in
+                let isDemoted = (i % 10 == 0)
+                let count = isDemoted ? -1 : ((i % 25) + 1)
+                let code = i % 2 == 0 ? "Code\(i)" : "code\(i)"
+                let text = isDemoted ? "降权词\(i)" : "词条\(i)"
+                return UserWordRecord(rawCode: code, text: text, count: count, lastUsedTs: Int64(1_700_000_000 + i * 13))
+            }
+            seedUserFreqRecords(records, into: db)
+        }
+
+        func explainPlan(at url: URL, sql: String) -> String {
+            var handle: OpaquePointer?
+            XCTAssertEqual(sqlite3_open_v2(url.path, &handle, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
+            defer { if let handle { sqlite3_close(handle) } }
+            var stmt: OpaquePointer?
+            let explainSQL = "EXPLAIN QUERY PLAN \(sql)"
+            XCTAssertEqual(sqlite3_prepare_v2(handle, explainSQL, -1, &stmt, nil), SQLITE_OK, "Failed to prepare: \(explainSQL)")
+            defer { sqlite3_finalize(stmt) }
+            var details: [String] = []
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                if let cDetail = sqlite3_column_text(stmt, 3) {
+                    details.append(String(cString: cDetail))
+                }
+            }
+            return details.joined(separator: " | ")
+        }
+
+        let planChecks: [(name: String, sql: String, expectedIndex: String)] = [
+            (
+                "fetchSummary Top",
+                "SELECT raw_code, selected_text, count, last_used_ts, category FROM user_freq WHERE count > 0 ORDER BY count DESC, last_used_ts DESC, selected_text ASC, LOWER(raw_code) ASC LIMIT 10;",
+                "idx_user_freq_count_recent"
+            ),
+            (
+                "fetchPage .all + .frequency",
+                "SELECT raw_code, selected_text, count, last_used_ts, category FROM user_freq WHERE 1 = 1 ORDER BY count DESC, last_used_ts DESC, selected_text ASC, LOWER(raw_code) ASC LIMIT 50 OFFSET 0;",
+                "idx_user_freq_count_recent"
+            ),
+            (
+                "fetchPage .all + .recent",
+                "SELECT raw_code, selected_text, count, last_used_ts, category FROM user_freq WHERE 1 = 1 ORDER BY last_used_ts DESC, count DESC, selected_text ASC, LOWER(raw_code) ASC LIMIT 50 OFFSET 0;",
+                "idx_user_freq_recent_count"
+            ),
+            (
+                "fetchPage .demoted COUNT(*)",
+                "SELECT COUNT(*) FROM user_freq WHERE count < 0;",
+                "idx_user_freq_count_recent"
+            ),
+            (
+                "fetchPage .demoted + .frequency",
+                "SELECT raw_code, selected_text, count, last_used_ts, category FROM user_freq WHERE count < 0 ORDER BY count DESC, last_used_ts DESC, selected_text ASC, LOWER(raw_code) ASC LIMIT 50 OFFSET 0;",
+                "idx_user_freq_count_recent"
+            ),
+        ]
+
+        func assertIndexedPlans(_ phase: String) {
+            for check in planChecks {
+                let plan = explainPlan(at: userURL, sql: check.sql)
+                XCTAssertTrue(
+                    plan.contains(check.expectedIndex),
+                    "[\(phase)] \(check.name) expected index \(check.expectedIndex), got: \(plan)"
+                )
+                XCTAssertFalse(
+                    plan.contains("USE TEMP B-TREE FOR ORDER BY"),
+                    "[\(phase)] \(check.name) unexpectedly used temp B-Tree sort: \(plan)"
+                )
+            }
+        }
+
+        assertIndexedPlans("fresh-db")
+
+        // Simulate legacy DB upgrade: drop the two new indexes, confirm read-only fallback still works,
+        // then reopen via UserMemory to verify idempotent recreation.
+        do {
+            var db: OpaquePointer?
+            XCTAssertEqual(sqlite3_open(userURL.path, &db), SQLITE_OK)
+            defer { if let db { sqlite3_close(db) } }
+            XCTAssertEqual(sqlite3_exec(db, "DROP INDEX idx_user_freq_count_recent; DROP INDEX idx_user_freq_recent_count;", nil, nil, nil), SQLITE_OK)
+        }
+
+        let fallbackDashboard = PersonalLexiconQuery.fetchDashboard(fromDatabaseAt: userURL, filter: .all, sort: .frequency, pageIndex: 0, pageSize: 20, topLimit: 10)
+        XCTAssertEqual(fallbackDashboard.summary.totalWordCount, 200)
+        XCTAssertEqual(fallbackDashboard.page.items.count, 20)
+
+        do {
+            let upgraded = UserMemory(sqliteURL: userURL)
+            upgraded.flushSync()
+        }
+        assertIndexedPlans("upgraded-legacy-db")
+
+        let upgradedDashboard = PersonalLexiconQuery.fetchDashboard(fromDatabaseAt: userURL, filter: .all, sort: .frequency, pageIndex: 0, pageSize: 20, topLimit: 10)
+        XCTAssertEqual(upgradedDashboard.summary, fallbackDashboard.summary)
+        XCTAssertEqual(upgradedDashboard.page, fallbackDashboard.page)
+    }
+
+    func testUserFreqCompositeIndex50kMicrobenchmark() throws {
+        func median(_ values: [Double]) -> Double {
+            let sorted = values.sorted()
+            guard !sorted.isEmpty else { return 0.0 }
+            let mid = sorted.count / 2
+            return sorted.count % 2 == 0 ? (sorted[mid - 1] + sorted[mid]) * 0.5 : sorted[mid]
+        }
+
+        func measureMedianMs(iterations: Int, _ body: () -> Void) -> Double {
+            // Warmup once
+            body()
+            var samples: [Double] = []
+            samples.reserveCapacity(iterations)
+            for _ in 0..<iterations {
+                let t0 = DispatchTime.now().uptimeNanoseconds
+                body()
+                let t1 = DispatchTime.now().uptimeNanoseconds
+                samples.append(Double(t1 &- t0) / 1_000_000.0)
+            }
+            return median(samples)
+        }
+
+        func seed50kDatabase(at dbURL: URL, dropCompositeIndexes: Bool) throws {
+            do {
+                let initMem = UserMemory(sqliteURL: dbURL)
+                initMem.flushSync()
+            }
+            var db: OpaquePointer?
+            XCTAssertEqual(sqlite3_open(dbURL.path, &db), SQLITE_OK)
+            defer { if let db { sqlite3_close(db) } }
+
+            if dropCompositeIndexes {
+                XCTAssertEqual(
+                    sqlite3_exec(db, "DROP INDEX IF EXISTS idx_user_freq_count_recent; DROP INDEX IF EXISTS idx_user_freq_recent_count;", nil, nil, nil),
+                    SQLITE_OK
+                )
+            }
+
+            XCTAssertEqual(sqlite3_exec(db, "BEGIN TRANSACTION;", nil, nil, nil), SQLITE_OK)
+            var stmt: OpaquePointer?
+            XCTAssertEqual(
+                sqlite3_prepare_v2(db, "INSERT INTO user_freq (raw_code, selected_text, count, last_used_ts, category) VALUES (?, ?, ?, ?, ?);", -1, &stmt, nil),
+                SQLITE_OK
+            )
+            let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+            for i in 0..<50_000 {
+                let mod = i % 10
+                let count: Int64 = (mod == 9) ? -1 : Int64((i % 200) + 1)
+                let category: Int32 = switch mod {
+                case 0, 1, 2, 3, 4: UserMemoryCategory.chinesePhrase.rawValue
+                case 5, 6: UserMemoryCategory.englishWord.rawValue
+                case 7: UserMemoryCategory.mixed.rawValue
+                case 8: UserMemoryCategory.singleChar.rawValue
+                default: UserMemoryCategory.chinesePhrase.rawValue
+                }
+                let code = "cd\(i)"
+                let text = "词条\(i)"
+                sqlite3_reset(stmt)
+                _ = code.withCString { sqlite3_bind_text(stmt, 1, $0, -1, transient) }
+                _ = text.withCString { sqlite3_bind_text(stmt, 2, $0, -1, transient) }
+                sqlite3_bind_int64(stmt, 3, count)
+                sqlite3_bind_int64(stmt, 4, Int64(1_700_000_000 + ((i * 7919) % 500_000)))
+                sqlite3_bind_int(stmt, 5, category)
+                XCTAssertEqual(sqlite3_step(stmt), SQLITE_DONE)
+            }
+            sqlite3_finalize(stmt)
+            XCTAssertEqual(sqlite3_exec(db, "COMMIT;", nil, nil, nil), SQLITE_OK)
+        }
+
+        func measureBatchUpsertMs(at dbURL: URL, batchSize: Int, batches: Int) -> Double {
+            var db: OpaquePointer?
+            XCTAssertEqual(sqlite3_open_v2(dbURL.path, &db, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
+            defer { if let db { sqlite3_close(db) } }
+            sqlite3_exec(db, "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY;", nil, nil, nil)
+
+            var stmt: OpaquePointer?
+            XCTAssertEqual(
+                sqlite3_prepare_v2(
+                    db,
+                    "INSERT INTO user_freq (raw_code, selected_text, count, last_used_ts, category) VALUES (?, ?, ?, ?, ?) ON CONFLICT(raw_code, selected_text) DO UPDATE SET count = excluded.count, last_used_ts = excluded.last_used_ts, category = excluded.category;",
+                    -1,
+                    &stmt,
+                    nil
+                ),
+                SQLITE_OK
+            )
+            defer { sqlite3_finalize(stmt) }
+            let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+            var samples: [Double] = []
+            samples.reserveCapacity(batches)
+            for b in 0..<batches {
+                let t0 = DispatchTime.now().uptimeNanoseconds
+                XCTAssertEqual(sqlite3_exec(db, "BEGIN IMMEDIATE;", nil, nil, nil), SQLITE_OK)
+                for j in 0..<batchSize {
+                    let idx = (b * batchSize + j) % 50_000
+                    let code = "cd\(idx)"
+                    let text = "词条\(idx)"
+                    sqlite3_reset(stmt)
+                    sqlite3_clear_bindings(stmt)
+                    _ = code.withCString { sqlite3_bind_text(stmt, 1, $0, -1, transient) }
+                    _ = text.withCString { sqlite3_bind_text(stmt, 2, $0, -1, transient) }
+                    sqlite3_bind_int64(stmt, 3, Int64(((idx + b + 1) % 250) + 1))
+                    sqlite3_bind_int64(stmt, 4, Int64(1_701_000_000 + b * batchSize + j))
+                    sqlite3_bind_int(stmt, 5, UserMemoryCategory.chinesePhrase.rawValue)
+                    XCTAssertEqual(sqlite3_step(stmt), SQLITE_DONE)
+                }
+                XCTAssertEqual(sqlite3_exec(db, "COMMIT;", nil, nil, nil), SQLITE_OK)
+                let t1 = DispatchTime.now().uptimeNanoseconds
+                samples.append(Double(t1 &- t0) / 1_000_000.0)
+            }
+            return median(samples)
+        }
+
+        let dir = try makeTempDir("index-bench-50k")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let beforeURL = dir.appendingPathComponent("before.sqlite")
+        let afterURL = dir.appendingPathComponent("after.sqlite")
+
+        try seed50kDatabase(at: beforeURL, dropCompositeIndexes: true)
+        try seed50kDatabase(at: afterURL, dropCompositeIndexes: false)
+
+        // Verify exact result parity between unindexed and indexed query plans.
+        let beforeDash = PersonalLexiconQuery.fetchDashboard(fromDatabaseAt: beforeURL, filter: .all, sort: .frequency, pageIndex: 0, pageSize: 50, topLimit: 10)
+        let afterDash = PersonalLexiconQuery.fetchDashboard(fromDatabaseAt: afterURL, filter: .all, sort: .frequency, pageIndex: 0, pageSize: 50, topLimit: 10)
+        XCTAssertEqual(afterDash.summary, beforeDash.summary)
+        XCTAssertEqual(afterDash.page, beforeDash.page)
+
+        let beforeRecent = PersonalLexiconQuery.fetchPage(fromDatabaseAt: beforeURL, query: "", filter: .all, sort: .recent, pageIndex: 0, pageSize: 50)
+        let afterRecent = PersonalLexiconQuery.fetchPage(fromDatabaseAt: afterURL, query: "", filter: .all, sort: .recent, pageIndex: 0, pageSize: 50)
+        XCTAssertEqual(afterRecent, beforeRecent)
+
+        let beforeDemoted = PersonalLexiconQuery.fetchPage(fromDatabaseAt: beforeURL, query: "", filter: .demoted, sort: .frequency, pageIndex: 0, pageSize: 50)
+        let afterDemoted = PersonalLexiconQuery.fetchPage(fromDatabaseAt: afterURL, query: "", filter: .demoted, sort: .frequency, pageIndex: 0, pageSize: 50)
+        XCTAssertEqual(afterDemoted, beforeDemoted)
+
+        let iters = 9
+        let beforeDashMs = measureMedianMs(iterations: iters) {
+            _ = PersonalLexiconQuery.fetchDashboard(fromDatabaseAt: beforeURL, filter: .all, sort: .frequency, pageIndex: 0, pageSize: 50, topLimit: 10)
+        }
+        let afterDashMs = measureMedianMs(iterations: iters) {
+            _ = PersonalLexiconQuery.fetchDashboard(fromDatabaseAt: afterURL, filter: .all, sort: .frequency, pageIndex: 0, pageSize: 50, topLimit: 10)
+        }
+        let beforeAllFreqMs = measureMedianMs(iterations: iters) {
+            _ = PersonalLexiconQuery.fetchPage(fromDatabaseAt: beforeURL, query: "", filter: .all, sort: .frequency, pageIndex: 0, pageSize: 50)
+        }
+        let afterAllFreqMs = measureMedianMs(iterations: iters) {
+            _ = PersonalLexiconQuery.fetchPage(fromDatabaseAt: afterURL, query: "", filter: .all, sort: .frequency, pageIndex: 0, pageSize: 50)
+        }
+        let beforeAllRecentMs = measureMedianMs(iterations: iters) {
+            _ = PersonalLexiconQuery.fetchPage(fromDatabaseAt: beforeURL, query: "", filter: .all, sort: .recent, pageIndex: 0, pageSize: 50)
+        }
+        let afterAllRecentMs = measureMedianMs(iterations: iters) {
+            _ = PersonalLexiconQuery.fetchPage(fromDatabaseAt: afterURL, query: "", filter: .all, sort: .recent, pageIndex: 0, pageSize: 50)
+        }
+        let beforeDemotedMs = measureMedianMs(iterations: iters) {
+            _ = PersonalLexiconQuery.fetchPage(fromDatabaseAt: beforeURL, query: "", filter: .demoted, sort: .frequency, pageIndex: 0, pageSize: 50)
+        }
+        let afterDemotedMs = measureMedianMs(iterations: iters) {
+            _ = PersonalLexiconQuery.fetchPage(fromDatabaseAt: afterURL, query: "", filter: .demoted, sort: .frequency, pageIndex: 0, pageSize: 50)
+        }
+
+        let beforeUpsertMs = measureBatchUpsertMs(at: beforeURL, batchSize: 100, batches: 7)
+        let afterUpsertMs = measureBatchUpsertMs(at: afterURL, batchSize: 100, batches: 7)
+
+        print(String(
+            format: "[UserFreqIndexBench 50k] fetchDashboard: %.2f -> %.2f ms | .all/.freq: %.2f -> %.2f ms | .all/.recent: %.2f -> %.2f ms | .demoted/.freq: %.2f -> %.2f ms | upsert100: %.2f -> %.2f ms",
+            beforeDashMs, afterDashMs,
+            beforeAllFreqMs, afterAllFreqMs,
+            beforeAllRecentMs, afterAllRecentMs,
+            beforeDemotedMs, afterDemotedMs,
+            beforeUpsertMs, afterUpsertMs
+        ))
+
+        // Indexed pagination queries must outperform full-table-scan + temp B-Tree sorts at 50k rows.
+        XCTAssertLessThan(afterAllFreqMs, beforeAllFreqMs, "Expected indexed .all + .frequency to be faster than unindexed")
+        XCTAssertLessThan(afterAllRecentMs, beforeAllRecentMs, "Expected indexed .all + .recent to be faster than unindexed")
+        XCTAssertLessThan(afterDemotedMs, beforeDemotedMs, "Expected indexed .demoted + .frequency to be faster than unindexed")
     }
 
     // MARK: - 9. Preferred Chinese User Selection & Performance Smoke Check
