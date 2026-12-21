@@ -84,7 +84,7 @@
 {"id": "cad_14", "category": "context_app_disambig", "context": "先连本地", "hotwords": ["DB"], "raw_code": "db", "expected": "DB", "app_prior": "englishHeavy", "topic_history": ["SQLite", "PostgreSQL"], "prior_user_selection": {"raw_code": "db", "chosen": "DB", "skipped": []}}
 {"id": "fst_15", "category": "fuzzy_shuangpin_transpose", "context": "这个需求", "hotwords": [], "raw_code": "ygkdhfkk", "expected": "应该很快"}
 {"id": "fst_16", "category": "fuzzy_shuangpin_transpose", "context": "系统已经", "hotwords": [], "raw_code": "vhfuvgih", "expected": "恢复正常"}
-{"id": "fst_17", "category": "fuzzy_shuangpin_transpose", "context": "先看一下", "hotwords": [], "raw_code": "juityryb", "expected": "具体原因"}
+{"id": "fst_17", "category": "fuzzy_shuangpin_transpose", "context": "先看一下", "hotwords": [], "raw_code": "xlixqkkl", "expected": "详细情况"}
 {"id": "fst_18", "category": "fuzzy_shuangpin_transpose", "context": "他们正在", "hotwords": [], "raw_code": "tcylxijp", "expected": "讨论细节"}
 {"id": "fst_19", "category": "fuzzy_shuangpin_transpose", "context": "代码已经", "hotwords": [], "raw_code": "itjnuhqule", "expected": "提交上去了"}
 {"id": "fst_20", "category": "fuzzy_shuangpin_transpose", "context": "今天下午", "hotwords": [], "raw_code": "kdvhtsbu", "expected": "开会同步"}

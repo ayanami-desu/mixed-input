@@ -228,12 +228,92 @@ static int check_preedit_fidelity(const char *preedit, const char *prefix, int c
 
 static void print_usage(const char *prog) {
   fprintf(stderr,
-          "usage: %s --dataset x.jsonl [--mode single|sequential|streaming] "
-          "[--schema id] [--shared dir] [--user dir] [--output f] [--summary-json f]\n",
+          "usage: %s --dataset x.jsonl [--mode single|sequential|streaming|replay] "
+          "[--schema id] [--shared dir] [--user dir] [--page-size n] [--max-pages n] "
+          "[--top-k n] [--output f] [--summary-json f]\n",
           prog);
 }
 
-typedef enum { MODE_SINGLE = 0, MODE_SEQUENTIAL = 1, MODE_STREAMING = 2 } EvalMode;
+typedef enum { MODE_SINGLE = 0, MODE_SEQUENTIAL = 1, MODE_STREAMING = 2, MODE_REPLAY = 3 } EvalMode;
+
+// Lowercase ASCII + strip ASCII/unicode spaces for conservative loose matching.
+static void loose_normalize(const char *src, char *dst, size_t cap) {
+  size_t n = 0;
+  const unsigned char *p = (const unsigned char *)src;
+  while (*p && n + 1 < cap) {
+    if (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') {
+      p++;
+      continue;
+    }
+    if (p[0] == 0xE3 && p[1] == 0x80 && p[2] == 0x80) {
+      // UTF-8 full-width space U+3000
+      p += 3;
+      continue;
+    }
+    unsigned char ch = *p++;
+    if (ch >= 'A' && ch <= 'Z') ch = (unsigned char)(ch - 'A' + 'a');
+    dst[n++] = (char)ch;
+  }
+  dst[n] = '\0';
+}
+
+static int is_prefix_str(const char *full, const char *prefix) {
+  size_t plen = strlen(prefix);
+  return plen > 0 && strncmp(full, prefix, plen) == 0;
+}
+
+// Estimate remaining unconsumed raw_code length in librime replay.
+// `rime->get_input(sid)` retains the full composition buffer until commit, so
+// subtract the approximate raw keys consumed by `locked` (1 per non-space ASCII,
+// 2 per CJK/non-ASCII codepoint in double pinyin). Returns 0 if input is empty.
+static size_t estimate_remaining_code_len(const char *cur_input, const char *locked) {
+  if (!cur_input || cur_input[0] == '\0') return 0;
+  size_t input_len = strlen(cur_input);
+  if (!locked || locked[0] == '\0') return input_len;
+  size_t consumed = 0;
+  const unsigned char *p = (const unsigned char *)locked;
+  while (*p) {
+    uint32_t cp = next_utf8_cp(&p);
+    if (cp == 0xFFFFFFFFu) continue;
+    if (cp < 0x80) {
+      if (cp != ' ' && cp != '\t' && cp != '\n' && cp != '\r') consumed += 1;
+    } else {
+      consumed += 2;
+    }
+  }
+  return (consumed < input_len) ? (input_len - consumed) : 1;
+}
+
+static void json_get_any_id(const char *line, char *dst, size_t cap) {
+  if (!json_get_string(line, "id", dst, cap)) {
+    json_get_string(line, "doc_id", dst, cap);
+  }
+}
+
+#define MAX_REPLAY_CANDS 64
+#define MAX_TEXT_BUF 2048
+
+static int collect_rime_candidates(RimeApi *rime,
+                                   RimeSessionId sid,
+                                   char cands[][MAX_TEXT_BUF],
+                                   int max_cands) {
+  int n = 0;
+  RimeCandidateListIterator iter = {0};
+  if (!rime->candidate_list_begin(sid, &iter)) {
+    return 0;
+  }
+  while (n < max_cands && rime->candidate_list_next(&iter)) {
+    if (iter.candidate.text && iter.candidate.text[0] != '\0') {
+      snprintf(cands[n], MAX_TEXT_BUF, "%s", iter.candidate.text);
+      n++;
+    } else {
+      cands[n][0] = '\0';
+      n++;
+    }
+  }
+  rime->candidate_list_end(&iter);
+  return n;
+}
 
 int main(int argc, char **argv) {
   const char *shared = "/tmp/rime-eval/shared";
@@ -244,6 +324,9 @@ int main(int argc, char **argv) {
   const char *summary_path = NULL;
   const char *mode_str = "single";
   EvalMode mode = MODE_SINGLE;
+  int page_size = 7;
+  int max_pages = 3;
+  int top_k_override = 0;
 
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
@@ -261,17 +344,29 @@ int main(int argc, char **argv) {
       out_path = argv[++i];
     } else if (!strcmp(argv[i], "--summary-json") && i + 1 < argc) {
       summary_path = argv[++i];
+    } else if (!strcmp(argv[i], "--page-size") && i + 1 < argc) {
+      page_size = atoi(argv[++i]);
+      if (page_size < 1) page_size = 1;
+    } else if (!strcmp(argv[i], "--max-pages") && i + 1 < argc) {
+      max_pages = atoi(argv[++i]);
+      if (max_pages < 1) max_pages = 1;
+    } else if (!strcmp(argv[i], "--top-k") && i + 1 < argc) {
+      top_k_override = atoi(argv[++i]);
     } else if (!strcmp(argv[i], "--mode") && i + 1 < argc) {
       mode_str = argv[++i];
       if (!strcmp(mode_str, "single")) mode = MODE_SINGLE;
       else if (!strcmp(mode_str, "sequential")) mode = MODE_SEQUENTIAL;
       else if (!strcmp(mode_str, "streaming")) mode = MODE_STREAMING;
+      else if (!strcmp(mode_str, "replay")) mode = MODE_REPLAY;
       else {
-        fprintf(stderr, "unknown --mode: %s (expected single|sequential|streaming)\n", mode_str);
+        fprintf(stderr, "unknown --mode: %s (expected single|sequential|streaming|replay)\n", mode_str);
         return 2;
       }
     }
   }
+  int replay_top_k = top_k_override > 0 ? top_k_override : page_size * max_pages;
+  if (replay_top_k < page_size * max_pages) replay_top_k = page_size * max_pages;
+  if (replay_top_k > MAX_REPLAY_CANDS) replay_top_k = MAX_REPLAY_CANDS;
   if (!dataset) {
     print_usage(argv[0]);
     return 2;
@@ -336,14 +431,272 @@ int main(int argc, char **argv) {
   size_t total_even_to_odd_checks = 0;
   size_t total_even_to_odd_stable = 0;
 
+  // Replay (conservative-user) aggregates
+  size_t total_target_chars = 0;
+  long long total_extra_actions = 0;
+  int replay_one_shot_top1 = 0;
+  int replay_one_shot_first_page = 0;
+  int replay_prefix_steps = 0;
+  int replay_paged = 0;
+  int replay_unreachable = 0;
+  int replay_norm_fixes = 0;
+
   while (fgets(line, sizeof(line), in)) {
     char id[256] = "", raw[1024] = "", expected[2048] = "";
-    if (!json_get_string(line, "id", id, sizeof(id))) continue;
+    json_get_any_id(line, id, sizeof(id));
+    if (!id[0]) continue;
     if (!json_get_string(line, "raw_code", raw, sizeof(raw))) continue;
     json_get_string(line, "expected", expected, sizeof(expected));
 
     int is_pure_cn = !contains_ascii_letter(expected);
     if (is_pure_cn) cn_target_total++;
+
+    if (mode == MODE_REPLAY) {
+      size_t code_len = strlen(raw);
+      size_t target_chars = utf8_codepoint_len(expected);
+      char exp_loose[MAX_TEXT_BUF];
+      loose_normalize(expected, exp_loose, sizeof(exp_loose));
+
+      rime->clear_composition(sid);
+      struct timespec t0, t1;
+      clock_gettime(CLOCK_MONOTONIC, &t0);
+      rime->set_input(sid, raw);
+
+      long long actions = (long long)code_len;
+      long long ideal = (long long)code_len + 1;
+      int steps = 0;
+      int max_page_used = 0;
+      int norm_fixes = 0;
+      int committed = 0;
+      int first_rank = -1;
+      int initial_top1_exact = 0;
+      char initial_top1[MAX_TEXT_BUF] = "";
+      char locked[MAX_TEXT_BUF] = "";
+      int max_steps = (int)code_len + 2;
+
+      char cands[MAX_REPLAY_CANDS][MAX_TEXT_BUF];
+
+      while (steps < max_steps) {
+        const char *cur_input = rime->get_input(sid);
+        size_t prev_input_len = cur_input ? strlen(cur_input) : 0;
+        if (prev_input_len == 0) {
+          committed = (steps > 0);
+          break;
+        }
+        size_t rem_len = estimate_remaining_code_len(cur_input, locked);
+        RIME_STRUCT(RimeContext, before_ctx);
+        char prev_preedit[MAX_TEXT_BUF] = "";
+        int prev_sel_start = 0;
+        if (rime->get_context(sid, &before_ctx)) {
+          if (before_ctx.composition.preedit) {
+            snprintf(prev_preedit, sizeof(prev_preedit), "%s", before_ctx.composition.preedit);
+          }
+          prev_sel_start = before_ctx.composition.sel_start;
+          rime->free_context(&before_ctx);
+        }
+
+        int ncands = collect_rime_candidates(rime, sid, cands, replay_top_k);
+        if (steps == 0) {
+          if (ncands > 0 && cands[0][0]) {
+            snprintf(initial_top1, sizeof(initial_top1), "%s", cands[0]);
+          } else {
+            snprintf(initial_top1, sizeof(initial_top1), "%s", raw);
+          }
+          initial_top1_exact = !strcmp(initial_top1, expected);
+        }
+
+        int chosen_idx = -1;
+        int chosen_page = 0;
+        int chosen_loose = 0;
+        int chosen_whole = 0;
+        char chosen_text[MAX_TEXT_BUF] = "";
+
+        for (int p = 0; p < max_pages; p++) {
+          int start = p * page_size;
+          if (start >= ncands) break;
+          int end = start + page_size;
+          if (end > ncands) end = ncands;
+
+          int loose_whole_idx = -1;
+          char loose_whole_txt[MAX_TEXT_BUF] = "";
+          int best_part_idx = -1;
+          size_t best_part_len = 0;
+          int best_part_loose = 0;
+          char best_part_txt[MAX_TEXT_BUF] = "";
+
+          for (int i = start; i < end; i++) {
+            if (!cands[i][0]) continue;
+            char trial[MAX_TEXT_BUF];
+            snprintf(trial, sizeof(trial), "%s%s", locked, cands[i]);
+            if (!strcmp(trial, expected)) {
+              chosen_idx = i;
+              chosen_page = p;
+              chosen_loose = 0;
+              chosen_whole = 1;
+              snprintf(chosen_text, sizeof(chosen_text), "%s", trial);
+              break;
+            }
+            char trial_loose[MAX_TEXT_BUF];
+            loose_normalize(trial, trial_loose, sizeof(trial_loose));
+            if (exp_loose[0] && !strcmp(trial_loose, exp_loose)) {
+              if (loose_whole_idx < 0) {
+                loose_whole_idx = i;
+                snprintf(loose_whole_txt, sizeof(loose_whole_txt), "%s", trial);
+              }
+              continue;
+            }
+            if (is_prefix_str(expected, trial)) {
+              size_t tlen = strlen(trial);
+              if (best_part_idx < 0 || best_part_loose || tlen > best_part_len) {
+                best_part_idx = i;
+                best_part_len = tlen;
+                best_part_loose = 0;
+                snprintf(best_part_txt, sizeof(best_part_txt), "%s", trial);
+              }
+            } else if (exp_loose[0] && is_prefix_str(exp_loose, trial_loose)) {
+              size_t tlen = strlen(trial_loose);
+              if (best_part_idx < 0 || (best_part_loose && tlen > best_part_len)) {
+                best_part_idx = i;
+                best_part_len = tlen;
+                best_part_loose = 1;
+                snprintf(best_part_txt, sizeof(best_part_txt), "%s", trial);
+              }
+            }
+          }
+
+          if (chosen_idx >= 0) break;
+          if (loose_whole_idx >= 0) {
+            chosen_idx = loose_whole_idx;
+            chosen_page = p;
+            chosen_loose = 1;
+            chosen_whole = 1;
+            snprintf(chosen_text, sizeof(chosen_text), "%s", loose_whole_txt);
+            break;
+          }
+          if (best_part_idx >= 0) {
+            chosen_idx = best_part_idx;
+            chosen_page = p;
+            chosen_loose = best_part_loose;
+            chosen_whole = 0;
+            snprintf(chosen_text, sizeof(chosen_text), "%s", best_part_txt);
+            break;
+          }
+        }
+
+        if (chosen_idx < 0) {
+          actions += 2LL * (long long)rem_len + 1;
+          break;
+        }
+
+        int idx_in_page = chosen_idx - chosen_page * page_size;
+        actions += chosen_page + ((chosen_page == 0 && idx_in_page == 0) ? 1 : 2);
+        if (chosen_loose) {
+          norm_fixes++;
+          actions += 1;
+        }
+        if (steps == 0) first_rank = chosen_idx;
+        if (chosen_page > max_page_used) max_page_used = chosen_page;
+        steps++;
+
+        if (!rime->select_candidate(sid, (size_t)chosen_idx)) {
+          actions += 2LL * (long long)rem_len + 1;
+          break;
+        }
+
+        RIME_STRUCT(RimeCommit, commit);
+        if (rime->get_commit(sid, &commit)) {
+          committed = 1;
+          if (commit.text) snprintf(locked, sizeof(locked), "%s", commit.text);
+          rime->free_commit(&commit);
+          break;
+        }
+
+        // Guard against stuck sessions that neither commit nor advance composition.
+        const char *next_input = rime->get_input(sid);
+        size_t next_len = next_input ? strlen(next_input) : 0;
+        RIME_STRUCT(RimeContext, after_ctx);
+        char next_preedit[MAX_TEXT_BUF] = "";
+        int next_sel_start = 0;
+        if (rime->get_context(sid, &after_ctx)) {
+          if (after_ctx.composition.preedit) {
+            snprintf(next_preedit, sizeof(next_preedit), "%s", after_ctx.composition.preedit);
+          }
+          next_sel_start = after_ctx.composition.sel_start;
+          rime->free_context(&after_ctx);
+        }
+        snprintf(locked, sizeof(locked), "%s", chosen_text);
+        if (chosen_whole && next_len == 0) {
+          committed = 1;
+          break;
+        }
+        int progressed = (next_len < prev_input_len) ||
+                         (next_sel_start > prev_sel_start) ||
+                         (strcmp(next_preedit, prev_preedit) != 0);
+        if (!progressed && !chosen_whole) {
+          actions += 2LL * (long long)rem_len + 1;
+          break;
+        }
+      }
+
+      if (!committed && steps >= max_steps) {
+        const char *cur_input = rime->get_input(sid);
+        size_t rem_est = estimate_remaining_code_len(cur_input, locked);
+        long long rem = rem_est > 0 ? (long long)rem_est : 1;
+        actions += 2LL * rem + 1;
+      }
+
+      clock_gettime(CLOCK_MONOTONIC, &t1);
+      double elapsed = elapsed_ms(t0, t1);
+      rime->clear_composition(sid);
+
+      const char *outcome = "unreachable";
+      if (!committed) {
+        replay_unreachable++;
+        outcome = "unreachable";
+      } else if (max_page_used > 0) {
+        replay_paged++;
+        outcome = "paged";
+      } else if (steps == 1) {
+        if (first_rank == 0) {
+          replay_one_shot_top1++;
+          outcome = "one_shot_top1";
+        } else {
+          replay_one_shot_first_page++;
+          outcome = "one_shot_first_page";
+        }
+      } else {
+        replay_prefix_steps++;
+        outcome = "prefix_steps";
+      }
+
+      long long extra = actions - ideal;
+      total++;
+      total_target_chars += target_chars;
+      total_extra_actions += extra;
+      replay_norm_fixes += norm_fixes;
+      if (initial_top1_exact) exact_hits++;
+      if (committed && (max_page_used == 0 && steps == 1)) top5_hits++;
+      if (is_pure_cn && contains_ascii_letter(initial_top1)) cn_hijack_fp++;
+
+      latvec_push(&lat, elapsed);
+      latvec_push(&case_lat, elapsed);
+
+      fprintf(out, "{\"id\":\"");
+      json_escape(out, id);
+      fprintf(out,
+              "\",\"code_length\":%zu,\"target_chars\":%zu,\"actions\":%lld,"
+              "\"ideal_actions\":%lld,\"extra_actions\":%lld,\"outcome\":\"%s\","
+              "\"steps\":%d,\"max_page\":%d,\"normalization_fixes\":%d,"
+              "\"initial_top1_exact\":%s,\"cn_target\":%s,\"cn_hijack_fp\":%s,"
+              "\"latency_ms\":%.3f}\n",
+              code_len, target_chars, actions, ideal, extra, outcome,
+              steps, max_page_used, norm_fixes,
+              initial_top1_exact ? "true" : "false",
+              is_pure_cn ? "true" : "false",
+              (is_pure_cn && contains_ascii_letter(initial_top1)) ? "true" : "false",
+              elapsed);
+      continue;
+    }
 
     if (mode == MODE_SEQUENTIAL) {
       rime->clear_composition(sid);
@@ -629,7 +982,22 @@ int main(int argc, char **argv) {
                         ? (double)total_even_to_odd_stable / (double)total_even_to_odd_checks
                         : 1.0;
 
-  if (mode == MODE_STREAMING) {
+  double ea_per_100c = total_target_chars ? (100.0 * (double)total_extra_actions / (double)total_target_chars) : 0.0;
+  double first_page_rate = total ? (double)(replay_one_shot_top1 + replay_one_shot_first_page) / (double)total : 0.0;
+  double unreachable_rate = total ? (double)replay_unreachable / (double)total : 0.0;
+
+  if (mode == MODE_REPLAY) {
+    fprintf(stderr,
+            "[rime_eval] mode=replay Cases: %d | EA/100c: %.3f | OneShotTop1: %d (%.1f%%) | "
+            "FirstPage: %d (%.1f%%) | Unreachable: %d (%.1f%%) | CN-FPR: %d/%d (%.1f%%) | "
+            "P50: %.3f ms | P95: %.3f ms\n",
+            total, ea_per_100c,
+            replay_one_shot_top1, total ? 100.0 * (double)replay_one_shot_top1 / (double)total : 0.0,
+            replay_one_shot_top1 + replay_one_shot_first_page, 100.0 * first_page_rate,
+            replay_unreachable, 100.0 * unreachable_rate,
+            cn_hijack_fp, cn_target_total, 100.0 * cn_fpr,
+            p50, p95);
+  } else if (mode == MODE_STREAMING) {
     fprintf(stderr,
             "[rime_eval] mode=streaming Cases: %d | Keystrokes: %zu | Exact: %d/%d (%.1f%%) | "
             "PreeditFidelity: %.2f%% (%zu/%zu) | PrefixStability: %.2f%% (flicker %.2f%%, %zu/%zu) | "
@@ -671,7 +1039,21 @@ int main(int argc, char **argv) {
     fprintf(sf, "  \"cn_target_cases\": %d,\n", cn_target_total);
     fprintf(sf, "  \"cn_hijack_fp\": %d,\n", cn_hijack_fp);
     fprintf(sf, "  \"cn_hijack_fpr\": %.6f,\n", cn_fpr);
-    if (mode == MODE_STREAMING) {
+    if (mode == MODE_REPLAY) {
+      double os_top1_rate = total ? (double)replay_one_shot_top1 / (double)total : 0.0;
+      fprintf(sf, "  \"target_chars\": %zu,\n", total_target_chars);
+      fprintf(sf, "  \"extra_actions\": %lld,\n", total_extra_actions);
+      fprintf(sf, "  \"ea_per_100c\": %.6f,\n", ea_per_100c);
+      fprintf(sf, "  \"one_shot_top1_rate\": %.6f,\n", os_top1_rate);
+      fprintf(sf, "  \"first_page_rate\": %.6f,\n", first_page_rate);
+      fprintf(sf, "  \"unreachable_count\": %d,\n", replay_unreachable);
+      fprintf(sf, "  \"unreachable_rate\": %.6f,\n", unreachable_rate);
+      fprintf(sf, "  \"normalization_fixes\": %d,\n", replay_norm_fixes);
+      fprintf(sf, "  \"policy_page_size\": %d,\n", page_size);
+      fprintf(sf, "  \"policy_max_pages\": %d,\n", max_pages);
+      fprintf(sf, "  \"outcome_counts\": {\"one_shot_top1\": %d, \"one_shot_first_page\": %d, \"prefix_steps\": %d, \"paged\": %d, \"unreachable\": %d},\n",
+              replay_one_shot_top1, replay_one_shot_first_page, replay_prefix_steps, replay_paged, replay_unreachable);
+    } else if (mode == MODE_STREAMING) {
       fprintf(sf, "  \"total_keystrokes\": %zu,\n", total_keystrokes);
       fprintf(sf, "  \"preedit_fidelity\": %.6f,\n", pe_fid);
       fprintf(sf, "  \"preedit_ok_steps\": %zu,\n", preedit_ok_steps);
