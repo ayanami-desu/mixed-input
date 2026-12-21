@@ -157,23 +157,26 @@ public final class ByteLevelBPETokenizer: @unchecked Sendable {
         let ver = UInt32(littleEndian: b.loadUnaligned(fromByteOffset: 8, as: UInt32.self))
         guard magicVal == Self.magic, ver == Self.formatVersion else { return nil }
 
-        let vSize = Int(UInt32(littleEndian: b.loadUnaligned(fromByteOffset: 12, as: UInt32.self)))
+        guard let vSize = MmapBinaryBounds.exactInt(UInt32(littleEndian: b.loadUnaligned(fromByteOffset: 12, as: UInt32.self))),
+              let mCap = MmapBinaryBounds.exactInt(UInt32(littleEndian: b.loadUnaligned(fromByteOffset: 24, as: UInt32.self))),
+              let rCount = MmapBinaryBounds.exactInt(UInt32(littleEndian: b.loadUnaligned(fromByteOffset: 28, as: UInt32.self))),
+              let byteOff = MmapBinaryBounds.exactOffset(UInt64(littleEndian: b.loadUnaligned(fromByteOffset: 32, as: UInt64.self))),
+              let regexOff = MmapBinaryBounds.exactOffset(UInt64(littleEndian: b.loadUnaligned(fromByteOffset: 40, as: UInt64.self))),
+              let mergeOff = MmapBinaryBounds.exactOffset(UInt64(littleEndian: b.loadUnaligned(fromByteOffset: 48, as: UInt64.self))),
+              let declaredSize = MmapBinaryBounds.exactOffset(UInt64(littleEndian: b.loadUnaligned(fromByteOffset: 56, as: UInt64.self))) else {
+            return nil
+        }
         let bosID = Int32(littleEndian: b.loadUnaligned(fromByteOffset: 16, as: Int32.self))
         let padID = Int32(littleEndian: b.loadUnaligned(fromByteOffset: 20, as: Int32.self))
-        let mCap = Int(UInt32(littleEndian: b.loadUnaligned(fromByteOffset: 24, as: UInt32.self)))
-        let rCount = Int(UInt32(littleEndian: b.loadUnaligned(fromByteOffset: 28, as: UInt32.self)))
-        let byteOff = Int(UInt64(littleEndian: b.loadUnaligned(fromByteOffset: 32, as: UInt64.self)))
-        let regexOff = Int(UInt64(littleEndian: b.loadUnaligned(fromByteOffset: 40, as: UInt64.self)))
-        let mergeOff = Int(UInt64(littleEndian: b.loadUnaligned(fromByteOffset: 48, as: UInt64.self)))
-        let declaredSize = Int(UInt64(littleEndian: b.loadUnaligned(fromByteOffset: 56, as: UInt64.self)))
 
         guard declaredSize == nsData.length,
               vSize > 0, rCount > 0,
               mCap == 0 || (mCap > 0 && (mCap & (mCap - 1)) == 0),
               byteOff >= Self.headerSize, (byteOff & 7) == 0,
-              regexOff >= byteOff + Self.byteTableSize, (regexOff & 7) == 0,
+              (regexOff & 7) == 0,
               mergeOff >= regexOff, (mergeOff & 7) == 0,
-              mergeOff + mCap * Self.mergeSlotSize <= nsData.length else {
+              MmapBinaryBounds.checkedByteRange(offset: byteOff, byteCount: Self.byteTableSize, limit: regexOff) != nil,
+              MmapBinaryBounds.checkedSectionEnd(offset: mergeOff, count: mCap, elementSize: Self.mergeSlotSize, limit: nsData.length) != nil else {
             return nil
         }
 
@@ -191,16 +194,20 @@ public final class ByteLevelBPETokenizer: @unchecked Sendable {
         }
 
         var parsedStages: [NSRegularExpression] = []
-        parsedStages.reserveCapacity(rCount)
+        parsedStages.reserveCapacity(min(rCount, (mergeOff - regexOff) / 4))
         var rCursor = regexOff
         let u8Ptr = b.assumingMemoryBound(to: UInt8.self)
         for _ in 0..<rCount {
-            guard rCursor + 4 <= mergeOff else { return nil }
-            let blen = Int(UInt32(littleEndian: b.loadUnaligned(fromByteOffset: rCursor, as: UInt32.self)))
-            rCursor += 4
-            guard blen > 0, rCursor + blen <= mergeOff else { return nil }
-            let pat = String(decoding: UnsafeBufferPointer(start: u8Ptr.advanced(by: rCursor), count: blen), as: UTF8.self)
-            rCursor += blen
+            guard let lenEnd = MmapBinaryBounds.checkedByteRange(offset: rCursor, byteCount: 4, limit: mergeOff) else {
+                return nil
+            }
+            guard let blen = MmapBinaryBounds.exactInt(UInt32(littleEndian: b.loadUnaligned(fromByteOffset: rCursor, as: UInt32.self))),
+                  blen > 0,
+                  let patEnd = MmapBinaryBounds.checkedByteRange(offset: lenEnd, byteCount: blen, limit: mergeOff) else {
+                return nil
+            }
+            let pat = String(decoding: UnsafeBufferPointer(start: u8Ptr.advanced(by: lenEnd), count: blen), as: UTF8.self)
+            rCursor = patEnd
             guard let compiled = try? NSRegularExpression(pattern: pat, options: []) else {
                 return nil
             }
@@ -226,10 +233,13 @@ public final class ByteLevelBPETokenizer: @unchecked Sendable {
         return m == Self.magic && v == Self.formatVersion
     }
 
-    private static func matchesHeader(_ nsData: NSData, expectedSourceSHA256: [UInt8]) -> Bool {
+    static func matchesHeader(_ nsData: NSData, expectedSourceSHA256: [UInt8]) -> Bool {
         guard hasValidMagic(nsData), expectedSourceSHA256.count == 32 else { return false }
-        let declaredSize = Int(UInt64(littleEndian: nsData.bytes.loadUnaligned(fromByteOffset: 56, as: UInt64.self)))
-        guard declaredSize == nsData.length else { return false }
+        guard let declaredSize = MmapBinaryBounds.exactOffset(
+            UInt64(littleEndian: nsData.bytes.loadUnaligned(fromByteOffset: 56, as: UInt64.self))
+        ), declaredSize == nsData.length else {
+            return false
+        }
         let hashPtr = nsData.bytes.advanced(by: 64).assumingMemoryBound(to: UInt8.self)
         for i in 0..<32 where hashPtr[i] != expectedSourceSHA256[i] {
             return false

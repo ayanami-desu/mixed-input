@@ -24,19 +24,22 @@ final class MmapEmbeddingTable: @unchecked Sendable {
             for i in 0..<8 {
                 if raw[i] != Self.magic[i] { return nil }
             }
-            let version = raw.loadUnaligned(fromByteOffset: 8, as: UInt32.self)
-            let vocab = Int(raw.loadUnaligned(fromByteOffset: 12, as: UInt32.self))
-            let dim = Int(raw.loadUnaligned(fromByteOffset: 16, as: UInt32.self))
-            let dtype = raw.loadUnaligned(fromByteOffset: 20, as: UInt32.self)
-            let sOff = Int(raw.loadUnaligned(fromByteOffset: 24, as: UInt64.self))
-            let wOff = Int(raw.loadUnaligned(fromByteOffset: 32, as: UInt64.self))
+            let version = UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: 8, as: UInt32.self))
+            guard let vocab = MmapBinaryBounds.exactInt(UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: 12, as: UInt32.self))),
+                  let dim = MmapBinaryBounds.exactInt(UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: 16, as: UInt32.self))) else {
+                return nil
+            }
+            let dtype = UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: 20, as: UInt32.self))
+            guard let sOff = MmapBinaryBounds.exactOffset(UInt64(littleEndian: raw.loadUnaligned(fromByteOffset: 24, as: UInt64.self))),
+                  let wOff = MmapBinaryBounds.exactOffset(UInt64(littleEndian: raw.loadUnaligned(fromByteOffset: 32, as: UInt64.self))) else {
+                return nil
+            }
             guard version == Self.supportedVersion,
                   dtype == Self.supportedDType,
                   vocab > 0, dim > 0,
                   sOff >= 64,
-                  sOff + vocab * 2 <= mapped.count,
-                  wOff >= sOff + vocab * 2,
-                  wOff + vocab * dim <= mapped.count else {
+                  MmapBinaryBounds.checkedSectionEnd(offset: sOff, count: vocab, elementSize: 2, limit: wOff) != nil,
+                  MmapBinaryBounds.checkedSectionEnd(offset: wOff, count: vocab, elementSize: dim, limit: mapped.count) != nil else {
                 return nil
             }
             return (vocab, dim, sOff, wOff)

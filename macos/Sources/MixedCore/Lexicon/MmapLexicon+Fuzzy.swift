@@ -101,7 +101,12 @@ extension MmapLexicon {
                 }
                 @inline(__always) func addSymLeaf(_ val: UInt32, toLen elen: Int) {
                     let bOff = Int(val & 0xFF_FFFF), cnt = min(Int((val >> 24) & 0x7F), symBktN - bOff)
-                    for i in 0..<max(0, cnt) { perLenCandidates[elen].insert(Self.u32(base, symBktOff + (bOff + i) * 4)) }
+                    for i in 0..<max(0, cnt) {
+                        let idx = Self.u32(base, symBktOff + (bOff + i) * 4)
+                        if idx != Self.emptyIndex && Int(idx) < enEntryCount {
+                            perLenCandidates[elen].insert(idx)
+                        }
+                    }
                 }
 
                 // 3. Direct prefix-cache reuse: un-deleted symUnits[elen] and delete-last-char (delPos == elen - 1).
@@ -248,7 +253,12 @@ extension MmapLexicon {
                 }
                 @inline(__always) func addSymLeaf(_ val: UInt32) {
                     let bOff = Int(val & 0xFF_FFFF), cnt = min(Int((val >> 24) & 0x7F), symBktN - bOff)
-                    for i in 0..<max(0, cnt) { candidates.insert(Self.u32(base, symBktOff + (bOff + i) * 4)) }
+                    for i in 0..<max(0, cnt) {
+                        let idx = Self.u32(base, symBktOff + (bOff + i) * 4)
+                        if idx != Self.emptyIndex && Int(idx) < enEntryCount {
+                            candidates.insert(idx)
+                        }
+                    }
                 }
 
                 // Un-deleted symUnits probe.
@@ -331,6 +341,7 @@ extension MmapLexicon {
         var scored: [(hit: PackedLexiconHit, penalty: Double, total: Double)] = []
         scored.reserveCapacity(min(candidates.count, 8))
         for idx in candidates {
+            guard idx != Self.emptyIndex, Int(idx) < enEntryCount else { continue }
             let hit = Self.readEntry(base: base, poolOffset: enPoolOff, index: Int(idx))
             guard hit.flags.contains(.isEnglish), !hit.flags.contains(.isMixedCnEn) else { continue }
             let tOff = Int(hit.textOffset), tLen = Int(hit.textLen)
