@@ -1,13 +1,19 @@
+import argparse
 import hashlib
+import io
 import json
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 from mixed_ml.eval.milestone import (
+    add_milestone_arguments,
     render_milestone_markdown,
     retire_holdout_to_archive,
     run_milestone,
+    run_milestone_cli,
     run_rime_anchor,
 )
 from mixed_ml.eval.runner import ReplayRunResult, RunnerConfig
@@ -265,6 +271,221 @@ class MilestoneOrchestratorTests(unittest.TestCase):
             md = render_milestone_markdown(payload)
             self.assertIn("Real Usage Report", md)
             self.assertIn("eng1", md)
+
+    def test_milestone_cli_rejects_missing_baseline_before_holdout_access(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            holdout = root / "holdout.jsonl"
+            _write_holdout(holdout, n_docs=10)
+            access_log = root / "holdout_access.jsonl"
+
+            parser = argparse.ArgumentParser()
+            add_milestone_arguments(parser)
+            args = parser.parse_args([
+                "--holdout", str(holdout),
+                "--access-log", str(access_log),
+                "--strict",
+            ])
+
+            err = io.StringIO()
+            with (
+                patch("mixed_ml.eval.milestone.record_holdout_access") as mock_access,
+                patch("mixed_ml.eval.milestone.run_replay") as mock_replay,
+                redirect_stderr(err),
+            ):
+                rc = run_milestone_cli(args)
+
+            self.assertEqual(rc, 2)
+            self.assertFalse(access_log.exists())
+            mock_access.assert_not_called()
+            mock_replay.assert_not_called()
+            self.assertIn("no baseline source", err.getvalue())
+            self.assertIn("--allow-self-baseline", err.getvalue())
+
+    def test_milestone_cli_rejects_identical_resolved_baseline_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            holdout = root / "holdout.jsonl"
+            _write_holdout(holdout, n_docs=10)
+            bench = root / "mixed-bench"
+            lex = root / "lexicon.bin"
+            models = root / "models"
+            bench.write_text("b", encoding="utf-8")
+            lex.write_text("l", encoding="utf-8")
+            models.mkdir()
+            bench_link = root / "mixed-bench-link"
+            bench_link.symlink_to(bench)
+
+            parser = argparse.ArgumentParser()
+            add_milestone_arguments(parser)
+            args = parser.parse_args([
+                "--holdout", str(holdout),
+                "--bench-bin", str(bench),
+                "--lexicon-bin", str(lex),
+                "--models-dir", str(models),
+                "--baseline-bench-bin", str(bench_link),
+                "--baseline-lexicon-bin", str(root / "." / "lexicon.bin"),
+                "--baseline-models-dir", str(models),
+                "--strict",
+            ])
+
+            err = io.StringIO()
+            with (
+                patch("mixed_ml.eval.milestone.record_holdout_access") as mock_access,
+                patch("mixed_ml.eval.milestone.run_replay") as mock_replay,
+                redirect_stderr(err),
+            ):
+                rc = run_milestone_cli(args)
+
+            self.assertEqual(rc, 2)
+            mock_access.assert_not_called()
+            mock_replay.assert_not_called()
+            self.assertIn("resolve identically", err.getvalue())
+
+    def test_milestone_cli_allow_self_baseline_marks_payload_and_markdown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            holdout = root / "holdout.jsonl"
+            _write_holdout(holdout, n_docs=400)
+            out_md = root / "out.md"
+            out_json = root / "out.json"
+
+            parser = argparse.ArgumentParser()
+            add_milestone_arguments(parser)
+            args = parser.parse_args([
+                "--holdout", str(holdout),
+                "--allow-self-baseline",
+                "--bootstrap-resamples", "100",
+                "--output", str(out_md),
+                "--json-output", str(out_json),
+                "--strict",
+            ])
+
+            fake_res = ReplayRunResult(_fake_rows(400, extra_actions=0, outcome="one_shot_top1"), 1.0, 1, None, {"page_size": 7})
+            out = io.StringIO()
+            err = io.StringIO()
+            with (
+                patch("mixed_ml.eval.milestone.run_replay", return_value=fake_res),
+                patch("mixed_ml.eval.milestone.collect_fingerprint", side_effect=_fake_fp("same123456")),
+                redirect_stdout(out),
+                redirect_stderr(err),
+            ):
+                rc = run_milestone_cli(args)
+
+            self.assertEqual(rc, 0)
+            payload = json.loads(out_json.read_text(encoding="utf-8"))
+            self.assertTrue(payload["replay"]["self_baseline"])
+            md = out_md.read_text(encoding="utf-8")
+            self.assertIn("self_baseline", md)
+            self.assertIn("WARNING", md)
+
+    def test_run_milestone_run_rime_invokes_eval_and_renders_delta(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            holdout = root / "holdout.jsonl"
+            _write_holdout(holdout, n_docs=20)
+            base_cfg = RunnerConfig(bench_bin=root / "base", lexicon_bin=root / "l", scheme=root / "s", models_dir=None)
+            cand_cfg = RunnerConfig(bench_bin=root / "cand", lexicon_bin=root / "l", scheme=root / "s", models_dir=None)
+            rime_bin = root / "rime_eval"
+            shared_dir = root / "shared"
+            user_dir = root / "user"
+
+            captured = {}
+
+            def _fake_rime_eval(ds_path, **kwargs):
+                captured["ds_path"] = ds_path
+                captured.update(kwargs)
+                cand_ea = kwargs["candidate_ea_per_100c"]
+                return {
+                    "available": True,
+                    "source": str(kwargs["rime_bin"]),
+                    "ea_per_100c": 22.0,
+                    "one_shot_top1_rate": 0.55,
+                    "unreachable_rate": 0.02,
+                    "delta_ea_vs_rime": round(cand_ea - 22.0, 4),
+                }
+
+            payload = run_milestone(
+                holdout_path=holdout,
+                candidate_config=cand_cfg,
+                baseline_config=base_cfg,
+                bootstrap_resamples=100,
+                run_rime=True,
+                rime_bin=rime_bin,
+                rime_schema="double_pinyin_flypy",
+                rime_shared_dir=shared_dir,
+                rime_user_dir=user_dir,
+                replay_fn=lambda ds, cfg: ReplayRunResult(_fake_rows(20, extra_actions=0, outcome="one_shot_top1"), 1.0, 1, None, {}),
+                fingerprint_fn=_fake_fp("abc123456789"),
+                rime_eval_fn=_fake_rime_eval,
+            )
+
+            self.assertEqual(captured["ds_path"], holdout)
+            self.assertEqual(captured["rime_bin"], rime_bin)
+            self.assertEqual(captured["schema"], "double_pinyin_flypy")
+            self.assertEqual(captured["shared_dir"], shared_dir)
+            self.assertEqual(captured["user_dir"], user_dir)
+            self.assertEqual(captured["candidate_ea_per_100c"], 0.0)
+            self.assertTrue(payload["rime_anchor"]["available"])
+            self.assertEqual(payload["rime_anchor"]["delta_ea_vs_rime"], -22.0)
+
+            md = render_milestone_markdown(payload)
+            self.assertIn("External Anchor (Rime)", md)
+            self.assertIn("MixedInput − Rime = `-22.00`", md)
+
+    def test_run_milestone_run_rime_graceful_degradation_when_binary_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            holdout = root / "holdout.jsonl"
+            _write_holdout(holdout, n_docs=400)
+            base_cfg = RunnerConfig(bench_bin=root / "base", lexicon_bin=root / "l", scheme=root / "s", models_dir=None)
+            cand_cfg = RunnerConfig(bench_bin=root / "cand", lexicon_bin=root / "l", scheme=root / "s", models_dir=None)
+
+            payload = run_milestone(
+                holdout_path=holdout,
+                candidate_config=cand_cfg,
+                baseline_config=base_cfg,
+                bootstrap_resamples=100,
+                run_rime=True,
+                rime_bin=root / "missing_rime_eval",
+                replay_fn=lambda ds, cfg: ReplayRunResult(_fake_rows(400, extra_actions=0, outcome="one_shot_top1"), 1.0, 1, None, {}),
+                fingerprint_fn=_fake_fp("abc123456789"),
+            )
+
+            self.assertTrue(payload["passed"])
+            self.assertFalse(payload["rime_anchor"]["available"])
+            self.assertIn("not executable", payload["rime_anchor"]["error"])
+            md = render_milestone_markdown(payload)
+            self.assertIn("External Anchor (Rime)", md)
+            self.assertIn("Unavailable:", md)
+
+    def test_run_milestone_rime_results_path_computes_delta_via_loader(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            holdout = root / "holdout.jsonl"
+            _write_holdout(holdout, n_docs=20)
+            rime_json = root / "rime_summary.json"
+            rime_json.write_text(
+                json.dumps({"ea_per_100c": 25.0, "one_shot_top1_rate": 0.6, "unreachable_rate": 0.01}),
+                encoding="utf-8",
+            )
+            base_cfg = RunnerConfig(bench_bin=root / "base", lexicon_bin=root / "l", scheme=root / "s", models_dir=None)
+            cand_cfg = RunnerConfig(bench_bin=root / "cand", lexicon_bin=root / "l", scheme=root / "s", models_dir=None)
+
+            payload = run_milestone(
+                holdout_path=holdout,
+                candidate_config=cand_cfg,
+                baseline_config=base_cfg,
+                bootstrap_resamples=100,
+                rime_results_path=rime_json,
+                run_rime=True,  # rime_results_path takes precedence
+                replay_fn=lambda ds, cfg: ReplayRunResult(_fake_rows(20, extra_actions=0, outcome="one_shot_top1"), 1.0, 1, None, {}),
+                fingerprint_fn=_fake_fp("abc123456789"),
+            )
+
+            self.assertTrue(payload["rime_anchor"]["available"])
+            self.assertEqual(payload["rime_anchor"]["delta_ea_vs_rime"], -25.0)
+            self.assertEqual(payload["rime_anchor"]["candidate_ea_per_100c"], 0.0)
 
 
 if __name__ == "__main__":

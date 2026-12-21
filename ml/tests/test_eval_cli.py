@@ -48,8 +48,14 @@ class EvalCLITests(unittest.TestCase):
         for flag in (
             "--holdout",
             "--baseline-report",
+            "--allow-self-baseline",
             "--run-perf",
             "--rime-results",
+            "--run-rime",
+            "--rime-bin",
+            "--rime-schema",
+            "--rime-shared-dir",
+            "--rime-user-dir",
             "--retire",
             "--unsealed",
             "--with-diagnostics",
@@ -235,6 +241,200 @@ class EvalCLITests(unittest.TestCase):
                 self.assertEqual(mock_fluency.call_count, 1)
                 rep2 = json.loads(out_skip.read_text(encoding="utf-8"))
                 self.assertIsNone(rep2["diagnostics_slices"])
+
+    def test_milestone_dispatch_passes_rime_and_self_baseline_flags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            holdout = root / "holdout.jsonl"
+            holdout.write_text('{"doc_id":"d1","clauses":[{"expected":"a","raw_code":"aa"}]}\n', encoding="utf-8")
+            base_report = root / "base.json"
+            base_report.write_text("{}", encoding="utf-8")
+            rime_bin = root / "rime_eval"
+            shared_dir = root / "shared"
+            user_dir = root / "user"
+
+            captured = {}
+
+            def _fake_run_milestone_cli(args):
+                captured["args"] = args
+                return 0
+
+            with patch("mixed_ml.eval.cli.run_milestone_cli", side_effect=_fake_run_milestone_cli):
+                rc = eval_main([
+                    "--profile", "milestone",
+                    "--holdout", str(holdout),
+                    "--baseline-report", str(base_report),
+                    "--allow-self-baseline",
+                    "--run-rime",
+                    "--rime-bin", str(rime_bin),
+                    "--rime-schema", "custom_schema",
+                    "--rime-shared-dir", str(shared_dir),
+                    "--rime-user-dir", str(user_dir),
+                    "--strict",
+                ])
+
+            self.assertEqual(rc, 0)
+            args = captured["args"]
+            self.assertTrue(args.allow_self_baseline)
+            self.assertTrue(args.run_rime)
+            self.assertEqual(args.rime_bin, rime_bin)
+            self.assertEqual(args.rime_schema, "custom_schema")
+            self.assertEqual(args.rime_shared_dir, shared_dir)
+            self.assertEqual(args.rime_user_dir, user_dir)
+
+    def test_dev_and_test_strict_fail_fast_when_baseline_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ds = root / "ds.jsonl"
+            ds.write_text('{"doc_id":"d1","clauses":[{"expected":"测试一下","raw_code":"ceuiyixx"}]}\n', encoding="utf-8")
+            missing_base = root / "missing_dev_baseline.json"
+
+            for profile in ("dev", "test"):
+                err = io.StringIO()
+                with (
+                    patch("mixed_ml.eval.cli.run_replay") as mock_replay,
+                    redirect_stderr(err),
+                ):
+                    rc = eval_main([
+                        "--profile", profile,
+                        "--dataset", str(ds),
+                        "--baseline-path", str(missing_base),
+                        "--no-archive",
+                        "--strict",
+                    ])
+                self.assertEqual(rc, 2)
+                mock_replay.assert_not_called()
+                self.assertIn("--pin-baseline --no-compare", err.getvalue())
+                self.assertIn(str(missing_base), err.getvalue())
+
+    def test_dev_initial_pin_and_no_compare_and_nonstrict_allowed_without_baseline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ds = root / "dev.jsonl"
+            ds.write_text('{"doc_id":"d1","clauses":[{"expected":"测试一下","raw_code":"ceuiyixx"}]}\n', encoding="utf-8")
+            base_path = root / "dev_baseline.json"
+            fake_rows = ReplayRunResult(
+                rows=[
+                    {
+                        "doc_id": f"d{i}",
+                        "clause_index": 0,
+                        "slice": "cn_guard",
+                        "category": "pure_chinese",
+                        "expected": "测试一下",
+                        "target_chars": 4,
+                        "extra_actions": 0,
+                        "outcome": "one_shot_top1",
+                        "cn_target": True,
+                        "cn_hijack_fp": False,
+                        "normalization_fixes": 0,
+                        "initial_top1_exact": True,
+                        "initial_first_page": ["测试一下"],
+                        "decodes": 1,
+                        "decode_ms": 10.0,
+                    }
+                    for i in range(400)
+                ],
+                wall_seconds=0.5,
+                workers=1,
+                diagnostics=None,
+                policy={"page_size": 7, "max_pages": 3},
+            )
+            fake_fp = {
+                "profile": "dev",
+                "git_commit": "0123456789",
+                "git_dirty": False,
+                "environment": {},
+                "config": {"neural_enabled": False, "noise_mode": "filtered", "strict_assets": False, "workers": 1, "sealed": False},
+                "assets_sha256": {},
+                "dataset": {"path": str(ds), "sha256": "abc123"},
+                "diagnostics": None,
+            }
+
+            with (
+                patch("mixed_ml.eval.cli.run_replay", return_value=fake_rows),
+                patch("mixed_ml.eval.cli.collect_fingerprint", return_value=fake_fp),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()),
+            ):
+                # 1. Non-strict without baseline still works.
+                rc_nonstrict = eval_main([
+                    "--profile", "dev",
+                    "--dataset", str(ds),
+                    "--baseline-path", str(base_path),
+                    "--no-archive",
+                ])
+                self.assertEqual(rc_nonstrict, 0)
+                self.assertFalse(base_path.exists())
+
+                # 2. Strict with --no-compare works.
+                rc_nocompare = eval_main([
+                    "--profile", "dev",
+                    "--dataset", str(ds),
+                    "--baseline-path", str(base_path),
+                    "--no-compare",
+                    "--no-archive",
+                    "--strict",
+                ])
+                self.assertEqual(rc_nocompare, 0)
+
+                # 3. Initial --pin-baseline --no-compare creates baseline.
+                rc_pin = eval_main([
+                    "--profile", "dev",
+                    "--dataset", str(ds),
+                    "--baseline-path", str(base_path),
+                    "--pin-baseline",
+                    "--no-compare",
+                    "--no-archive",
+                ])
+                self.assertEqual(rc_pin, 0)
+                self.assertTrue(base_path.is_file())
+
+    def test_test_strict_fails_gate_when_compare_baseline_unmatched(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ds = root / "smoke.jsonl"
+            ds.write_text('{"doc_id":"smoke_1","clauses":[{"expected":"测试一下","raw_code":"ceuiyixx"}]}\n', encoding="utf-8")
+            unmatched_base = root / "other_baseline.json"
+            unmatched_base.write_text(
+                json.dumps({
+                    "fingerprint": {"dataset": {"sha256": "different_sha"}},
+                    "summary": {"ea_per_100c": 10.0},
+                    "clauses": [{"doc_id": "other_doc", "target_chars": 4, "extra_actions": 0, "outcome": "one_shot_top1", "cn_target": False, "cn_hijack_fp": False}],
+                }),
+                encoding="utf-8",
+            )
+            out_json = root / "test_report.json"
+            fake_fp = {
+                "profile": "test",
+                "git_commit": "0123456789",
+                "git_dirty": False,
+                "environment": {},
+                "config": {"neural_enabled": False, "noise_mode": "filtered", "strict_assets": False, "workers": 1, "sealed": False},
+                "assets_sha256": {},
+                "dataset": {"path": str(ds), "sha256": "smoke_sha"},
+                "diagnostics": None,
+            }
+
+            with (
+                patch("mixed_ml.eval.cli.run_replay", return_value=_fake_replay_result(doc_id="smoke_1")),
+                patch("mixed_ml.eval.cli.collect_fingerprint", return_value=fake_fp),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()),
+            ):
+                rc = eval_main([
+                    "--profile", "test",
+                    "--dataset", str(ds),
+                    "--compare", str(unmatched_base),
+                    "--no-archive",
+                    "--json-output", str(out_json),
+                    "--strict",
+                ])
+
+            self.assertEqual(rc, 1)
+            rep = json.loads(out_json.read_text(encoding="utf-8"))
+            self.assertFalse(rep["passed"])
+            names = [c["name"] for c in rep["checks"] if not c["passed"]]
+            self.assertIn("Baseline Required", names)
 
 
 if __name__ == "__main__":
