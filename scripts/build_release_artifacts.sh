@@ -29,6 +29,8 @@ EOF
 }
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/lib/macos_common.sh
+source "${REPO_ROOT}/scripts/lib/macos_common.sh"
 VERSION=""
 BUILD_NUMBER=""
 OUT_DIR="${REPO_ROOT}/dist"
@@ -93,11 +95,7 @@ for cmd in xcodegen xcodebuild codesign swiftc pkgbuild productbuild ditto shasu
   fi
 done
 
-MACOS_MAJOR="$(sw_vers -productVersion 2>/dev/null | cut -d. -f1 || echo 0)"
-if [ "${MACOS_MAJOR:-0}" -lt 26 ]; then
-  echo "ERROR: MixedInput release build requires macOS 26.0+ (current: $(sw_vers -productVersion 2>/dev/null || echo unknown))" >&2
-  exit 1
-fi
+mixedinput_require_macos_26
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/mixedinput-release-build.XXXXXX")"
 trap 'rm -rf "${WORK_DIR}"' EXIT
@@ -190,26 +188,10 @@ cp "${REPO_ROOT}/config/user_hotwords.example.yaml" "${PKG_SCRIPTS}/payload/user
 cp "${REGISTER_BIN}" "${PKG_SCRIPTS}/payload/register-input-method"
 chmod +x "${PKG_SCRIPTS}/payload/register-input-method"
 
-cat > "${PKG_SCRIPTS}/postinstall" <<'POSTINSTALL'
-#!/usr/bin/env bash
-set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-PAYLOAD_DIR="${SCRIPT_DIR}/payload"
-
-# Resolve real current user home even if installer env sets USER/HOME unexpectedly.
-TARGET_HOME="${HOME:-}"
-if [ -z "${TARGET_HOME}" ] || [ "${TARGET_HOME}" = "/var/root" ]; then
-  CONSOLE_USER="$(stat -f '%Su' /dev/console 2>/dev/null || true)"
-  if [ -n "${CONSOLE_USER}" ] && [ "${CONSOLE_USER}" != "root" ]; then
-    TARGET_HOME="$(dscl . -read "/Users/${CONSOLE_USER}" NFSHomeDirectory 2>/dev/null | awk '{print $2}' || true)"
-  fi
-fi
-if [ -z "${TARGET_HOME}" ] || [ ! -d "${TARGET_HOME}" ]; then
-  echo "ERROR: Cannot resolve user home directory" >&2
-  exit 1
-fi
-
+# Emit the self-contained in-place installation body shared by .pkg postinstall and .zip install_prebuilt.sh.
+# Callers must define PAYLOAD_DIR and TARGET_HOME before this body runs.
+emit_prebuilt_install_body() {
+  cat <<'INSTALL_BODY'
 IME_DIR="${TARGET_HOME}/Library/Input Methods"
 INSTALLED_APP="${IME_DIR}/MixedInput.app"
 APP_SUPPORT="${TARGET_HOME}/Library/Application Support/MixedInput"
@@ -248,13 +230,41 @@ pkill -9 -x MixedInputEngine >/dev/null 2>&1 || true
 pkill -x MixedInputApp >/dev/null 2>&1 || true
 killall TextInputMenuAgent TextInputSwitcher CursorUIViewService >/dev/null 2>&1 || true
 sleep 0.5
+INSTALL_BODY
+}
+
+{
+  cat <<'POSTINSTALL_HEAD'
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PAYLOAD_DIR="${SCRIPT_DIR}/payload"
+
+# Resolve real current user home even if installer env sets USER/HOME unexpectedly.
+TARGET_HOME="${HOME:-}"
+if [ -z "${TARGET_HOME}" ] || [ "${TARGET_HOME}" = "/var/root" ]; then
+  CONSOLE_USER="$(stat -f '%Su' /dev/console 2>/dev/null || true)"
+  if [ -n "${CONSOLE_USER}" ] && [ "${CONSOLE_USER}" != "root" ]; then
+    TARGET_HOME="$(dscl . -read "/Users/${CONSOLE_USER}" NFSHomeDirectory 2>/dev/null | awk '{print $2}' || true)"
+  fi
+fi
+if [ -z "${TARGET_HOME}" ] || [ ! -d "${TARGET_HOME}" ]; then
+  echo "ERROR: Cannot resolve user home directory" >&2
+  exit 1
+fi
+
+POSTINSTALL_HEAD
+  emit_prebuilt_install_body
+  cat <<'POSTINSTALL_TAIL'
 
 if [ -x "${PAYLOAD_DIR}/register-input-method" ]; then
   "${PAYLOAD_DIR}/register-input-method" "${INSTALLED_APP}" >/dev/null 2>&1 || true
 fi
 
 exit 0
-POSTINSTALL
+POSTINSTALL_TAIL
+} > "${PKG_SCRIPTS}/postinstall"
 chmod +x "${PKG_SCRIPTS}/postinstall"
 
 COMPONENT_PKG="${WORK_DIR}/MixedInput-component.pkg"
@@ -337,16 +347,14 @@ cp "${REGISTER_BIN}" "${ZIP_STAGE}/register-input-method"
 chmod +x "${ZIP_STAGE}/register-input-method"
 cp "${REPO_ROOT}/LICENSE" "${REPO_ROOT}/NOTICE" "${REPO_ROOT}/MODEL_LICENSE.md" "${ZIP_STAGE}/"
 
-cat > "${ZIP_STAGE}/install_prebuilt.sh" <<'INSTALL_SH'
+{
+  cat <<'INSTALL_SH_HEAD'
 #!/usr/bin/env bash
 set -euo pipefail
 
 # Install prebuilt MixedInput.app + lexicon.bin into ~/Library without Xcode or Python.
-BUNDLE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-IME_DIR="${HOME}/Library/Input Methods"
-INSTALLED_APP="${IME_DIR}/MixedInput.app"
-APP_SUPPORT="${HOME}/Library/Application Support/MixedInput"
-LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+PAYLOAD_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+TARGET_HOME="${HOME}"
 
 MACOS_MAJOR="$(sw_vers -productVersion 2>/dev/null | cut -d. -f1 || echo 0)"
 if [ "${MACOS_MAJOR:-0}" -lt 26 ]; then
@@ -354,39 +362,16 @@ if [ "${MACOS_MAJOR:-0}" -lt 26 ]; then
   exit 1
 fi
 
-mkdir -p "${IME_DIR}" "${APP_SUPPORT}"
-cp "${BUNDLE_DIR}/lexicon.bin" "${APP_SUPPORT}/lexicon.bin.tmp"
-mv -f "${APP_SUPPORT}/lexicon.bin.tmp" "${APP_SUPPORT}/lexicon.bin"
-if [ ! -f "${APP_SUPPORT}/hotwords.yaml" ]; then
-  cp "${BUNDLE_DIR}/user_hotwords.example.yaml" "${APP_SUPPORT}/hotwords.yaml"
+INSTALL_SH_HEAD
+  emit_prebuilt_install_body
+  cat <<'INSTALL_SH_TAIL'
+
+if [ -x "${PAYLOAD_DIR}/register-input-method" ]; then
+  "${PAYLOAD_DIR}/register-input-method" "${INSTALLED_APP}" || true
 fi
-
-rm -rf \
-  "${INSTALLED_APP}/Contents/_CodeSignature" \
-  "${INSTALLED_APP}/Contents/Helpers" \
-  "${INSTALLED_APP}/Contents/XPCServices" \
-  "${INSTALLED_APP}/Contents/Resources"
-ditto "${BUNDLE_DIR}/MixedInput.app" "${INSTALLED_APP}"
-xattr -dr com.apple.quarantine "${INSTALLED_APP}" >/dev/null 2>&1 || true
-touch "${INSTALLED_APP}"
-
-INSTALLED_HELPER="${INSTALLED_APP}/Contents/Helpers/MixedInputManager.app"
-if [ -x "${LSREGISTER}" ]; then
-  "${LSREGISTER}" -f -R -trusted "${INSTALLED_APP}" >/dev/null 2>&1 || true
-  if [ -d "${INSTALLED_HELPER}" ]; then
-    "${LSREGISTER}" -f -R -trusted "${INSTALLED_HELPER}" >/dev/null 2>&1 || true
-  fi
-fi
-
-pkill -x MixedInputManager >/dev/null 2>&1 || true
-pkill -9 -x MixedInputEngine >/dev/null 2>&1 || true
-pkill -x MixedInputApp >/dev/null 2>&1 || true
-killall TextInputMenuAgent TextInputSwitcher CursorUIViewService >/dev/null 2>&1 || true
-sleep 0.5
-
-"${BUNDLE_DIR}/register-input-method" "${INSTALLED_APP}" || true
 echo "✅ 安装完成：请在【系统设置 → 键盘 → 输入法】中添加 MixedInput，并在顶部菜单栏选择「下载神经模型…」。"
-INSTALL_SH
+INSTALL_SH_TAIL
+} > "${ZIP_STAGE}/install_prebuilt.sh"
 chmod +x "${ZIP_STAGE}/install_prebuilt.sh"
 
 ZIP_NAME="MixedInput-${VERSION}-macos26-arm64.zip"

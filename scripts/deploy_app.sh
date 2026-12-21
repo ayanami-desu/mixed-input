@@ -6,87 +6,25 @@ set -euo pipefail
 # For engine/model/decoder updates without disconnecting open apps, use `bash scripts/hot_update_engine.sh`.
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/lib/macos_common.sh
+source "${REPO_ROOT}/scripts/lib/macos_common.sh"
+
 DERIVED_DATA="${REPO_ROOT}/macos/.build/DerivedData"
 BUILT_APP="${DERIVED_DATA}/Build/Products/Release/MixedInputApp.app"
 INSTALLED_APP="${HOME}/Library/Input Methods/MixedInput.app"
-LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
 trap 'rm -rf "${DERIVED_DATA}"' EXIT
 
-# A stable local signing identity ("MixedInput Dev") keeps TCC/Accessibility grants valid across rebuilds;
-# falls back to ad-hoc ("-") if not yet created via `bash scripts/setup_dev_cert.sh`.
-SIGN_IDENTITY="${MIXEDINPUT_CODESIGN_IDENTITY:-}"
-if [ -z "${SIGN_IDENTITY}" ]; then
-  SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(MixedInput Dev\)".*/\1/p' | head -1 || true)"
-fi
-if [ -z "${SIGN_IDENTITY}" ]; then
-  SIGN_IDENTITY="-"
-fi
+SIGN_IDENTITY="$(mixedinput_resolve_dev_sign_identity)"
 
-echo "=== [1/5] 生成工程并编译 Release (签名: ${SIGN_IDENTITY}) ==="
-cd "${REPO_ROOT}/macos"
-xcodegen generate
-xcodebuild \
-  -project MixedInput.xcodeproj \
-  -scheme MixedInputApp \
-  -configuration Release \
-  -derivedDataPath "${DERIVED_DATA}" \
-  CODE_SIGN_IDENTITY="${SIGN_IDENTITY}" \
-  CODE_SIGN_STYLE=Manual \
-  DEVELOPMENT_TEAM="" \
-  build
+echo "=== [1/3] 生成工程、编译 Release 并重签内嵌组件 (签名: ${SIGN_IDENTITY}) ==="
+mixedinput_build_and_sign_local_app "${REPO_ROOT}" "${DERIVED_DATA}" "${SIGN_IDENTITY}"
 
-echo "=== [2/5] 校验并重签内嵌 XPC 引擎、Helper 与主程序 ==="
-XPC_IN_BUILD="${BUILT_APP}/Contents/XPCServices/MixedInputEngine.xpc"
-if [ ! -d "${XPC_IN_BUILD}" ]; then
-  echo "ERROR: Missing embedded XPC service at ${XPC_IN_BUILD}" >&2
-  exit 1
-fi
-codesign --force --sign "${SIGN_IDENTITY}" "${XPC_IN_BUILD}"
+echo "=== [2/3] 就地安装至 ${INSTALLED_APP} 并刷新 LaunchServices ==="
+mixedinput_install_app_inplace "${BUILT_APP}" "${INSTALLED_APP}"
+mixedinput_refresh_ime_bundle "${BUILT_APP}" "${DERIVED_DATA}" "${INSTALLED_APP}"
 
-HELPER_IN_BUILD="${BUILT_APP}/Contents/Helpers/MixedInputManager.app"
-if [ -d "${HELPER_IN_BUILD}" ]; then
-  codesign --force --sign "${SIGN_IDENTITY}" "${HELPER_IN_BUILD}"
-fi
-codesign --force --sign "${SIGN_IDENTITY}" "${BUILT_APP}"
-codesign --verify --deep --strict "${BUILT_APP}"
-
-echo "=== [3/5] 就地安装至 ${INSTALLED_APP} ==="
-mkdir -p "${HOME}/Library/Input Methods"
-# Keep the top-level .app folder intact so HIToolbox never purges MixedInput from enabled input sources.
-rm -rf \
-  "${INSTALLED_APP}/Contents/_CodeSignature" \
-  "${INSTALLED_APP}/Contents/Helpers" \
-  "${INSTALLED_APP}/Contents/XPCServices" \
-  "${INSTALLED_APP}/Contents/Resources"
-ditto "${BUILT_APP}" "${INSTALLED_APP}"
-touch "${INSTALLED_APP}"
-codesign --verify --deep --strict "${INSTALLED_APP}"
-
-echo "=== [4/5] 清理构建缓存并刷新 LaunchServices ==="
-if [ -x "${LSREGISTER}" ]; then
-  "${LSREGISTER}" -u "${BUILT_APP}" >/dev/null 2>&1 || true
-  if [ -d "${HELPER_IN_BUILD}" ]; then
-    "${LSREGISTER}" -u "${HELPER_IN_BUILD}" >/dev/null 2>&1 || true
-  fi
-fi
-rm -rf "${DERIVED_DATA}"
-INSTALLED_HELPER="${INSTALLED_APP}/Contents/Helpers/MixedInputManager.app"
-if [ -x "${LSREGISTER}" ]; then
-  "${LSREGISTER}" -f -R -trusted "${INSTALLED_APP}" >/dev/null 2>&1 || true
-  if [ -d "${INSTALLED_HELPER}" ]; then
-    "${LSREGISTER}" -f -R -trusted "${INSTALLED_HELPER}" >/dev/null 2>&1 || true
-  fi
-fi
-
-pkill -x MixedInputManager >/dev/null 2>&1 || true
-if [ -d "${INSTALLED_HELPER}" ]; then
-  open -n -g -j -W -a "${INSTALLED_HELPER}" --args --prewarm >/dev/null 2>&1 || true
-fi
-
-echo "=== [5/5] 重启 IMK 外壳与独立引擎进程 ==="
-pkill -9 -x MixedInputEngine >/dev/null 2>&1 || true
-pkill -x MixedInputApp >/dev/null 2>&1 || true
+echo "=== [3/3] 刷新系统输入法服务并切换激活 MixedInput ==="
 killall TextInputMenuAgent TextInputSwitcher KeyboardSettings KeyboardSettingsIntents >/dev/null 2>&1 || true
 pkill -9 -x CursorUIViewService >/dev/null 2>&1 || true
 sleep 0.6
