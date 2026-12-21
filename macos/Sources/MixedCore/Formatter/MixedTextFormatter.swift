@@ -37,6 +37,36 @@ public struct PairedQuoteState: Sendable, Equatable {
         defer { singleQuoteOpen.toggle() }
         return singleQuoteOpen ? "’" : "‘"
     }
+
+    /// Synchronize quote open/close parity from authoritative preceding text in the current paragraph
+    /// (since the last newline) so backspacing an opening quote, clicking elsewhere, or spanning `。`
+    /// inside a quote stays aligned with the actual buffer.
+    public mutating func sync(fromPrecedingText precedingText: String) {
+        let paragraph: Substring
+        if let newlineIdx = precedingText.lastIndex(where: { $0 == "\n" || $0 == "\r" }) {
+            paragraph = precedingText[precedingText.index(after: newlineIdx)...]
+        } else {
+            paragraph = precedingText[...]
+        }
+        var doubleDepth = 0
+        var singleDepth = 0
+        for ch in paragraph {
+            switch ch {
+            case "“":
+                doubleDepth += 1
+            case "”":
+                if doubleDepth > 0 { doubleDepth -= 1 }
+            case "‘":
+                singleDepth += 1
+            case "’":
+                if singleDepth > 0 { singleDepth -= 1 }
+            default:
+                break
+            }
+        }
+        doubleQuoteOpen = doubleDepth > 0
+        singleQuoteOpen = singleDepth > 0
+    }
 }
 
 /// Handles Pangu spacing (中英文间自动空格), smart auto-space after English commits,
@@ -272,6 +302,22 @@ public struct MixedTextFormatter: Sendable {
         return trimmed.allSatisfy { ch in
             ch.isASCII && (ch.isLetter || ch.isNumber || ch == "-" || ch == "_" || ch == ".")
         }
+    }
+
+    /// Returns true if a committed output (standalone English, multi-word English, or mixed Chinese-English)
+    /// ends with an English token that should arm `pendingEnglishAutoSpace` for a subsequent English commit.
+    public static func shouldArmEnglishAutoSpace(afterCommittedText text: String) -> Bool {
+        guard let last = text.last, Self.isASCIIAlphaNum(last) else { return false }
+        var start = text.index(before: text.endIndex)
+        while start > text.startIndex {
+            let prev = text.index(before: start)
+            let ch = text[prev]
+            if ch.isWhitespace || !ch.isASCII {
+                break
+            }
+            start = prev
+        }
+        return isStandaloneEnglishToken(String(text[start...]))
     }
 
     private func needsPanguSpace(prev2: Character?, left: Character, right: Character, next2: Character?) -> Bool {

@@ -128,7 +128,7 @@ public final class InputSessionHost: @unchecked Sendable {
         let records: [FeedbackRecord]
         let precedingText: String
         let appPrior: AppLanguagePrior
-        let committedLength: Int
+        var committedLength: Int
         var deletedChars: Int
         let timestamp: TimeInterval
     }
@@ -1130,6 +1130,10 @@ public final class InputSessionHost: @unchecked Sendable {
                 state.latestDecodeSequence = 0
                 state.latestRenderedSequence = 0
                 state.sessionBaseContext = nil
+                state.pendingEnglishAutoSpace = false
+                state.quoteState.reset()
+                state.lastLearnedCommit = nil
+                state.lastCommittedForTelemetry = nil
                 state.lastDeliveredCandidateRevision = 0
                 state.lastDeliveredCoverage = .none
                 saveSessionLocked(state, id: notification.sessionID)

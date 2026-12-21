@@ -52,6 +52,11 @@ public struct ClauseLanguageAnalyzer: Sendable {
             return .chinesePrimary
         }
 
+        if let lastNonSpace = clause.last(where: { !$0.isWhitespace }),
+           isFullWidthChinesePunctuation(lastNonSpace) {
+            return .chinesePrimary
+        }
+
         if let trailingToken = trailingNonWhitespaceToken(in: clause),
            isCodeOrURLToken(trailingToken, isActive: false) {
             return .codeOrURL
@@ -63,8 +68,8 @@ public struct ClauseLanguageAnalyzer: Sendable {
         }
 
         if appPrior == .englishHeavy {
-            // Preserve Chinese prose flow right after a CJK sentence ender (`你好。`) even in an IDE.
-            if precedingText.contains(where: MixedTextFormatter.isCJK) {
+            // Preserve Chinese prose flow right after CJK text or full-width Chinese punctuation (`你好。`, `Python。`) even in an IDE.
+            if precedingText.contains(where: { MixedTextFormatter.isCJK($0) || isFullWidthChinesePunctuation($0) }) {
                 return .chinesePrimary
             }
             return .englishPrimary
@@ -185,6 +190,14 @@ public struct ClauseLanguageAnalyzer: Sendable {
         case .englishPrimary:
             return true
         case .chinesePrimary:
+            // Preserve ASCII apostrophe for English contractions/possessives inside a Chinese clause
+            // (e.g. `我觉得 it's`, `这个 don't`, `用 Apple's`) when immediately following an ASCII letter.
+            if key == "'",
+               activeRawCode.trimmingCharacters(in: .whitespaces).isEmpty,
+               let last = extractCurrentClause(from: precedingText).last,
+               last.isASCII && last.isLetter {
+                return true
+            }
             return false
         case .codeOrURL:
             let trimmedRaw = activeRawCode.trimmingCharacters(in: .whitespaces)
@@ -228,20 +241,44 @@ public struct ClauseLanguageAnalyzer: Sendable {
         clause.contains(where: MixedTextFormatter.isCJK)
     }
 
+    private static func isFullWidthChinesePunctuation(_ ch: Character) -> Bool {
+        guard let scalar = ch.unicodeScalars.first else { return false }
+        switch scalar.value {
+        case 0x3001...0x301F, // 、 。 〈 〉 《 》 「 」 『 』 【 】 etc.
+             0x2014,         // —
+             0x2018, 0x2019, // ‘ ’
+             0x201C, 0x201D, // “ ”
+             0x2026,         // …
+             0xFF01...0xFF0F, // ！＂＃＄％＆＇（）＊＋，－．／
+             0xFF1A...0xFF20, // ：；＜＝＞？＠
+             0xFF3B...0xFF40, // ［＼］＾＿｀
+             0xFF5B...0xFF65, // ｛｜｝～
+             0xFFE5:         // ￥
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func isTokenBoundary(_ ch: Character) -> Bool {
+        ch.isWhitespace || MixedTextFormatter.isCJK(ch) || isFullWidthChinesePunctuation(ch)
+    }
+
     private static func trailingNonWhitespaceToken(in text: String) -> String? {
         guard let lastNonSpace = text.lastIndex(where: { !$0.isWhitespace }) else {
             return nil
         }
-        // If the clause ends with a CJK character (e.g. `中/英`, `50%的`, `花了100元`, `打开/usr/bin了`),
-        // do not merge it backward into the preceding ASCII/symbol token.
-        if MixedTextFormatter.isCJK(text[lastNonSpace]) {
+        // If the clause ends with a CJK character or full-width Chinese punctuation
+        // (e.g. `中/英`, `50%的`, `版本 1.0，`, `打开 github.com）`), do not merge backward
+        // into the preceding ASCII/numeric/code token.
+        if MixedTextFormatter.isCJK(text[lastNonSpace]) || isFullWidthChinesePunctuation(text[lastNonSpace]) {
             return nil
         }
         var start = lastNonSpace
         while start > text.startIndex {
             let prev = text.index(before: start)
             let ch = text[prev]
-            if ch.isWhitespace || MixedTextFormatter.isCJK(ch) {
+            if isTokenBoundary(ch) {
                 break
             }
             start = prev

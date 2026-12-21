@@ -821,7 +821,7 @@ public enum CompositionKeyRouter {
             return PassThroughKeyEffect(
                 clearsPendingEnglishAutoSpace: true,
                 triggersBackspaceUndo: true,
-                resetsQuoteState: false,
+                resetsQuoteState: hasCommand || hasOption,
                 sessionBufferUpdate: (hasCommand || hasOption) ? .clear : .deleteLast(1)
             )
         }
@@ -845,7 +845,7 @@ public enum CompositionKeyRouter {
             return PassThroughKeyEffect(
                 clearsPendingEnglishAutoSpace: true,
                 triggersBackspaceUndo: false,
-                resetsQuoteState: keyCode == 36,
+                resetsQuoteState: true,
                 sessionBufferUpdate: .clear
             )
         }

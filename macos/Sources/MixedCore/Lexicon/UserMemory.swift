@@ -614,6 +614,8 @@ public final class UserMemory: @unchecked Sendable {
     ) {
         if !plan.isScopedShortEnAcronym {
             applyUserFreqSelectionLocked(rawCode: plan.key, text: plan.chosen, timestamp: nowTs, ops: &ops)
+        } else {
+            clearForgottenAndDemotionLocked(rawCode: plan.key, text: plan.chosen, ops: &ops)
         }
         if plan.shouldUpdateUnconditioned {
             let appKey = UserMemorySnapshot.MarginKey(appScope: plan.appScope, prevToken: "", rawCode: plan.key, text: plan.chosen)
@@ -690,6 +692,20 @@ public final class UserMemory: @unchecked Sendable {
             ops.append(.deleteForgotten(rawCode: rawCode, text: text))
         }
         upsertUserPhraseInMemoryLocked(rawCode: rawCode, text: text, count: rec.count)
+    }
+
+    /// Clear `user_forgotten` and any built-in negative demotion (`count < 0`) when an app-scoped
+    /// short English acronym is explicitly re-selected, without promoting it into global `user_freq`.
+    private func clearForgottenAndDemotionLocked(rawCode: String, text: String, ops: inout [SQLitePersistenceEngine.WriteOp]) {
+        if setForgottenLocked(nil, for: UserMemorySnapshot.ForgottenKey(rawCode: rawCode, text: text)) {
+            ops.append(.deleteForgotten(rawCode: rawCode, text: text))
+        }
+        var bucket = currentFreqBucketLocked(for: rawCode)
+        if let rec = bucket[text], rec.count < 0 {
+            bucket.removeValue(forKey: text)
+            setFreqBucketLocked(bucket, for: rawCode)
+            ops.append(.deleteUserFreq(rawCode: rawCode, text: text))
+        }
     }
 
     private func revertUserFreqSelectionLocked(rawCode: String, text: String, ops: inout [SQLitePersistenceEngine.WriteOp]) {

@@ -514,7 +514,7 @@ extension InputSessionHost {
             state.lastLearnedCommit = nil
         }
 
-        state.pendingEnglishAutoSpace = MixedTextFormatter.isStandaloneEnglishToken(result.text)
+        state.pendingEnglishAutoSpace = MixedTextFormatter.shouldArmEnglishAutoSpace(afterCommittedText: finalOutput)
         clearCompositionLocked(state: &state, builder: &builder)
         return finalOutput
     }

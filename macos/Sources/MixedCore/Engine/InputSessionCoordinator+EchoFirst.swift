@@ -870,8 +870,9 @@ extension InputSessionHost {
     ) {
         let isSecureField = (state.sessionBaseContext?.isSecureField ?? false)
             || (fallbackContext?.isSecureField ?? false)
+        let wasComposing = state.session.isComposing
         var postCommitContext = fallbackContext ?? state.sessionBaseContext ?? TypingContext()
-        if state.session.isComposing {
+        if wasComposing {
             let baseCtx = state.sessionBaseContext ?? fallbackContext ?? TypingContext()
             let committedOutput = commitAllCompositionLocked(
                 state: &state,
@@ -885,6 +886,10 @@ extension InputSessionHost {
         }
         state.pendingEnglishAutoSpace = false
 
+        if (ch == "\"" || ch == "'") && (fallbackContext != nil || wasComposing) {
+            state.quoteState.sync(fromPrecedingText: postCommitContext.precedingText)
+        }
+
         let punct = currentFormatterLocked().formatPunctuation(
             ch,
             precedingText: postCommitContext.precedingText,
@@ -893,6 +898,15 @@ extension InputSessionHost {
             invertWidth: invertWidth
         )
         builder.commits.append(CommitTextAction(text: punct))
+        if wasComposing {
+            if var learned = state.lastLearnedCommit {
+                learned.committedLength += punct.count
+                state.lastLearnedCommit = learned
+            }
+        } else {
+            state.lastLearnedCommit = nil
+            state.lastCommittedForTelemetry = nil
+        }
         if !isSecureField && !postCommitContext.isSecureField {
             builder.contextBufferCommands.append(.append(punct))
             builder.deferredLearningActions.append(
