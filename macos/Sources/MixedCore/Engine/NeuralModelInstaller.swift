@@ -55,6 +55,8 @@ public enum ModelInstallStage: Sendable, Equatable {
 
 public enum NeuralModelInstallerError: Error, LocalizedError, Equatable, Sendable {
     case invalidDownloadURL(String)
+    case insecureDownloadURL(String)
+    case insecureRedirect(String)
     case httpFailure(statusCode: Int, url: String)
     case archiveSHA256Mismatch(expected: String, actual: String)
     case unsafeArchiveEntry(String)
@@ -69,6 +71,10 @@ public enum NeuralModelInstallerError: Error, LocalizedError, Equatable, Sendabl
         switch self {
         case .invalidDownloadURL(let raw):
             return "无效的下载地址：\(raw)"
+        case .insecureDownloadURL(let raw):
+            return "仅支持 HTTPS 安全下载地址，已拒绝：\(raw)"
+        case .insecureRedirect(let url):
+            return "检测到不安全的非 HTTPS 重定向，已中止下载：\(url)"
         case .httpFailure(let code, let url):
             if code == 404 {
                 return "未在 GitHub Releases 找到模型包（HTTP 404），请确认 Release 资产已发布或检查自定义地址：\(url)"
@@ -204,6 +210,34 @@ public enum NeuralModelInstaller {
         return hex
     }
 
+    /// Validate a model download URL: remote URLs must use `https://`, and `file://` URLs require explicit opt-in.
+    public static func validateDownloadURL(
+        _ urlString: String,
+        allowLocalFileURL: Bool = false
+    ) throws -> URL {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased() else {
+            throw NeuralModelInstallerError.invalidDownloadURL(urlString)
+        }
+        switch scheme {
+        case "https":
+            guard let host = url.host, !host.isEmpty else {
+                throw NeuralModelInstallerError.invalidDownloadURL(urlString)
+            }
+            return url
+        case "http":
+            throw NeuralModelInstallerError.insecureDownloadURL(urlString)
+        case "file":
+            guard allowLocalFileURL, !url.path.isEmpty else {
+                throw NeuralModelInstallerError.insecureDownloadURL(urlString)
+            }
+            return url
+        default:
+            throw NeuralModelInstallerError.invalidDownloadURL(urlString)
+        }
+    }
+
     /// Verify, safely extract, manifest-check, and atomically install a local `.tar.gz` model archive
     /// into `modelsRoot/neural` via versioned managed directories + atomic POSIX symlink replacement.
     public static func installFromLocalArchive(
@@ -220,7 +254,7 @@ public enum NeuralModelInstaller {
             guard let actual = ModelAssetManifest.sha256Hex(of: archiveURL) else {
                 throw NeuralModelInstallerError.filesystemFailure("无法读取已下载的压缩包进行 SHA-256 校验。")
             }
-            if actual != expected {
+            if !ModelAssetManifest.isValidSHA256Hex(expected) || actual != expected {
                 throw NeuralModelInstallerError.archiveSHA256Mismatch(expected: expected, actual: actual)
             }
         }
@@ -455,6 +489,23 @@ public enum NeuralModelInstaller {
     #endif
 }
 
+private final class HTTPSOnlyRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        guard NeuralModelDownloadController.isAllowedRedirectRequest(request) else {
+            task.cancel()
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
+    }
+}
+
 /// Streaming background downloader + verifier + atomic installer driven by `URLSessionDownloadDelegate`.
 public final class NeuralModelDownloadController: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private let lock = NSLock()
@@ -463,6 +514,7 @@ public final class NeuralModelDownloadController: NSObject, URLSessionDownloadDe
     private var isCancelledFlag = false
     private var sourceURL: URL?
     private var expectedSHA256: String?
+    private var allowLocalFileURL: Bool = false
     private var modelsRoot: URL = NeuralModelInstaller.defaultModelsRootURL
     private var shouldReloadLiveEngine: Bool = true
     private var stageHandler: (@Sendable (ModelInstallStage) -> Void)?
@@ -471,18 +523,32 @@ public final class NeuralModelDownloadController: NSObject, URLSessionDownloadDe
         super.init()
     }
 
+    public static func isAllowedRedirectRequest(_ request: URLRequest) -> Bool {
+        guard let url = request.url,
+              url.scheme?.lowercased() == "https",
+              let host = url.host,
+              !host.isEmpty else {
+            return false
+        }
+        return true
+    }
+
     public func start(
         urlString: String = NeuralModelInstaller.defaultLatestReleaseURLString,
         expectedSHA256: String? = nil,
+        allowLocalFileURL: Bool = false,
         modelsRoot: URL = NeuralModelInstaller.defaultModelsRootURL,
         reloadLiveEngine: Bool = true,
         onStage: @escaping @Sendable (ModelInstallStage) -> Void
     ) {
-        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmed),
-              let scheme = url.scheme?.lowercased(),
-              scheme == "https" || scheme == "http" || scheme == "file" else {
-            onStage(.failed(NeuralModelInstallerError.invalidDownloadURL(urlString).localizedDescription))
+        let url: URL
+        do {
+            url = try NeuralModelInstaller.validateDownloadURL(
+                urlString,
+                allowLocalFileURL: allowLocalFileURL
+            )
+        } catch {
+            onStage(.failed(error.localizedDescription))
             return
         }
 
@@ -501,6 +567,7 @@ public final class NeuralModelDownloadController: NSObject, URLSessionDownloadDe
             self.isCancelledFlag = false
             self.sourceURL = url
             self.expectedSHA256 = expectedSHA256
+            self.allowLocalFileURL = allowLocalFileURL
             self.modelsRoot = modelsRoot
             self.shouldReloadLiveEngine = reloadLiveEngine
             self.stageHandler = onStage
@@ -519,6 +586,7 @@ public final class NeuralModelDownloadController: NSObject, URLSessionDownloadDe
             let h = hadActive ? stageHandler : nil
             activeTask = nil
             session = nil
+            stageHandler = nil
             return (t, s, h)
         }
         oldTask?.cancel()
@@ -526,7 +594,23 @@ public final class NeuralModelDownloadController: NSObject, URLSessionDownloadDe
         handler?(.cancelled)
     }
 
-    // MARK: - URLSessionDownloadDelegate
+    // MARK: - URLSessionTaskDelegate & URLSessionDownloadDelegate
+
+    public func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        guard Self.isAllowedRedirectRequest(request) else {
+            let target = request.url?.absoluteString ?? "(unknown)"
+            finishWithError(NeuralModelInstallerError.insecureRedirect(target))
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
+    }
 
     public func urlSession(
         _ session: URLSession,
@@ -548,11 +632,20 @@ public final class NeuralModelDownloadController: NSObject, URLSessionDownloadDe
             cancelled: Bool,
             sourceURL: URL?,
             expectedSHA: String?,
+            allowLocalFile: Bool,
             modelsRoot: URL,
             reloadLive: Bool,
             handler: (@Sendable (ModelInstallStage) -> Void)?
         ) = lock.withLock {
-            (isCancelledFlag, sourceURL, expectedSHA256, modelsRoot, shouldReloadLiveEngine, stageHandler)
+            (
+                isCancelledFlag,
+                sourceURL,
+                expectedSHA256,
+                allowLocalFileURL,
+                modelsRoot,
+                shouldReloadLiveEngine,
+                stageHandler
+            )
         }
         guard !ctx.cancelled else { return }
 
@@ -561,8 +654,7 @@ public final class NeuralModelDownloadController: NSObject, URLSessionDownloadDe
                 NeuralModelInstallerError.httpFailure(
                     statusCode: http.statusCode,
                     url: ctx.sourceURL?.absoluteString ?? ""
-                ),
-                handler: ctx.handler
+                )
             )
             return
         }
@@ -577,8 +669,7 @@ public final class NeuralModelDownloadController: NSObject, URLSessionDownloadDe
             try fm.moveItem(at: location, to: stableArchive)
         } catch {
             finishWithError(
-                NeuralModelInstallerError.filesystemFailure("保存下载临时文件失败：\(error.localizedDescription)"),
-                handler: ctx.handler
+                NeuralModelInstallerError.filesystemFailure("保存下载临时文件失败：\(error.localizedDescription)")
             )
             return
         }
@@ -587,12 +678,18 @@ public final class NeuralModelDownloadController: NSObject, URLSessionDownloadDe
             defer { try? FileManager.default.removeItem(at: stableArchive) }
             guard let self else { return }
 
-            var resolvedSHA = ctx.expectedSHA
-            if (resolvedSHA ?? "").isEmpty, let srcURL = ctx.sourceURL {
-                let sidecarURL = URL(string: srcURL.absoluteString + ".sha256")
-                if let sidecarURL, let sidecarText = Self.fetchOptionalSHA256Sidecar(from: sidecarURL) {
-                    resolvedSHA = NeuralModelInstaller.parseSHA256Sidecar(sidecarText)
-                }
+            var resolvedSHA = ctx.expectedSHA?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if resolvedSHA?.isEmpty == true {
+                resolvedSHA = nil
+            }
+            if resolvedSHA == nil,
+               let srcURL = ctx.sourceURL,
+               let sidecarURL = URL(string: srcURL.absoluteString + ".sha256"),
+               let sidecarText = Self.fetchOptionalSHA256Sidecar(
+                   from: sidecarURL,
+                   allowLocalFileURL: ctx.allowLocalFile
+               ) {
+                resolvedSHA = NeuralModelInstaller.parseSHA256Sidecar(sidecarText)
             }
 
             if self.lock.withLock({ self.isCancelledFlag }) { return }
@@ -620,23 +717,35 @@ public final class NeuralModelDownloadController: NSObject, URLSessionDownloadDe
                 self.cleanupSession()
                 ctx.handler?(.completed(info: info, liveReloaded: liveReloaded))
             } catch {
-                self.finishWithError(error, handler: ctx.handler)
+                self.finishWithError(error)
             }
         }
     }
 
     public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let error else { return }
-        let (cancelled, handler) = lock.withLock { (isCancelledFlag, stageHandler) }
+        let cancelled = lock.withLock { isCancelledFlag }
         if cancelled || (error as NSError).code == NSURLErrorCancelled {
             cleanupSession()
             return
         }
-        finishWithError(error, handler: handler)
+        finishWithError(error)
     }
 
-    private func finishWithError(_ error: Error, handler: (@Sendable (ModelInstallStage) -> Void)?) {
-        cleanupSession()
+    private func finishWithError(_ error: Error) {
+        let (oldTask, oldSession, handler): (URLSessionDownloadTask?, URLSession?, (@Sendable (ModelInstallStage) -> Void)?) = lock.withLock {
+            guard !isCancelledFlag else { return (nil, nil, nil) }
+            isCancelledFlag = true
+            let t = activeTask
+            let s = session
+            let h = stageHandler
+            activeTask = nil
+            session = nil
+            stageHandler = nil
+            return (t, s, h)
+        }
+        oldTask?.cancel()
+        oldSession?.invalidateAndCancel()
         handler?(.failed(error.localizedDescription))
     }
 
@@ -645,14 +754,19 @@ public final class NeuralModelDownloadController: NSObject, URLSessionDownloadDe
             let s = session
             activeTask = nil
             session = nil
+            stageHandler = nil
             return s
         }
         oldSession?.finishTasksAndInvalidate()
     }
 
-    private static func fetchOptionalSHA256Sidecar(from url: URL) -> String? {
+    private static func fetchOptionalSHA256Sidecar(from url: URL, allowLocalFileURL: Bool) -> String? {
         if url.isFileURL {
+            guard allowLocalFileURL else { return nil }
             return try? String(contentsOf: url, encoding: .utf8)
+        }
+        guard url.scheme?.lowercased() == "https" else {
+            return nil
         }
         let sem = DispatchSemaphore(value: 0)
         final class Box: @unchecked Sendable {
@@ -662,9 +776,14 @@ public final class NeuralModelDownloadController: NSObject, URLSessionDownloadDe
             func get() -> String? { lock.withLock { value } }
         }
         let box = Box()
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 8
+        config.timeoutIntervalForResource = 10
+        let redirectDelegate = HTTPSOnlyRedirectDelegate()
+        let sigSession = URLSession(configuration: config, delegate: redirectDelegate, delegateQueue: nil)
         var req = URLRequest(url: url)
         req.timeoutInterval = 8
-        let task = URLSession.shared.dataTask(with: req) { data, response, _ in
+        let task = sigSession.dataTask(with: req) { data, response, _ in
             if let http = response as? HTTPURLResponse,
                (200...299).contains(http.statusCode),
                let data,
@@ -675,6 +794,7 @@ public final class NeuralModelDownloadController: NSObject, URLSessionDownloadDe
         }
         task.resume()
         _ = sem.wait(timeout: .now() + 9.0)
+        sigSession.finishTasksAndInvalidate()
         return box.get()
     }
 }

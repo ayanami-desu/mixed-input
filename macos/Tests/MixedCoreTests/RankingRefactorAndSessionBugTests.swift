@@ -260,9 +260,15 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
 
         let missingStatus = ModelAssetManifest.loadAndVerify(in: tmpDir)
         XCTAssertEqual(missingStatus, .missing)
-        XCTAssertTrue(missingStatus.isHealthyForStrictMode)
+        XCTAssertFalse(missingStatus.isHealthyForStrictMode)
 
-        var checksums: [String: String] = [:]
+        let decoderDir = tmpDir.appendingPathComponent("decoder.mlmodelc", isDirectory: true)
+        try FileManager.default.createDirectory(at: decoderDir, withIntermediateDirectories: true)
+        try Data("{\"net\":1}".utf8).write(to: decoderDir.appendingPathComponent("model.mil"))
+
+        var checksums: [String: String] = [
+            "decoder.mlmodelc": try XCTUnwrap(ModelAssetManifest.sha256Hex(ofDirectory: decoderDir))
+        ]
         for fname in ModelAssetManifest.trackedAssetFiles {
             let fileURL = tmpDir.appendingPathComponent(fname)
             try Data("fixture-\(fname)".utf8).write(to: fileURL)

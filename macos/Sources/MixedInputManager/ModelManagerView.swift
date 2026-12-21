@@ -8,6 +8,7 @@ final class ModelManagerStore: ObservableObject {
     @Published var installedInfo: InstalledModelInfo = NeuralModelInstaller.inspectInstalled()
     @Published var stage: ModelInstallStage = .idle
     @Published var downloadURLText: String = NeuralModelInstaller.defaultLatestReleaseURLString
+    @Published var expectedSHA256Text: String = ""
     @Published var showAdvancedOptions: Bool = false
 
     private let downloader = NeuralModelDownloadController()
@@ -34,9 +35,15 @@ final class ModelManagerStore: ObservableObject {
         guard !isBusy else { return }
         let targetURL = downloadURLText.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveURL = targetURL.isEmpty ? NeuralModelInstaller.defaultLatestReleaseURLString : targetURL
+        let trimmedSHA = expectedSHA256Text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let expectedSHA: String? = trimmedSHA.isEmpty ? nil : trimmedSHA
         stage = .connecting
 
-        downloader.start(urlString: effectiveURL, reloadLiveEngine: true) { [weak self] newStage in
+        downloader.start(
+            urlString: effectiveURL,
+            expectedSHA256: expectedSHA,
+            reloadLiveEngine: true
+        ) { [weak self] newStage in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.stage = newStage
@@ -53,6 +60,7 @@ final class ModelManagerStore: ObservableObject {
 
     func resetDefaultURL() {
         downloadURLText = NeuralModelInstaller.defaultLatestReleaseURLString
+        expectedSHA256Text = ""
     }
 
     func revealModelsFolderInFinder() {
@@ -261,7 +269,7 @@ struct ModelManagerView: View {
     private var downloadSource: some View {
         DisclosureGroup(isExpanded: $modelStore.showAdvancedOptions) {
             VStack(alignment: .leading, spacing: 8) {
-                Text("填写模型压缩包的直链。留空时使用 GitHub Releases 最新版本。")
+                Text("填写模型压缩包的 HTTPS 直链。留空时使用 GitHub Releases 最新版本；可选填写固定 SHA-256。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 HStack(spacing: 8) {
@@ -276,6 +284,10 @@ struct ModelManagerView: View {
                     .controlSize(.small)
                     .disabled(modelStore.isBusy)
                 }
+                TextField("可选：固定 64 位 SHA-256 摘要", text: $modelStore.expectedSHA256Text)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(.callout, design: .monospaced))
+                    .disabled(modelStore.isBusy)
             }
             .padding(.top, 8)
         } label: {

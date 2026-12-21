@@ -113,21 +113,78 @@ public struct ModelAssetManifest: Codable, Sendable, Equatable {
         return String(full.prefix(12))
     }
 
+    /// Validate that a string is a 64-character hexadecimal SHA-256 digest.
+    public static func isValidSHA256Hex(_ value: String) -> Bool {
+        let normalized = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard normalized.count == 64 else { return false }
+        return normalized.allSatisfy { ($0 >= "0" && $0 <= "9") || ($0 >= "a" && $0 <= "f") }
+    }
+
+    /// Validate that a manifest asset key stays strictly inside `canonicalBase` without traversal or leading slash.
+    private static func validatedAssetURL(for fileName: String, inside canonicalBase: URL) -> URL? {
+        guard !fileName.isEmpty,
+              !fileName.hasPrefix("/"),
+              !fileName.contains("\\"),
+              !fileName.contains("\0") else {
+            return nil
+        }
+        let components = fileName.split(separator: "/", omittingEmptySubsequences: false)
+        if components.isEmpty || components.contains("..") || components.contains(".") || components.contains("") {
+            return nil
+        }
+        let basePathPrefix = canonicalBase.path.hasSuffix("/") ? canonicalBase.path : canonicalBase.path + "/"
+        let candidateURL = canonicalBase.appendingPathComponent(fileName).standardizedFileURL
+        guard candidateURL.path.hasPrefix(basePathPrefix) else {
+            return nil
+        }
+        return candidateURL
+    }
+
     /// Verify all checksums declared by this manifest inside `modelDirectory`.
     /// Supports both regular files and `.mlmodelc` bundle directories.
     /// Returns a list of human-readable issues (empty means all declared assets verified cleanly).
     public func verifyAssets(in modelDirectory: URL) -> [String] {
         var issues: [String] = []
+        if checksums.isEmpty {
+            issues.append("checksums: empty")
+            return issues
+        }
+
+        let fm = FileManager.default
+        let canonicalBase = modelDirectory.resolvingSymlinksInPath().standardizedFileURL
+        let basePathPrefix = canonicalBase.path.hasSuffix("/") ? canonicalBase.path : canonicalBase.path + "/"
+
+        if checksums["decoder.mlmodelc"] == nil {
+            issues.append("decoder.mlmodelc: missing from manifest checksums")
+        }
+        for tracked in Self.trackedAssetFiles {
+            let trackedURL = canonicalBase.appendingPathComponent(tracked)
+            if fm.fileExists(atPath: trackedURL.path), checksums[tracked] == nil {
+                issues.append("\(tracked): present on disk but missing from manifest checksums")
+            }
+        }
+
         for fileName in checksums.keys.sorted() {
-            let expected = checksums[fileName]?.lowercased() ?? ""
-            guard !expected.isEmpty else { continue }
-            let fileURL = modelDirectory.appendingPathComponent(fileName)
+            guard let fileURL = Self.validatedAssetURL(for: fileName, inside: canonicalBase) else {
+                issues.append("\(fileName): invalid path (escapes model directory)")
+                continue
+            }
+            let expected = checksums[fileName]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            guard Self.isValidSHA256Hex(expected) else {
+                issues.append("\(fileName): invalid sha256 digest")
+                continue
+            }
             var isDir: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: fileURL.path, isDirectory: &isDir) else {
+            guard fm.fileExists(atPath: fileURL.path, isDirectory: &isDir) else {
                 issues.append("\(fileName): missing")
                 continue
             }
-            let actual = isDir.boolValue ? Self.sha256Hex(ofDirectory: fileURL) : Self.sha256Hex(of: fileURL)
+            let resolvedURL = fileURL.resolvingSymlinksInPath().standardizedFileURL
+            guard resolvedURL.path.hasPrefix(basePathPrefix) else {
+                issues.append("\(fileName): invalid path (symlink escapes model directory)")
+                continue
+            }
+            let actual = isDir.boolValue ? Self.sha256Hex(ofDirectory: resolvedURL) : Self.sha256Hex(of: resolvedURL)
             guard let actual else {
                 issues.append("\(fileName): unreadable")
                 continue
@@ -168,8 +225,10 @@ public struct ModelAssetManifest: Codable, Sendable, Equatable {
     static func logIfDegraded(_ status: ModelAssetManifestStatus, directory: URL) {
         #if canImport(os)
         switch status {
-        case .missing, .verified:
+        case .verified:
             break
+        case .missing:
+            logger.warning("Asset manifest missing in \(directory.path, privacy: .public)")
         case .mismatch(_, let issues):
             logger.warning("Asset manifest mismatch in \(directory.path, privacy: .public): \(issues.joined(separator: "; "), privacy: .public)")
         case .invalidFormat(let reason):
@@ -188,9 +247,9 @@ public enum ModelAssetManifestStatus: Sendable, Equatable {
 
     public var isHealthyForStrictMode: Bool {
         switch self {
-        case .missing, .verified:
+        case .verified:
             return true
-        case .mismatch, .invalidFormat:
+        case .missing, .mismatch, .invalidFormat:
             return false
         }
     }
