@@ -21,6 +21,35 @@ public struct WorkspaceSnapshot: Sendable, Equatable {
     }
 }
 
+/// Tracks the last applied `WorkspaceSnapshot` so callers (such as `EngineRuntime` on `workspaceQueue`)
+/// only update `LexiconStore.setWorkspaceSafeOverlay` when `safeTokens` change and only invalidate
+/// decode caches when the snapshot itself changes.
+public struct WorkspaceSnapshotApplier: Sendable {
+    public private(set) var lastAppliedSnapshot: WorkspaceSnapshot
+
+    public init(initialSnapshot: WorkspaceSnapshot = .empty) {
+        self.lastAppliedSnapshot = initialSnapshot
+    }
+
+    @discardableResult
+    public mutating func apply(
+        _ snapshot: WorkspaceSnapshot,
+        to lexicon: LexiconStore,
+        invalidateCache: () -> Void
+    ) -> (overlayUpdated: Bool, cacheInvalidated: Bool) {
+        guard snapshot != lastAppliedSnapshot else {
+            return (false, false)
+        }
+        let safeChanged = snapshot.safeTokens != lastAppliedSnapshot.safeTokens
+        if safeChanged {
+            lexicon.setWorkspaceSafeOverlay(snapshot.safeTokens)
+        }
+        lastAppliedSnapshot = snapshot
+        invalidateCache()
+        return (safeChanged, true)
+    }
+}
+
 /// Single-process, zero-permission dynamic workspace hotword collector:
 /// - Always on without TCC prompts:
 ///   1. Session committed identifiers (in-memory, 10-minute TTL)
@@ -62,6 +91,7 @@ public final class WorkspaceHotwordService: @unchecked Sendable {
 
     private var safeTimed: [String: TimedToken] = [:]
     private var collidingTimed: [String: Date] = [:]
+    private var earliestExpiry: Date?
     private var externalSafe: [String: String] = [:]
     private var externalColliding: Set<String> = []
     private var lastClipboardChangeCount: Int = -1
@@ -107,6 +137,7 @@ public final class WorkspaceHotwordService: @unchecked Sendable {
         let expiry = now.addingTimeInterval(config.ttlSeconds)
 
         lock.lock()
+        var mutated = false
         for raw in tokens {
             let classification = WorkspaceIdentifierClassifier.classify(raw, scheme: scheme)
             let key = raw.lowercased()
@@ -114,6 +145,7 @@ public final class WorkspaceHotwordService: @unchecked Sendable {
             case .ignored:
                 continue
             case .safe:
+                mutated = true
                 // Prefer mixed/uppercase canonical forms over all-lowercase variants
                 if let existing = safeTimed[key],
                    existing.expiresAt > now,
@@ -124,11 +156,20 @@ public final class WorkspaceHotwordService: @unchecked Sendable {
                     safeTimed[key] = TimedToken(canonical: raw, expiresAt: expiry)
                 }
             case .colliding:
+                mutated = true
                 collidingTimed[key] = expiry
             }
         }
-        pruneLocked(now: now)
-        rebuildSnapshotLocked()
+        if mutated {
+            recomputeEarliestExpiryLocked()
+        }
+        let needsPrune = (earliestExpiry.map { now >= $0 } ?? false)
+            || safeTimed.count > config.maxSafeCount
+            || collidingTimed.count > config.maxCollidingCount
+        let hadExpired = needsPrune ? pruneLocked(now: now) : false
+        if mutated || hadExpired {
+            rebuildSnapshotLocked()
+        }
         let snap = cachedSnapshot
         lock.unlock()
         return snap
@@ -137,9 +178,11 @@ public final class WorkspaceHotwordService: @unchecked Sendable {
     /// Return the current active workspace snapshot (O(1) read when no entries expired).
     public func currentSnapshot(now: Date = Date()) -> WorkspaceSnapshot {
         lock.lock()
-        let hadExpired = pruneLocked(now: now)
-        if hadExpired {
-            rebuildSnapshotLocked()
+        if let earliest = earliestExpiry, now >= earliest {
+            let hadExpired = pruneLocked(now: now)
+            if hadExpired {
+                rebuildSnapshotLocked()
+            }
         }
         let snap = cachedSnapshot
         lock.unlock()
@@ -282,7 +325,27 @@ public final class WorkspaceHotwordService: @unchecked Sendable {
             let kept = collidingTimed.sorted { $0.value > $1.value }.prefix(config.maxCollidingCount)
             collidingTimed = Dictionary(uniqueKeysWithValues: kept.map { ($0.key, $0.value) })
         }
+        recomputeEarliestExpiryLocked()
         return safeTimed.count != before1 || collidingTimed.count != before2
+    }
+
+    private func recomputeEarliestExpiryLocked() {
+        var earliest: Date?
+        for token in safeTimed.values {
+            if let cur = earliest {
+                if token.expiresAt < cur { earliest = token.expiresAt }
+            } else {
+                earliest = token.expiresAt
+            }
+        }
+        for expiresAt in collidingTimed.values {
+            if let cur = earliest {
+                if expiresAt < cur { earliest = expiresAt }
+            } else {
+                earliest = expiresAt
+            }
+        }
+        earliestExpiry = earliest
     }
 
     private func rebuildSnapshotLocked() {

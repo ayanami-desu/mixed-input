@@ -15,6 +15,20 @@ public final class ByteLevelBPETokenizer: @unchecked Sendable {
     private static let mergeSlotSize = 16
     private static let emptyPairKey: UInt64 = UInt64.max
 
+    /// Pre-tokenized context split into an immutable stable prefix and a short trailing boundary tail
+    /// so candidate suffixes can be encoded incrementally without re-tokenizing the full context.
+    public struct PreparedContext: Sendable, Equatable {
+        public let fullTokenIDs: [Int32]
+        public let stablePrefixIDs: [Int32]
+        public let boundaryTail: String
+
+        public init(fullTokenIDs: [Int32], stablePrefixIDs: [Int32], boundaryTail: String) {
+            self.fullTokenIDs = fullTokenIDs
+            self.stablePrefixIDs = stablePrefixIDs
+            self.boundaryTail = boundaryTail
+        }
+    }
+
     public let bosTokenID: Int32
     public let padTokenID: Int32
     public let vocabSize: Int
@@ -24,10 +38,17 @@ public final class ByteLevelBPETokenizer: @unchecked Sendable {
     private let mergeTableOffset: Int
     private let mergeCapacity: Int
     private let byteToTokenID: [Int32]
-    private let splitStages: [NSRegularExpression]
-    private let cacheLock = NSLock()
-    private var pieceCache: [String: [Int32]] = [:]
-    private var fullStringCache: [String: [Int32]] = [:]
+    let splitStages: [NSRegularExpression]
+    let cacheLock = NSLock()
+    var pieceCache: [String: [Int32]] = [:]
+    var fullStringCache: [String: [Int32]] = [:]
+    var _cacheLockAcquisitions: UInt64 = 0
+
+    var cacheLockAcquisitionCount: UInt64 {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        return _cacheLockAcquisitions
+    }
 
     private struct TokenizerFile: Decodable {
         struct AddedToken: Decodable {
@@ -445,81 +466,13 @@ public final class ByteLevelBPETokenizer: @unchecked Sendable {
             return hit
         }
 
-        var pieces: [String] = [text]
-        for stageRegex in splitStages {
-            var nextPieces: [String] = []
-            nextPieces.reserveCapacity(pieces.count * 2)
-            for piece in pieces {
-                let nsPiece = piece as NSString
-                let fullLen = nsPiece.length
-                guard fullLen > 0 else { continue }
-                let matches = stageRegex.matches(in: piece, options: [], range: NSRange(location: 0, length: fullLen))
-                if matches.isEmpty {
-                    nextPieces.append(piece)
-                    continue
-                }
-                var cursor = 0
-                for m in matches {
-                    if m.range.location > cursor {
-                        nextPieces.append(nsPiece.substring(with: NSRange(location: cursor, length: m.range.location - cursor)))
-                    }
-                    if m.range.length > 0 {
-                        nextPieces.append(nsPiece.substring(with: m.range))
-                    }
-                    cursor = m.range.location + m.range.length
-                }
-                if cursor < fullLen {
-                    nextPieces.append(nsPiece.substring(with: NSRange(location: cursor, length: fullLen - cursor)))
-                }
-            }
-            pieces = nextPieces
-        }
-        var result: [Int32] = []
-        result.reserveCapacity(pieces.count * 2)
-        for chunk in pieces {
-            if let cached = cachedIDs(for: chunk) {
-                result.append(contentsOf: cached)
-                continue
-            }
-            let ids = encodePreToken(chunk)
-            storeCachedIDs(ids, for: chunk)
-            result.append(contentsOf: ids)
-        }
+        let pieces = splitPieces([text], fromStage: 0)
+        let result = encodePieces(pieces)
         storeCachedFull(result, for: text)
         return result
     }
 
-    private func cachedFull(for key: String) -> [Int32]? {
-        cacheLock.lock()
-        defer { cacheLock.unlock() }
-        return fullStringCache[key]
-    }
-
-    private func storeCachedFull(_ ids: [Int32], for key: String) {
-        cacheLock.lock()
-        defer { cacheLock.unlock() }
-        if fullStringCache.count > 4096 {
-            fullStringCache.removeAll(keepingCapacity: true)
-        }
-        fullStringCache[key] = ids
-    }
-
-    private func cachedIDs(for key: String) -> [Int32]? {
-        cacheLock.lock()
-        defer { cacheLock.unlock() }
-        return pieceCache[key]
-    }
-
-    private func storeCachedIDs(_ ids: [Int32], for key: String) {
-        cacheLock.lock()
-        defer { cacheLock.unlock() }
-        if pieceCache.count > 4096 {
-            pieceCache.removeAll(keepingCapacity: true)
-        }
-        pieceCache[key] = ids
-    }
-
-    private func encodePreToken(_ chunk: String) -> [Int32] {
+    func encodePreToken(_ chunk: String) -> [Int32] {
         var vals: [Int32] = []
         vals.reserveCapacity(chunk.utf8.count)
         for byte in chunk.utf8 {

@@ -296,6 +296,30 @@ public final class WordLatticeDecoder: @unchecked Sendable {
         return memSnap.applyUserFreqBoosts(combined, rawCode: code, limit: limit, isSingleInitialKey: false, includeUserChinesePhrases: true)
     }
 
+    func lookupChineseMergedWithBaseHit(
+        lowerBytes: [UInt8],
+        start: Int,
+        len: Int,
+        code: String,
+        memSnap: UserMemorySnapshot,
+        limit: Int
+    ) -> (entries: [LexiconEntry], hasBaseHit: Bool) {
+        var combined: [LexiconEntry] = []
+        if let mmap = mmapLexicon {
+            lowerBytes.withUnsafeBufferPointer { buf in
+                mmap.forEachChinese(lowerBytes: buf, start: start, end: start + len, limit: limit) { hit in
+                    combined.append(mmap.entry(from: hit))
+                }
+            }
+        }
+        if let lex = lexicon {
+            combined.append(contentsOf: lex.lookupChinese(spCode: code, limit: limit))
+        }
+        let hasBaseHit = !combined.isEmpty
+        let merged = memSnap.applyUserFreqBoosts(combined, rawCode: code, limit: limit, isSingleInitialKey: false, includeUserChinesePhrases: true)
+        return (merged, hasBaseHit)
+    }
+
     func lookupChineseOddMerged(prefix: String, memSnap: UserMemorySnapshot, limit: Int) -> [LexiconEntry] {
         var combined: [LexiconEntry] = []
         let exactLen = prefix.count + 1
@@ -343,10 +367,8 @@ public final class WordLatticeDecoder: @unchecked Sendable {
     }
 
     @inline(__always)
-    func asciiSlice(_ s: String, pos: Int, len: Int) -> String {
-        let startIdx = s.index(s.startIndex, offsetBy: pos)
-        let endIdx = s.index(startIdx, offsetBy: len)
-        return String(s[startIdx..<endIdx])
+    func asciiSlice(_ bytes: [UInt8], pos: Int, len: Int) -> String {
+        String(decoding: bytes[pos..<(pos + len)], as: UTF8.self)
     }
 
     func preserveExplicitUppercase(rawSlice: String, canonical: String) -> String {

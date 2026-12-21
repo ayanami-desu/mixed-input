@@ -35,6 +35,7 @@ final class EngineRuntime: @unchecked Sendable {
     private var reloadObserver: NSObjectProtocol?
     private var statusObserver: NSObjectProtocol?
     private var lastObservedWorkspaceTokens: Set<String> = []
+    private var workspaceSnapshotApplier = WorkspaceSnapshotApplier()
     private let bootstrapGroup = DispatchGroup()
     private let frictionLogger = FrictionLogger(logURL: SettingsStore.frictionLogURL)
     private let usageDailyLogger = UsageDailyLogger(
@@ -541,8 +542,9 @@ final class EngineRuntime: @unchecked Sendable {
             _ = self.bootstrapGroup.wait(timeout: .now() + 4.0)
             guard let ws = self.workspaceService, let lex = self.lexicon else { return }
             let snap = ws.refreshFromEnvironment()
-            lex.setWorkspaceSafeOverlay(snap.safeTokens)
-            self.invalidateFallbackCache()
+            self.workspaceSnapshotApplier.apply(snap, to: lex) {
+                self.invalidateFallbackCache()
+            }
 
             let currentTokens = Set(snap.safeTokens.values).union(snap.collidingTokens)
             let newTokens = currentTokens.subtracting(self.lastObservedWorkspaceTokens)
@@ -560,7 +562,9 @@ final class EngineRuntime: @unchecked Sendable {
             _ = self.bootstrapGroup.wait(timeout: .now() + 4.0)
             guard let ws = self.workspaceService, let lex = self.lexicon else { return }
             let snap = ws.ingestText(text)
-            lex.setWorkspaceSafeOverlay(snap.safeTokens)
+            self.workspaceSnapshotApplier.apply(snap, to: lex) {
+                self.invalidateFallbackCache()
+            }
             self.stateLock.withLock { self.activeEngine }?.observeTopicText(text)
         }
     }

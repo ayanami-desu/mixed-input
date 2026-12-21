@@ -602,10 +602,12 @@ public final class LexiconStore: @unchecked Sendable {
     }
 
     /// Atomically replace the transient safe workspace overlay (preserving existing canonical casing).
-    public func setWorkspaceSafeOverlay(_ safeTokens: [String: String], weight: Int = 60_000) {
+    /// Returns `true` if the overlay changed and triggered a snapshot rebuild, or `false` if unchanged.
+    @discardableResult
+    public func setWorkspaceSafeOverlay(_ safeTokens: [String: String], weight: Int = 60_000) -> Bool {
         var nextOverlay: [String: LexiconEntry] = [:]
         nextOverlay.reserveCapacity(safeTokens.count)
-        lock.withLock {
+        let buildInput: OverlaySnapshotBuildInput? = lock.withLock {
             for (lowerKey, rawCanonical) in safeTokens {
                 let hasUpper = rawCanonical.contains(where: \.isUppercase)
                 var canonical = rawCanonical, isProper = hasUpper
@@ -616,9 +618,20 @@ public final class LexiconStore: @unchecked Sendable {
                 }
                 nextOverlay[lowerKey] = LexiconEntry(text: canonical, weight: Double(max(weight, 1)), isEnglish: true, isProperNoun: isProper, origin: .workspaceSafe)
             }
+            guard nextOverlay != workspaceSafeOverlay else {
+                return nil
+            }
             workspaceSafeOverlay = nextOverlay
-            rebuildOverlaySnapshotLocked()
+            return prepareOverlaySnapshotBuildLocked()
         }
+        guard let buildInput else { return false }
+        let builtSnapshot = Self.buildOverlaySnapshot(from: buildInput)
+        lock.withLock {
+            if overlaySnapshotVersion == builtSnapshot.version {
+                overlaySnapshot = builtSnapshot
+            }
+        }
+        return true
     }
 
     public func lookupChinese(spCode: String, limit: Int = 6) -> [LexiconEntry] {
@@ -670,24 +683,49 @@ public final class LexiconStore: @unchecked Sendable {
         return UserMemorySnapshot.deduplicateOverlayEntries(results, limit: limit)
     }
 
-    private func rebuildOverlaySnapshotLocked() {
+    private struct OverlaySnapshotBuildInput {
+        let version: UInt64
+        let hotwords: [String: [LexiconEntry]]
+        let workspaceSafe: [String: LexiconEntry]
+        let extraEnglish: [String: [LexiconEntry]]
+        let hotwordKnownEnglishTokens: Set<String>
+        let hotwordCanonicalStrings: Set<String>
+    }
+
+    private func prepareOverlaySnapshotBuildLocked() -> OverlaySnapshotBuildInput {
         overlaySnapshotVersion &+= 1
         _mutationVersion &+= 1
-        var knownEn = hotwordKnownEnglishTokens
-        for (lowerKey, entry) in workspaceSafeOverlay {
-            knownEn.insert(lowerKey)
-            for tok in Self.extractAsciiAlphaTokens(from: entry.text) {
-                knownEn.insert(tok.lowercased())
-            }
-        }
-        overlaySnapshot = EnglishOverlaySnapshot(
+        return OverlaySnapshotBuildInput(
             version: overlaySnapshotVersion,
             hotwords: hotwordMemory,
             workspaceSafe: workspaceSafeOverlay,
             extraEnglish: enMemory,
-            knownEnglishTokens: knownEn,
-            canonicalHotwords: hotwordCanonicalStrings
+            hotwordKnownEnglishTokens: hotwordKnownEnglishTokens,
+            hotwordCanonicalStrings: hotwordCanonicalStrings
         )
+    }
+
+    private static func buildOverlaySnapshot(from input: OverlaySnapshotBuildInput) -> EnglishOverlaySnapshot {
+        var knownEn = input.hotwordKnownEnglishTokens
+        for (lowerKey, entry) in input.workspaceSafe {
+            knownEn.insert(lowerKey)
+            for tok in extractAsciiAlphaTokens(from: entry.text) {
+                knownEn.insert(tok.lowercased())
+            }
+        }
+        return EnglishOverlaySnapshot(
+            version: input.version,
+            hotwords: input.hotwords,
+            workspaceSafe: input.workspaceSafe,
+            extraEnglish: input.extraEnglish,
+            knownEnglishTokens: knownEn,
+            canonicalHotwords: input.hotwordCanonicalStrings
+        )
+    }
+
+    private func rebuildOverlaySnapshotLocked() {
+        let input = prepareOverlaySnapshotBuildLocked()
+        overlaySnapshot = Self.buildOverlaySnapshot(from: input)
     }
 }
 

@@ -72,9 +72,9 @@ public final class NeuralRescorer: @unchecked Sendable {
     private var _lastCallStats: RescorerCallStats?
     /// Pre-built `[BOS]` prefix for empty context (zero lock, zero allocation).
     let emptyPrefixIDs: [Int32]
-    /// Small MRU cache of tokenized context slices.
+    /// Small MRU cache of pre-tokenized context slices.
     private let prefixCacheLock = NSLock()
-    private var prefixCache: [(context: String, prefixIDs: [Int32])] = []
+    private var prefixCache: [(context: String, prepared: ByteLevelBPETokenizer.PreparedContext)] = []
     private static let maxPrefixCacheEntries = 16
     #endif
 
@@ -200,12 +200,14 @@ public final class NeuralRescorer: @unchecked Sendable {
         }
     }
 
-    func cachedContextTokenIDs(for contextSlice: String) -> [Int32] {
-        guard !contextSlice.isEmpty else { return [] }
+    func cachedPreparedContext(for contextSlice: String) -> ByteLevelBPETokenizer.PreparedContext {
+        guard !contextSlice.isEmpty else {
+            return ByteLevelBPETokenizer.PreparedContext(fullTokenIDs: [], stablePrefixIDs: [], boundaryTail: "")
+        }
         prefixCacheLock.lock()
         // Fast path: check MRU tail first (almost always hits during sequential typing/backspacing).
         if let last = prefixCache.last, last.context == contextSlice {
-            let hit = last.prefixIDs
+            let hit = last.prepared
             prefixCacheLock.unlock()
             return hit
         }
@@ -213,11 +215,11 @@ public final class NeuralRescorer: @unchecked Sendable {
             let entry = prefixCache.remove(at: idx)
             prefixCache.append(entry)
             prefixCacheLock.unlock()
-            return entry.prefixIDs
+            return entry.prepared
         }
         prefixCacheLock.unlock()
 
-        let ctxIDs = tokenizer.encode(contextSlice)
+        let prepared = tokenizer.prepareContext(for: contextSlice)
 
         prefixCacheLock.lock()
         if let idx = prefixCache.firstIndex(where: { $0.context == contextSlice }) {
@@ -225,9 +227,13 @@ public final class NeuralRescorer: @unchecked Sendable {
         } else if prefixCache.count >= Self.maxPrefixCacheEntries {
             prefixCache.removeFirst()
         }
-        prefixCache.append((context: contextSlice, prefixIDs: ctxIDs))
+        prefixCache.append((context: contextSlice, prepared: prepared))
         prefixCacheLock.unlock()
-        return ctxIDs
+        return prepared
+    }
+
+    func cachedContextTokenIDs(for contextSlice: String) -> [Int32] {
+        cachedPreparedContext(for: contextSlice).fullTokenIDs
     }
 
     private func warmup() {

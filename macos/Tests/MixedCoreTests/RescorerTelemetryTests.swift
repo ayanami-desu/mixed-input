@@ -157,4 +157,77 @@ final class RescorerTelemetryTests: XCTestCase {
         XCTAssertGreaterThan(s2.generation, s1.generation)
         XCTAssertGreaterThan(s2.prefixTokens, 1)
     }
+
+    func testLiveNeuralRescorerPreparedContextPrewarmAndScoreConsistency() throws {
+        guard let rescorer = LiveNeuralTestFixtures.shared.rescorer else {
+            throw XCTSkip("Live production neural rescorer not installed")
+        }
+
+        let unit = "我刚才在排查 MixedInput 2026 的 Prefix KV-Cache 延迟，we're checking memory cache 命中率与边界分词。 "
+        func makeContext(_ targetChars: Int) -> String {
+            var out = ""
+            while out.count < targetChars {
+                out.append(unit)
+            }
+            return String(out.prefix(targetChars))
+        }
+
+        let candidates = [
+            "memory cache 没释放",
+            "memory cache 美食坊",
+            "把告警推到 Slack 频道",
+            "把告警推倒 Slack 频道",
+            "缓存命中率提升了",
+            "缓存在命中率提升",
+            "测试上文边界拼接",
+            "继续排查性能瓶颈",
+        ]
+
+        for ctxLen in [192, 384] {
+            let ctx = makeContext(ctxLen)
+            let maxCtxChars = max(48, rescorer.seqLen * 3)
+            let ctxSlice = ctx.count > maxCtxChars ? String(ctx.suffix(maxCtxChars)) : ctx
+
+            // Verify incremental tokenization parity on the exact slice passed to NeuralRescorer.
+            let prepared = rescorer.tokenizer.prepareContext(for: ctxSlice)
+            XCTAssertEqual(prepared.fullTokenIDs, rescorer.tokenizer.encode(ctxSlice))
+            for cand in candidates {
+                XCTAssertEqual(
+                    rescorer.tokenizer.encode(candidate: cand, appendingTo: prepared),
+                    rescorer.tokenizer.encode(ctxSlice + cand)
+                )
+            }
+
+            // Prewarm PreparedContext + Prefix KV-Cache and verify deterministic, plausible scores.
+            rescorer.prewarmContext(ctx)
+
+            var stats1: RescorerCallStats? = nil
+            let scores1 = try XCTUnwrap(
+                rescorer.scoreCandidates(context: ctx, candidates: candidates, stats: &stats1)
+            )
+            var stats2: RescorerCallStats? = nil
+            let scores2 = try XCTUnwrap(
+                rescorer.scoreCandidates(context: ctx, candidates: candidates, stats: &stats2)
+            )
+
+            XCTAssertEqual(scores1.count, candidates.count)
+            XCTAssertEqual(scores2.count, candidates.count)
+            for i in 0..<candidates.count {
+                XCTAssertTrue(scores1[i].isFinite, "Score \(i) must be finite for ctxLen=\(ctxLen)")
+                XCTAssertEqual(scores1[i], scores2[i], accuracy: 1e-4, "Scores must be deterministic across repeated calls")
+            }
+            XCTAssertGreaterThan(
+                scores1[0],
+                scores1[1],
+                "NeuralRescorer should prefer 'memory cache 没释放' over 'memory cache 美食坊' (ctxLen=\(ctxLen))"
+            )
+            XCTAssertGreaterThan(
+                scores1[2],
+                scores1[3],
+                "NeuralRescorer should prefer '推到' over '推倒' (ctxLen=\(ctxLen))"
+            )
+            XCTAssertGreaterThan(try XCTUnwrap(stats1).prefixTokens, 1)
+            XCTAssertGreaterThan(try XCTUnwrap(stats2).generation, try XCTUnwrap(stats1).generation)
+        }
+    }
 }

@@ -228,4 +228,122 @@ final class MmapLexiconTests: XCTestCase {
         XCTAssertEqual(store.lookupEnglish(key: "081a65cb-2a53-42ff-9c63-65d44f49aa89", limit: 1).first?.text, "081a65cb-2a53-42ff-9c63-65d44f49aa89")
         XCTAssertEqual(store.lookupEnglish(key: "mixedinputcontroller_commitandfeedback_long_48ch", limit: 1).first?.text, "MixedInputController_CommitAndFeedback_Long_48ch")
     }
+
+    func testIncrementalEnglishFuzzyStepMatchesPerLengthLookup() throws {
+        let dir = try makeTempDir("mmaplex-fuzzy-step")
+        let binURL = try buildBinaryFixture(in: dir)
+        guard let lex = MmapLexicon(url: binURL) else {
+            XCTFail("Failed to mmap lexicon.bin")
+            return
+        }
+
+        let probeStrings: [String] = [
+            "claud",
+            "claudee",
+            "calude",
+            "claufe",
+            "xclaude",
+            "laude",
+            "claude",
+            "pytorhc",
+            "kubernetess",
+            "kuberentes",
+            "kubernete",
+            "xkubernetes",
+            "CLAUde",
+            "CLAUdee",
+            "PYTOrhc",
+            "HTTPs",
+            "HTTPx",
+            "claud.ts",
+            "pytorhc123",
+            "womfclaudeequkjpytorhcHTTPxkuberentes1234abcd",
+            "keiycaludewomfpytorhckubernetessclaufexclaudevzkjkeyiufmeyhzabcd",
+        ]
+
+        let masks: [UInt32] = [
+            .max,
+            0b0101_0101_0101_0101_0, // odd lengths only
+            0b1010_1010_1010_1010_0, // even lengths only
+            (1 << 4) | (1 << 5) | (1 << 7) | (1 << 10) | (1 << 11),
+        ]
+
+        for probe in probeStrings {
+            let rawBytes = Array(probe.utf8)
+            let lowerBytes = Array(probe.lowercased().utf8)
+            for mask in masks {
+                for start in 0..<rawBytes.count {
+                    let maxLen = min(rawBytes.count - start, 16)
+                    guard maxLen >= 4 else { continue }
+
+                    var steppedByLen: [Int: [(text: String, score: Double, penalty: Double)]] = [:]
+                    rawBytes.withUnsafeBufferPointer { rBuf in
+                        lowerBytes.withUnsafeBufferPointer { lBuf in
+                            lex.stepEnglishFuzzyMatches(
+                                rawBytes: rBuf,
+                                lowerBytes: lBuf,
+                                startingAt: start,
+                                maxLength: maxLen,
+                                minLength: 4,
+                                eligibleLengthMask: mask,
+                                limit: 2
+                            ) { elen, hits in
+                                steppedByLen[elen] = hits.map { ($0.entry.text, $0.entry.score, $0.penalty) }
+                            }
+                        }
+                    }
+
+                    var refByLen: [Int: [(text: String, score: Double, penalty: Double)]] = [:]
+                    rawBytes.withUnsafeBufferPointer { rBuf in
+                        lowerBytes.withUnsafeBufferPointer { lBuf in
+                            for elen in 4...maxLen {
+                                guard (mask & (UInt32(1) << UInt32(elen))) != 0 else { continue }
+                                let hits = lex.lookupEnglishFuzzy(
+                                    rawBytes: rBuf,
+                                    lowerBytes: lBuf,
+                                    start: start,
+                                    end: start + elen,
+                                    limit: 2
+                                )
+                                if !hits.isEmpty {
+                                    refByLen[elen] = hits.map { ($0.entry.text, $0.entry.score, $0.penalty) }
+                                }
+                            }
+                        }
+                    }
+
+                    XCTAssertEqual(
+                        Set(steppedByLen.keys),
+                        Set(refByLen.keys),
+                        "Length key mismatch for probe='\(probe)' start=\(start) mask=\(mask)"
+                    )
+                    for (elen, expected) in refByLen {
+                        let actual = steppedByLen[elen] ?? []
+                        XCTAssertEqual(actual.count, expected.count, "Hit count mismatch for probe='\(probe)' start=\(start) len=\(elen)")
+                        for (a, e) in zip(actual, expected) {
+                            XCTAssertEqual(a.text, e.text, "Text mismatch for probe='\(probe)' start=\(start) len=\(elen)")
+                            XCTAssertEqual(a.score, e.score, accuracy: 1e-9)
+                            XCTAssertEqual(a.penalty, e.penalty, accuracy: 1e-9)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Explicitly verify uppercase prefix ("CLAU" len=4 skipped, "CLAUdee" len=7 still matches "Claude").
+        let upperProbe = "CLAUdee"
+        let upperRaw = Array(upperProbe.utf8)
+        let upperLower = Array(upperProbe.lowercased().utf8)
+        var upperHits: [Int: [String]] = [:]
+        upperRaw.withUnsafeBufferPointer { rBuf in
+            upperLower.withUnsafeBufferPointer { lBuf in
+                lex.stepEnglishFuzzyMatches(rawBytes: rBuf, lowerBytes: lBuf, startingAt: 0, maxLength: upperRaw.count, minLength: 4, limit: 2) { elen, hits in
+                    upperHits[elen] = hits.map(\.entry.text)
+                }
+            }
+        }
+        XCTAssertNil(upperHits[4], "All-uppercase 4-char prefix 'CLAU' must be skipped")
+        XCTAssertEqual(upperHits[5]?.first, "Claude", "5-char mixed-case 'CLAUd' must still match 'Claude'")
+        XCTAssertEqual(upperHits[7]?.first, "Claude", "7-char mixed-case 'CLAUdee' must still match 'Claude'")
+    }
 }

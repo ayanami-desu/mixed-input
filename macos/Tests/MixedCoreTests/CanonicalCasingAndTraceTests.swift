@@ -327,4 +327,217 @@ final class CanonicalCasingAndTraceTests: XCTestCase {
             s1Gap: -5.0
         ))
     }
+
+    func testCandidatePoolBuilderTwoPhaseInvokesResolveCasingOncePerUniqueEnglishKey() {
+        let rawCode = "uisejg"
+        let mem = UserMemory()
+        mem.recordSelection(rawCode: rawCode, selectedText: "UI 设计稿更新了")
+        mem.recordSelection(rawCode: rawCode, selectedText: "纯中文记忆")
+        let memSnap = mem.snapshot()
+
+        let rawBeamCands: [NeuralEngine.FsaCandidate] = [
+            makeFsaCandidate(text: "UI设计稿更新了", score: -1.2, lexScore: 0.3, hasEn: true, consumed: 14, isUserHotword: true),
+            makeFsaCandidate(text: "UI 设计稿更新了", score: -0.9, lexScore: 0.7, hasEn: true, consumed: 14, isExactUserHotword: true, isWorkspaceSafe: true),
+            makeFsaCandidate(text: "ui设计稿更新了", score: -2.0, lexScore: 0.1, hasEn: true, consumed: 14, nEdits: 1),
+            makeFsaCandidate(text: "用 VLLM 部署", score: -0.4, lexScore: 0.5, hasEn: true, consumed: 14),
+            makeFsaCandidate(text: "用 vllm 部署", score: -1.1, lexScore: 0.2, hasEn: true, consumed: 14),
+            makeFsaCandidate(text: "纯中文候选", score: 0.5, lexScore: 0.4, hasEn: false, consumed: 14),
+        ]
+
+        let fallbackFullSpan: [Candidate] = [
+            Candidate(
+                text: "ui 设计稿更新了",
+                rawCode: rawCode,
+                score: -6.0,
+                source: .lexicon,
+                segments: [DecodedSegment(rawSlice: rawCode, text: "ui 设计稿更新了", isEnglish: true, isUserHotword: true)],
+                consumedCodeLength: 14
+            ),
+            Candidate(
+                text: "用 vLLM 部署",
+                rawCode: rawCode,
+                score: -5.5,
+                source: .lexicon,
+                segments: [DecodedSegment(rawSlice: rawCode, text: "用 vLLM 部署", isEnglish: true)],
+                consumedCodeLength: 14
+            ),
+            Candidate(
+                text: "docker logs",
+                rawCode: rawCode,
+                score: -7.0,
+                source: .lexicon,
+                segments: [DecodedSegment(rawSlice: rawCode, text: "docker logs", isEnglish: true)],
+                consumedCodeLength: 14
+            ),
+            Candidate(
+                text: "纯中文候选",
+                rawCode: rawCode,
+                score: -4.0,
+                source: .lexicon,
+                segments: [DecodedSegment(rawSlice: rawCode, text: "纯中文候选", isEnglish: false)],
+                consumedCodeLength: 14
+            ),
+        ]
+
+        var resolvedInputs: [String] = []
+        let proposals = CandidatePoolBuilder.collect(
+            rawBeamCands: rawBeamCands,
+            fallbackFullSpan: fallbackFullSpan,
+            rawCode: rawCode,
+            rawLower: rawCode,
+            context: TypingContext(),
+            memSnap: memSnap,
+            formatter: MixedTextFormatter(),
+            resolveCasing: { text, _ in
+                resolvedInputs.append(text)
+                return text.replacingOccurrences(of: "VLLM", with: "vLLM")
+            },
+            isMalformedEn: { _ in false },
+            hasUnknownEn: { _ in false },
+            alignWithLattice: { text in text == "docker logs" ? (-3.2, 0.4) : nil }
+        )
+
+        // Strictly 1 resolveCasing call per unique English-containing semantic key (0 for pure-Chinese).
+        XCTAssertEqual(resolvedInputs.count, 3)
+        XCTAssertEqual(Set(resolvedInputs.map { $0.lowercased() }), Set(["ui 设计稿更新了", "用 vllm 部署", "docker logs"]))
+
+        XCTAssertEqual(proposals.count, 5)
+
+        let ui = try! XCTUnwrap(proposals.first(where: { $0.key == "ui 设计稿更新了" }))
+        XCTAssertEqual(ui.text, "UI 设计稿更新了")
+        XCTAssertEqual(ui.s1 ?? -99, -0.9, accuracy: 1e-9)
+        XCTAssertEqual(ui.beamLexScore, 0.7, accuracy: 1e-9)
+        XCTAssertEqual(ui.edits, 0)
+        XCTAssertEqual(ui.latticeRank, 0)
+        XCTAssertTrue(ui.origin.contains([.beam, .fuzzy, .lexicon, .hotword, .memory]))
+        XCTAssertTrue(ui.user.isUserHotword)
+        XCTAssertTrue(ui.user.isExactUserHotword)
+        XCTAssertTrue(ui.user.isWorkspaceSafe)
+        XCTAssertEqual(ui.user.freqCount, 1)
+
+        let vllm = try! XCTUnwrap(proposals.first(where: { $0.key == "用 vllm 部署" }))
+        XCTAssertEqual(vllm.text, "用 vLLM 部署")
+        XCTAssertEqual(vllm.s1 ?? -99, -0.4, accuracy: 1e-9)
+        XCTAssertTrue(vllm.origin.contains([.beam, .lexicon]))
+
+        let docker = try! XCTUnwrap(proposals.first(where: { $0.key == "docker logs" }))
+        XCTAssertEqual(docker.text, "docker logs")
+        XCTAssertEqual(docker.s1 ?? -99, -3.2, accuracy: 1e-9)
+        XCTAssertEqual(docker.beamLexScore, 0.4, accuracy: 1e-9)
+    }
+
+    func testResolveContextMatchesStaticResolverAcrossPrioritiesAndReusesCaches() throws {
+        let dir = try makeTempDir("casing-ctx")
+        let dict8105 = dir.appendingPathComponent("8105.dict.yaml")
+        try """
+        ---
+        name: 8105
+        ...
+        用\tyong\t5000000
+        和\the\t5000000
+        看\tkan\t5000000
+        """.write(to: dict8105, atomically: true, encoding: .utf8)
+
+        let enDict = dir.appendingPathComponent("en.dict.yaml")
+        try """
+        ---
+        name: en
+        ...
+        PyTorch\tpytorch\t12000
+        vLLM\tvllm\t12000
+        Docker\tdocker\t12000
+        logs\tlogs\t5000
+        payload\tpayload\t5000
+        API\tapi\t12000
+        """.write(to: enDict, atomically: true, encoding: .utf8)
+
+        let outBin = dir.appendingPathComponent("lexicon.bin")
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        proc.arguments = [
+            "python3", "-m", "mixed_ml.lexicon_compiler",
+            "--binary-output", outBin.path,
+            "--scheme", repoRootURL().appendingPathComponent("config/shuangpin/xiaohe.json").path,
+            "--rime-dict", dict8105.path,
+            "--rime-en-dict", enDict.path,
+            "--en-dict", repoRootURL().appendingPathComponent("config/en_dicts/tech_supplement.txt").path,
+            "--hotwords", repoRootURL().appendingPathComponent("config/user_hotwords.example.yaml").path,
+        ]
+        var env = ProcessInfo.processInfo.environment
+        env["PYTHONPATH"] = repoRootURL().appendingPathComponent("ml/src").path
+        proc.environment = env
+        let pipe = Pipe()
+        proc.standardError = pipe
+        try proc.run()
+        proc.waitUntilExit()
+        guard proc.terminationStatus == 0, let mmap = MmapLexicon(url: outBin) else {
+            let err = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            XCTFail("Failed to compile synthetic MmapLexicon: \(err)")
+            return
+        }
+
+        let lex = LexiconStore()
+        lex.loadHotwords([UserHotword(canonical: "KV-Cache", aliases: ["kv-cache"], weight: 220)])
+        lex.setWorkspaceSafeOverlay(["mycustomsymbol": "MyCustomSymbol"])
+
+        let mem = UserMemory()
+        mem.recordSelection(rawCode: "api", selectedText: "Api")
+        mem.recordSelection(rawCode: "api", selectedText: "api")
+        mem.recordSelection(rawCode: "api", selectedText: "api")
+        let memSnap = mem.snapshot()
+
+        // Reuse one ResolveContext across multiple candidates for the same rawCode (exercises memory table & mmapTokenCache).
+        let mixedRaw = "ysvllmhepytorch"
+        let mixedCtx = CanonicalCasingResolver.ResolveContext(
+            rawCode: mixedRaw,
+            rawLower: mixedRaw,
+            lexicon: lex,
+            mmapLexicon: mmap,
+            userMemory: memSnap
+        )
+        let mixedCandidates = [
+            "用 VLLM 和 Pytorch",
+            "用 vllm 和 PYTORCH",
+            "看看 docker logs 和 docker",
+            "看看 DOCKER 和 unknownoovtok",
+            "清理 kv-cache 和 mycustomsymbol",
+            "检查 GitHub.com 和 lexicon.SQLite",
+            "Payload",
+            "纯中文无英文",
+        ]
+        for cand in mixedCandidates {
+            let ctxOut = mixedCtx.resolve(text: cand)
+            let staticOut = CanonicalCasingResolver.resolve(
+                text: cand,
+                rawCode: mixedRaw,
+                lexicon: lex,
+                mmapLexicon: mmap,
+                userMemory: memSnap
+            )
+            XCTAssertEqual(ctxOut, staticOut, "ResolveContext diverged from static resolve for '\(cand)'")
+        }
+        XCTAssertEqual(mixedCtx.resolve(text: "用 VLLM 和 Pytorch"), "用 vLLM 和 PyTorch")
+        XCTAssertEqual(mixedCtx.resolve(text: "看看 docker logs"), "看看 docker logs")
+        XCTAssertEqual(mixedCtx.resolve(text: "清理 kv-cache 和 mycustomsymbol"), "清理 KV-Cache 和 MyCustomSymbol")
+        XCTAssertEqual(mixedCtx.resolve(text: "检查 GitHub.com 和 lexicon.SQLite"), "检查 github.com 和 lexicon.sqlite")
+        XCTAssertEqual(mixedCtx.resolve(text: "Payload"), "payload")
+
+        // Priority 2 (highest-count UserMemory) vs Priority 1 (explicit Shift).
+        let apiLowerCtx = CanonicalCasingResolver.ResolveContext(
+            rawCode: "api",
+            lexicon: lex,
+            mmapLexicon: mmap,
+            userMemory: memSnap
+        )
+        XCTAssertEqual(apiLowerCtx.resolve(text: "API"), "api")
+        XCTAssertEqual(apiLowerCtx.resolve(text: "Api"), "api")
+
+        let apiShiftCtx = CanonicalCasingResolver.ResolveContext(
+            rawCode: "API",
+            lexicon: lex,
+            mmapLexicon: mmap,
+            userMemory: memSnap
+        )
+        XCTAssertEqual(apiShiftCtx.resolve(text: "api"), "API")
+    }
 }
