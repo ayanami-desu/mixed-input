@@ -12,6 +12,8 @@ set -euo pipefail
 #   bash scripts/hot_update_engine.sh --models-only --models-staging <dir> [--timeout <sec>]
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/lib/macos_common.sh
+source "${REPO_ROOT}/scripts/lib/macos_common.sh"
 INSTALLED_APP="${HOME}/Library/Input Methods/MixedInput.app"
 INSTALLED_XPC_DIR="${INSTALLED_APP}/Contents/XPCServices"
 INSTALLED_XPC="${INSTALLED_XPC_DIR}/MixedInputEngine.xpc"
@@ -481,15 +483,7 @@ rollback_xpc_from_backup() {
 }
 
 echo "=== [1/3] 仅编译独立引擎 MixedInputEngine.xpc (Release) ==="
-# A stable local signing identity ("MixedInput Dev") keeps TCC/Accessibility and code identity stable across rebuilds;
-# falls back to ad-hoc ("-") if not yet created via `bash scripts/setup_dev_cert.sh`.
-SIGN_IDENTITY="${MIXEDINPUT_CODESIGN_IDENTITY:-}"
-if [ -z "${SIGN_IDENTITY}" ]; then
-  SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(MixedInput Dev\)".*/\1/p' | head -1 || true)"
-fi
-if [ -z "${SIGN_IDENTITY}" ]; then
-  SIGN_IDENTITY="-"
-fi
+SIGN_IDENTITY="$(mixedinput_resolve_dev_sign_identity)"
 echo "Codesign identity: ${SIGN_IDENTITY}"
 cd "${REPO_ROOT}/macos"
 xcodegen generate
