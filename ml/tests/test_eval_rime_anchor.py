@@ -7,7 +7,6 @@ from mixed_ml.eval.milestone import render_milestone_markdown, run_milestone
 from mixed_ml.eval.rime_anchor import (
     build_rime_command,
     load_rime_anchor_json,
-    normalize_rime_summary,
     prepare_rime_dataset,
     replay_clause_conservative,
     run_rime_anchor_eval,

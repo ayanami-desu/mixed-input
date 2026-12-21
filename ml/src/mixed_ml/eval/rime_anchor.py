@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from .dataset import REPO_ROOT
+from .runner import run_subprocess_cmd
 
 DEFAULT_RIME_BIN = REPO_ROOT / "ml" / "build" / "rime_eval"
 DEFAULT_RIME_SCHEMA = "double_pinyin_flypy"
@@ -297,18 +298,6 @@ def build_rime_command(
     return cmd
 
 
-def _default_run_cmd(cmd: Sequence[str], timeout: float) -> Tuple[int, str, str]:
-    proc = subprocess.run(
-        list(cmd),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        timeout=timeout,
-        check=False,
-    )
-    return proc.returncode, proc.stdout, proc.stderr
-
-
 def run_rime_anchor_eval(
     dataset_path: Path,
     *,
@@ -338,7 +327,7 @@ def run_rime_anchor_eval(
         if user_dir is not None and not user_dir.is_dir():
             return {"available": False, "source": str(rime_bin), "error": f"Rime user_dir not found: {user_dir}"}
 
-    exec_fn = run_cmd or (lambda cmd: _default_run_cmd(cmd, timeout=timeout))
+    exec_fn = run_cmd or (lambda cmd: run_subprocess_cmd(cmd, timeout=timeout))
 
     with tempfile.TemporaryDirectory(prefix="mixed_rime_anchor_") as tmp:
         work_dir = Path(tmp)

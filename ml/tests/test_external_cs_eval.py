@@ -193,6 +193,44 @@ class ExternalCSEvalTests(unittest.TestCase):
             idx = recorded_cmds[1].index("--models-dir")
             self.assertEqual(recorded_cmds[1][idx + 1], str(tmp / "models" / "neural"))
 
+    def test_run_mixed_bench_replay_converts_flat_jsonl_with_external_cs_labels(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            flat_ds = tmp / "chieng.jsonl"
+            flat_ds.write_text(
+                json.dumps({"expected": "你好", "raw_code": "nihc", "context": "前文"}, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            summary_path = tmp / "sum.json"
+            summary_path.write_text('{"clauses": 1}', encoding="utf-8")
+
+            recorded_cmds = []
+
+            def fake_run(cmd, **_kwargs):
+                recorded_cmds.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with mock.patch("mixed_ml.external_cs_eval.subprocess.run", side_effect=fake_run):
+                run_mixed_bench_replay(
+                    binary=tmp / "mixed-bench",
+                    dataset_path=flat_ds,
+                    summary_json_path=summary_path,
+                    lexicon_bin=tmp / "lexicon.bin",
+                    scheme_path=tmp / "xiaohe.json",
+                    models_dir=None,
+                )
+
+            ds_arg = Path(recorded_cmds[0][recorded_cmds[0].index("--dataset") + 1])
+            self.assertEqual(ds_arg, tmp / "chieng.replay_docs.jsonl")
+            docs = [json.loads(ln) for ln in ds_arg.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            self.assertEqual(len(docs), 1)
+            self.assertEqual(docs[0]["doc_id"], "ext_00001")
+            self.assertEqual(docs[0]["slice"], "external_cs")
+            self.assertEqual(docs[0]["domain"], "external_cs")
+            self.assertEqual(docs[0]["source"], "external_cs")
+            self.assertEqual(docs[0]["preceding_context"], "前文")
+            self.assertEqual(docs[0]["clauses"][0]["category"], "external_cs")
+
     def test_evaluate_external_cs_reports_skipped_when_cache_missing(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)

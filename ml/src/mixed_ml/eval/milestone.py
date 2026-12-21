@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -31,6 +30,7 @@ from .runner import (
     RunnerConfig,
     collect_fingerprint,
     run_replay,
+    run_subprocess_cmd,
     sha256_file,
 )
 
@@ -134,17 +134,7 @@ def run_rime_anchor(
         return {"available": True, "source": str(rime_results_path), **data}
 
     if rime_cmd:
-        def _default_run(cmd: Sequence[str]) -> Tuple[int, str, str]:
-            p = subprocess.run(
-                list(cmd),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                check=False,
-            )
-            return p.returncode, p.stdout, p.stderr
-
-        runner = run_cmd or _default_run
+        runner = run_cmd or run_subprocess_cmd
         rc, stdout, stderr = runner(list(rime_cmd))
         if rc != 0:
             return {

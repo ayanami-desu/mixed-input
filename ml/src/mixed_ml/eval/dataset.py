@@ -122,11 +122,23 @@ def load_jsonl(path: Path) -> List[Dict[str, Any]]:
         return [json.loads(line) for line in f if line.strip()]
 
 
-def legacy_rows_to_documents(rows: Iterable[Dict[str, Any]], dataset: str, slice_name: str) -> List[Document]:
+def legacy_rows_to_documents(
+    rows: Iterable[Dict[str, Any]],
+    dataset: str,
+    slice_name: str,
+    *,
+    default_domain: str = "",
+    default_source: str = "",
+    default_category: str = "uncategorized",
+    id_prefix: Optional[str] = None,
+    id_width: int = 5,
+    prefix_doc_id_with_stem: bool = True,
+    include_setup: bool = True,
+) -> List[Document]:
     stem = dataset.removesuffix(".jsonl")
     docs: List[Document] = []
     seen_ids: Counter = Counter()
-    for row in rows:
+    for idx, row in enumerate(rows, 1):
         if "sentences" in row:
             clauses = [
                 Clause(expected=s["expected"], raw_code=s["raw_code"], category=s.get("category") or "paragraph")
@@ -134,18 +146,21 @@ def legacy_rows_to_documents(rows: Iterable[Dict[str, Any]], dataset: str, slice
             ]
             context = ""
         else:
-            clauses = [Clause(expected=row["expected"], raw_code=row["raw_code"], category=row.get("category") or "uncategorized")]
+            clauses = [Clause(expected=row["expected"], raw_code=row["raw_code"], category=row.get("category") or default_category)]
             context = row.get("context") or ""
-        setup = {k: row[k] for k in SETUP_KEYS if row.get(k)}
-        base_id = f"{stem}:{row['id']}"
+        setup = {k: row[k] for k in SETUP_KEYS if row.get(k)} if include_setup else {}
+        if prefix_doc_id_with_stem:
+            base_id = f"{stem}:{row['id']}"
+        else:
+            base_id = str(row.get("id") or f"{id_prefix or stem}_{idx:0{id_width}d}")
         seen_ids[base_id] += 1
         doc_id = base_id if seen_ids[base_id] == 1 else f"{base_id}#{seen_ids[base_id]}"
         docs.append(Document(
             doc_id=doc_id,
             origin_dataset=dataset,
             slice=slice_name,
-            domain=row.get("domain") or "",
-            source=row.get("source") or "",
+            domain=row.get("domain") or default_domain,
+            source=row.get("source") or default_source,
             app_prior=row.get("app_prior") or "balanced",
             preceding_context=context,
             clauses=clauses,
@@ -194,7 +209,7 @@ def build_pool(
     return pool, stats
 
 
-def _allocate(budget: int, sizes: Dict[Any, int]) -> Dict[Any, int]:
+def largest_remainder_alloc(budget: int, sizes: Dict[Any, int]) -> Dict[Any, int]:
     """Largest-remainder proportional allocation of `budget` over strata, capped by stratum size."""
     total = sum(sizes.values())
     if total == 0 or budget <= 0:
@@ -215,6 +230,9 @@ def _allocate(budget: int, sizes: Dict[Any, int]) -> Dict[Any, int]:
             alloc[k] += 1
             left -= 1
     return alloc
+
+
+_allocate = largest_remainder_alloc
 
 
 def _sample_docs(docs: List[Document], clause_budget: int, rng: random.Random) -> List[Document]:
@@ -253,7 +271,7 @@ def stratified_select(
         for d in by_slice[s]:
             strata[d.stratum].append(d)
         sizes = {k: sum(len(d.clauses) for d in v) for k, v in strata.items()}
-        alloc = _allocate(slice_budget[s], sizes)
+        alloc = largest_remainder_alloc(slice_budget[s], sizes)
         for k in sorted(strata):
             rng = random.Random(f"{seed}:{s}:{k[1]}")
             selected.extend(_sample_docs(strata[k], alloc[k], rng))
@@ -280,10 +298,55 @@ def summarize(docs: Sequence[Document]) -> Dict[str, Any]:
     }
 
 
-def write_jsonl(path: Path, docs: Sequence[Document]) -> str:
-    payload = "".join(json.dumps(d.to_json(), ensure_ascii=False) + "\n" for d in docs)
+def write_jsonl_records(path: Path, records: Iterable[Dict[str, Any]]) -> str:
+    """Write dictionary records as UTF-8 JSONL (creating parent dirs) and return SHA-256 hex digest."""
+    payload = "".join(json.dumps(rec, ensure_ascii=False) + "\n" for rec in records)
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(payload, encoding="utf-8")
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def write_jsonl(path: Path, docs: Sequence[Document]) -> str:
+    return write_jsonl_records(path, (d.to_json() for d in docs))
+
+
+def ensure_replay_docs_jsonl(
+    dataset_path: Path,
+    out_path: Path,
+    *,
+    slice_name: str,
+    domain: str = "",
+    source: str = "",
+    default_category: str = "uncategorized",
+    id_prefix: str = "doc",
+    id_width: int = 5,
+    include_setup: bool = False,
+) -> Path:
+    """Ensure `dataset_path` is in document JSONL format for `mixed-bench --mode replay`.
+
+    Returns `dataset_path` unchanged if it does not exist, is empty, or already uses the
+    document schema (`clauses` present). Otherwise converts flat rows into replay documents
+    and writes them to `out_path`.
+    """
+    if not dataset_path.is_file():
+        return dataset_path
+    rows = load_jsonl(dataset_path)
+    if not rows or "clauses" in rows[0]:
+        return dataset_path
+    docs = legacy_rows_to_documents(
+        rows,
+        dataset_path.name,
+        slice_name,
+        default_domain=domain,
+        default_source=source,
+        default_category=default_category,
+        id_prefix=id_prefix,
+        id_width=id_width,
+        prefix_doc_id_with_stem=False,
+        include_setup=include_setup,
+    )
+    write_jsonl(out_path, docs)
+    return out_path
 
 
 def build_sets(

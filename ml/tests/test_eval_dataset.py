@@ -1,12 +1,21 @@
+import hashlib
+import json
+import tempfile
 import unittest
+from pathlib import Path
 
 from mixed_ml.eval.dataset import (
     _allocate,
     build_pool,
     clause_count,
+    ensure_replay_docs_jsonl,
+    largest_remainder_alloc,
     legacy_rows_to_documents,
+    load_jsonl,
     normalize_text,
     stratified_select,
+    write_jsonl,
+    write_jsonl_records,
 )
 
 
@@ -90,9 +99,83 @@ class StratifiedSelectTests(unittest.TestCase):
         self.assertNotEqual([d.doc_id for d in a], [d.doc_id for d in c])
 
     def test_allocate_caps_at_stratum_size(self):
-        self.assertEqual(_allocate(10, {"x": 2, "y": 100}), {"x": 0, "y": 10})
-        self.assertEqual(sum(_allocate(51, {"x": 30, "y": 70}).values()), 51)
-        self.assertEqual(_allocate(500, {"x": 3, "y": 4}), {"x": 3, "y": 4})
+        self.assertIs(_allocate, largest_remainder_alloc)
+        self.assertEqual(largest_remainder_alloc(10, {"x": 2, "y": 100}), {"x": 0, "y": 10})
+        self.assertEqual(sum(largest_remainder_alloc(51, {"x": 30, "y": 70}).values()), 51)
+        self.assertEqual(largest_remainder_alloc(500, {"x": 3, "y": 4}), {"x": 3, "y": 4})
+
+
+class ReplayDocAndJsonlHelpersTests(unittest.TestCase):
+    def test_write_jsonl_records_and_write_jsonl_return_sha256(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rec_path = root / "nested" / "records.jsonl"
+            digest = write_jsonl_records(rec_path, [{"a": 1, "zh": "你好"}, {"a": 2}])
+            raw = rec_path.read_text(encoding="utf-8")
+            self.assertEqual(digest, hashlib.sha256(raw.encode("utf-8")).hexdigest())
+            self.assertEqual(load_jsonl(rec_path), [{"a": 1, "zh": "你好"}, {"a": 2}])
+
+            docs = legacy_rows_to_documents([_case(1, "你好", "nihc")], "d.jsonl", "wild")
+            doc_path = root / "docs.jsonl"
+            doc_digest = write_jsonl(doc_path, docs)
+            self.assertEqual(doc_digest, hashlib.sha256(doc_path.read_bytes()).hexdigest())
+
+    def test_ensure_replay_docs_jsonl_handles_missing_empty_doc_and_flat(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            missing = root / "missing.jsonl"
+            out = root / "out.jsonl"
+            self.assertEqual(
+                ensure_replay_docs_jsonl(missing, out, slice_name="external_cs"),
+                missing,
+            )
+
+            empty = root / "empty.jsonl"
+            empty.write_text("\n  \n", encoding="utf-8")
+            self.assertEqual(
+                ensure_replay_docs_jsonl(empty, out, slice_name="external_cs"),
+                empty,
+            )
+
+            already_doc = root / "already_doc.jsonl"
+            write_jsonl_records(already_doc, [{"doc_id": "d1", "clauses": [{"expected": "你好", "raw_code": "nihc"}]}])
+            self.assertEqual(
+                ensure_replay_docs_jsonl(already_doc, out, slice_name="external_cs"),
+                already_doc,
+            )
+
+            flat = root / "flat.jsonl"
+            write_jsonl_records(
+                flat,
+                [
+                    {"id": "row_1", "expected": "你好", "raw_code": "nihc", "context": "前文", "app_prior": "code", "category": "mixed"},
+                    {"expected": "世界", "raw_code": "uijp", "hotwords": ["ignored"]},
+                ],
+            )
+            converted = ensure_replay_docs_jsonl(
+                flat,
+                out,
+                slice_name="local_replay",
+                domain="local_replay",
+                source="friction_log",
+                default_category="real_pain",
+                id_prefix="local",
+                id_width=4,
+                include_setup=False,
+            )
+            self.assertEqual(converted, out)
+            docs = load_jsonl(converted)
+            self.assertEqual(len(docs), 2)
+            self.assertEqual(docs[0]["doc_id"], "row_1")
+            self.assertEqual(docs[0]["slice"], "local_replay")
+            self.assertEqual(docs[0]["domain"], "local_replay")
+            self.assertEqual(docs[0]["source"], "friction_log")
+            self.assertEqual(docs[0]["preceding_context"], "前文")
+            self.assertEqual(docs[0]["app_prior"], "code")
+            self.assertEqual(docs[0]["clauses"][0]["category"], "mixed")
+            self.assertEqual(docs[1]["doc_id"], "local_0002")
+            self.assertEqual(docs[1]["clauses"][0]["category"], "real_pain")
+            self.assertEqual(docs[1]["setup"], {})
 
 
 if __name__ == "__main__":
