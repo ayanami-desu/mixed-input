@@ -59,7 +59,6 @@ struct HotwordItem: Identifiable, Hashable {
 
 @MainActor
 final class PersonalLexiconStore: ObservableObject {
-    static let userMemoryChangedNotification = Notification.Name("io.mixedinput.userMemoryDidChange")
     static let openTabNotification = Notification.Name("io.mixedinput.openManagerTab")
     static let pageSizeOptions = [30, 50, 100]
 
@@ -225,12 +224,9 @@ final class PersonalLexiconStore: ObservableObject {
     }
 
     private func notifyInputMethodMemoryChanged() {
-        DistributedNotificationCenter.default().postNotificationName(
-            Self.userMemoryChangedNotification,
-            object: nil,
-            userInfo: nil,
-            deliverImmediately: true
-        )
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = EngineControlClient.notifyUserMemoryDidChange(timeoutSeconds: 2.0)
+        }
     }
 
     // MARK: - Custom Hotwords & Pagination
