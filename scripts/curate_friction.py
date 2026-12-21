@@ -16,7 +16,6 @@ import collections
 import json
 import sys
 from pathlib import Path
-from typing import Dict, List, Set
 
 APP_SUPPORT = Path.home() / "Library" / "Application Support" / "MixedInput"
 DEFAULT_LOG = APP_SUPPORT / "friction_log.jsonl"
@@ -25,10 +24,10 @@ DEFAULT_PAIN = REPO_ROOT / "ml" / "data" / "benchmark_real_pain.jsonl"
 DEFAULT_REVIEWED = APP_SUPPORT / "friction_reviewed.json"
 
 
-def load_events(path: Path) -> List[Dict[str, object]]:
+def load_events(path: Path) -> list[dict[str, object]]:
     if not path.exists():
         return []
-    out: List[Dict[str, object]] = []
+    out: list[dict[str, object]] = []
     for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
         line = line.strip()
         if not line:
@@ -40,11 +39,11 @@ def load_events(path: Path) -> List[Dict[str, object]]:
     return out
 
 
-def event_key(ev: Dict[str, object]) -> str:
+def event_key(ev: dict[str, object]) -> str:
     return f"{ev.get('timestamp')}|{ev.get('type')}|{ev.get('raw_code')}|{ev.get('chosen_text')}"
 
 
-def print_stats(events: List[Dict[str, object]]) -> None:
+def print_stats(events: list[dict[str, object]]) -> None:
     if not events:
         print("No friction events recorded yet. Enable '记录本地纠错日志' in the menu bar.")
         return
@@ -84,8 +83,8 @@ def next_pain_id(pain_path: Path) -> int:
     return max_id + 1
 
 
-def existing_pain_pairs(pain_path: Path) -> Set[str]:
-    pairs: Set[str] = set()
+def existing_pain_pairs(pain_path: Path) -> set[str]:
+    pairs: set[str] = set()
     if pain_path.exists():
         for line in pain_path.read_text(encoding="utf-8").splitlines():
             line = line.strip()
@@ -105,7 +104,7 @@ def interactive_curate(log_path: Path, pain_path: Path, reviewed_path: Path) -> 
         print(f"No events found in {log_path}")
         return
 
-    reviewed: Set[str] = set()
+    reviewed: set[str] = set()
     if reviewed_path.exists():
         try:
             reviewed = set(json.loads(reviewed_path.read_text(encoding="utf-8")))

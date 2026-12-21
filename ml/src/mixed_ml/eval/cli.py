@@ -7,7 +7,8 @@ import json
 import sys
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Optional, Sequence
+from collections.abc import Sequence
+from typing import Any
 
 from .milestone import add_milestone_arguments, run_milestone_cli
 from .report import build_report_payload, compare_reports, render_markdown, summarize_rows
@@ -51,7 +52,7 @@ def _attach_milestone_arguments(parser: argparse.ArgumentParser) -> None:
             continue
         if any(opt in existing_opts for opt in action.option_strings):
             continue
-        kwargs: Dict[str, Any] = {
+        kwargs: dict[str, Any] = {
             "dest": action.dest,
             "default": action.default,
             "help": action.help,
@@ -69,7 +70,7 @@ def _attach_milestone_arguments(parser: argparse.ArgumentParser) -> None:
         group.add_argument(*action.option_strings, **kwargs)
 
 
-def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="MixedInput Evaluation (conservative-user replay + paired bootstrap).")
     p.add_argument("--profile", choices=("test", "dev", "milestone"), default="dev")
     p.add_argument("--dataset", type=Path, default=None, help="Override dataset JSONL (defaults to ml/data/eval/ smoke/dev)")
@@ -107,11 +108,11 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
-def _load_json(path: Path) -> Dict[str, Any]:
+def _load_json(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _smoke_baseline_ea_from_dev(baseline: Dict[str, Any], smoke_rows: Sequence[Dict[str, Any]]) -> Optional[float]:
+def _smoke_baseline_ea_from_dev(baseline: dict[str, Any], smoke_rows: Sequence[dict[str, Any]]) -> float | None:
     smoke_ids = {r["doc_id"] for r in smoke_rows}
     matched = [r for r in (baseline.get("clauses") or []) if r.get("doc_id") in smoke_ids]
     if len({r["doc_id"] for r in matched}) != len(smoke_ids):
@@ -144,7 +145,7 @@ def _run_usage_only(args: argparse.Namespace) -> int:
     return 0
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     if args.usage_only:
         return _run_usage_only(args)
@@ -174,7 +175,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
 
     run_a = run_replay(dataset_path, config)
-    aa_check: Optional[Dict[str, Any]] = None
+    aa_check: dict[str, Any] | None = None
     total_wall = run_a.wall_seconds
     if args.profile == "test":
         run_b = run_replay(dataset_path, config)
@@ -191,9 +192,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         aa_check=aa_check,
     )
 
-    comparison: Optional[Dict[str, Any]] = None
-    smoke_baseline_ea: Optional[float] = None
-    compare_path: Optional[Path] = args.compare
+    comparison: dict[str, Any] | None = None
+    smoke_baseline_ea: float | None = None
+    compare_path: Path | None = args.compare
     if compare_path is None and not args.no_compare and args.baseline_path.is_file():
         compare_path = args.baseline_path
 
@@ -209,7 +210,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             comparison = compare_reports(baseline, draft, n_resamples=args.bootstrap_resamples)
 
-    diagnostic_slices: Optional[Dict[str, Any]] = None
+    diagnostic_slices: dict[str, Any] | None = None
     if args.with_diagnostics and not args.skip_diagnostics:
         streaming_diag = run_streaming_diagnostic(dataset_path, config, max_clauses=args.diagnostic_clauses)
         fluency_diag = run_fluency_diagnostic(args.fluency_dataset, config, max_clauses=args.diagnostic_clauses)

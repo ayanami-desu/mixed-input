@@ -14,7 +14,7 @@ import json
 import random
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Set, Tuple
+from collections.abc import Sequence
 
 from mixed_ml.collect_github_corpus import (
     DEFAULT_LEXICON_BIN,
@@ -42,7 +42,7 @@ V2EX_NODES: Sequence[str] = (
     "rust",
 )
 
-HF_COIG_SOURCES: Sequence[Tuple[str, str, int]] = (
+HF_COIG_SOURCES: Sequence[tuple[str, str, int]] = (
     # (source_tag, hf_config, max_rows_to_fetch)
     ("zhihu", "zhihu", 2000),
     ("douban", "douban", 1500),
@@ -57,11 +57,11 @@ from mixed_ml.corpus_fetch import (
 )
 
 
-def http_get_json(url: str, timeout: float = 15.0) -> Optional[object]:
+def http_get_json(url: str, timeout: float = 15.0) -> object | None:
     return _shared_http_get_json(url, user_agent=USER_AGENT, timeout=timeout, warn_url_limit=80)
 
 
-def fetch_v2ex_texts(max_reply_topics: int = 25) -> List[str]:
+def fetch_v2ex_texts(max_reply_topics: int = 25) -> list[str]:
     texts, _ = fetch_v2ex_posts(
         V2EX_NODES,
         user_agent=USER_AGENT,
@@ -73,7 +73,7 @@ def fetch_v2ex_texts(max_reply_topics: int = 25) -> List[str]:
     return texts
 
 
-def fetch_hf_coig_texts(config: str, max_rows: int) -> List[str]:
+def fetch_hf_coig_texts(config: str, max_rows: int) -> list[str]:
     """Fetch rows from m-a-p/COIG-CQIA via HuggingFace datasets-server paginated JSON API."""
     texts, _ = fetch_hf_coig_rows(config, start_offset=0, end_offset=max_rows, user_agent=USER_AGENT, delay=0.08)
     return texts
@@ -83,11 +83,11 @@ def extract_rows_from_blobs(
     blobs: Sequence[str],
     source_name: str,
     encoder: PhraseFirstXiaoheEncoder,
-    seen_expected: Set[str],
-    seen_raw: Set[str],
+    seen_expected: set[str],
+    seen_raw: set[str],
     max_per_source: int = 4000,
-) -> List[Dict[str, object]]:
-    out: List[Dict[str, object]] = []
+) -> list[dict[str, object]]:
+    out: list[dict[str, object]] = []
     for blob in blobs:
         for ctx, clause in clean_markdown_to_clauses(blob):
             if clause in seen_expected:
@@ -117,11 +117,11 @@ def extract_rows_from_blobs(
 
 def load_sourced_rows(
     input_paths: Sequence[Path],
-    seen_expected: Set[str],
-    seen_raw: Set[str],
-) -> Dict[str, List[Dict[str, object]]]:
+    seen_expected: set[str],
+    seen_raw: set[str],
+) -> dict[str, list[dict[str, object]]]:
     """Load explicit, independent, source-tagged JSONL files without relabeling."""
-    by_source: Dict[str, List[Dict[str, object]]] = collections.defaultdict(list)
+    by_source: dict[str, list[dict[str, object]]] = collections.defaultdict(list)
     for p in input_paths:
         if not p.exists():
             raise FileNotFoundError(f"Explicit input file not found: {p}")
@@ -154,13 +154,13 @@ def load_sourced_rows(
 
 def load_frozen_heldout(
     heldout_path: Path,
-    seen_expected: Set[str],
-    seen_raw: Set[str],
-) -> List[Dict[str, object]]:
+    seen_expected: set[str],
+    seen_raw: set[str],
+) -> list[dict[str, object]]:
     """Load a frozen heldout JSONL and reserve all its expected/raw_code keys."""
     if not heldout_path.exists():
         raise FileNotFoundError(f"Frozen heldout file not found: {heldout_path}")
-    frozen: List[Dict[str, object]] = []
+    frozen: list[dict[str, object]] = []
     for line_no, raw_line in enumerate(heldout_path.read_text(encoding="utf-8").splitlines(), 1):
         line = raw_line.strip()
         if not line:
@@ -209,8 +209,8 @@ def validate_io_paths(
 
 
 def verify_zero_overlap(
-    train_rows: Sequence[Dict[str, object]],
-    heldout_rows: Sequence[Dict[str, object]],
+    train_rows: Sequence[dict[str, object]],
+    heldout_rows: Sequence[dict[str, object]],
 ) -> None:
     """Ensure train and heldout sets share zero expected texts and zero raw_code strings."""
     ho_expected = {str(r["expected"]) for r in heldout_rows}
@@ -227,16 +227,16 @@ def verify_zero_overlap(
 
 
 def build_splits(
-    by_source: Dict[str, List[Dict[str, object]]],
+    by_source: dict[str, list[dict[str, object]]],
     *,
     heldout_per_source: int,
     seed: int,
-    frozen_heldout: Optional[Sequence[Dict[str, object]]] = None,
-) -> Tuple[List[Dict[str, object]], List[Dict[str, object]]]:
+    frozen_heldout: Sequence[dict[str, object]] | None = None,
+) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
     """Split multi-source rows into train/heldout, or preserve a frozen heldout set."""
     rng = random.Random(seed)
-    train_all: List[Dict[str, object]] = []
-    heldout_all: List[Dict[str, object]] = []
+    train_all: list[dict[str, object]] = []
+    heldout_all: list[dict[str, object]] = []
 
     if frozen_heldout is not None:
         heldout_all.extend(frozen_heldout)
@@ -254,14 +254,14 @@ def build_splits(
             if not rows:
                 continue
             # Stratify heldout split inside each source by category
-            by_cat: Dict[str, List[Dict[str, object]]] = collections.defaultdict(list)
+            by_cat: dict[str, list[dict[str, object]]] = collections.defaultdict(list)
             for r in rows:
                 by_cat[str(r["category"])].append(r)
 
             target_ho = min(heldout_per_source, max(20, len(rows) // 5))
             ratio = target_ho / max(len(rows), 1)
-            src_ho: List[Dict[str, object]] = []
-            src_tr: List[Dict[str, object]] = []
+            src_ho: list[dict[str, object]] = []
+            src_tr: list[dict[str, object]] = []
             for cat, items in sorted(by_cat.items()):
                 rng.shuffle(items)
                 h_n = max(1, int(round(len(items) * ratio))) if len(items) >= 5 else 0
@@ -291,7 +291,7 @@ def build_splits(
     return train_all, heldout_all
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Collect multi-source real Chinese/mixed corpora.")
     parser.add_argument("--lexicon-bin", type=Path, default=DEFAULT_LEXICON_BIN)
     parser.add_argument(
@@ -319,19 +319,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args(argv)
 
-    input_paths: List[Path] = list(args.extra_input)
+    input_paths: list[Path] = list(args.extra_input)
     if args.frozen_heldout is not None:
         input_paths.append(args.frozen_heldout)
     validate_io_paths(input_paths, args.train_out, args.heldout_out)
 
-    seen_expected: Set[str] = set()
-    seen_raw: Set[str] = set()
-    frozen_rows: Optional[List[Dict[str, object]]] = None
+    seen_expected: set[str] = set()
+    seen_raw: set[str] = set()
+    frozen_rows: list[dict[str, object]] | None = None
     if args.frozen_heldout is not None:
         frozen_rows = load_frozen_heldout(args.frozen_heldout, seen_expected, seen_raw)
         print(f"  [frozen-heldout] locked {len(frozen_rows)} rows from {args.frozen_heldout}", file=sys.stderr)
 
-    by_source: Dict[str, List[Dict[str, object]]] = collections.defaultdict(list)
+    by_source: dict[str, list[dict[str, object]]] = collections.defaultdict(list)
 
     # 1. Load explicit independent source-tagged inputs (never self-read outputs or rewrite source tags)
     if args.extra_input:

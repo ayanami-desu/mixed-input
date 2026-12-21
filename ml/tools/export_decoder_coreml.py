@@ -19,7 +19,6 @@ import shutil
 import subprocess
 import time
 from pathlib import Path
-from typing import Dict, List, Tuple
 
 import coremltools as ct
 import coremltools.optimize.coreml as cto
@@ -41,7 +40,7 @@ def rmsnorm(x: torch.Tensor, weight: torch.Tensor, scale: float = 0.0625, eps: f
     return (s * inv_rms) * weight
 
 
-def precompute_rope(max_pos: int, head_dim: int, theta: float = 10000.0) -> Tuple[torch.Tensor, torch.Tensor]:
+def precompute_rope(max_pos: int, head_dim: int, theta: float = 10000.0) -> tuple[torch.Tensor, torch.Tensor]:
     inv_freq = 1.0 / (theta ** (torch.arange(0, head_dim, 2, dtype=torch.float32) / head_dim))
     pos = torch.arange(max_pos, dtype=torch.float32)
     freqs = torch.outer(pos, inv_freq)
@@ -202,7 +201,7 @@ class CoreMLDecoderWrapper(nn.Module):
 
         return mode_logp, space_logp, cn_delta
 
-    def inspect_layer_max(self, enc_ids: torch.Tensor, shift_ids: torch.Tensor, pad_bias: torch.Tensor) -> List[float]:
+    def inspect_layer_max(self, enc_ids: torch.Tensor, shift_ids: torch.Tensor, pad_bias: torch.Tensor) -> list[float]:
         h = self.tok_emb(enc_ids) + self.seg_emb(self.seg_const) + self.shift_emb(shift_ids)
         c = self.pw_conv(F.silu(self.dw_conv(h.transpose(1, 2)))).transpose(1, 2)
         h = h + rmsnorm(c, self.stem_norm, scale=self.rmsnorm_scale)
@@ -215,8 +214,8 @@ class CoreMLDecoderWrapper(nn.Module):
         return peaks
 
 
-def parse_buckets(spec: str) -> List[Tuple[str, int, int, int]]:
-    buckets: List[Tuple[str, int, int, int]] = []
+def parse_buckets(spec: str) -> list[tuple[str, int, int, int]]:
+    buckets: list[tuple[str, int, int, int]] = []
     for raw_part in spec.split(","):
         part = raw_part.strip()
         if not part:
@@ -233,8 +232,8 @@ def parse_buckets(spec: str) -> List[Tuple[str, int, int, int]]:
     return buckets
 
 
-def prepare_state_dict(raw_sd: Dict[str, torch.Tensor], cfg: dict) -> Tuple[Dict[str, torch.Tensor], bool]:
-    cleaned: Dict[str, torch.Tensor] = {}
+def prepare_state_dict(raw_sd: dict[str, torch.Tensor], cfg: dict) -> tuple[dict[str, torch.Tensor], bool]:
+    cleaned: dict[str, torch.Tensor] = {}
     for k, v in raw_sd.items():
         if k.startswith("_orig_mod."):
             k = k[len("_orig_mod.") :]
@@ -260,7 +259,7 @@ def build_realistic_test_sample(
     max_ctx: int,
     max_keys: int,
     vocab_size: int,
-) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, int]:
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, int]:
     """Create a realistic non-zero (ctx + SEP + keys) sample for parity & FP16 stability checks."""
     enc_ids = torch.full((1, enc_len), PAD_ID, dtype=torch.int32)
     shift_ids = torch.zeros((1, enc_len), dtype=torch.int32)
@@ -295,7 +294,7 @@ def dir_size_mb(path: Path) -> float:
 
 def convert_single_bucket(
     cfg: dict,
-    sd: Dict[str, torch.Tensor],
+    sd: dict[str, torch.Tensor],
     untied_cn_head: bool,
     enc_len: int,
     max_ctx: int,
@@ -305,7 +304,7 @@ def convert_single_bucket(
     t_cn: float,
     rmsnorm_scale: float,
     weight_threshold: int,
-) -> Tuple[ct.models.MLModel, Tuple[torch.Tensor, torch.Tensor, torch.Tensor], Tuple[torch.Tensor, torch.Tensor, torch.Tensor, int], List[float]]:
+) -> tuple[ct.models.MLModel, tuple[torch.Tensor, torch.Tensor, torch.Tensor], tuple[torch.Tensor, torch.Tensor, torch.Tensor, int], list[float]]:
     model = CoreMLDecoderWrapper(
         cfg=cfg,
         enc_len=enc_len,
@@ -413,7 +412,7 @@ def main() -> None:
     if pkg_path.exists():
         shutil.rmtree(pkg_path)
 
-    exported: List[Tuple[str, int, int, int, Path, Tuple[torch.Tensor, ...], Tuple[torch.Tensor, ...], List[float]]] = []
+    exported: list[tuple[str, int, int, int, Path, tuple[torch.Tensor, ...], tuple[torch.Tensor, ...], list[float]]] = []
     for fn_name, enc_l, max_c, max_k in buckets:
         print(f"[Export] Converting {fn_name} ({max_c}+1+{max_k} = {enc_l})...", flush=True)
         qml, pt_out, test_bundle, layer_peaks = convert_single_bucket(

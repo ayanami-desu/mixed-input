@@ -11,7 +11,8 @@ import tempfile
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from collections.abc import Sequence
+from typing import Any
 
 from .dataset import (
     DEFAULT_OUT_DIR,
@@ -43,9 +44,9 @@ class RunnerConfig:
     bench_bin: Path = DEFAULT_BENCH_BIN
     lexicon_bin: Path = DEFAULT_LEXICON_BIN
     scheme: Path = DEFAULT_SCHEME
-    models_dir: Optional[Path] = DEFAULT_MODELS_DIR
-    hotwords: Optional[Path] = DEFAULT_HOTWORDS
-    workspace_noise: Optional[Path] = DEFAULT_NOISE
+    models_dir: Path | None = DEFAULT_MODELS_DIR
+    hotwords: Path | None = DEFAULT_HOTWORDS
+    workspace_noise: Path | None = DEFAULT_NOISE
     noise_mode: str = "filtered"
     strict_assets: bool = True
     workers: int = 1
@@ -54,14 +55,14 @@ class RunnerConfig:
 
 @dataclass(frozen=True)
 class ReplayRunResult:
-    rows: List[Dict[str, Any]]
+    rows: list[dict[str, Any]]
     wall_seconds: float
     workers: int
-    diagnostics: Optional[Dict[str, Any]]
-    policy: Dict[str, Any]
+    diagnostics: dict[str, Any] | None
+    policy: dict[str, Any]
 
 
-def sha256_file(path: Optional[Path]) -> Optional[str]:
+def sha256_file(path: Path | None) -> str | None:
     if path is None or not path.is_file():
         return None
     h = hashlib.sha256()
@@ -73,8 +74,8 @@ def sha256_file(path: Optional[Path]) -> Optional[str]:
 
 def run_subprocess_cmd(
     cmd: Sequence[str],
-    timeout: Optional[float] = None,
-) -> Tuple[int, str, str]:
+    timeout: float | None = None,
+) -> tuple[int, str, str]:
     """Run a subprocess command capturing UTF-8 stdout/stderr and return (rc, stdout, stderr)."""
     proc = subprocess.run(
         list(cmd),
@@ -87,7 +88,7 @@ def run_subprocess_cmd(
     return proc.returncode, proc.stdout, proc.stderr
 
 
-def _short_cmd(cmd: Sequence[str], cwd: Optional[Path] = None) -> Optional[str]:
+def _short_cmd(cmd: Sequence[str], cwd: Path | None = None) -> str | None:
     try:
         proc = subprocess.run(
             list(cmd),
@@ -109,11 +110,11 @@ def collect_fingerprint(
     *,
     profile: str,
     repo_root: Path = REPO_ROOT,
-    diagnostics: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
+    diagnostics: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     git_commit = _short_cmd(["git", "rev-parse", "HEAD"], cwd=repo_root)
     git_dirty = bool(_short_cmd(["git", "status", "--porcelain"], cwd=repo_root)) if git_commit else None
-    assets: Dict[str, Optional[str]] = {
+    assets: dict[str, str | None] = {
         "lexicon_bin": sha256_file(config.lexicon_bin),
         "scheme": sha256_file(config.scheme),
         "hotwords": sha256_file(config.hotwords),
@@ -143,7 +144,7 @@ def collect_fingerprint(
     }
 
 
-def split_jsonl_shards(dataset_path: Path, workers: int, work_dir: Path) -> List[Path]:
+def split_jsonl_shards(dataset_path: Path, workers: int, work_dir: Path) -> list[Path]:
     """Split a document JSONL into `workers` clause-balanced contiguous shards, preserving order."""
     raw_lines = [line for line in dataset_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     if workers <= 1 or len(raw_lines) <= 1:
@@ -152,7 +153,7 @@ def split_jsonl_shards(dataset_path: Path, workers: int, work_dir: Path) -> List
     weights = [max(1, len(json.loads(line).get("clauses", []))) for line in raw_lines]
     total = sum(weights)
 
-    shards: List[List[str]] = [[] for _ in range(n_shards)]
+    shards: list[list[str]] = [[] for _ in range(n_shards)]
     idx = 0
     acc = 0
     for line, w in zip(raw_lines, weights):
@@ -161,7 +162,7 @@ def split_jsonl_shards(dataset_path: Path, workers: int, work_dir: Path) -> List
         shards[idx].append(line)
         acc += w
 
-    paths: List[Path] = []
+    paths: list[Path] = []
     for i, lines in enumerate(shards):
         if not lines:
             continue
@@ -172,16 +173,16 @@ def split_jsonl_shards(dataset_path: Path, workers: int, work_dir: Path) -> List
 
 
 def append_asset_args(
-    cmd: List[str],
-    config: Optional[RunnerConfig] = None,
+    cmd: list[str],
+    config: RunnerConfig | None = None,
     *,
-    models_dir: Optional[Path] = None,
-    hotwords: Optional[Path] = None,
-    workspace_noise: Optional[Path] = None,
+    models_dir: Path | None = None,
+    hotwords: Path | None = None,
+    workspace_noise: Path | None = None,
     noise_mode: str = "filtered",
     strict_assets: bool = True,
     sealed: bool = False,
-) -> List[str]:
+) -> list[str]:
     """Append optional `mixed-bench` asset and mode flags from a `RunnerConfig` or explicit args."""
     if config is not None:
         models_dir = config.models_dir
@@ -221,7 +222,7 @@ def build_bench_command(
     dataset_path: Path,
     out_jsonl: Path,
     summary_json: Path,
-) -> List[str]:
+) -> list[str]:
     cmd = [
         str(config.bench_bin),
         "--mode", "replay",
@@ -258,9 +259,9 @@ def run_replay(dataset_path: Path, config: RunnerConfig) -> ReplayRunResult:
                 raise RuntimeError(f"mixed-bench shard {i} failed (exit {proc.returncode}):\n{tail}")
             outputs.append((out_jsonl, summary_json))
 
-        rows: List[Dict[str, Any]] = []
-        diagnostics: Optional[Dict[str, Any]] = None
-        policy: Dict[str, Any] = {}
+        rows: list[dict[str, Any]] = []
+        diagnostics: dict[str, Any] | None = None
+        policy: dict[str, Any] = {}
         for out_jsonl, summary_json in outputs:
             rows.extend(load_jsonl(out_jsonl))
             if diagnostics is None and summary_json.is_file():
@@ -278,14 +279,14 @@ def run_replay(dataset_path: Path, config: RunnerConfig) -> ReplayRunResult:
 
 
 def check_aa_determinism(
-    rows_a: Sequence[Dict[str, Any]],
-    rows_b: Sequence[Dict[str, Any]],
+    rows_a: Sequence[dict[str, Any]],
+    rows_b: Sequence[dict[str, Any]],
     *,
     max_examples: int = 5,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Verify two replay runs are byte-for-byte identical on every field except `decode_ms`."""
     strip = lambda r: {k: v for k, v in r.items() if k != "decode_ms"}
-    examples: List[Dict[str, Any]] = []
+    examples: list[dict[str, Any]] = []
     mismatches = abs(len(rows_a) - len(rows_b))
     for a, b in zip(rows_a, rows_b):
         sa, sb = strip(a), strip(b)
@@ -313,7 +314,7 @@ def build_streaming_bench_command(
     dataset_path: Path,
     out_jsonl: Path,
     summary_json: Path,
-) -> List[str]:
+) -> list[str]:
     """Build a single-process `mixed-bench --mode streaming` command."""
     cmd = [
         str(config.bench_bin),
@@ -334,7 +335,7 @@ def prepare_streaming_slice_jsonl(
 ) -> int:
     """Deterministically flatten up to `max_clauses` from a document JSONL into `BenchInputCase` rows."""
     docs = load_jsonl(dataset_path)
-    lines: List[str] = []
+    lines: list[str] = []
     limit = max(0, int(max_clauses))
     for doc in docs:
         if len(lines) >= limit:
@@ -350,7 +351,7 @@ def prepare_streaming_slice_jsonl(
             raw_code = str(clause.get("raw_code") or "")
             if not expected or not raw_code:
                 continue
-            item: Dict[str, Any] = {
+            item: dict[str, Any] = {
                 "id": f"{doc_id}#{idx}",
                 "category": clause.get("category") or "uncategorized",
                 "context": running_ctx,
@@ -373,7 +374,7 @@ def run_streaming_diagnostic(
     config: RunnerConfig,
     *,
     max_clauses: int = DEFAULT_DIAGNOSTIC_CLAUSES,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Run the diagnostic-only streaming slice in a single process (avoids ANE contention)."""
     _validate_runner_paths(dataset_path, config)
 
@@ -442,7 +443,7 @@ def run_fluency_diagnostic(
     *,
     max_clauses: int = DEFAULT_DIAGNOSTIC_CLAUSES,
     seed: int = DEFAULT_SEED,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Run the diagnostic-only fluency / typo-tolerance slice via `mixed-bench --mode replay`."""
     if not fluency_path.is_file():
         return {
@@ -467,8 +468,8 @@ def run_fluency_diagnostic(
         result = run_replay(slice_jsonl, replace(config, workers=1))
 
     summary = summarize_rows(result.rows)
-    by_category: Dict[str, Dict[str, Any]] = {}
-    grouped: Dict[str, List[Dict[str, Any]]] = {}
+    by_category: dict[str, dict[str, Any]] = {}
+    grouped: dict[str, list[dict[str, Any]]] = {}
     for row in result.rows:
         grouped.setdefault(row.get("category") or "uncategorized", []).append(row)
     for cat in sorted(grouped):

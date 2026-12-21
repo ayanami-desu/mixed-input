@@ -26,7 +26,8 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from collections.abc import Sequence
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 _ML_SRC = str(REPO_ROOT / "ml" / "src")
@@ -65,7 +66,7 @@ def count_ascii_alnum(text: str) -> int:
     return sum(1 for ch in text if ch.isascii() and ch.isalnum())
 
 
-def is_valid_replay_event(ev: Dict[str, Any]) -> Tuple[bool, str]:
+def is_valid_replay_event(ev: dict[str, Any]) -> tuple[bool, str]:
     ev_type = str(ev.get("type", ""))
     if ev_type not in ALLOWED_EVENT_TYPES:
         return False, f"ignored_type:{ev_type or 'unknown'}"
@@ -108,10 +109,10 @@ def classify_replay_category(ev_type: str, raw_code: str, chosen: str) -> str:
     return ev_type
 
 
-def load_friction_events(log_path: Path) -> List[Dict[str, Any]]:
+def load_friction_events(log_path: Path) -> list[dict[str, Any]]:
     if not log_path.exists():
         return []
-    events: List[Dict[str, Any]] = []
+    events: list[dict[str, Any]] = []
     for line in log_path.read_text(encoding="utf-8", errors="ignore").splitlines():
         s = line.strip()
         if not s:
@@ -125,15 +126,15 @@ def load_friction_events(log_path: Path) -> List[Dict[str, Any]]:
 
 
 def build_replay_cases(
-    events: Sequence[Dict[str, Any]],
+    events: Sequence[dict[str, Any]],
     *,
-    since_ts: Optional[float] = None,
-    until_ts: Optional[float] = None,
+    since_ts: float | None = None,
+    until_ts: float | None = None,
     dedupe: bool = True,
-) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
-    stats: Dict[str, int] = collections.Counter()
-    dedup_index: Dict[Tuple[str, str, str, str], Dict[str, Any]] = {}
-    ordered_rows: List[Dict[str, Any]] = []
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    stats: dict[str, int] = collections.Counter()
+    dedup_index: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+    ordered_rows: list[dict[str, Any]] = []
 
     for ev in events:
         stats["total_events"] += 1
@@ -163,7 +164,7 @@ def build_replay_cases(
             stats["deduped"] += 1
             continue
 
-        row: Dict[str, Any] = {
+        row: dict[str, Any] = {
             "id": "",  # assigned after filtering
             "category": category,
             "context": context,
@@ -191,11 +192,11 @@ def run_bench_summary(
     dataset_path: Path,
     lexicon_bin_path: Path,
     scheme_path: Path,
-    models_dir: Optional[Path],
-    hotwords_path: Optional[Path],
+    models_dir: Path | None,
+    hotwords_path: Path | None,
     work_dir: Path,
     tag: str,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     sum_path = work_dir / f"{tag}_summary.json"
     out_path = work_dir / f"{tag}_rows.jsonl"
     replay_docs = ensure_replay_docs_jsonl(
@@ -232,7 +233,7 @@ def run_bench_summary(
     if proc.returncode != 0:
         raise RuntimeError(f"mixed-bench failed ({proc.returncode}): {proc.stderr.strip()}")
     summary = json.loads(sum_path.read_text(encoding="utf-8"))
-    cats: Dict[str, Dict[str, int]] = {}
+    cats: dict[str, dict[str, int]] = {}
     if out_path.is_file():
         for ln in out_path.read_text(encoding="utf-8").splitlines():
             if not ln.strip():
@@ -251,7 +252,7 @@ def run_bench_summary(
     return summary
 
 
-def format_eval_summary(label: str, summary: Dict[str, Any]) -> str:
+def format_eval_summary(label: str, summary: dict[str, Any]) -> str:
     clauses = int(summary.get("clauses", 0))
     outcomes = summary.get("outcome_counts") or {}
     top1 = int(outcomes.get("one_shot_top1", 0))
@@ -279,7 +280,7 @@ def format_eval_summary(label: str, summary: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Export local friction_log.jsonl into a clean local-only replay benchmark."
     )

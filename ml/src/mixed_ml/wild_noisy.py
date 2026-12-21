@@ -21,19 +21,20 @@ import json
 import random
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Sequence, Tuple
+from collections.abc import Sequence
+from typing import Any
 
 # Physical QWERTY rows (lowercase a-z)
-QWERTY_ROWS: Tuple[str, str, str] = (
+QWERTY_ROWS: tuple[str, str, str] = (
     "qwertyuiop",
     "asdfghjkl",
     "zxcvbnm",
 )
 
 
-def _build_qwerty_adjacent() -> Dict[str, Tuple[str, ...]]:
+def _build_qwerty_adjacent() -> dict[str, tuple[str, ...]]:
     """Build exact, symmetric physical QWERTY adjacency map (same-row + diagonal)."""
-    adj: Dict[str, set[str]] = {ch: set() for row in QWERTY_ROWS for ch in row}
+    adj: dict[str, set[str]] = {ch: set() for row in QWERTY_ROWS for ch in row}
 
     # Same-row horizontal neighbors
     for row in QWERTY_ROWS:
@@ -60,10 +61,10 @@ def _build_qwerty_adjacent() -> Dict[str, Tuple[str, ...]]:
     return {k: tuple(sorted(v)) for k, v in sorted(adj.items())}
 
 
-QWERTY_ADJACENT: Dict[str, Tuple[str, ...]] = _build_qwerty_adjacent()
+QWERTY_ADJACENT: dict[str, tuple[str, ...]] = _build_qwerty_adjacent()
 
 # Realistic typing error mix weights
-OP_WEIGHTS: Tuple[Tuple[str, float], ...] = (
+OP_WEIGHTS: tuple[tuple[str, float], ...] = (
     ("sub", 0.55),
     ("transpose", 0.35),
     ("drop", 0.10),
@@ -86,10 +87,10 @@ def _choose_num_edits(length: int, rate: float, max_edits: int, rng: random.Rand
     return max(1, min(max_edits, k))
 
 
-def _weighted_op_order(rng: random.Random, allow_drop: bool) -> List[str]:
+def _weighted_op_order(rng: random.Random, allow_drop: bool) -> list[str]:
     """Return operation types ordered by weighted random draw (with fallbacks)."""
     pool = [(op, w) for op, w in OP_WEIGHTS if allow_drop or op != "drop"]
-    ordered: List[str] = []
+    ordered: list[str] = []
     remaining = list(pool)
     while remaining:
         total = sum(w for _, w in remaining)
@@ -105,7 +106,7 @@ def _weighted_op_order(rng: random.Random, allow_drop: bool) -> List[str]:
     return ordered
 
 
-def _prefer_spaced(candidates: Sequence[int], touched: set[int]) -> List[int]:
+def _prefer_spaced(candidates: Sequence[int], touched: set[int]) -> list[int]:
     """Prefer candidate positions spaced at least 2 away from already-edited positions."""
     if not touched:
         return list(candidates)
@@ -118,7 +119,7 @@ def perturb_raw_code(
     rng: random.Random,
     rate: float = 0.06,
     max_edits: int = 2,
-) -> Tuple[str, List[Dict[str, Any]]]:
+) -> tuple[str, list[dict[str, Any]]]:
     """Inject realistic QWERTY keyboard noise into a Xiaohe Shuangpin + English raw_code.
 
     Args:
@@ -137,7 +138,7 @@ def perturb_raw_code(
 
     chars = list(code)
     target_edits = _choose_num_edits(len(chars), rate, max_edits, rng)
-    ops: List[Dict[str, Any]] = []
+    ops: list[dict[str, Any]] = []
     touched: set[int] = set()
 
     for _ in range(target_edits):
@@ -214,17 +215,17 @@ def perturb_raw_code(
 
 
 def _stratified_sample(
-    rows: Sequence[Dict[str, Any]],
+    rows: Sequence[dict[str, Any]],
     limit: int,
     rng: random.Random,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Deterministically sample up to `limit` rows stratified by category/domain."""
     if limit <= 0 or len(rows) <= limit:
         sampled = [dict(r) for r in rows]
         rng.shuffle(sampled)
         return sampled
 
-    buckets: Dict[str, List[Dict[str, Any]]] = collections.defaultdict(list)
+    buckets: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
     for row in rows:
         key = str(row.get("category") or row.get("domain") or "default")
         buckets[key].append(dict(row))
@@ -234,11 +235,11 @@ def _stratified_sample(
         rng.shuffle(buckets[key])
 
     total_rows = len(rows)
-    selected: List[Dict[str, Any]] = []
-    leftovers: List[Dict[str, Any]] = []
+    selected: list[dict[str, Any]] = []
+    leftovers: list[dict[str, Any]] = []
 
     # Proportional allocation with remainder tracking
-    raw_quotas: List[Tuple[str, int, float]] = []
+    raw_quotas: list[tuple[str, int, float]] = []
     assigned = 0
     for key in sorted_keys:
         exact = (len(buckets[key]) / total_rows) * limit
@@ -277,7 +278,7 @@ def generate_wild_noisy_dataset(
     rate: float = 0.06,
     clean_ratio: float = 0.25,
     max_edits: int = 2,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Generate a deterministic, seed-controlled Wild-Noisy benchmark from a clean JSONL source.
 
     Keeps `clean_ratio` (default 25%) unmodified (`is_noisy: False`) as a built-in
@@ -287,7 +288,7 @@ def generate_wild_noisy_dataset(
     source_jsonl = Path(source_jsonl)
     out_jsonl = Path(out_jsonl)
 
-    rows: List[Dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
     with source_jsonl.open("r", encoding="utf-8") as fh:
         for line in fh:
             s = line.strip()
@@ -313,13 +314,13 @@ def generate_wild_noisy_dataset(
     remaining_clean_needed = max(0, target_clean - len(short_indices))
     clean_indices = set(short_indices) | set(eligible_for_noise[:remaining_clean_needed])
 
-    op_counts: Dict[str, int] = collections.Counter()
-    cat_counts: Dict[str, int] = collections.Counter()
+    op_counts: dict[str, int] = collections.Counter()
+    cat_counts: dict[str, int] = collections.Counter()
     clean_count = 0
     noisy_count = 0
     total_edits = 0
 
-    output_rows: List[Dict[str, Any]] = []
+    output_rows: list[dict[str, Any]] = []
     for idx, row in enumerate(sampled):
         clean_code = str(row["raw_code"]).lower()
         out_row = dict(row)

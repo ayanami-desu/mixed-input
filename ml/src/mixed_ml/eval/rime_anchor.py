@@ -14,7 +14,8 @@ import os
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from collections.abc import Callable, Sequence
+from typing import Any
 
 from .dataset import REPO_ROOT
 from .runner import run_subprocess_cmd
@@ -37,7 +38,7 @@ def replay_clause_conservative(
     accept: Sequence[str] = (),
     page_size: int = DEFAULT_PAGE_SIZE,
     max_pages: int = DEFAULT_MAX_PAGES,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Reference conservative-user simulation mirroring `ConservativeUserSimulator.swift`.
 
     `decode_fn(remaining_code)` returns ordered candidate texts (page-flattened).
@@ -71,7 +72,7 @@ def replay_clause_conservative(
             top1 = candidates[0] if candidates else remaining
             initial_top1_exact = top1 in accepted_set
 
-        chosen_idx: Optional[int] = None
+        chosen_idx: int | None = None
         chosen_page = 0
         chosen_loose = False
         chosen_whole = False
@@ -83,8 +84,8 @@ def replay_clause_conservative(
                 break
             end = min(start + page_size, len(candidates))
 
-            loose_whole: Optional[Tuple[int, str]] = None
-            best_part: Optional[Tuple[int, int, bool, str]] = None  # (idx, len, is_loose, cand_text)
+            loose_whole: tuple[int, str] | None = None
+            best_part: tuple[int, int, bool, str] | None = None  # (idx, len, is_loose, cand_text)
 
             for i in range(start, end):
                 cand = candidates[i]
@@ -170,7 +171,7 @@ def replay_clause_conservative(
     }
 
 
-def prepare_rime_dataset(dataset_path: Path, out_path: Path) -> Tuple[Path, int]:
+def prepare_rime_dataset(dataset_path: Path, out_path: Path) -> tuple[Path, int]:
     """Flatten document JSONL into `{id, raw_code, expected}` lines for `rime_eval`."""
     lines = [ln for ln in dataset_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
     if not lines:
@@ -181,7 +182,7 @@ def prepare_rime_dataset(dataset_path: Path, out_path: Path) -> Tuple[Path, int]
     if "clauses" not in first:
         return dataset_path, len(lines)
 
-    out_rows: List[str] = []
+    out_rows: list[str] = []
     for raw in lines:
         doc = json.loads(raw)
         doc_id = str(doc.get("doc_id") or "doc")
@@ -201,11 +202,11 @@ def prepare_rime_dataset(dataset_path: Path, out_path: Path) -> Tuple[Path, int]
 
 
 def normalize_rime_summary(
-    raw: Dict[str, Any],
+    raw: dict[str, Any],
     *,
     source: str,
-    candidate_ea_per_100c: Optional[float] = None,
-) -> Dict[str, Any]:
+    candidate_ea_per_100c: float | None = None,
+) -> dict[str, Any]:
     """Normalize a `rime_eval` JSON summary into the `milestone.py` `rime_anchor` shape."""
     ea = raw.get("ea_per_100c")
     ea_val = round(float(ea), 4) if isinstance(ea, (int, float)) else None
@@ -216,14 +217,14 @@ def normalize_rime_summary(
     unr = raw.get("unreachable_rate")
     unr_val = round(float(unr), 6) if isinstance(unr, (int, float)) else None
 
-    delta_ea: Optional[float] = None
-    rel_ratio: Optional[float] = None
+    delta_ea: float | None = None
+    rel_ratio: float | None = None
     if ea_val is not None and isinstance(candidate_ea_per_100c, (int, float)):
         delta_ea = round(float(candidate_ea_per_100c) - ea_val, 4)
         if ea_val > 0.0:
             rel_ratio = round(float(candidate_ea_per_100c) / ea_val, 4)
 
-    out: Dict[str, Any] = {
+    out: dict[str, Any] = {
         "available": True,
         "source": source,
         "mode": raw.get("mode", "replay"),
@@ -255,8 +256,8 @@ def normalize_rime_summary(
 def load_rime_anchor_json(
     path: Path,
     *,
-    candidate_ea_per_100c: Optional[float] = None,
-) -> Dict[str, Any]:
+    candidate_ea_per_100c: float | None = None,
+) -> dict[str, Any]:
     """Load a precomputed `rime_eval` summary JSON gracefully."""
     if not path.is_file():
         return {"available": False, "source": str(path), "error": f"file not found: {path}"}
@@ -276,11 +277,11 @@ def build_rime_command(
     out_jsonl: Path,
     summary_json: Path,
     schema: str = DEFAULT_RIME_SCHEMA,
-    shared_dir: Optional[Path] = None,
-    user_dir: Optional[Path] = None,
+    shared_dir: Path | None = None,
+    user_dir: Path | None = None,
     page_size: int = DEFAULT_PAGE_SIZE,
     max_pages: int = DEFAULT_MAX_PAGES,
-) -> List[str]:
+) -> list[str]:
     cmd = [
         str(rime_bin),
         "--mode", "replay",
@@ -303,14 +304,14 @@ def run_rime_anchor_eval(
     *,
     rime_bin: Path = DEFAULT_RIME_BIN,
     schema: str = DEFAULT_RIME_SCHEMA,
-    shared_dir: Optional[Path] = None,
-    user_dir: Optional[Path] = None,
+    shared_dir: Path | None = None,
+    user_dir: Path | None = None,
     page_size: int = DEFAULT_PAGE_SIZE,
     max_pages: int = DEFAULT_MAX_PAGES,
-    candidate_ea_per_100c: Optional[float] = None,
-    run_cmd: Optional[Callable[[Sequence[str]], Tuple[int, str, str]]] = None,
+    candidate_ea_per_100c: float | None = None,
+    run_cmd: Callable[[Sequence[str]], tuple[int, str, str]] | None = None,
     timeout: float = 600.0,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Run `rime_eval --mode replay` on a dataset and return a normalized anchor dict.
 
     Gracefully returns `{"available": False, "source": ..., "error": ...}` when the

@@ -20,7 +20,7 @@ import json
 import sys
 from collections import defaultdict
 from pathlib import Path
-from typing import Dict, List, Sequence, Set, Tuple
+from collections.abc import Sequence
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_RIME_EMOJI = REPO_ROOT / "ml" / "build" / "rime-ice" / "opencc" / "emoji.txt"
@@ -32,7 +32,7 @@ MAX_EMOJIS_PER_KEY = 3
 
 # Non-pictographic symbols historically listed in Unicode emoji tables that should be excluded
 # under the "pure emoji only" rule.
-EXCLUDED_BASE_CHARS: Set[str] = {
+EXCLUDED_BASE_CHARS: set[str] = {
     "\u00A9",  # ©
     "\u00AE",  # ®
     "\u2122",  # ™
@@ -41,7 +41,7 @@ EXCLUDED_BASE_CHARS: Set[str] = {
 }
 
 # Only allow well-known 2-letter English keys that users intentionally expect emojis for.
-ENGLISH_TWO_LETTER_ALLOWLIST: Set[str] = {
+ENGLISH_TWO_LETTER_ALLOWLIST: set[str] = {
     "ok",
     "hi",
     "yo",
@@ -66,7 +66,7 @@ ENGLISH_TWO_LETTER_ALLOWLIST: Set[str] = {
 
 # Common English stopwords, generic emoji-taxonomy nouns, and frequent programming keywords
 # that should NOT trigger noisy emoji candidates unless explicitly curated below.
-ENGLISH_BLOCKLIST: Set[str] = {
+ENGLISH_BLOCKLIST: set[str] = {
     # Pronouns / articles / prepositions / conjunctions / auxiliaries
     "the", "and", "for", "are", "but", "not", "you", "all", "any", "can", "had", "her", "was",
     "one", "our", "out", "day", "get", "has", "him", "his", "how", "its", "may", "new", "now",
@@ -138,7 +138,7 @@ ENGLISH_BLOCKLIST: Set[str] = {
 
 # Curated high-signal English overrides: guarantees the canonical emoji appears first
 # for everyday English chat/expression words (matching Apple keyboard intuition).
-CURATED_ENGLISH_OVERRIDES: Dict[str, List[str]] = {
+CURATED_ENGLISH_OVERRIDES: dict[str, list[str]] = {
     "smile": ["😊", "😄", "🙂"],
     "smiling": ["😊", "😄"],
     "grin": ["😁", "😀"],
@@ -535,7 +535,7 @@ CURATED_ENGLISH_OVERRIDES: Dict[str, List[str]] = {
 }
 
 # Offensive / noisy Chinese keys to omit from rime-ice.
-RIME_KEY_BLOCKLIST: Set[str] = {
+RIME_KEY_BLOCKLIST: set[str] = {
     "nmsl",
     "a",
     "b",
@@ -552,11 +552,11 @@ RIME_KEY_BLOCKLIST: Set[str] = {
 }
 
 
-def build_valid_emoji_set(emojibase_rows: Sequence[dict]) -> Tuple[Set[str], Dict[str, str], Dict[str, dict]]:
+def build_valid_emoji_set(emojibase_rows: Sequence[dict]) -> tuple[set[str], dict[str, str], dict[str, dict]]:
     """Build strict set of pure pictographic emojis from emojibase."""
-    valid_exact: Set[str] = set()
-    valid_norm: Dict[str, str] = {}
-    meta_by_emoji: Dict[str, dict] = {}
+    valid_exact: set[str] = set()
+    valid_norm: dict[str, str] = {}
+    meta_by_emoji: dict[str, dict] = {}
     for row in emojibase_rows:
         group = row.get("group")
         # Exclude regional indicator letters (group None) and skin-tone/hair components (group 2).
@@ -577,7 +577,7 @@ def build_valid_emoji_set(emojibase_rows: Sequence[dict]) -> Tuple[Set[str], Dic
     return valid_exact, valid_norm, meta_by_emoji
 
 
-def is_valid_pure_emoji(tok: str, valid_exact: Set[str], valid_norm: Dict[str, str]) -> str | None:
+def is_valid_pure_emoji(tok: str, valid_exact: set[str], valid_norm: dict[str, str]) -> str | None:
     """Return canonical emoji string if `tok` is a valid pure emoji, else None."""
     if not tok:
         return None
@@ -589,7 +589,7 @@ def is_valid_pure_emoji(tok: str, valid_exact: Set[str], valid_norm: Dict[str, s
     return None
 
 
-def dedup_append(dst: List[str], emoji: str, limit: int = MAX_EMOJIS_PER_KEY) -> None:
+def dedup_append(dst: list[str], emoji: str, limit: int = MAX_EMOJIS_PER_KEY) -> None:
     if len(dst) >= limit:
         return
     norm = emoji.replace("\ufe0f", "")
@@ -616,12 +616,12 @@ def build_emoji_map(
     rime_emoji_path: Path,
     emojibase_path: Path,
     emojilib_path: Path,
-) -> Dict[str, List[str]]:
+) -> dict[str, list[str]]:
     emojibase_rows = json.loads(emojibase_path.read_text(encoding="utf-8"))
     emojilib_data = json.loads(emojilib_path.read_text(encoding="utf-8"))
     valid_exact, valid_norm, meta_by_emoji = build_valid_emoji_set(emojibase_rows)
 
-    merged: Dict[str, List[str]] = {}
+    merged: dict[str, list[str]] = {}
 
     # 1. Chinese (and clean non-blocklisted) entries from rime-ice.
     rime_cn_count = 0
@@ -638,7 +638,7 @@ def build_emoji_map(
             continue
         if key.lower() in RIME_KEY_BLOCKLIST:
             continue
-        emojis: List[str] = []
+        emojis: list[str] = []
         for tok in rhs.split(" "):
             if tok == key:
                 continue
@@ -650,7 +650,7 @@ def build_emoji_map(
             rime_cn_count += 1
 
     # 2. Curated English overrides first (highest quality & canonical order).
-    en_candidates: Dict[str, List[Tuple[int, int, str]]] = defaultdict(list)
+    en_candidates: dict[str, list[tuple[int, int, str]]] = defaultdict(list)
 
     # Prefer smiley/gesture/animal/food/nature/activity/object groups over symbol/flag groups.
     group_priority = {
@@ -725,7 +725,7 @@ def build_emoji_map(
     en_count = 0
     for key, overrides in CURATED_ENGLISH_OVERRIDES.items():
         k = key.lower()
-        clean_list: List[str] = []
+        clean_list: list[str] = []
         for e in overrides:
             canon = is_valid_pure_emoji(e, valid_exact, valid_norm)
             if canon is not None:
@@ -740,7 +740,7 @@ def build_emoji_map(
         # Only keep a word if it has a strong direct match (tier <= 2) OR maps to <= 6 emojis
         # (prevents overly broad tags like "nature" or "happy_things" from attaching random emojis).
         scored_list.sort(key=lambda x: (x[0], x[1]))
-        unique_emojis: List[str] = []
+        unique_emojis: list[str] = []
         best_tier = scored_list[0][0]
         distinct_total = len({e.replace("\ufe0f", "") for _, _, e in scored_list})
         if best_tier >= 3 and distinct_total > 5:
@@ -762,7 +762,7 @@ def build_emoji_map(
     return merged
 
 
-def write_tsv(mapping: Dict[str, List[str]], output_path: Path) -> None:
+def write_tsv(mapping: dict[str, list[str]], output_path: Path) -> None:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     # Deterministic order: ASCII keys sorted first, then non-ASCII keys sorted.
     sorted_keys = sorted(mapping.keys(), key=lambda k: (0 if k.isascii() else 1, k))

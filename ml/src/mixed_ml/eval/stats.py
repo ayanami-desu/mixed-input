@@ -10,10 +10,10 @@ from __future__ import annotations
 import math
 import random
 from dataclasses import dataclass
-from typing import Dict, Mapping, Optional, Tuple
+from collections.abc import Mapping
 
 # (numerator, denominator) per document, e.g. (extra_actions, target_chars).
-DocRatio = Tuple[float, float]
+DocRatio = tuple[float, float]
 
 
 @dataclass(frozen=True)
@@ -91,9 +91,9 @@ def paired_cluster_bootstrap(
     )
 
 
-def per_document_ratio(rows, doc_key: str, num_key: str, den_key: str) -> Dict[str, DocRatio]:
+def per_document_ratio(rows, doc_key: str, num_key: str, den_key: str) -> dict[str, DocRatio]:
     """Aggregate per-clause result rows into per-document (Σ numerator, Σ denominator)."""
-    out: Dict[str, list] = {}
+    out: dict[str, list] = {}
     for r in rows:
         acc = out.setdefault(r[doc_key], [0.0, 0.0])
         acc[0] += float(r[num_key])
@@ -101,7 +101,7 @@ def per_document_ratio(rows, doc_key: str, num_key: str, den_key: str) -> Dict[s
     return {k: (v[0], v[1]) for k, v in out.items()}
 
 
-def clopper_pearson_upper(failures: int, total: int, alpha: float = 0.05) -> Optional[float]:
+def clopper_pearson_upper(failures: int, total: int, alpha: float = 0.05) -> float | None:
     """Exact one-sided (1 - alpha) Clopper-Pearson upper confidence bound for a binomial rate."""
     if total <= 0:
         return None
