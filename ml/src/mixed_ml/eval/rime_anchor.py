@@ -26,6 +26,138 @@ DEFAULT_PAGE_SIZE = 7
 DEFAULT_MAX_PAGES = 3
 
 
+_SINGLE_LETTER_RIGHT_PUNCT_EXEMPT = frozenset("。，！？、；：）】》”’")
+_SINGLE_LETTER_LEFT_TOKEN_CONNECTORS = frozenset("-/_+.&")
+_PRECEDING_CONTEXT_NOTE = (
+    "Rime does not support cross-clause preceding_context injection; "
+    "clauses with preceding_context are decoded without prior-sentence context."
+)
+
+
+def _is_cjk(ch: str) -> bool:
+    if not ch:
+        return False
+    cp = ord(ch)
+    return (0x4E00 <= cp <= 0x9FFF) or (0x3400 <= cp <= 0x4DBF) or (0xF900 <= cp <= 0xFAFF)
+
+
+def _is_ascii_alnum(ch: str) -> bool:
+    if not ch:
+        return False
+    cp = ord(ch)
+    return (48 <= cp <= 57) or (65 <= cp <= 90) or (97 <= cp <= 122)
+
+
+def _is_ascii_upper(ch: str) -> bool:
+    if not ch:
+        return False
+    cp = ord(ch)
+    return 65 <= cp <= 90
+
+
+def _needs_pangu_space(prev2: str | None, left: str, right: str, next2: str | None) -> bool:
+    is_cjk_to_ascii = _is_cjk(left) and _is_ascii_alnum(right)
+    is_ascii_to_cjk = _is_ascii_alnum(left) and _is_cjk(right)
+    if not (is_cjk_to_ascii or is_ascii_to_cjk):
+        return False
+
+    # Exempt single uppercase letter before CJK (`U盘`, `B站`, `C语言`, `N次`)
+    # unless preceded by an ASCII token/connector (`USB-C 接口`, `A/B 测试`).
+    if is_ascii_to_cjk and _is_ascii_upper(left):
+        preceded = prev2 is not None and (
+            _is_ascii_alnum(prev2) or prev2 in _SINGLE_LETTER_LEFT_TOKEN_CONNECTORS
+        )
+        if not preceded:
+            return False
+
+    # Exempt CJK before a standalone single uppercase letter (`用U盘`, `在B站`, `大V`, `他是大V。`).
+    if is_cjk_to_ascii and _is_ascii_upper(right):
+        is_standalone_right = (
+            next2 is None
+            or _is_cjk(next2)
+            or next2 in _SINGLE_LETTER_RIGHT_PUNCT_EXEMPT
+        )
+        if is_standalone_right:
+            return False
+
+    return True
+
+
+def apply_pangu_spacing(text: str) -> str:
+    """Insert Pangu spaces between adjacent CJK and ASCII alphanumeric boundaries.
+
+    Mirrors `MixedTextFormatter.applyPanguSpacing` in Swift, preserving single-letter
+    Chinese-English compounds (`U盘`, `B站`, `大V`) and connector tokens (`USB-C 接口`).
+    """
+    if len(text) < 2:
+        return text
+    has_ascii = any(ord(ch) < 0x80 for ch in text)
+    has_non_ascii = any(ord(ch) >= 0x80 for ch in text)
+    if not (has_ascii and has_non_ascii):
+        return text
+
+    out: list[str] = []
+    n = len(text)
+    for idx, ch in enumerate(text):
+        if idx > 0:
+            prev = text[idx - 1]
+            prev2 = text[idx - 2] if idx >= 2 else None
+            next2 = text[idx + 1] if idx + 1 < n else None
+            is_leading_list_marker = False
+            if _is_cjk(ch):
+                if idx == 1 and prev == "-":
+                    is_leading_list_marker = True
+                elif idx >= 2 and prev == ".":
+                    is_leading_list_marker = all(
+                        ord(c) < 0x80 and c.isdigit() for c in text[: idx - 1]
+                    )
+            if is_leading_list_marker or _needs_pangu_space(prev2, prev, ch, next2):
+                out.append(" ")
+        out.append(ch)
+    return "".join(out)
+
+
+def _join_with_pangu(locked: str, piece: str) -> str:
+    """Join locked prefix and candidate text using `CompositionSession.joinTexts` + Pangu spacing."""
+    if not locked:
+        return apply_pangu_spacing(piece)
+    if not piece:
+        return apply_pangu_spacing(locked)
+    sep = " " if (_is_ascii_alnum(locked[-1]) and _is_ascii_alnum(piece[0])) else ""
+    return apply_pangu_spacing(locked + sep + piece)
+
+
+def _estimate_consumed_code_len(text: str) -> int:
+    """Estimate double-pinyin keystrokes consumed by `text` (ASCII=1, non-ASCII=2)."""
+    consumed = 0
+    for ch in text:
+        cp = ord(ch)
+        if cp < 0x80:
+            if not ch.isspace():
+                consumed += 1
+        elif cp != 0x3000:
+            consumed += 2
+    return consumed
+
+
+def _unpack_candidate(item: Any) -> tuple[str, int | None]:
+    """Unpack a candidate from `decode_fn` as `(text, explicit_consumed_code_len)`."""
+    if isinstance(item, str):
+        return item, None
+    if isinstance(item, tuple) and len(item) >= 2:
+        text = str(item[0])
+        consumed = int(item[1]) if item[1] is not None else None
+        return text, consumed
+    if hasattr(item, "text"):
+        text = str(item.text)
+        raw_consumed = getattr(item, "consumed_code_length", None)
+        if raw_consumed is None:
+            raw_consumed = getattr(item, "consumedCodeLength", None)
+        consumed = int(raw_consumed) if raw_consumed is not None else None
+        return text, consumed
+    return str(item), None
+
+
 def _loose_norm(text: str) -> str:
     return "".join(ch for ch in text.lower() if not ch.isspace())
 
@@ -33,7 +165,7 @@ def _loose_norm(text: str) -> str:
 def replay_clause_conservative(
     expected: str,
     raw_code: str,
-    decode_fn: Callable[[str], Sequence[str]],
+    decode_fn: Callable[[str], Sequence[str | tuple[str, int]]],
     *,
     accept: Sequence[str] = (),
     page_size: int = DEFAULT_PAGE_SIZE,
@@ -41,11 +173,12 @@ def replay_clause_conservative(
 ) -> dict[str, Any]:
     """Reference conservative-user simulation mirroring `ConservativeUserSimulator.swift`.
 
-    `decode_fn(remaining_code)` returns ordered candidate texts (page-flattened).
+    `decode_fn(remaining_code)` returns ordered candidate texts (page-flattened), or
+    `(text, consumed_code_length)` tuples when exact consumed keystrokes are known.
     Action cost: key=1, page-1 rank-1=1, any other pick=2, each page flip=1,
     loose (case/space) match fix=+1, unreachable remainder=2*rem+1.
     """
-    accepted = [expected] + [a for a in accept if a != expected]
+    accepted = [expected] + [a for a in accept if a and a != expected]
     accepted_set = set(accepted)
     loose_accepted = [_loose_norm(a) for a in accepted]
     loose_set = set(loose_accepted)
@@ -67,16 +200,18 @@ def replay_clause_conservative(
         if not remaining:
             committed = steps > 0
             break
-        candidates = list(decode_fn(remaining))
+        raw_candidates = list(decode_fn(remaining))
+        candidates = [_unpack_candidate(item) for item in raw_candidates]
         if steps == 0:
-            top1 = candidates[0] if candidates else remaining
+            top1 = candidates[0][0] if candidates else remaining
             initial_top1_exact = top1 in accepted_set
 
         chosen_idx: int | None = None
         chosen_page = 0
         chosen_loose = False
         chosen_whole = False
-        chosen_cand_text = ""
+        chosen_trial = ""
+        chosen_consumed = 1
 
         for p in range(max_pages):
             start = p * page_size
@@ -84,39 +219,59 @@ def replay_clause_conservative(
                 break
             end = min(start + page_size, len(candidates))
 
-            loose_whole: tuple[int, str] | None = None
-            best_part: tuple[int, int, bool, str] | None = None  # (idx, len, is_loose, cand_text)
+            loose_whole: tuple[int, str, int] | None = None
+            # (idx, consumed_code_len, is_loose, trial_text)
+            best_part: tuple[int, int, bool, str] | None = None
 
             for i in range(start, end):
-                cand = candidates[i]
-                if not cand:
+                cand_text, explicit_consumed = candidates[i]
+                if not cand_text:
                     continue
-                trial = locked + cand
+                consumed = (
+                    explicit_consumed
+                    if explicit_consumed is not None
+                    else _estimate_consumed_code_len(cand_text)
+                )
+                trial = _join_with_pangu(locked, cand_text)
                 if trial in accepted_set:
-                    chosen_idx, chosen_page, chosen_loose, chosen_whole, chosen_cand_text = i, p, False, True, cand
+                    chosen_idx = i
+                    chosen_page = p
+                    chosen_loose = False
+                    chosen_whole = True
+                    chosen_trial = trial
+                    chosen_consumed = consumed
                     break
                 trial_loose = _loose_norm(trial)
                 if trial_loose in loose_set:
                     if loose_whole is None:
-                        loose_whole = (i, cand)
+                        loose_whole = (i, trial, consumed)
                     continue
-                if any(a.startswith(trial) for a in accepted):
-                    tlen = len(trial)
-                    if best_part is None or best_part[2] or tlen > best_part[1]:
-                        best_part = (i, tlen, False, cand)
-                elif trial_loose and any(la.startswith(trial_loose) for la in loose_accepted):
-                    tlen = len(trial_loose)
-                    if best_part is None or (best_part[2] and tlen > best_part[1]):
-                        best_part = (i, tlen, True, cand)
+                is_exact_prefix = any(a.startswith(trial) for a in accepted)
+                is_loose_prefix = (
+                    not is_exact_prefix
+                    and bool(trial_loose)
+                    and any(la.startswith(trial_loose) for la in loose_accepted)
+                )
+                if is_exact_prefix or is_loose_prefix:
+                    is_loose = not is_exact_prefix
+                    if best_part is None:
+                        best_part = (i, consumed, is_loose, trial)
+                    else:
+                        _, cur_consumed, cur_loose, _ = best_part
+                        better = (consumed > cur_consumed) or (
+                            consumed == cur_consumed and cur_loose and not is_loose
+                        )
+                        if better:
+                            best_part = (i, consumed, is_loose, trial)
 
             if chosen_idx is not None:
                 break
             if loose_whole is not None:
-                chosen_idx, chosen_cand_text = loose_whole
+                chosen_idx, chosen_trial, chosen_consumed = loose_whole
                 chosen_page, chosen_loose, chosen_whole = p, True, True
                 break
             if best_part is not None:
-                chosen_idx, _, chosen_loose, chosen_cand_text = best_part
+                chosen_idx, chosen_consumed, chosen_loose, chosen_trial = best_part
                 chosen_page, chosen_whole = p, False
                 break
 
@@ -134,15 +289,14 @@ def replay_clause_conservative(
         if chosen_page > max_page_used:
             max_page_used = chosen_page
         steps += 1
-        locked += chosen_cand_text
+        locked = chosen_trial
 
         if chosen_whole:
             committed = True
             remaining = ""
             break
-        # Advance proportionally by estimated consumed code when caller only returns texts.
-        est_consume = max(1, min(len(remaining), len(chosen_cand_text) * 2))
-        remaining = remaining[est_consume:]
+        step_consume = max(1, min(len(remaining), chosen_consumed))
+        remaining = remaining[step_consume:]
 
     if not committed and steps >= max_steps:
         actions += 2 * max(1, len(remaining)) + 1
@@ -171,32 +325,85 @@ def replay_clause_conservative(
     }
 
 
+def _clean_accept_list(raw_accept: Any, expected: str) -> list[str]:
+    if not isinstance(raw_accept, list):
+        return []
+    out: list[str] = []
+    seen = {expected}
+    for item in raw_accept:
+        if isinstance(item, str) and item and item not in seen:
+            seen.add(item)
+            out.append(item)
+    return out
+
+
 def prepare_rime_dataset(dataset_path: Path, out_path: Path) -> tuple[Path, int]:
-    """Flatten document JSONL into `{id, raw_code, expected}` lines for `rime_eval`."""
+    """Normalize document or flat JSONL into canonical clause rows for `rime_eval`.
+
+    Preserves `doc_id`, `clause_index`, `new_doc`, `accept`, and `preceding_context`
+    for both multi-clause document JSONL and single-clause flat JSONL.
+    """
     lines = [ln for ln in dataset_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
     if not lines:
         out_path.write_text("", encoding="utf-8")
         return out_path, 0
 
-    first = json.loads(lines[0])
-    if "clauses" not in first:
-        return dataset_path, len(lines)
-
     out_rows: list[str] = []
-    for raw in lines:
-        doc = json.loads(raw)
-        doc_id = str(doc.get("doc_id") or "doc")
-        for idx, clause in enumerate(doc.get("clauses") or []):
-            expected = clause.get("expected")
-            raw_code = clause.get("raw_code")
+    prev_doc_id: str | None = None
+    for line_idx, raw in enumerate(lines):
+        obj = json.loads(raw)
+        if "clauses" in obj:
+            doc_id = str(obj.get("doc_id") or obj.get("id") or f"doc_{line_idx}")
+            preceding = str(obj.get("preceding_context") or "")
+            emitted_in_doc = 0
+            for idx, clause in enumerate(obj.get("clauses") or []):
+                expected = clause.get("expected")
+                raw_code = clause.get("raw_code")
+                if not expected or not raw_code:
+                    continue
+                exp_str = str(expected)
+                row = {
+                    "id": f"{doc_id}#{idx}",
+                    "doc_id": doc_id,
+                    "clause_index": idx,
+                    "new_doc": emitted_in_doc == 0,
+                    "raw_code": str(raw_code),
+                    "expected": exp_str,
+                    "accept": _clean_accept_list(clause.get("accept"), exp_str),
+                    "preceding_context": preceding,
+                }
+                out_rows.append(json.dumps(row, ensure_ascii=False))
+                emitted_in_doc += 1
+            if emitted_in_doc > 0:
+                prev_doc_id = doc_id
+        else:
+            expected = obj.get("expected")
+            raw_code = obj.get("raw_code")
             if not expected or not raw_code:
                 continue
-            out_rows.append(
-                json.dumps(
-                    {"id": f"{doc_id}#{idx}", "raw_code": str(raw_code), "expected": str(expected)},
-                    ensure_ascii=False,
-                )
+            exp_str = str(expected)
+            row_id = str(obj.get("id") or obj.get("doc_id") or f"doc_{line_idx}")
+            doc_id = str(obj.get("doc_id") or row_id)
+            clause_index = int(obj.get("clause_index") or 0)
+            explicit_new_doc = obj.get("new_doc")
+            is_new_doc = (
+                bool(explicit_new_doc)
+                if isinstance(explicit_new_doc, bool)
+                else (doc_id != prev_doc_id)
             )
+            row = {
+                "id": row_id,
+                "doc_id": doc_id,
+                "clause_index": clause_index,
+                "new_doc": is_new_doc,
+                "raw_code": str(raw_code),
+                "expected": exp_str,
+                "accept": _clean_accept_list(obj.get("accept"), exp_str),
+                "preceding_context": str(obj.get("preceding_context") or ""),
+            }
+            out_rows.append(json.dumps(row, ensure_ascii=False))
+            prev_doc_id = doc_id
+
     out_path.write_text("\n".join(out_rows) + ("\n" if out_rows else ""), encoding="utf-8")
     return out_path, len(out_rows)
 
@@ -230,6 +437,7 @@ def normalize_rime_summary(
         "mode": raw.get("mode", "replay"),
         "schema": raw.get("schema"),
         "total_cases": raw.get("total_cases"),
+        "documents": raw.get("documents"),
         "target_chars": raw.get("target_chars"),
         "extra_actions": raw.get("extra_actions"),
         "ea_per_100c": ea_val,
@@ -245,6 +453,10 @@ def normalize_rime_summary(
         "p99_ms": raw.get("p99_ms"),
         "policy_page_size": raw.get("policy_page_size"),
         "policy_max_pages": raw.get("policy_max_pages"),
+        "user_dict_isolated_per_doc": raw.get("user_dict_isolated_per_doc"),
+        "clauses_with_preceding_context": raw.get("clauses_with_preceding_context"),
+        "preceding_context_supported": bool(raw.get("preceding_context_supported", False)),
+        "preceding_context_note": raw.get("preceding_context_note") or _PRECEDING_CONTEXT_NOTE,
         "delta_ea_vs_rime": delta_ea,
         "relative_cost_ratio": rel_ratio,
     }

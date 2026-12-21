@@ -6,15 +6,28 @@
 //   clang -O2 -Wall -Wextra -o ml/build/rime_eval ml/tools/rime_eval.c \
 //     -I/opt/homebrew/opt/librime/include -L/opt/homebrew/opt/librime/lib \
 //     -lrime -Wl,-rpath,/opt/homebrew/opt/librime/lib
+#if !defined(_POSIX_C_SOURCE) && !defined(__APPLE__)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
+#include <dirent.h>
+#include <errno.h>
+#include <limits.h>
 #include <rime_api.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
-#define MAXLINE 8192
+#define MAXLINE 65536
 #define TOPN 5
+#define MAX_REPLAY_CANDS 64
+#define MAX_TEXT_BUF 2048
+#define MAX_ACCEPT 16
+#define MAX_TARGETS (1 + MAX_ACCEPT)
 
 typedef struct {
   double *data;
@@ -88,40 +101,338 @@ static void json_escape(FILE *out, const char *s) {
   }
 }
 
-// Minimal JSON field extractor for flat string fields: "key": "value"
-static int json_get_string(const char *line, const char *key, char *dst, size_t cap) {
-  char pat[64];
-  snprintf(pat, sizeof(pat), "\"%s\"", key);
-  const char *p = strstr(line, pat);
-  if (!p) return 0;
-  p += strlen(pat);
-  while (*p == ' ' || *p == '\t' || *p == ':') p++;
+typedef struct {
+  char id[256];
+  char doc_id[256];
+  char raw_code[1024];
+  char expected[MAX_TEXT_BUF];
+  char preceding_context[MAX_TEXT_BUF];
+  char accept[MAX_ACCEPT][MAX_TEXT_BUF];
+  int accept_count;
+  int has_raw_code;
+  int has_new_doc;
+  int new_doc;
+} JsonRow;
+
+static int hex_val(char ch) {
+  if (ch >= '0' && ch <= '9') return ch - '0';
+  if (ch >= 'a' && ch <= 'f') return 10 + (ch - 'a');
+  if (ch >= 'A' && ch <= 'F') return 10 + (ch - 'A');
+  return -1;
+}
+
+static int parse_hex4(const char *p, uint32_t *out) {
+  uint32_t v = 0;
+  for (int i = 0; i < 4; i++) {
+    int d = hex_val(p[i]);
+    if (d < 0) return 0;
+    v = (v << 4) | (uint32_t)d;
+  }
+  *out = v;
+  return 1;
+}
+
+static void utf8_append_cp(uint32_t cp, char *dst, size_t cap, size_t *pos) {
+  if (!dst || cap == 0 || *pos + 1 >= cap) return;
+  if (cp == 0) return;
+  if (cp <= 0x7F) {
+    dst[(*pos)++] = (char)cp;
+  } else if (cp <= 0x7FF) {
+    if (*pos + 2 >= cap) return;
+    dst[(*pos)++] = (char)(0xC0 | (cp >> 6));
+    dst[(*pos)++] = (char)(0x80 | (cp & 0x3F));
+  } else if (cp <= 0xFFFF) {
+    if (*pos + 3 >= cap) return;
+    dst[(*pos)++] = (char)(0xE0 | (cp >> 12));
+    dst[(*pos)++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+    dst[(*pos)++] = (char)(0x80 | (cp & 0x3F));
+  } else if (cp <= 0x10FFFF) {
+    if (*pos + 4 >= cap) return;
+    dst[(*pos)++] = (char)(0xF0 | (cp >> 18));
+    dst[(*pos)++] = (char)(0x80 | ((cp >> 12) & 0x3F));
+    dst[(*pos)++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+    dst[(*pos)++] = (char)(0x80 | (cp & 0x3F));
+  }
+}
+
+static void json_skip_ws(const char **pp) {
+  const char *p = *pp;
+  while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+  *pp = p;
+}
+
+// Parse a JSON string token into `dst` (or skip it if `dst == NULL`).
+// Properly decodes all escapes including \uXXXX and UTF-16 surrogate pairs.
+static int json_parse_string(const char **pp, char *dst, size_t cap) {
+  const char *p = *pp;
   if (*p != '"') return 0;
   p++;
   size_t n = 0;
-  while (*p && *p != '"' && n + 1 < cap) {
-    if (*p == '\\' && p[1]) {
+  while (*p && *p != '"') {
+    if (*p == '\\') {
       p++;
+      if (!*p) return 0;
       switch (*p) {
-        case 'n': dst[n++] = '\n'; break;
-        case 't': dst[n++] = '\t'; break;
-        case 'r': dst[n++] = '\r'; break;
-        case '"': dst[n++] = '"'; break;
-        case '\\': dst[n++] = '\\'; break;
-        case '/': dst[n++] = '/'; break;
+        case '"':
+          if (dst && n + 1 < cap) dst[n++] = '"';
+          p++;
+          break;
+        case '\\':
+          if (dst && n + 1 < cap) dst[n++] = '\\';
+          p++;
+          break;
+        case '/':
+          if (dst && n + 1 < cap) dst[n++] = '/';
+          p++;
+          break;
+        case 'b':
+          if (dst && n + 1 < cap) dst[n++] = '\b';
+          p++;
+          break;
+        case 'f':
+          if (dst && n + 1 < cap) dst[n++] = '\f';
+          p++;
+          break;
+        case 'n':
+          if (dst && n + 1 < cap) dst[n++] = '\n';
+          p++;
+          break;
+        case 'r':
+          if (dst && n + 1 < cap) dst[n++] = '\r';
+          p++;
+          break;
+        case 't':
+          if (dst && n + 1 < cap) dst[n++] = '\t';
+          p++;
+          break;
         case 'u': {
-          if (p[1] && p[2] && p[3] && p[4]) p += 4;
-          dst[n++] = '?';
+          p++;
+          uint32_t hi = 0;
+          if (!parse_hex4(p, &hi)) {
+            if (dst) utf8_append_cp(0xFFFDu, dst, cap, &n);
+            break;
+          }
+          p += 4;
+          uint32_t cp = hi;
+          if (hi >= 0xD800u && hi <= 0xDBFFu) {
+            uint32_t lo = 0;
+            if (p[0] == '\\' && p[1] == 'u' && parse_hex4(p + 2, &lo) &&
+                lo >= 0xDC00u && lo <= 0xDFFFu) {
+              cp = 0x10000u + (((hi - 0xD800u) << 10) | (lo - 0xDC00u));
+              p += 6;
+            } else {
+              cp = 0xFFFDu;
+            }
+          } else if (hi >= 0xDC00u && hi <= 0xDFFFu) {
+            cp = 0xFFFDu;
+          }
+          if (dst) utf8_append_cp(cp, dst, cap, &n);
           break;
         }
-        default: dst[n++] = *p; break;
+        default:
+          if (dst && n + 1 < cap) dst[n++] = *p;
+          p++;
+          break;
       }
-      p++;
     } else {
-      dst[n++] = *p++;
+      if (dst && n + 1 < cap) dst[n++] = *p;
+      p++;
     }
   }
-  dst[n] = '\0';
+  if (*p != '"') return 0;
+  p++;
+  if (dst && cap > 0) dst[n] = '\0';
+  *pp = p;
+  return 1;
+}
+
+static int json_skip_value(const char **pp, int depth) {
+  if (depth > 64) return 0;
+  json_skip_ws(pp);
+  const char *p = *pp;
+  if (!*p) return 0;
+  if (*p == '"') {
+    return json_parse_string(pp, NULL, 0);
+  }
+  if (*p == '{') {
+    p++;
+    *pp = p;
+    json_skip_ws(pp);
+    if (**pp == '}') {
+      (*pp)++;
+      return 1;
+    }
+    while (**pp) {
+      json_skip_ws(pp);
+      if (!json_parse_string(pp, NULL, 0)) return 0;
+      json_skip_ws(pp);
+      if (**pp != ':') return 0;
+      (*pp)++;
+      if (!json_skip_value(pp, depth + 1)) return 0;
+      json_skip_ws(pp);
+      if (**pp == ',') {
+        (*pp)++;
+        continue;
+      }
+      if (**pp == '}') {
+        (*pp)++;
+        return 1;
+      }
+      return 0;
+    }
+    return 0;
+  }
+  if (*p == '[') {
+    p++;
+    *pp = p;
+    json_skip_ws(pp);
+    if (**pp == ']') {
+      (*pp)++;
+      return 1;
+    }
+    while (**pp) {
+      if (!json_skip_value(pp, depth + 1)) return 0;
+      json_skip_ws(pp);
+      if (**pp == ',') {
+        (*pp)++;
+        continue;
+      }
+      if (**pp == ']') {
+        (*pp)++;
+        return 1;
+      }
+      return 0;
+    }
+    return 0;
+  }
+  if (!strncmp(p, "true", 4)) {
+    *pp = p + 4;
+    return 1;
+  }
+  if (!strncmp(p, "false", 5)) {
+    *pp = p + 5;
+    return 1;
+  }
+  if (!strncmp(p, "null", 4)) {
+    *pp = p + 4;
+    return 1;
+  }
+  // Number
+  if (*p == '-' || (*p >= '0' && *p <= '9')) {
+    if (*p == '-') p++;
+    while (*p >= '0' && *p <= '9') p++;
+    if (*p == '.') {
+      p++;
+      while (*p >= '0' && *p <= '9') p++;
+    }
+    if (*p == 'e' || *p == 'E') {
+      p++;
+      if (*p == '+' || *p == '-') p++;
+      while (*p >= '0' && *p <= '9') p++;
+    }
+    *pp = p;
+    return 1;
+  }
+  return 0;
+}
+
+static int json_parse_string_array(const char **pp,
+                                   char items[][MAX_TEXT_BUF],
+                                   int max_items,
+                                   int *out_count) {
+  *out_count = 0;
+  json_skip_ws(pp);
+  if (**pp != '[') return 0;
+  (*pp)++;
+  json_skip_ws(pp);
+  if (**pp == ']') {
+    (*pp)++;
+    return 1;
+  }
+  while (**pp) {
+    json_skip_ws(pp);
+    if (**pp == '"') {
+      char buf[MAX_TEXT_BUF];
+      if (!json_parse_string(pp, buf, sizeof(buf))) return 0;
+      if (buf[0] != '\0' && *out_count < max_items) {
+        snprintf(items[*out_count], MAX_TEXT_BUF, "%s", buf);
+        (*out_count)++;
+      }
+    } else {
+      if (!json_skip_value(pp, 1)) return 0;
+    }
+    json_skip_ws(pp);
+    if (**pp == ',') {
+      (*pp)++;
+      continue;
+    }
+    if (**pp == ']') {
+      (*pp)++;
+      return 1;
+    }
+    return 0;
+  }
+  return 0;
+}
+
+// Parse a single top-level JSONL object line without matching keys inside nested objects or strings.
+static int parse_jsonl_row(const char *line, JsonRow *row) {
+  memset(row, 0, sizeof(*row));
+  const char *p = line;
+  json_skip_ws(&p);
+  if (*p != '{') return 0;
+  p++;
+  json_skip_ws(&p);
+  if (*p == '}') return 1;
+  while (*p) {
+    char key[128];
+    json_skip_ws(&p);
+    if (!json_parse_string(&p, key, sizeof(key))) return 0;
+    json_skip_ws(&p);
+    if (*p != ':') return 0;
+    p++;
+    json_skip_ws(&p);
+
+    if (!strcmp(key, "id") && *p == '"') {
+      if (!json_parse_string(&p, row->id, sizeof(row->id))) return 0;
+    } else if (!strcmp(key, "doc_id") && *p == '"') {
+      if (!json_parse_string(&p, row->doc_id, sizeof(row->doc_id))) return 0;
+    } else if (!strcmp(key, "raw_code") && *p == '"') {
+      if (!json_parse_string(&p, row->raw_code, sizeof(row->raw_code))) return 0;
+      row->has_raw_code = 1;
+    } else if (!strcmp(key, "expected") && *p == '"') {
+      if (!json_parse_string(&p, row->expected, sizeof(row->expected))) return 0;
+    } else if (!strcmp(key, "preceding_context") && *p == '"') {
+      if (!json_parse_string(&p, row->preceding_context, sizeof(row->preceding_context))) return 0;
+    } else if (!strcmp(key, "new_doc") && (!strncmp(p, "true", 4) || !strncmp(p, "false", 5))) {
+      row->has_new_doc = 1;
+      if (!strncmp(p, "true", 4)) {
+        row->new_doc = 1;
+        p += 4;
+      } else {
+        row->new_doc = 0;
+        p += 5;
+      }
+    } else if (!strcmp(key, "accept") && *p == '[') {
+      if (!json_parse_string_array(&p, row->accept, MAX_ACCEPT, &row->accept_count)) return 0;
+    } else {
+      if (!json_skip_value(&p, 0)) return 0;
+    }
+
+    json_skip_ws(&p);
+    if (*p == ',') {
+      p++;
+      continue;
+    }
+    if (*p == '}') {
+      p++;
+      break;
+    }
+    return 0;
+  }
+  if (!row->id[0] && row->doc_id[0]) {
+    snprintf(row->id, sizeof(row->id), "%s", row->doc_id);
+  }
   return 1;
 }
 
@@ -262,36 +573,368 @@ static int is_prefix_str(const char *full, const char *prefix) {
   return plen > 0 && strncmp(full, prefix, plen) == 0;
 }
 
-// Estimate remaining unconsumed raw_code length in librime replay.
-// `rime->get_input(sid)` retains the full composition buffer until commit, so
-// subtract the approximate raw keys consumed by `locked` (1 per non-space ASCII,
-// 2 per CJK/non-ASCII codepoint in double pinyin). Returns 0 if input is empty.
+static int is_cjk_cp(uint32_t cp) {
+  return (cp >= 0x4E00u && cp <= 0x9FFFu) ||
+         (cp >= 0x3400u && cp <= 0x4DBFu) ||
+         (cp >= 0xF900u && cp <= 0xFAFFu);
+}
+
+static int is_ascii_alnum_cp(uint32_t cp) {
+  return (cp >= '0' && cp <= '9') ||
+         (cp >= 'A' && cp <= 'Z') ||
+         (cp >= 'a' && cp <= 'z');
+}
+
+static int is_ascii_upper_cp(uint32_t cp) {
+  return cp >= 'A' && cp <= 'Z';
+}
+
+static int is_single_letter_left_connector(uint32_t cp) {
+  return cp == '-' || cp == '/' || cp == '_' || cp == '.' || cp == '+' || cp == '&';
+}
+
+static int is_single_letter_right_punct_exempt(uint32_t cp) {
+  return cp == 0x3002u || cp == 0xFF0Cu || cp == 0xFF01u || cp == 0xFF1Fu ||
+         cp == 0x3001u || cp == 0xFF1Bu || cp == 0xFF1Au || cp == 0xFF09u ||
+         cp == 0x3011u || cp == 0x300Bu || cp == 0x201Du || cp == 0x2019u;
+}
+
+static int needs_pangu_space(uint32_t prev2, uint32_t left, uint32_t right, uint32_t next2) {
+  int is_cjk_to_ascii = is_cjk_cp(left) && is_ascii_alnum_cp(right);
+  int is_ascii_to_cjk = is_ascii_alnum_cp(left) && is_cjk_cp(right);
+  if (!is_cjk_to_ascii && !is_ascii_to_cjk) return 0;
+
+  if (is_ascii_to_cjk && is_ascii_upper_cp(left)) {
+    int preceded = (prev2 != 0) &&
+                   (is_ascii_alnum_cp(prev2) || is_single_letter_left_connector(prev2));
+    if (!preceded) return 0;
+  }
+
+  if (is_cjk_to_ascii && is_ascii_upper_cp(right)) {
+    int standalone_right = (next2 == 0) ||
+                           is_cjk_cp(next2) ||
+                           is_single_letter_right_punct_exempt(next2);
+    if (standalone_right) return 0;
+  }
+
+  return 1;
+}
+
+// Mirror `MixedTextFormatter.applyPanguSpacing` from Swift.
+static void apply_pangu_spacing(const char *src, char *dst, size_t cap) {
+  if (!dst || cap == 0) return;
+  if (!src || !src[0]) {
+    dst[0] = '\0';
+    return;
+  }
+  int has_ascii = 0, has_non_ascii = 0;
+  for (const unsigned char *p = (const unsigned char *)src; *p; p++) {
+    if (*p < 0x80) has_ascii = 1;
+    else has_non_ascii = 1;
+    if (has_ascii && has_non_ascii) break;
+  }
+  if (!has_ascii || !has_non_ascii) {
+    snprintf(dst, cap, "%s", src);
+    return;
+  }
+
+  uint32_t cps[MAX_TEXT_BUF];
+  size_t n_cp = 0;
+  const unsigned char *p = (const unsigned char *)src;
+  while (*p && n_cp < MAX_TEXT_BUF) {
+    uint32_t cp = next_utf8_cp(&p);
+    if (cp == 0xFFFFFFFFu) cp = 0xFFFDu;
+    cps[n_cp++] = cp;
+  }
+
+  size_t out_pos = 0;
+  for (size_t idx = 0; idx < n_cp; idx++) {
+    uint32_t ch = cps[idx];
+    if (idx > 0) {
+      uint32_t prev = cps[idx - 1];
+      uint32_t prev2 = (idx >= 2) ? cps[idx - 2] : 0;
+      uint32_t next2 = (idx + 1 < n_cp) ? cps[idx + 1] : 0;
+      int is_leading_list_marker = 0;
+      if (is_cjk_cp(ch)) {
+        if (idx == 1 && prev == '-') {
+          is_leading_list_marker = 1;
+        } else if (idx >= 2 && prev == '.') {
+          int all_digits = 1;
+          for (size_t k = 0; k < idx - 1; k++) {
+            if (cps[k] < '0' || cps[k] > '9') {
+              all_digits = 0;
+              break;
+            }
+          }
+          is_leading_list_marker = all_digits;
+        }
+      }
+      if (is_leading_list_marker || needs_pangu_space(prev2, prev, ch, next2)) {
+        utf8_append_cp(' ', dst, cap, &out_pos);
+      }
+    }
+    utf8_append_cp(ch, dst, cap, &out_pos);
+  }
+  dst[out_pos] = '\0';
+}
+
+// Mirror `CompositionSession.joinTexts` + `MixedTextFormatter.applyPanguSpacing`.
+static void join_with_pangu(const char *locked, const char *piece, char *dst, size_t cap) {
+  if (!locked || !locked[0]) {
+    apply_pangu_spacing(piece ? piece : "", dst, cap);
+    return;
+  }
+  if (!piece || !piece[0]) {
+    apply_pangu_spacing(locked, dst, cap);
+    return;
+  }
+  uint32_t last_cp = 0;
+  const unsigned char *pl = (const unsigned char *)locked;
+  while (*pl) {
+    uint32_t cp = next_utf8_cp(&pl);
+    if (cp != 0xFFFFFFFFu) last_cp = cp;
+  }
+  const unsigned char *pp = (const unsigned char *)piece;
+  uint32_t first_cp = next_utf8_cp(&pp);
+
+  char joined[MAX_TEXT_BUF];
+  size_t l_len = strlen(locked);
+  size_t p_len = strlen(piece);
+  int need_sp = is_ascii_alnum_cp(last_cp) && is_ascii_alnum_cp(first_cp);
+  size_t pos = 0;
+  if (l_len >= sizeof(joined)) l_len = sizeof(joined) - 1;
+  memcpy(joined + pos, locked, l_len);
+  pos += l_len;
+  if (need_sp && pos + 1 < sizeof(joined)) {
+    joined[pos++] = ' ';
+  }
+  if (pos + 1 < sizeof(joined)) {
+    size_t avail = sizeof(joined) - 1 - pos;
+    if (p_len > avail) p_len = avail;
+    memcpy(joined + pos, piece, p_len);
+    pos += p_len;
+  }
+  joined[pos] = '\0';
+  apply_pangu_spacing(joined, dst, cap);
+}
+
+// Estimate double-pinyin keystrokes consumed by the first `nbytes` of `s`:
+// 1 per non-space ASCII char, 2 per non-ASCII (non-U+3000) codepoint.
+static size_t estimate_consumed_code_len_n(const char *s, size_t nbytes) {
+  if (!s || nbytes == 0) return 0;
+  size_t consumed = 0;
+  const unsigned char *start = (const unsigned char *)s;
+  const unsigned char *end = start + nbytes;
+  const unsigned char *p = start;
+  while (p < end && *p) {
+    uint32_t cp = next_utf8_cp(&p);
+    if (cp == 0xFFFFFFFFu) continue;
+    if (cp < 0x80u) {
+      if (cp != ' ' && cp != '\t' && cp != '\n' && cp != '\r') consumed += 1;
+    } else if (cp != 0x3000u) {
+      consumed += 2;
+    }
+  }
+  return consumed;
+}
+
+static size_t estimate_consumed_code_len(const char *s) {
+  return s ? estimate_consumed_code_len_n(s, strlen(s)) : 0;
+}
+
+// Fallback estimator when RimeContext.composition is unavailable.
 static size_t estimate_remaining_code_len(const char *cur_input, const char *locked) {
   if (!cur_input || cur_input[0] == '\0') return 0;
   size_t input_len = strlen(cur_input);
   if (!locked || locked[0] == '\0') return input_len;
-  size_t consumed = 0;
-  const unsigned char *p = (const unsigned char *)locked;
-  while (*p) {
-    uint32_t cp = next_utf8_cp(&p);
-    if (cp == 0xFFFFFFFFu) continue;
-    if (cp < 0x80) {
-      if (cp != ' ' && cp != '\t' && cp != '\n' && cp != '\r') consumed += 1;
-    } else {
-      consumed += 2;
-    }
-  }
+  size_t consumed = estimate_consumed_code_len(locked);
   return (consumed < input_len) ? (input_len - consumed) : 1;
 }
 
-static void json_get_any_id(const char *line, char *dst, size_t cap) {
-  if (!json_get_string(line, "id", dst, cap)) {
-    json_get_string(line, "doc_id", dst, cap);
+// Prefer real unconsumed code length from RimeContext.composition (cur_input + sel_start/preedit),
+// falling back to ASCII/non-ASCII estimation only when composition offsets are unavailable.
+static size_t compute_remaining_code_len(const char *cur_input,
+                                         const RimeComposition *comp,
+                                         int has_comp,
+                                         const char *locked) {
+  if (!cur_input || cur_input[0] == '\0') return 0;
+  size_t input_len = strlen(cur_input);
+  if (has_comp && comp != NULL) {
+    if (comp->sel_start <= 0) {
+      return input_len;
+    }
+    size_t sel = (size_t)comp->sel_start;
+    if (comp->preedit != NULL) {
+      size_t pe_len = strlen(comp->preedit);
+      if (sel <= pe_len) {
+        const char *tail = comp->preedit + sel;
+        size_t tail_len = pe_len - sel;
+        if (tail_len > 0 && tail_len <= input_len &&
+            strcmp(cur_input + (input_len - tail_len), tail) == 0) {
+          return tail_len;
+        }
+        size_t consumed = estimate_consumed_code_len_n(comp->preedit, sel);
+        return (consumed < input_len) ? (input_len - consumed) : 1;
+      }
+    }
+    if (sel < input_len) {
+      return input_len - sel;
+    }
+  }
+  return estimate_remaining_code_len(cur_input, locked);
+}
+
+static int targets_match_exact(const char targets[][MAX_TEXT_BUF], int n_targets, const char *s) {
+  for (int i = 0; i < n_targets; i++) {
+    if (!strcmp(targets[i], s)) return 1;
+  }
+  return 0;
+}
+
+static int targets_match_prefix(const char targets[][MAX_TEXT_BUF], int n_targets, const char *prefix) {
+  for (int i = 0; i < n_targets; i++) {
+    if (is_prefix_str(targets[i], prefix)) return 1;
+  }
+  return 0;
+}
+
+// Helpers for per-document user_data_dir isolation in MODE_REPLAY.
+typedef struct {
+  int active;
+  char root_dir[256];
+  char config_dir[PATH_MAX];
+  char build_dir[PATH_MAX];
+  char cur_doc_dir[PATH_MAX];
+  int doc_seq;
+} ReplayIsoEnv;
+
+static void copy_file_simple(const char *src, const char *dst) {
+  FILE *in = fopen(src, "rb");
+  if (!in) return;
+  FILE *out = fopen(dst, "wb");
+  if (!out) {
+    fclose(in);
+    return;
+  }
+  char buf[4096];
+  size_t n;
+  while ((n = fread(buf, 1, sizeof(buf), in)) > 0) {
+    (void)fwrite(buf, 1, n, out);
+  }
+  fclose(out);
+  fclose(in);
+}
+
+static void copy_yaml_files(const char *src_dir, const char *dst_dir) {
+  if (!src_dir || !dst_dir) return;
+  DIR *d = opendir(src_dir);
+  if (!d) return;
+  struct dirent *ent;
+  while ((ent = readdir(d)) != NULL) {
+    const char *name = ent->d_name;
+    size_t len = strlen(name);
+    if (len > 5 && !strcmp(name + len - 5, ".yaml")) {
+      char sp[PATH_MAX], dp[PATH_MAX];
+      int sn = snprintf(sp, sizeof(sp), "%s/%s", src_dir, name);
+      int dn = snprintf(dp, sizeof(dp), "%s/%s", dst_dir, name);
+      if (sn > 0 && (size_t)sn < sizeof(sp) && dn > 0 && (size_t)dn < sizeof(dp)) {
+        copy_file_simple(sp, dp);
+      }
+    }
+  }
+  closedir(d);
+}
+
+static void remove_dir_recursive(const char *path) {
+  if (!path || !path[0]) return;
+  DIR *d = opendir(path);
+  if (!d) {
+    unlink(path);
+    return;
+  }
+  struct dirent *ent;
+  while ((ent = readdir(d)) != NULL) {
+    if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, "..")) continue;
+    char child[PATH_MAX];
+    int cn = snprintf(child, sizeof(child), "%s/%s", path, ent->d_name);
+    if (cn <= 0 || (size_t)cn >= sizeof(child)) continue;
+    struct stat st;
+    if (lstat(child, &st) == 0 && S_ISDIR(st.st_mode)) {
+      remove_dir_recursive(child);
+    } else {
+      unlink(child);
+    }
+  }
+  closedir(d);
+  rmdir(path);
+}
+
+static void init_rime_traits(RimeTraits *traits,
+                             const char *shared,
+                             const char *user,
+                             const char *prebuilt,
+                             const char *staging,
+                             const char **modules) {
+  memset(traits, 0, sizeof(*traits));
+  RIME_STRUCT_INIT(RimeTraits, *traits);
+  traits->shared_data_dir = shared;
+  traits->user_data_dir = user;
+  traits->distribution_name = "RimeEval";
+  traits->distribution_code_name = "rime-eval";
+  traits->distribution_version = "1.0";
+  traits->app_name = "rime.eval";
+  traits->modules = modules;
+  traits->min_log_level = 2;
+  traits->log_dir = "";
+  if (prebuilt && prebuilt[0]) {
+    traits->prebuilt_data_dir = prebuilt;
+    traits->staging_dir = (staging && staging[0]) ? staging : prebuilt;
   }
 }
 
-#define MAX_REPLAY_CANDS 64
-#define MAX_TEXT_BUF 2048
+static int replay_open_doc_session(RimeApi *rime,
+                                   ReplayIsoEnv *iso,
+                                   const char *shared,
+                                   const char *schema,
+                                   const char **modules,
+                                   RimeSessionId *out_sid) {
+  if (iso->cur_doc_dir[0]) {
+    remove_dir_recursive(iso->cur_doc_dir);
+    iso->cur_doc_dir[0] = '\0';
+  }
+  int dn = snprintf(iso->cur_doc_dir, sizeof(iso->cur_doc_dir), "%s/doc_%d", iso->root_dir, iso->doc_seq++);
+  if (dn <= 0 || (size_t)dn >= sizeof(iso->cur_doc_dir)) return 0;
+  if (mkdir(iso->cur_doc_dir, 0700) != 0 && errno != EEXIST) return 0;
+  copy_yaml_files(iso->config_dir, iso->cur_doc_dir);
+
+  RimeTraits doc_traits;
+  init_rime_traits(&doc_traits, shared, iso->cur_doc_dir, iso->build_dir, iso->build_dir, modules);
+  rime->initialize(&doc_traits);
+  RimeSessionId sid = rime->create_session();
+  if (!sid) return 0;
+  if (!rime->select_schema(sid, schema)) {
+    rime->destroy_session(sid);
+    return 0;
+  }
+  *out_sid = sid;
+  return 1;
+}
+
+static void derive_doc_key(const JsonRow *row, char *dst, size_t cap) {
+  if (row->doc_id[0]) {
+    snprintf(dst, cap, "%s", row->doc_id);
+    return;
+  }
+  const char *hash = strrchr(row->id, '#');
+  if (hash && hash > row->id) {
+    size_t n = (size_t)(hash - row->id);
+    if (n >= cap) n = cap - 1;
+    memcpy(dst, row->id, n);
+    dst[n] = '\0';
+    return;
+  }
+  snprintf(dst, cap, "%s", row->id);
+}
 
 static int collect_rime_candidates(RimeApi *rime,
                                    RimeSessionId sid,
@@ -373,47 +1016,94 @@ int main(int argc, char **argv) {
   }
 
   RimeApi *rime = rime_get_api();
-  RimeTraits traits;
-  memset(&traits, 0, sizeof(traits));
-  traits.data_size = sizeof(traits);
-  traits.shared_data_dir = shared;
-  traits.user_data_dir = user;
-  traits.distribution_name = "RimeEval";
-  traits.distribution_code_name = "rime-eval";
-  traits.distribution_version = "1.0";
-  traits.app_name = "rime.eval";
   const char *modules[] = {"default", "plugins", "lua", "octagram", "predict", NULL};
-  traits.modules = modules;
-
-  rime->setup(&traits);
-  rime->initialize(&traits);
-  RIME_STRUCT(RimeStatus, status);
-  if (rime->get_status(0, &status)) {
-    fprintf(stderr, "schema active: %s\n", status.schema_id ? status.schema_id : "(none)");
-    rime->free_status(&status);
-  }
-  rime->start_maintenance(True);
-  rime->join_maintenance_thread();
-
-  RimeSessionId sid = rime->create_session();
-  if (!sid) {
-    fprintf(stderr, "failed to create session\n");
-    return 1;
-  }
-  if (!rime->select_schema(sid, schema)) {
-    fprintf(stderr, "failed to select schema: %s\n", schema);
-    return 1;
-  }
+  ReplayIsoEnv iso;
+  memset(&iso, 0, sizeof(iso));
+  RimeSessionId sid = 0;
   char schema_buf[256] = "";
-  rime->get_current_schema(sid, schema_buf, sizeof(schema_buf));
-  fprintf(stderr, "session schema: %s\n", schema_buf);
+
+  if (mode == MODE_REPLAY) {
+    char tmpl[] = "/tmp/rime_eval_iso_XXXXXX";
+    char *created = mkdtemp(tmpl);
+    if (!created) {
+      perror("mkdtemp");
+      return 1;
+    }
+    snprintf(iso.root_dir, sizeof(iso.root_dir), "%s", created);
+    snprintf(iso.config_dir, sizeof(iso.config_dir), "%s/config", iso.root_dir);
+    snprintf(iso.build_dir, sizeof(iso.build_dir), "%s/build", iso.root_dir);
+    char init_user[PATH_MAX];
+    snprintf(init_user, sizeof(init_user), "%s/init_user", iso.root_dir);
+    mkdir(iso.config_dir, 0700);
+    mkdir(iso.build_dir, 0700);
+    mkdir(init_user, 0700);
+    copy_yaml_files(user, iso.config_dir);
+    copy_yaml_files(iso.config_dir, init_user);
+    iso.active = 1;
+
+    RimeTraits init_traits;
+    init_rime_traits(&init_traits, shared, init_user, iso.build_dir, iso.build_dir, modules);
+    rime->setup(&init_traits);
+    rime->initialize(&init_traits);
+    rime->start_maintenance(True);
+    rime->join_maintenance_thread();
+    rime->finalize();
+    remove_dir_recursive(init_user);
+
+    if (!replay_open_doc_session(rime, &iso, shared, schema, modules, &sid)) {
+      fprintf(stderr, "failed to initialize isolated replay session for schema: %s\n", schema);
+      rime->finalize();
+      remove_dir_recursive(iso.root_dir);
+      return 1;
+    }
+    rime->get_current_schema(sid, schema_buf, sizeof(schema_buf));
+    fprintf(stderr, "session schema: %s (per-doc isolated)\n", schema_buf);
+  } else {
+    RimeTraits traits;
+    init_rime_traits(&traits, shared, user, NULL, NULL, modules);
+    rime->setup(&traits);
+    rime->initialize(&traits);
+    RIME_STRUCT(RimeStatus, status);
+    if (rime->get_status(0, &status)) {
+      fprintf(stderr, "schema active: %s\n", status.schema_id ? status.schema_id : "(none)");
+      rime->free_status(&status);
+    }
+    rime->start_maintenance(True);
+    rime->join_maintenance_thread();
+
+    sid = rime->create_session();
+    if (!sid) {
+      fprintf(stderr, "failed to create session\n");
+      return 1;
+    }
+    if (!rime->select_schema(sid, schema)) {
+      fprintf(stderr, "failed to select schema: %s\n", schema);
+      return 1;
+    }
+    rime->get_current_schema(sid, schema_buf, sizeof(schema_buf));
+    fprintf(stderr, "session schema: %s\n", schema_buf);
+  }
 
   FILE *in = fopen(dataset, "r");
-  if (!in) { perror("dataset"); return 1; }
+  if (!in) {
+    perror("dataset");
+    rime->destroy_session(sid);
+    rime->finalize();
+    if (iso.active) remove_dir_recursive(iso.root_dir);
+    return 1;
+  }
   FILE *out = out_path ? fopen(out_path, "w") : stdout;
-  if (!out) { perror("output"); fclose(in); return 1; }
+  if (!out) {
+    perror("output");
+    fclose(in);
+    rime->destroy_session(sid);
+    rime->finalize();
+    if (iso.active) remove_dir_recursive(iso.root_dir);
+    return 1;
+  }
 
-  char line[MAXLINE];
+  static char line[MAXLINE];
+  static JsonRow row;
   LatVec lat;
   latvec_init(&lat, 4096);
   LatVec case_lat;
@@ -440,22 +1130,64 @@ int main(int argc, char **argv) {
   int replay_paged = 0;
   int replay_unreachable = 0;
   int replay_norm_fixes = 0;
+  int replay_documents = 0;
+  int replay_clauses_with_preceding_context = 0;
+  int has_seen_doc = 0;
+  char current_doc_id[256] = "";
 
   while (fgets(line, sizeof(line), in)) {
-    char id[256] = "", raw[1024] = "", expected[2048] = "";
-    json_get_any_id(line, id, sizeof(id));
-    if (!id[0]) continue;
-    if (!json_get_string(line, "raw_code", raw, sizeof(raw))) continue;
-    json_get_string(line, "expected", expected, sizeof(expected));
+    if (!parse_jsonl_row(line, &row)) continue;
+    if (!row.id[0] || !row.has_raw_code) continue;
+    const char *id = row.id;
+    const char *raw = row.raw_code;
+    const char *expected = row.expected;
 
     int is_pure_cn = !contains_ascii_letter(expected);
     if (is_pure_cn) cn_target_total++;
 
     if (mode == MODE_REPLAY) {
+      char row_doc_key[256];
+      derive_doc_key(&row, row_doc_key, sizeof(row_doc_key));
+      if (!has_seen_doc) {
+        has_seen_doc = 1;
+        replay_documents = 1;
+        snprintf(current_doc_id, sizeof(current_doc_id), "%s", row_doc_key);
+      } else {
+        int is_new_doc = (row.has_new_doc && row.new_doc) ||
+                         (row_doc_key[0] != '\0' && strcmp(row_doc_key, current_doc_id) != 0);
+        if (is_new_doc) {
+          rime->destroy_session(sid);
+          rime->finalize();
+          sid = 0;
+          if (!replay_open_doc_session(rime, &iso, shared, schema, modules, &sid)) {
+            fprintf(stderr, "failed to reset replay session for doc: %s\n", row_doc_key);
+            break;
+          }
+          replay_documents++;
+          snprintf(current_doc_id, sizeof(current_doc_id), "%s", row_doc_key);
+        }
+      }
+      if (row.preceding_context[0] != '\0') {
+        replay_clauses_with_preceding_context++;
+      }
+
+      // Build target list: expected + deduplicated non-empty accept alternatives.
+      static char targets[MAX_TARGETS][MAX_TEXT_BUF];
+      static char targets_loose[MAX_TARGETS][MAX_TEXT_BUF];
+      int n_targets = 0;
+      snprintf(targets[n_targets], MAX_TEXT_BUF, "%s", expected);
+      loose_normalize(targets[n_targets], targets_loose[n_targets], MAX_TEXT_BUF);
+      n_targets++;
+      for (int a = 0; a < row.accept_count && n_targets < MAX_TARGETS; a++) {
+        if (!row.accept[a][0]) continue;
+        if (targets_match_exact(targets, n_targets, row.accept[a])) continue;
+        snprintf(targets[n_targets], MAX_TEXT_BUF, "%s", row.accept[a]);
+        loose_normalize(targets[n_targets], targets_loose[n_targets], MAX_TEXT_BUF);
+        n_targets++;
+      }
+
       size_t code_len = strlen(raw);
       size_t target_chars = utf8_codepoint_len(expected);
-      char exp_loose[MAX_TEXT_BUF];
-      loose_normalize(expected, exp_loose, sizeof(exp_loose));
 
       rime->clear_composition(sid);
       struct timespec t0, t1;
@@ -474,7 +1206,7 @@ int main(int argc, char **argv) {
       char locked[MAX_TEXT_BUF] = "";
       int max_steps = (int)code_len + 2;
 
-      char cands[MAX_REPLAY_CANDS][MAX_TEXT_BUF];
+      static char cands[MAX_REPLAY_CANDS][MAX_TEXT_BUF];
 
       while (steps < max_steps) {
         const char *cur_input = rime->get_input(sid);
@@ -483,17 +1215,23 @@ int main(int argc, char **argv) {
           committed = (steps > 0);
           break;
         }
-        size_t rem_len = estimate_remaining_code_len(cur_input, locked);
         RIME_STRUCT(RimeContext, before_ctx);
         char prev_preedit[MAX_TEXT_BUF] = "";
         int prev_sel_start = 0;
+        int has_before_ctx = 0;
+        size_t rem_len = 0;
         if (rime->get_context(sid, &before_ctx)) {
+          has_before_ctx = 1;
           if (before_ctx.composition.preedit) {
             snprintf(prev_preedit, sizeof(prev_preedit), "%s", before_ctx.composition.preedit);
           }
           prev_sel_start = before_ctx.composition.sel_start;
+          rem_len = compute_remaining_code_len(cur_input, &before_ctx.composition, 1, locked);
           rime->free_context(&before_ctx);
+        } else {
+          rem_len = compute_remaining_code_len(cur_input, NULL, 0, locked);
         }
+        (void)has_before_ctx;
 
         int ncands = collect_rime_candidates(rime, sid, cands, replay_top_k);
         if (steps == 0) {
@@ -502,7 +1240,7 @@ int main(int argc, char **argv) {
           } else {
             snprintf(initial_top1, sizeof(initial_top1), "%s", raw);
           }
-          initial_top1_exact = !strcmp(initial_top1, expected);
+          initial_top1_exact = targets_match_exact(targets, n_targets, initial_top1);
         }
 
         int chosen_idx = -1;
@@ -520,15 +1258,15 @@ int main(int argc, char **argv) {
           int loose_whole_idx = -1;
           char loose_whole_txt[MAX_TEXT_BUF] = "";
           int best_part_idx = -1;
-          size_t best_part_len = 0;
+          size_t best_part_consumed = 0;
           int best_part_loose = 0;
           char best_part_txt[MAX_TEXT_BUF] = "";
 
           for (int i = start; i < end; i++) {
             if (!cands[i][0]) continue;
             char trial[MAX_TEXT_BUF];
-            snprintf(trial, sizeof(trial), "%s%s", locked, cands[i]);
-            if (!strcmp(trial, expected)) {
+            join_with_pangu(locked, cands[i], trial, sizeof(trial));
+            if (targets_match_exact(targets, n_targets, trial)) {
               chosen_idx = i;
               chosen_page = p;
               chosen_loose = 0;
@@ -538,27 +1276,26 @@ int main(int argc, char **argv) {
             }
             char trial_loose[MAX_TEXT_BUF];
             loose_normalize(trial, trial_loose, sizeof(trial_loose));
-            if (exp_loose[0] && !strcmp(trial_loose, exp_loose)) {
+            if (trial_loose[0] && targets_match_exact(targets_loose, n_targets, trial_loose)) {
               if (loose_whole_idx < 0) {
                 loose_whole_idx = i;
                 snprintf(loose_whole_txt, sizeof(loose_whole_txt), "%s", trial);
               }
               continue;
             }
-            if (is_prefix_str(expected, trial)) {
-              size_t tlen = strlen(trial);
-              if (best_part_idx < 0 || best_part_loose || tlen > best_part_len) {
+            int is_exact_prefix = targets_match_prefix(targets, n_targets, trial);
+            int is_loose_prefix = !is_exact_prefix && trial_loose[0] &&
+                                  targets_match_prefix(targets_loose, n_targets, trial_loose);
+            if (is_exact_prefix || is_loose_prefix) {
+              int is_loose = !is_exact_prefix;
+              size_t consumed = estimate_consumed_code_len(cands[i]);
+              int better = (best_part_idx < 0) ||
+                           (consumed > best_part_consumed) ||
+                           (consumed == best_part_consumed && best_part_loose && !is_loose);
+              if (better) {
                 best_part_idx = i;
-                best_part_len = tlen;
-                best_part_loose = 0;
-                snprintf(best_part_txt, sizeof(best_part_txt), "%s", trial);
-              }
-            } else if (exp_loose[0] && is_prefix_str(exp_loose, trial_loose)) {
-              size_t tlen = strlen(trial_loose);
-              if (best_part_idx < 0 || (best_part_loose && tlen > best_part_len)) {
-                best_part_idx = i;
-                best_part_len = tlen;
-                best_part_loose = 1;
+                best_part_consumed = consumed;
+                best_part_loose = is_loose;
                 snprintf(best_part_txt, sizeof(best_part_txt), "%s", trial);
               }
             }
@@ -588,23 +1325,25 @@ int main(int argc, char **argv) {
           break;
         }
 
-        int idx_in_page = chosen_idx - chosen_page * page_size;
-        actions += chosen_page + ((chosen_page == 0 && idx_in_page == 0) ? 1 : 2);
-        if (chosen_loose) {
-          norm_fixes++;
-          actions += 1;
-        }
-        if (steps == 0) first_rank = chosen_idx;
-        if (chosen_page > max_page_used) max_page_used = chosen_page;
-        steps++;
-
+        // Apply candidate selection BEFORE charging step actions so selection failure
+        // or non-progress is never double-charged on top of the unreachable penalty.
         if (!rime->select_candidate(sid, (size_t)chosen_idx)) {
           actions += 2LL * (long long)rem_len + 1;
           break;
         }
 
+        int idx_in_page = chosen_idx - chosen_page * page_size;
+        long long step_actions = (long long)chosen_page +
+                                 ((chosen_page == 0 && idx_in_page == 0) ? 1LL : 2LL) +
+                                 (chosen_loose ? 1LL : 0LL);
+
         RIME_STRUCT(RimeCommit, commit);
         if (rime->get_commit(sid, &commit)) {
+          actions += step_actions;
+          if (chosen_loose) norm_fixes++;
+          if (steps == 0) first_rank = chosen_idx;
+          if (chosen_page > max_page_used) max_page_used = chosen_page;
+          steps++;
           committed = 1;
           if (commit.text) snprintf(locked, sizeof(locked), "%s", commit.text);
           rime->free_commit(&commit);
@@ -624,8 +1363,13 @@ int main(int argc, char **argv) {
           next_sel_start = after_ctx.composition.sel_start;
           rime->free_context(&after_ctx);
         }
-        snprintf(locked, sizeof(locked), "%s", chosen_text);
         if (chosen_whole && next_len == 0) {
+          actions += step_actions;
+          if (chosen_loose) norm_fixes++;
+          if (steps == 0) first_rank = chosen_idx;
+          if (chosen_page > max_page_used) max_page_used = chosen_page;
+          steps++;
+          snprintf(locked, sizeof(locked), "%s", chosen_text);
           committed = 1;
           break;
         }
@@ -636,11 +1380,24 @@ int main(int argc, char **argv) {
           actions += 2LL * (long long)rem_len + 1;
           break;
         }
+        actions += step_actions;
+        if (chosen_loose) norm_fixes++;
+        if (steps == 0) first_rank = chosen_idx;
+        if (chosen_page > max_page_used) max_page_used = chosen_page;
+        steps++;
+        snprintf(locked, sizeof(locked), "%s", chosen_text);
       }
 
       if (!committed && steps >= max_steps) {
         const char *cur_input = rime->get_input(sid);
-        size_t rem_est = estimate_remaining_code_len(cur_input, locked);
+        RIME_STRUCT(RimeContext, end_ctx);
+        size_t rem_est = 0;
+        if (rime->get_context(sid, &end_ctx)) {
+          rem_est = compute_remaining_code_len(cur_input, &end_ctx.composition, 1, locked);
+          rime->free_context(&end_ctx);
+        } else {
+          rem_est = compute_remaining_code_len(cur_input, NULL, 0, locked);
+        }
         long long rem = rem_est > 0 ? (long long)rem_est : 1;
         actions += 2LL * rem + 1;
       }
@@ -1041,6 +1798,7 @@ int main(int argc, char **argv) {
     fprintf(sf, "  \"cn_hijack_fpr\": %.6f,\n", cn_fpr);
     if (mode == MODE_REPLAY) {
       double os_top1_rate = total ? (double)replay_one_shot_top1 / (double)total : 0.0;
+      fprintf(sf, "  \"documents\": %d,\n", replay_documents);
       fprintf(sf, "  \"target_chars\": %zu,\n", total_target_chars);
       fprintf(sf, "  \"extra_actions\": %lld,\n", total_extra_actions);
       fprintf(sf, "  \"ea_per_100c\": %.6f,\n", ea_per_100c);
@@ -1051,6 +1809,9 @@ int main(int argc, char **argv) {
       fprintf(sf, "  \"normalization_fixes\": %d,\n", replay_norm_fixes);
       fprintf(sf, "  \"policy_page_size\": %d,\n", page_size);
       fprintf(sf, "  \"policy_max_pages\": %d,\n", max_pages);
+      fprintf(sf, "  \"user_dict_isolated_per_doc\": true,\n");
+      fprintf(sf, "  \"clauses_with_preceding_context\": %d,\n", replay_clauses_with_preceding_context);
+      fprintf(sf, "  \"preceding_context_supported\": false,\n");
       fprintf(sf, "  \"outcome_counts\": {\"one_shot_top1\": %d, \"one_shot_first_page\": %d, \"prefix_steps\": %d, \"paged\": %d, \"unreachable\": %d},\n",
               replay_one_shot_top1, replay_one_shot_first_page, replay_prefix_steps, replay_paged, replay_unreachable);
     } else if (mode == MODE_STREAMING) {
@@ -1080,7 +1841,8 @@ int main(int argc, char **argv) {
 
   latvec_free(&lat);
   latvec_free(&case_lat);
-  rime->destroy_session(sid);
+  if (sid) rime->destroy_session(sid);
   rime->finalize();
+  if (iso.active) remove_dir_recursive(iso.root_dir);
   return 0;
 }
