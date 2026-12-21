@@ -174,7 +174,7 @@ ml/build/rime_eval \
 
 # 3. 使用 Release 版 mixed-bench 运行同数据集
 macos/.build/release/mixed-bench \
-  --mode static \
+  --mode replay \
   --strict-assets \
   --lexicon-bin "$HOME/Library/Application Support/MixedInput/lexicon.bin" \
   --models-dir "$HOME/Library/Application Support/MixedInput/models/neural" \
@@ -184,4 +184,4 @@ macos/.build/release/mixed-bench \
   --summary-json /tmp/rime-bench/out/mixed_noctx_sealed_ood_cn_sum.json
 ```
 
-> 相关入口：[ml/tools/rime_eval.c](../ml/tools/rime_eval.c) · [ml/src/mixed_ml/external_cs_eval.py](../ml/src/mixed_ml/external_cs_eval.py) · 统一评测套件 [scripts/eval_suite.py](../scripts/eval_suite.py)
+> 相关入口：[ml/tools/rime_eval.c](../ml/tools/rime_eval.c) · [ml/src/mixed_ml/external_cs_eval.py](../ml/src/mixed_ml/external_cs_eval.py) · 统一评测入口 [scripts/eval.py](../scripts/eval.py)

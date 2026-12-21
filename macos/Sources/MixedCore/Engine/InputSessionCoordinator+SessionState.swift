@@ -170,6 +170,10 @@ extension InputSessionHost {
             if !chosen.isEmoji && !isFallbackPanel && !skippedTopTexts.isEmpty {
                 state.pendingPartialSkippedFeedback[feedbackKey(rawCode: stepRawCode, text: chosen.text)] = skippedTopTexts
             }
+            if !isFallbackPanel {
+                let ctx = state.sessionBaseContext ?? fallbackContext ?? TypingContext()
+                usageDailyLogger?.recordPrefixCommit(context: ctx)
+            }
             return .refreshCandidates(fallbackContext: fallbackContext)
         case .committed(let result):
             finalizeCommitResultLocked(
@@ -180,6 +184,8 @@ extension InputSessionHost {
                 finalStepSkipped: skippedTopTexts,
                 finalStepRawCode: stepRawCode,
                 finalStepText: chosen.text,
+                selectedRank1Based: index + 1,
+                isFallbackOnly: isFallbackPanel,
                 builder: &builder
             )
             state.latestDecodeSequence = sequence
@@ -228,6 +234,20 @@ extension InputSessionHost {
         let stepRawCode = state.session.remainingRawCode.lowercased()
         let stepText = usedHighlighted ? (highlighted?.text ?? "") : (fullSpanFallback?.text ?? "")
 
+        let selectedRank1Based: Int?
+        if usedHighlighted {
+            selectedRank1Based = state.normalPanel.selectedIndex + 1
+        } else if let target = fullSpanFallback {
+            let searchList = isViewingPrefixOnly ? (fullSpanOverride ?? []) : state.normalPanel.candidates
+            if let idx = searchList.firstIndex(where: { $0.text == target.text && $0.consumedCodeLength == target.consumedCodeLength }) {
+                selectedRank1Based = idx + 1
+            } else {
+                selectedRank1Based = 1
+            }
+        } else {
+            selectedRank1Based = nil
+        }
+
         let result = state.session.commitAll(
             highlighted: highlighted,
             fullSpanFallback: fullSpanFallback,
@@ -242,6 +262,8 @@ extension InputSessionHost {
             finalStepSkipped: skippedTopTexts,
             finalStepRawCode: stepRawCode,
             finalStepText: stepText,
+            selectedRank1Based: selectedRank1Based,
+            isFallbackOnly: isFallbackPanel,
             shouldPrewarm: shouldPrewarm,
             builder: &builder
         )
@@ -260,6 +282,8 @@ extension InputSessionHost {
         finalStepSkipped: [String] = [],
         finalStepRawCode: String = "",
         finalStepText: String = "",
+        selectedRank1Based: Int? = nil,
+        isFallbackOnly: Bool = false,
         shouldPrewarm: Bool = true,
         builder: inout ResponseBuilder
     ) -> String {
@@ -275,6 +299,21 @@ extension InputSessionHost {
         onCommittedWorkspaceText(finalOutput)
         if shouldPrewarm {
             engineProvider()?.prewarmContext(ctx.appendingPrecedingText(finalOutput).precedingText)
+        }
+
+        let nowTs = nowProvider()
+        if let selectedRank1Based, !result.text.isEmpty {
+            usageDailyLogger?.recordCommit(
+                context: ctx,
+                committedChars: result.text.count,
+                selectedRank1Based: selectedRank1Based,
+                isFallbackOnly: isFallbackOnly
+            )
+            if !isFallbackOnly {
+                state.lastCommittedForTelemetry = (timestamp: nowTs, context: ctx, backspaceRecorded: false)
+            } else {
+                state.lastCommittedForTelemetry = nil
+            }
         }
 
         if recordLearning && !result.learnedSelections.isEmpty {
@@ -304,7 +343,6 @@ extension InputSessionHost {
                 )
             }
 
-            let nowTs = nowProvider()
             state.lastLearnedCommit = LearnedCommitState(
                 records: feedbackRecords,
                 precedingText: ctx.precedingText,
@@ -385,6 +423,19 @@ extension InputSessionHost {
         }
     }
 
+    func handlePostCommitBackspaceTelemetryLocked(state: inout SessionState) {
+        guard var last = state.lastCommittedForTelemetry else { return }
+        let now = nowProvider()
+        guard now - last.timestamp <= UsageDailyLogger.postCommitBackspaceWindowSeconds else {
+            state.lastCommittedForTelemetry = nil
+            return
+        }
+        guard !last.backspaceRecorded else { return }
+        last.backspaceRecorded = true
+        state.lastCommittedForTelemetry = last
+        usageDailyLogger?.recordPostCommitBackspace(context: last.context)
+    }
+
     func forgetHighlightedCandidateLocked(
         state: inout SessionState,
         fallbackContext: TypingContext?
@@ -394,9 +445,10 @@ extension InputSessionHost {
         if chosen.isEmoji { return false }
         let consumedLen = min(max(chosen.consumedCodeLength, 1), state.session.remainingRawCode.count)
         let rawSlice = String(state.session.remainingRawCode.prefix(consumedLen))
+        let lockedPrefix = state.session.lockedText(formatter: currentFormatterLocked())
+        let ctx = (state.sessionBaseContext ?? fallbackContext ?? TypingContext()).appendingPrecedingText(lockedPrefix)
+        usageDailyLogger?.recordForget(context: ctx)
         if settings.enableFrictionLogging {
-            let lockedPrefix = state.session.lockedText(formatter: currentFormatterLocked())
-            let ctx = (state.sessionBaseContext ?? fallbackContext ?? TypingContext()).appendingPrecedingText(lockedPrefix)
             frictionLogger?.log(
                 type: .forgetCandidate,
                 context: ctx,
@@ -430,9 +482,19 @@ extension InputSessionHost {
         before index: Int,
         consumedCodeLength: Int
     ) -> [String] {
+        Self.skippedSameSpanTexts(in: panel.candidates, before: index, consumedCodeLength: consumedCodeLength)
+    }
+
+    /// Up to 2 non-emoji candidates ranked above `index` that cover the same code span; recorded as
+    /// negative feedback when the user picks a lower-ranked candidate. Shared with `ConservativeUserSimulator`.
+    static func skippedSameSpanTexts(
+        in candidates: [Candidate],
+        before index: Int,
+        consumedCodeLength: Int
+    ) -> [String] {
         guard index > 0 else { return [] }
         return Array(
-            panel.candidates.prefix(index)
+            candidates.prefix(index)
                 .filter { !$0.isEmoji && $0.consumedCodeLength == consumedCodeLength }
                 .prefix(2)
                 .map(\.text)

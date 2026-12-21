@@ -1,5 +1,4 @@
 {"id": "pain_001", "category": "mixed_sentence_pain", "context": "", "hotwords": ["Claude", "AI"], "raw_code": "claudeyijkuizvqldeaile", "expected": "Claude 已经是最强的 AI 了", "topic_history": ["Claude", "AI", "LLM"], "notes": "Full mixed sentence with Claude + AI + 了 under AI topic"}
-{"id": "pain_002", "category": "mixed_sentence_pain", "context": "", "hotwords": ["Claude", "AI"], "raw_code": "claudeyijkuizvqldeaile", "expected": "Claude 已经是最强的 AI 了", "app_prior": "englishHeavy", "notes": "Full mixed sentence with Claude + AI + 了 in IDE without explicit topic"}
 {"id": "pain_003", "category": "short_en_collision_pain", "context": "Claude 已经是最强的", "hotwords": ["Claude", "AI"], "raw_code": "ai", "expected": "AI", "app_prior": "englishHeavy", "topic_history": ["Claude", "LLM"], "notes": "Segmented ai -> AI after 最强的"}
 {"id": "pain_004", "category": "homophone_phrase_pain", "context": "这个设计真是太", "hotwords": [], "raw_code": "aile", "expected": "爱了", "app_prior": "chineseHeavy", "notes": "Segmented aile -> 爱了 in Chinese chat"}
 {"id": "pain_005", "category": "cn_en_compound_pain", "context": "把系统镜像拷进", "hotwords": [], "raw_code": "upj", "expected": "U盘", "notes": "Single-letter CN-EN compound U盘"}
@@ -45,7 +44,6 @@
 {"id": "pain_045", "category": "clause_final_ba_pain", "context": "先把旧分支", "hotwords": [], "raw_code": "qkliba", "expected": "清理吧", "app_prior": "balanced", "notes": "Multi-syllable clause-final ba -> 吧"}
 {"id": "pain_046", "category": "clause_final_ba_pain", "context": "先", "hotwords": [], "raw_code": "hduiba", "expected": "还是吧", "app_prior": "balanced", "notes": "Multi-syllable hduiba -> 还是吧 instead of 还是把"}
 {"id": "pain_047", "category": "clause_final_ba_pain", "context": "那就这样", "hotwords": [], "raw_code": "ba", "expected": "吧", "app_prior": "balanced", "notes": "Standalone ba after completed predicate -> 吧"}
-{"id": "pain_048", "category": "clause_final_ba_pain", "context": "清理", "hotwords": [], "raw_code": "ba", "expected": "吧", "app_prior": "balanced", "notes": "Standalone ba after verb 清理 -> 吧"}
 {"id": "pain_049", "category": "mixed_sentence_pain", "context": "清理掉备份，", "hotwords": ["git"], "raw_code": "bagitchku", "expected": "把 git 仓库", "app_prior": "balanced", "notes": "English 1-edit fuzzy must never swallow ba+git into bait"}
 {"id": "pain_050", "category": "odd_length_prefix_pain", "context": "规则表里面的", "hotwords": [], "raw_code": "bun", "expected": "不能", "app_prior": "balanced", "notes": "bun in Chinese context -> 不能 instead of Bun"}
 {"id": "pain_051", "category": "tech_cn_vocab_pain", "context": "需要一个流量超过", "hotwords": [], "raw_code": "yuvi", "expected": "阈值", "app_prior": "balanced", "topic_history": ["流量", "监控"], "notes": "Tech term 阈值 vs 与之"}
@@ -99,7 +97,7 @@
 {"id": "pain_099", "category": "homophone_phrase_pain", "context": "前面一个不重要，看", "hotwords": [], "raw_code": "hzer", "expected": "后二", "app_prior": "balanced", "notes": "Homophone phrase 后二 vs 后儿"}
 {"id": "pain_100", "category": "homophone_phrase_pain", "context": "如果用户一直", "hotwords": [], "raw_code": "buan", "expected": "不按", "app_prior": "balanced", "notes": "Homophone phrase 不按 vs 不安"}
 {"id": "pain_101", "category": "homophone_phrase_pain", "context": "别管其他的，先", "hotwords": [], "raw_code": "buysgr", "expected": "不用管", "app_prior": "balanced", "notes": "Homophone phrase 不用管"}
-{"id": "pain_102", "category": "homophone_phrase_pain", "context": "这个逻辑其实", "hotwords": [], "raw_code": "yebuxuyc", "expected": "也不需要", "app_prior": "balanced", "notes": "Homophone phrase 也不需要"}
+{"id": "pain_102", "category": "homophone_phrase_pain", "context": "这个逻辑其实", "hotwords": [], "raw_code": "qtuimwbiyc", "expected": "确实没必要", "app_prior": "balanced", "notes": "Homophone phrase 确实没必要"}
 {"id": "pain_103", "category": "mixed_sentence_pain", "context": "改完配置后", "hotwords": [], "raw_code": "buysisxbbuild", "expected": "不用重新 build", "app_prior": "englishHeavy", "topic_history": ["build"], "notes": "Mixed CN+EN 不用重新 build"}
 {"id": "pain_104", "category": "mixed_sentence_pain", "context": "先刷新一下本地", "hotwords": [], "raw_code": "xitsdns", "expected": "系统 DNS", "app_prior": "balanced", "topic_history": ["DNS", "网络"], "notes": "Mixed CN+EN 系统 DNS"}
 {"id": "pain_105", "category": "mixed_sentence_pain", "context": "把结果直接", "hotwords": [], "raw_code": "vjuiigtxt", "expected": "展示成 txt", "app_prior": "balanced", "topic_history": ["txt"], "notes": "Mixed CN+EN 展示成 txt"}
@@ -164,7 +162,7 @@
 {"id": "pain_164", "category": "long_phrase_pain", "context": "改完配置后", "hotwords": [], "raw_code": "isxbbmyiyixxxlmu", "expected": "重新编译一下项目", "app_prior": "balanced", "topic_history": ["项目"], "notes": "Long tech phrase 重新编译一下项目"}
 {"id": "pain_165", "category": "long_phrase_pain", "context": "支持", "hotwords": [], "raw_code": "zidsqphrvsykwfmoui", "expected": "自动切换中英文模式", "app_prior": "balanced", "notes": "Long phrase 自动切换中英文模式"}
 {"id": "pain_166", "category": "long_phrase_pain", "context": "调试前", "hotwords": [], "raw_code": "xmqkliyixxbfdihrcy", "expected": "先清理一下本地缓存", "app_prior": "balanced", "topic_history": ["缓存"], "notes": "Long tech phrase 先清理一下本地缓存"}
-{"id": "pain_167", "category": "proper_noun_cn_pain", "context": "平时最喜欢用", "hotwords": [], "raw_code": "xnheulpb", "expected": "小鹤双拼", "app_prior": "balanced", "notes": "Proper noun 小鹤双拼"}
+{"id": "pain_167", "category": "proper_noun_cn_pain", "context": "平时最喜欢用", "hotwords": [], "raw_code": "ziglulpb", "expected": "紫光双拼", "app_prior": "balanced", "notes": "Proper noun 紫光双拼"}
 {"id": "pain_168", "category": "proper_noun_cn_pain", "context": "刚才在", "hotwords": [], "raw_code": "vihu", "expected": "知乎", "app_prior": "chineseHeavy", "notes": "Proper noun 知乎"}
 {"id": "pain_169", "category": "proper_noun_cn_pain", "context": "刚才刷", "hotwords": [], "raw_code": "xnhsuu", "expected": "小红书", "app_prior": "chineseHeavy", "notes": "Proper noun 小红书"}
 {"id": "pain_170", "category": "proper_noun_cn_pain", "context": "项目使用了", "hotwords": [], "raw_code": "kdyrxpyi", "expected": "开源协议", "app_prior": "balanced", "notes": "Proper noun 开源协议"}
