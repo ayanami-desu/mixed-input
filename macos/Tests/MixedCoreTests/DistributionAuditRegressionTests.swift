@@ -368,12 +368,13 @@ final class DistributionAuditRegressionTests: XCTestCase {
             modelsRoot: modelsRoot
         ))
 
-        // Full streaming download controller via file:// URL + auto .sha256 verification
+        // Full streaming download controller via explicit file:// opt-in + auto .sha256 sidecar verification
         let doneSem = DispatchSemaphore(value: 0)
         let holder = LockedBox<ModelInstallStage>(.idle)
         let controller = NeuralModelDownloadController()
         controller.start(
             urlString: archiveURL.absoluteString,
+            allowLocalFileURL: true,
             modelsRoot: modelsRoot,
             reloadLiveEngine: false
         ) { stage in
@@ -405,4 +406,195 @@ final class DistributionAuditRegressionTests: XCTestCase {
         XCTAssertTrue(fm.fileExists(atPath: modelsRoot.appendingPathComponent(dest).appendingPathComponent(NeuralModelInstaller.managedMarkerFileName).path))
     }
     #endif
+
+    // MARK: - 10. HTTPS Enforcement, Redirect Blocking, and Manifest Integrity Hardening
+
+    func testNeuralModelDownloadControllerRejectsInsecureURLSchemesAndRedirects() throws {
+        // http:// must be rejected
+        XCTAssertThrowsError(try NeuralModelInstaller.validateDownloadURL(
+            "http://example.com/mixedinput-neural-models.tar.gz"
+        )) { error in
+            XCTAssertEqual(
+                error as? NeuralModelInstallerError,
+                .insecureDownloadURL("http://example.com/mixedinput-neural-models.tar.gz")
+            )
+        }
+
+        // file:// must be rejected by default without explicit opt-in
+        XCTAssertThrowsError(try NeuralModelInstaller.validateDownloadURL(
+            "file:///tmp/mixedinput-neural-models.tar.gz"
+        )) { error in
+            XCTAssertEqual(
+                error as? NeuralModelInstallerError,
+                .insecureDownloadURL("file:///tmp/mixedinput-neural-models.tar.gz")
+            )
+        }
+
+        // file:// succeeds only when allowLocalFileURL is true
+        let localURL = try NeuralModelInstaller.validateDownloadURL(
+            "file:///tmp/mixedinput-neural-models.tar.gz",
+            allowLocalFileURL: true
+        )
+        XCTAssertTrue(localURL.isFileURL)
+
+        // https:// succeeds
+        let httpsURL = try NeuralModelInstaller.validateDownloadURL(
+            "https://github.com/ayanami-desu/mixed-input/releases/download/models-latest/mixedinput-neural-models.tar.gz"
+        )
+        XCTAssertEqual(httpsURL.scheme, "https")
+
+        // NeuralModelDownloadController.start fails immediately on http://
+        let httpStage = LockedBox<ModelInstallStage>(.idle)
+        let controller = NeuralModelDownloadController()
+        controller.start(
+            urlString: "http://example.com/mixedinput-neural-models.tar.gz",
+            reloadLiveEngine: false
+        ) { stage in
+            httpStage.value = stage
+        }
+        if case .failed(let msg) = httpStage.value {
+            XCTAssertTrue(msg.contains("HTTPS"))
+        } else {
+            XCTFail("Expected .failed for http:// URL, got \(httpStage.value)")
+        }
+
+        // Redirect handler blocks HTTPS-to-HTTP downgrade and permits HTTPS-to-HTTPS
+        let httpRedirectReq = URLRequest(url: URL(string: "http://mirror.example.com/model.tar.gz")!)
+        let httpsRedirectReq = URLRequest(url: URL(string: "https://mirror.example.com/model.tar.gz")!)
+        XCTAssertFalse(NeuralModelDownloadController.isAllowedRedirectRequest(httpRedirectReq))
+        XCTAssertTrue(NeuralModelDownloadController.isAllowedRedirectRequest(httpsRedirectReq))
+
+        let dummyTask = URLSession.shared.downloadTask(with: httpsURL)
+        let redirectResp = try XCTUnwrap(HTTPURLResponse(
+            url: httpsURL,
+            statusCode: 302,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Location": "http://mirror.example.com/model.tar.gz"]
+        ))
+        let downgradeResult = LockedBox<URLRequest?>(httpRedirectReq)
+        controller.urlSession(
+            URLSession.shared,
+            task: dummyTask,
+            willPerformHTTPRedirection: redirectResp,
+            newRequest: httpRedirectReq
+        ) { allowed in
+            downgradeResult.value = allowed
+        }
+        XCTAssertNil(downgradeResult.value, "HTTPS-to-HTTP redirect must be blocked")
+
+        let upgradeResult = LockedBox<URLRequest?>(nil)
+        controller.urlSession(
+            URLSession.shared,
+            task: dummyTask,
+            willPerformHTTPRedirection: redirectResp,
+            newRequest: httpsRedirectReq
+        ) { allowed in
+            upgradeResult.value = allowed
+        }
+        XCTAssertEqual(upgradeResult.value?.url, httpsRedirectReq.url)
+        dummyTask.cancel()
+    }
+
+    func testModelAssetManifestHardeningRejectsEmptyInvalidTraversalAndMissingStrictMode() throws {
+        let fm = FileManager.default
+        let tmpDir = try makeTempDir("mixed-manifest-hardening")
+
+        // 1. Missing manifest must NOT be healthy in strict mode
+        let missingStatus = ModelAssetManifest.loadAndVerify(in: tmpDir)
+        XCTAssertEqual(missingStatus, .missing)
+        XCTAssertFalse(missingStatus.isHealthyForStrictMode)
+
+        // Create a valid decoder.mlmodelc and tracked asset file
+        let decDir = tmpDir.appendingPathComponent("decoder.mlmodelc", isDirectory: true)
+        try fm.createDirectory(at: decDir, withIntermediateDirectories: true)
+        try Data("dec".utf8).write(to: decDir.appendingPathComponent("model.mil"))
+        let vocabURL = tmpDir.appendingPathComponent("decoder_vocab.json")
+        try Data("{}".utf8).write(to: vocabURL)
+        let decHash = try XCTUnwrap(ModelAssetManifest.sha256Hex(ofDirectory: decDir))
+        let vocabHash = try XCTUnwrap(ModelAssetManifest.sha256Hex(of: vocabURL))
+
+        // 2. Empty checksums map must fail
+        let emptyManifest = ModelAssetManifest(decoderVersion: "v1", rescorerVersion: "v1", checksums: [:])
+        let emptyIssues = emptyManifest.verifyAssets(in: tmpDir)
+        XCTAssertFalse(emptyIssues.isEmpty)
+        XCTAssertTrue(emptyIssues.contains(where: { $0.contains("empty") }))
+
+        // 3. Empty digest value must fail (not silently skipped)
+        let emptyDigestManifest = ModelAssetManifest(
+            decoderVersion: "v1",
+            rescorerVersion: "v1",
+            checksums: [
+                "decoder.mlmodelc": "",
+                "decoder_vocab.json": vocabHash,
+            ]
+        )
+        let emptyDigestIssues = emptyDigestManifest.verifyAssets(in: tmpDir)
+        XCTAssertTrue(emptyDigestIssues.contains(where: { $0.contains("decoder.mlmodelc") && $0.contains("invalid") }))
+
+        // 4. Non-64-hex digest value must fail
+        let badHexManifest = ModelAssetManifest(
+            decoderVersion: "v1",
+            rescorerVersion: "v1",
+            checksums: [
+                "decoder.mlmodelc": String(repeating: "z", count: 64),
+                "decoder_vocab.json": vocabHash,
+            ]
+        )
+        let badHexIssues = badHexManifest.verifyAssets(in: tmpDir)
+        XCTAssertTrue(badHexIssues.contains(where: { $0.contains("decoder.mlmodelc") && $0.contains("invalid") }))
+
+        // 5. Missing decoder.mlmodelc entry must fail
+        let missingDecoderManifest = ModelAssetManifest(
+            decoderVersion: "v1",
+            rescorerVersion: "v1",
+            checksums: ["decoder_vocab.json": vocabHash]
+        )
+        let missingDecoderIssues = missingDecoderManifest.verifyAssets(in: tmpDir)
+        XCTAssertTrue(missingDecoderIssues.contains(where: { $0.contains("decoder.mlmodelc") }))
+
+        // 6. Present tracked asset omitted from checksums must fail
+        let missingTrackedManifest = ModelAssetManifest(
+            decoderVersion: "v1",
+            rescorerVersion: "v1",
+            checksums: ["decoder.mlmodelc": decHash]
+        )
+        let missingTrackedIssues = missingTrackedManifest.verifyAssets(in: tmpDir)
+        XCTAssertTrue(missingTrackedIssues.contains(where: { $0.contains("decoder_vocab.json") }))
+
+        // 7. Path traversal and leading-slash keys must fail
+        let outsideFile = tmpDir.deletingLastPathComponent().appendingPathComponent("outside-\(UUID().uuidString).txt")
+        try Data("secret".utf8).write(to: outsideFile)
+        defer { try? fm.removeItem(at: outsideFile) }
+        let outsideHash = try XCTUnwrap(ModelAssetManifest.sha256Hex(of: outsideFile))
+
+        let traversalManifest = ModelAssetManifest(
+            decoderVersion: "v1",
+            rescorerVersion: "v1",
+            checksums: [
+                "decoder.mlmodelc": decHash,
+                "decoder_vocab.json": vocabHash,
+                "../\(outsideFile.lastPathComponent)": outsideHash,
+                "/etc/hosts": String(repeating: "a", count: 64),
+                "sub/../../\(outsideFile.lastPathComponent)": outsideHash,
+            ]
+        )
+        let traversalIssues = traversalManifest.verifyAssets(in: tmpDir)
+        XCTAssertTrue(traversalIssues.contains(where: { $0.contains("../") && $0.contains("invalid path") }))
+        XCTAssertTrue(traversalIssues.contains(where: { $0.contains("/etc/hosts") && $0.contains("invalid path") }))
+        XCTAssertTrue(traversalIssues.contains(where: { $0.contains("sub/../../") && $0.contains("invalid path") }))
+
+        // 8. Complete, well-formed manifest passes cleanly
+        let validManifest = ModelAssetManifest(
+            decoderVersion: "v1",
+            rescorerVersion: "v1",
+            checksums: [
+                "decoder.mlmodelc": decHash,
+                "decoder_vocab.json": vocabHash,
+            ]
+        )
+        try JSONEncoder().encode(validManifest).write(to: tmpDir.appendingPathComponent(ModelAssetManifest.fileName))
+        let verifiedStatus = ModelAssetManifest.loadAndVerify(in: tmpDir)
+        XCTAssertEqual(verifiedStatus, .verified(validManifest))
+        XCTAssertTrue(verifiedStatus.isHealthyForStrictMode)
+    }
 }
