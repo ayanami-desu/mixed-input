@@ -290,6 +290,9 @@ public final class LexiconFallbackDecoder: @unchecked Sendable {
         }
 
         // Zone 3: Alternative dictionary & leading English prefixes.
+        let remaining = limit - out.count
+        guard remaining > 0 else { return out }
+
         var altPrefixes: [Candidate] = []
         @inline(__always)
         func appendAlt(text: String, score: Double, slice: String, consumed: Int, isEnglish: Bool, isProperNoun: Bool = false) {
@@ -327,12 +330,23 @@ public final class LexiconFallbackDecoder: @unchecked Sendable {
             }
         }
         if let overlay = lexicon?.englishOverlaySnapshot(), overlay.hasEntries {
+            var overlayHits: [(elen: Int, entry: LexiconEntry)] = []
             lowerBytes.withUnsafeBufferPointer { buf in
-                for elen in stride(from: maxEnLen, through: 2, by: -1) {
-                    for entry in overlay.lookupExact(lowerBytes: buf, start: 0, end: elen).prefix(1) {
-                        appendAlt(text: entry.text, score: entry.score, slice: String(rawCode.prefix(elen)), consumed: elen, isEnglish: entry.isEnglish, isProperNoun: entry.isProperNoun)
+                overlay.stepTrie(bytes: buf, startingAt: 0, maxLength: maxEnLen, minLength: 2) { elen, entries in
+                    if let first = entries.first {
+                        overlayHits.append((elen, first))
                     }
                 }
+            }
+            for hit in overlayHits.reversed() {
+                appendAlt(
+                    text: hit.entry.text,
+                    score: hit.entry.score,
+                    slice: String(rawCode.prefix(hit.elen)),
+                    consumed: hit.elen,
+                    isEnglish: hit.entry.isEnglish,
+                    isProperNoun: hit.entry.isProperNoun
+                )
             }
         }
 
@@ -348,10 +362,7 @@ public final class LexiconFallbackDecoder: @unchecked Sendable {
             }
         }
 
-        let remaining = limit - out.count
-        if remaining > 0 {
-            out.append(contentsOf: altPrefixes.prefix(remaining))
-        }
+        out.append(contentsOf: altPrefixes.prefix(remaining))
         return out
     }
 }

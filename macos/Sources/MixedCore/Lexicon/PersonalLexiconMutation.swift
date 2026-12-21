@@ -122,8 +122,9 @@ public enum PersonalLexiconMutation {
             return nil
         }
         defer { sqlite3_close(handle) }
-        // Set busy_timeout before journal_mode so WAL verification respects the 2s contention budget.
-        sqlite3_exec(handle, "PRAGMA busy_timeout = 2000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;", nil, nil, nil)
+        // Respect the 2s contention budget without issuing redundant `PRAGMA journal_mode = WAL`,
+        // which acquires an exclusive lock against the live `MixedInputEngine.xpc` connection.
+        sqlite3_exec(handle, "PRAGMA busy_timeout = 2000; PRAGMA synchronous = NORMAL;", nil, nil, nil)
         return body(handle)
     }
 }

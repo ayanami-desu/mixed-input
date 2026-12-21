@@ -143,10 +143,16 @@ final class PersonalLexiconServiceTests: XCTestCase {
         let dbURL = dir.appendingPathComponent("user.sqlite")
         let service = PersonalLexiconService(databaseURL: dbURL)
 
-        // Before the DB file exists, service safely returns empty results.
+        // Before the DB file exists, service safely returns empty results and reports mutation failure.
         let initialDashboard = await service.fetchDashboard(pageSize: 20)
         XCTAssertEqual(initialDashboard.summary, .empty)
         XCTAssertTrue(initialDashboard.page.items.isEmpty)
+        let missingDelete = await service.deleteEntryAndReloadDashboard(rawCode: "uixm", text: "实现", pageSize: 20)
+        XCTAssertFalse(missingDelete.succeeded)
+        XCTAssertEqual(missingDelete.dashboard.summary, .empty)
+        let missingClear = await service.clearAllAndReloadDashboard(pageSize: 20)
+        XCTAssertFalse(missingClear.succeeded)
+        XCTAssertEqual(missingClear.dashboard.summary, .empty)
 
         // Create and seed the database; service opens and reuses a read-only handle automatically.
         seedIdenticalPersonalMemory(at: dbURL)
@@ -184,21 +190,28 @@ final class PersonalLexiconServiceTests: XCTestCase {
             text: "实现",
             pageSize: 20
         )
-        XCTAssertEqual(afterDelete.summary.totalWordCount, expectedSummary.totalWordCount - 1)
-        XCTAssertFalse(afterDelete.page.items.contains { $0.rawCode == "uixm" && $0.text == "实现" })
+        XCTAssertTrue(afterDelete.succeeded)
+        XCTAssertEqual(afterDelete.dashboard.summary.totalWordCount, expectedSummary.totalWordCount - 1)
+        XCTAssertFalse(afterDelete.dashboard.page.items.contains { $0.rawCode == "uixm" && $0.text == "实现" })
 
         // Clear all + reload must immediately reflect empty state.
         let afterClear = await service.clearAllAndReloadDashboard(pageSize: 20)
-        XCTAssertEqual(afterClear.summary, .empty)
-        XCTAssertTrue(afterClear.page.items.isEmpty)
+        XCTAssertTrue(afterClear.succeeded)
+        XCTAssertEqual(afterClear.dashboard.summary, .empty)
+        XCTAssertTrue(afterClear.dashboard.page.items.isEmpty)
 
         // Replacing the underlying file on disk (new inode) must trigger automatic reopen.
+        // Checkpoint WAL into the main DB file before moving it standalone because macOS libsqlite3
+        // persists `-wal` sidecars across close by default.
         let replacementURL = dir.appendingPathComponent("replacement.sqlite")
         seedIdenticalPersonalMemory(at: replacementURL)
+        checkpointWAL(at: replacementURL)
         try FileManager.default.removeItem(at: dbURL)
         try? FileManager.default.removeItem(atPath: dbURL.path + "-wal")
         try? FileManager.default.removeItem(atPath: dbURL.path + "-shm")
         try FileManager.default.moveItem(at: replacementURL, to: dbURL)
+        try? FileManager.default.removeItem(atPath: replacementURL.path + "-wal")
+        try? FileManager.default.removeItem(atPath: replacementURL.path + "-shm")
 
         let afterReplace = await service.fetchSummary(topLimit: 10)
         XCTAssertEqual(afterReplace.totalWordCount, expectedSummary.totalWordCount)
@@ -362,12 +375,13 @@ final class PersonalLexiconServiceTests: XCTestCase {
                     let page = await service.fetchPage(query: i % 2 == 0 ? "词" : "", pageIndex: 0, pageSize: 25)
                     XCTAssertGreaterThanOrEqual(page.totalItems, 0)
                     if i < 20 {
-                        let dash = await service.deleteEntryAndReloadDashboard(
+                        let result = await service.deleteEntryAndReloadDashboard(
                             rawCode: "seed\(i)",
                             text: "初始词\(i)",
                             pageSize: 25
                         )
-                        XCTAssertGreaterThanOrEqual(dash.summary.totalWordCount, 0)
+                        XCTAssertTrue(result.succeeded)
+                        XCTAssertGreaterThanOrEqual(result.dashboard.summary.totalWordCount, 0)
                     }
                 }
             }
@@ -483,6 +497,13 @@ final class PersonalLexiconServiceTests: XCTestCase {
         )
         mem.forgetSelection(rawCode: "dm01", selectedText: "降权词", timestamp: 1_700_000_020)
         mem.flushSync()
+    }
+
+    private func checkpointWAL(at dbURL: URL) {
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(dbURL.path, &db, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
+        defer { if let db { sqlite3_close(db) } }
+        XCTAssertEqual(sqlite3_exec(db, "PRAGMA wal_checkpoint(TRUNCATE);", nil, nil, nil), SQLITE_OK)
     }
 
     private func seedBulkEntries(count: Int, at dbURL: URL) throws {

@@ -239,13 +239,20 @@ public enum PersonalLexiconQuery {
     private static func withReadOnlyDB<T>(at dbURL: URL, body: (OpaquePointer) -> T) -> T? {
         guard FileManager.default.fileExists(atPath: dbURL.path) else { return nil }
         var handle: OpaquePointer?
-        guard sqlite3_open_v2(dbURL.path, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let handle else {
+        if sqlite3_open_v2(dbURL.path, &handle, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK, let opened = handle {
+            defer { sqlite3_close(opened) }
+            sqlite3_exec(opened, "PRAGMA query_only = ON; PRAGMA busy_timeout = 2000;", nil, nil, nil)
+            return body(opened)
+        }
+        if let failed = handle { sqlite3_close(failed) }
+        handle = nil
+        guard sqlite3_open_v2(dbURL.path, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let opened = handle else {
             if let handle { sqlite3_close(handle) }
             return nil
         }
-        defer { sqlite3_close(handle) }
-        sqlite3_exec(handle, "PRAGMA busy_timeout = 2000;", nil, nil, nil)
-        return body(handle)
+        defer { sqlite3_close(opened) }
+        sqlite3_exec(opened, "PRAGMA busy_timeout = 2000;", nil, nil, nil)
+        return body(opened)
     }
 
     private static func readUserWordRecord(stmt: OpaquePointer?) -> UserWordRecord? {

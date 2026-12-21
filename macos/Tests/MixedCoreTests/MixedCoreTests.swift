@@ -599,4 +599,46 @@ final class MixedCoreTests: XCTestCase {
         XCTAssertFalse(scheme.isValidInitialByte(UInt8(ascii: "0")))
         XCTAssertFalse(scheme.isValidPairASCII(UInt8(ascii: "a"), UInt8(ascii: "0")))
     }
+
+    func testInterleavePrefixCandidatesOverlayStepTrieAndEarlyExit() throws {
+        let scheme = try loadXiaoheScheme()
+        let lexicon = LexiconStore()
+        lexicon.loadHotwords([
+            UserHotword(canonical: "Py", aliases: ["py"], weight: 160),
+            UserHotword(canonical: "PyTorch", aliases: ["pytorch"], weight: 220),
+        ])
+        let decoder = LexiconFallbackDecoder(scheme: scheme, lexicon: lexicon, mmapLexicon: nil)
+        let fullSpan = [
+            Candidate(
+                text: "PyTorch模型",
+                rawCode: "pytorchmoxk",
+                score: -2.0,
+                source: .lexicon,
+                segments: [
+                    DecodedSegment(rawSlice: "pytorch", text: "PyTorch", isEnglish: true, isProperNoun: true),
+                    DecodedSegment(rawSlice: "moxk", text: "模型", isEnglish: false),
+                ],
+                consumedCodeLength: 11
+            ),
+        ]
+
+        // Limit == 1 fills Zone 1 and short-circuits Zone 3 cleanly.
+        let tight = decoder.interleavePrefixCandidates(
+            rawCode: "pytorchmoxk",
+            context: TypingContext(),
+            fullSpanCandidates: fullSpan,
+            limit: 1
+        )
+        XCTAssertEqual(tight.map(\.text), ["PyTorch模型"])
+
+        // Single-pass overlay.stepTrie surfaces both matching English prefixes without losing longer/shorter entries.
+        let expanded = decoder.interleavePrefixCandidates(
+            rawCode: "pytorchmoxk",
+            context: TypingContext(),
+            fullSpanCandidates: fullSpan,
+            limit: 10
+        )
+        XCTAssertTrue(expanded.contains(where: { $0.text == "PyTorch" && $0.consumedCodeLength == 7 }))
+        XCTAssertTrue(expanded.contains(where: { $0.text == "Py" && $0.consumedCodeLength == 2 }))
+    }
 }

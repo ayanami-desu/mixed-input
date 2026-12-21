@@ -136,6 +136,9 @@ final class SettingsRebindRegressionTests: XCTestCase {
         var fullRebuildCalls = 0
         var commitCalls = 0
         var invalidateCalls = 0
+        // Keep prior instances alive for the duration of the loop so ARC/malloc cannot recycle
+        // a freed object's address and collide with an earlier `ObjectIdentifier`.
+        var retainedEngines: [any InputEngine] = [activeEngine!]
         var seenIdentities: Set<UInt> = [activeEngine!.cacheVersion!.engineIdentity]
 
         let mutations: [(inout AppSettingsSnapshot) -> Void] = [
@@ -164,6 +167,7 @@ final class SettingsRebindRegressionTests: XCTestCase {
                 commitEngine: { engine in
                     commitCalls += 1
                     activeEngine = engine
+                    retainedEngines.append(engine)
                 },
                 invalidateCache: {
                     invalidateCalls += 1

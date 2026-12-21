@@ -268,11 +268,12 @@ final class PersonalLexiconStore: ObservableObject {
         let pageSize = wordPageSize
         let rawCode = item.rawCode
         let text = item.text
-        let bannerMessage = item.isDemoted ? "已恢复「\(text)」的默认排序" : "已移除「\(text)」的个人词频"
+        let successBanner = item.isDemoted ? "已恢复「\(text)」的默认排序" : "已移除「\(text)」的个人词频"
+        let failureBanner = item.isDemoted ? "恢复「\(text)」失败，请稍后重试" : "移除「\(text)」失败，请稍后重试"
         let service = lexiconService
 
         Task { @MainActor [weak self] in
-            let dashboard = await service.deleteEntryAndReloadDashboard(
+            let result = await service.deleteEntryAndReloadDashboard(
                 rawCode: rawCode,
                 text: text,
                 query: query,
@@ -282,20 +283,22 @@ final class PersonalLexiconStore: ObservableObject {
                 pageSize: pageSize,
                 topLimit: 10
             )
-            self?.notifyInputMethodMemoryChanged()
+            if result.succeeded {
+                self?.notifyInputMethodMemoryChanged()
+            }
             guard let self else { return }
             self.refreshDayBoundaries()
             if self.summaryGeneration == expectedSummaryGen {
-                self.summary = dashboard.summary
+                self.summary = result.dashboard.summary
                 self.hasLoadedStats = true
             }
             if self.queryGeneration == expectedQueryGen {
-                self.wordPage = dashboard.page
-                if self.wordPageIndex != dashboard.page.pageIndex {
-                    self.wordPageIndex = dashboard.page.pageIndex
+                self.wordPage = result.dashboard.page
+                if self.wordPageIndex != result.dashboard.page.pageIndex {
+                    self.wordPageIndex = result.dashboard.page.pageIndex
                 }
             }
-            self.showTransientBanner(bannerMessage)
+            self.showTransientBanner(result.succeeded ? successBanner : failureBanner)
         }
     }
 
@@ -313,7 +316,7 @@ final class PersonalLexiconStore: ObservableObject {
         let service = lexiconService
 
         Task { @MainActor [weak self] in
-            let dashboard = await service.clearAllAndReloadDashboard(
+            let result = await service.clearAllAndReloadDashboard(
                 query: query,
                 filter: filter,
                 sort: sort,
@@ -321,20 +324,22 @@ final class PersonalLexiconStore: ObservableObject {
                 pageSize: pageSize,
                 topLimit: 10
             )
-            self?.notifyInputMethodMemoryChanged()
+            if result.succeeded {
+                self?.notifyInputMethodMemoryChanged()
+            }
             guard let self else { return }
             self.refreshDayBoundaries()
             if self.summaryGeneration == expectedSummaryGen {
-                self.summary = dashboard.summary
+                self.summary = result.dashboard.summary
                 self.hasLoadedStats = true
             }
             if self.queryGeneration == expectedQueryGen {
-                self.wordPage = dashboard.page
-                if self.wordPageIndex != dashboard.page.pageIndex {
-                    self.wordPageIndex = dashboard.page.pageIndex
+                self.wordPage = result.dashboard.page
+                if self.wordPageIndex != result.dashboard.page.pageIndex {
+                    self.wordPageIndex = result.dashboard.page.pageIndex
                 }
             }
-            self.showTransientBanner("已清空全部个人词频与语境记忆")
+            self.showTransientBanner(result.succeeded ? "已清空全部个人词频与语境记忆" : "清空个人词库失败，请稍后重试")
         }
     }
 
