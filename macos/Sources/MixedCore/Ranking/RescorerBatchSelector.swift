@@ -6,6 +6,8 @@ enum RescorerBatchSelector {
     struct Selection: Sendable {
         /// Ordered indices into the caller's `proposals` array selected for Stage-2 rescoring.
         let selectedIndices: [Int]
+        /// Effective rescorer candidate budget applied for this query (e.g. `min(budget, 6)` when `rawCode.count >= 16`).
+        let effectiveBudget: Int
         /// Whether Stage-2 ANE can be safely skipped (high-confidence Stage-1 top-1).
         let shouldSkipRescorer: Bool
         /// Whether Stage-1 top-1 looks low-confidence / OOV or fallback indicates a typo.
@@ -38,7 +40,7 @@ enum RescorerBatchSelector {
         allowRescorer: Bool
     ) -> Selection {
         guard !proposals.isEmpty, budget > 0 else {
-            return Selection(selectedIndices: [], shouldSkipRescorer: false, enableTypoRescue: false)
+            return Selection(selectedIndices: [], effectiveBudget: 0, shouldSkipRescorer: false, enableTypoRescue: false)
         }
 
         // Cap rescorer candidate count on long clauses to avoid unnecessary multi-chunk Trie splits.
@@ -50,7 +52,7 @@ enum RescorerBatchSelector {
             return !p.user.forgotten && (!hasFullSpan || p.consumed >= rawCode.count)
         }
         guard !eligibleIndices.isEmpty else {
-            return Selection(selectedIndices: [], shouldSkipRescorer: false, enableTypoRescue: false)
+            return Selection(selectedIndices: [], effectiveBudget: effectiveBudget, shouldSkipRescorer: false, enableTypoRescue: false)
         }
 
         // Order clean candidates strictly by decoder score (beam/lattice), then verified lexicon prior.
@@ -279,6 +281,7 @@ enum RescorerBatchSelector {
 
         return Selection(
             selectedIndices: selected,
+            effectiveBudget: effectiveBudget,
             shouldSkipRescorer: skip,
             enableTypoRescue: enableTypoRescue
         )
