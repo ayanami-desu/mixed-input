@@ -225,11 +225,8 @@ struct BenchEngineConfig {
         )
     }
 
-    func makeLexicon(phoneticMap: [Character: Set<String>]? = nil, logNoiseStats: Bool = false) -> LexiconStore {
+    func makeLexicon(logNoiseStats: Bool = false) -> LexiconStore {
         let lexicon = LexiconStore()
-        if let phoneticMap {
-            lexicon.setPhoneticMap(phoneticMap)
-        }
         if !hotwords.isEmpty {
             lexicon.loadHotwords(hotwords)
         }
@@ -269,20 +266,11 @@ struct BenchEngineConfig {
     func makeInputEngine(
         lexicon: LexiconStore,
         mmapLexicon: MmapLexicon,
-        userMemory: UserMemory,
-        sharedNeuralTemplate: NeuralEngine? = nil
+        userMemory: UserMemory
     ) -> (engine: any InputEngine, base: LexiconEngine, neural: NeuralEngine?) {
         let base = makeEngine(lexicon: lexicon, mmapLexicon: mmapLexicon, userMemory: userMemory)
         guard let modelsDirPath else {
             return (base, base, nil)
-        }
-        if let tmpl = sharedNeuralTemplate {
-            let rebound = tmpl.rebinding(
-                fallback: base,
-                userMemory: userMemory,
-                enableSubEditBeam: enableNeuralFuzzy
-            )
-            return (rebound, base, rebound)
         }
         guard let neural = NeuralEngine(
             modelDirectory: URL(fileURLWithPath: modelsDirPath, isDirectory: true),

@@ -445,8 +445,8 @@ public enum NeuralModelInstaller {
         proc.standardOutput = outPipe
         proc.standardError = errPipe
         try proc.run()
-        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+        let outData = try outPipe.fileHandleForReading.readToEnd() ?? Data()
+        let errData = try errPipe.fileHandleForReading.readToEnd() ?? Data()
         proc.waitUntilExit()
         if proc.terminationStatus != 0 {
             let errText = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

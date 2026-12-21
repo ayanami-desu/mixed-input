@@ -64,7 +64,7 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
         win.makeKeyAndOrderFront(nil)
         self.window = win
 
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
 
         tabObserver = DistributedNotificationCenter.default().addObserver(
             forName: PersonalLexiconStore.openTabNotification,
@@ -88,7 +88,7 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
                     self.store.reloadAll()
                 }
                 self.window?.makeKeyAndOrderFront(nil)
-                NSApp.activate(ignoringOtherApps: true)
+                NSApp.activate()
             }
         }
     }

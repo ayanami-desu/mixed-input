@@ -266,6 +266,61 @@ public final class InputSessionHost: @unchecked Sendable {
         }
     }
 
+    struct KeyModifierClassification: Sendable, Equatable {
+        let hasShift: Bool
+        let hasControl: Bool
+        let hasOption: Bool
+        let hasCommand: Bool
+        let hasCapsLock: Bool
+        let optionLiteralDigit: Character?
+        var allowOptionDigit: Bool { optionLiteralDigit != nil }
+        let allowOptionOppositePunct: Bool
+        let hasBlockedMods: Bool
+
+        init(event: ShellKeyEvent, isComposing: Bool) {
+            let hasShift = event.modifiers.contains(.shift)
+            let hasControl = event.modifiers.contains(.control)
+            let hasOption = event.modifiers.contains(.option)
+            let hasCommand = event.modifiers.contains(.command)
+            let hasCapsLock = event.modifiers.contains(.capsLock)
+
+            let optionLiteralDigit: Character?
+            if isComposing && hasOption && !hasCommand && !hasControl && !hasShift {
+                optionLiteralDigit = CompositionKeyRouter.literalDigit(
+                    keyCode: event.keyCode,
+                    charactersIgnoringModifiers: event.charactersIgnoringModifiers
+                )
+            } else {
+                optionLiteralDigit = nil
+            }
+
+            let allowOptionDigit = optionLiteralDigit != nil
+            let allowOptionOppositePunct = hasOption
+                && !hasCommand
+                && !hasControl
+                && (isComposing || !hasCapsLock)
+                && !allowOptionDigit
+                && CompositionKeyRouter.oppositeWidthPunctuation(
+                    keyCode: event.keyCode,
+                    hasShift: hasShift,
+                    charactersIgnoringModifiers: event.charactersIgnoringModifiers
+                ) != nil
+
+            let hasBlockedMods = hasCommand
+                || hasControl
+                || (hasOption && !allowOptionDigit && !allowOptionOppositePunct)
+
+            self.hasShift = hasShift
+            self.hasControl = hasControl
+            self.hasOption = hasOption
+            self.hasCommand = hasCommand
+            self.hasCapsLock = hasCapsLock
+            self.optionLiteralDigit = optionLiteralDigit
+            self.allowOptionOppositePunct = allowOptionOppositePunct
+            self.hasBlockedMods = hasBlockedMods
+        }
+    }
+
     enum FastAllowlistAction {
         case appendRawChar(Character)
         case backspace
@@ -561,33 +616,7 @@ public final class InputSessionHost: @unchecked Sendable {
         builder.barrierWaitNs = barrierWaitNs
         builder.barrierTimedOut = barrierTimedOut
 
-        let hasShift = event.modifiers.contains(.shift)
-        let hasControl = event.modifiers.contains(.control)
-        let hasOption = event.modifiers.contains(.option)
-        let hasCommand = event.modifiers.contains(.command)
-        let hasCapsLock = event.modifiers.contains(.capsLock)
-        let allowOptionDigit = state.session.isComposing
-            && hasOption
-            && !hasCommand
-            && !hasControl
-            && !hasShift
-            && CompositionKeyRouter.literalDigit(
-                keyCode: event.keyCode,
-                charactersIgnoringModifiers: event.charactersIgnoringModifiers
-            ) != nil
-        let allowOptionOppositePunct = hasOption
-            && !hasCommand
-            && !hasControl
-            && (state.session.isComposing || !hasCapsLock)
-            && !allowOptionDigit
-            && CompositionKeyRouter.oppositeWidthPunctuation(
-                keyCode: event.keyCode,
-                hasShift: hasShift,
-                charactersIgnoringModifiers: event.charactersIgnoringModifiers
-            ) != nil
-        let hasBlockedMods = hasCommand
-            || hasControl
-            || (hasOption && !allowOptionDigit && !allowOptionOppositePunct)
+        let mods = KeyModifierClassification(event: event, isComposing: state.session.isComposing)
         let pageSize = max(1, event.pageSize)
         let firstRowSize = CandidateRowPagination.clampedFirstRowSize(event.firstRowSize, pageSize: pageSize)
 
@@ -614,18 +643,18 @@ public final class InputSessionHost: @unchecked Sendable {
         let action = CompositionKeyRouter.route(
             keyCode: event.keyCode,
             characters: event.characters,
-            hasCommandControlOption: hasBlockedMods,
+            hasCommandControlOption: mods.hasBlockedMods,
             isComposing: state.session.isComposing,
             rawBufferLastChar: charBeforeCursor,
             candidateCount: state.normalPanel.candidates.count,
             selectedIndex: state.normalPanel.selectedIndex,
             pageSize: pageSize,
             firstRowSize: firstRowSize,
-            isCapsLockOn: hasCapsLock,
+            isCapsLockOn: mods.hasCapsLock,
             isExpanded: state.normalPanel.isExpanded,
-            hasShift: hasShift,
-            hasControl: hasControl,
-            hasOption: hasOption,
+            hasShift: mods.hasShift,
+            hasControl: mods.hasControl,
+            hasOption: mods.hasOption,
             charactersIgnoringModifiers: event.charactersIgnoringModifiers,
             allowHyphenInToken: allowHyphenInToken,
             isCursorAtEnd: state.session.cursorOffset >= state.session.remainingRawCode.count

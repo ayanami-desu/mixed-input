@@ -667,4 +667,151 @@ final class EchoFirstTests: XCTestCase {
         XCTAssertNil(right2.candidatePanel?.candidates)
         XCTAssertEqual(right2.candidatePanel?.candidateRevision, rev)
     }
+
+    func testKeyModifierClassificationCommandAndControlAlwaysBlock() {
+        let cmdDigit = ShellKeyEvent(
+            sessionID: "mod-test",
+            kind: .keyDown,
+            keyCode: 18,
+            characters: "1",
+            charactersIgnoringModifiers: "1",
+            modifiers: [.command, .option]
+        )
+        let cmdDigitCls = InputSessionHost.KeyModifierClassification(event: cmdDigit, isComposing: true)
+        XCTAssertTrue(cmdDigitCls.hasCommand)
+        XCTAssertTrue(cmdDigitCls.hasOption)
+        XCTAssertNil(cmdDigitCls.optionLiteralDigit)
+        XCTAssertFalse(cmdDigitCls.allowOptionDigit)
+        XCTAssertFalse(cmdDigitCls.allowOptionOppositePunct)
+        XCTAssertTrue(cmdDigitCls.hasBlockedMods)
+
+        let ctrlPunct = ShellKeyEvent(
+            sessionID: "mod-test",
+            kind: .keyDown,
+            keyCode: 43,
+            characters: ",",
+            charactersIgnoringModifiers: ",",
+            modifiers: [.control, .option]
+        )
+        let ctrlPunctCls = InputSessionHost.KeyModifierClassification(event: ctrlPunct, isComposing: true)
+        XCTAssertTrue(ctrlPunctCls.hasControl)
+        XCTAssertTrue(ctrlPunctCls.hasOption)
+        XCTAssertNil(ctrlPunctCls.optionLiteralDigit)
+        XCTAssertFalse(ctrlPunctCls.allowOptionDigit)
+        XCTAssertFalse(ctrlPunctCls.allowOptionOppositePunct)
+        XCTAssertTrue(ctrlPunctCls.hasBlockedMods)
+
+        let plainOptionLetter = ShellKeyEvent(
+            sessionID: "mod-test",
+            kind: .keyDown,
+            keyCode: 0,
+            characters: "å",
+            charactersIgnoringModifiers: "a",
+            modifiers: [.option]
+        )
+        let plainOptionLetterCls = InputSessionHost.KeyModifierClassification(event: plainOptionLetter, isComposing: true)
+        XCTAssertTrue(plainOptionLetterCls.hasOption)
+        XCTAssertNil(plainOptionLetterCls.optionLiteralDigit)
+        XCTAssertFalse(plainOptionLetterCls.allowOptionDigit)
+        XCTAssertFalse(plainOptionLetterCls.allowOptionOppositePunct)
+        XCTAssertTrue(plainOptionLetterCls.hasBlockedMods)
+    }
+
+    func testKeyModifierClassificationOptionDigitAndOppositePunctuationRules() {
+        // Option + '1' (keyCode 18): allowed as literal digit only while composing without Shift,
+        // and mutually exclusive with allowOptionOppositePunct.
+        let optionOne = ShellKeyEvent(
+            sessionID: "mod-test",
+            kind: .keyDown,
+            keyCode: 18,
+            characters: "¡",
+            charactersIgnoringModifiers: "1",
+            modifiers: [.option]
+        )
+        let composingOne = InputSessionHost.KeyModifierClassification(event: optionOne, isComposing: true)
+        XCTAssertEqual(composingOne.optionLiteralDigit, "1")
+        XCTAssertTrue(composingOne.allowOptionDigit)
+        XCTAssertFalse(composingOne.allowOptionOppositePunct)
+        XCTAssertFalse(composingOne.hasBlockedMods)
+
+        let idleOne = InputSessionHost.KeyModifierClassification(event: optionOne, isComposing: false)
+        XCTAssertNil(idleOne.optionLiteralDigit)
+        XCTAssertFalse(idleOne.allowOptionDigit)
+        XCTAssertFalse(idleOne.allowOptionOppositePunct)
+        XCTAssertTrue(idleOne.hasBlockedMods)
+
+        // Option + Shift + '1' (keyCode 18 -> '!'): disallowed as literal digit, allowed as opposite-width punctuation.
+        let optionShiftOne = ShellKeyEvent(
+            sessionID: "mod-test",
+            kind: .keyDown,
+            keyCode: 18,
+            characters: "⁄",
+            charactersIgnoringModifiers: "!",
+            modifiers: [.option, .shift]
+        )
+        let composingBang = InputSessionHost.KeyModifierClassification(event: optionShiftOne, isComposing: true)
+        XCTAssertTrue(composingBang.hasShift)
+        XCTAssertNil(composingBang.optionLiteralDigit)
+        XCTAssertFalse(composingBang.allowOptionDigit)
+        XCTAssertTrue(composingBang.allowOptionOppositePunct)
+        XCTAssertFalse(composingBang.hasBlockedMods)
+
+        // Option + ',' (keyCode 43): allowed as opposite-width punctuation both when composing and idle.
+        let optionComma = ShellKeyEvent(
+            sessionID: "mod-test",
+            kind: .keyDown,
+            keyCode: 43,
+            characters: "≤",
+            charactersIgnoringModifiers: ",",
+            modifiers: [.option]
+        )
+        let composingComma = InputSessionHost.KeyModifierClassification(event: optionComma, isComposing: true)
+        XCTAssertNil(composingComma.optionLiteralDigit)
+        XCTAssertFalse(composingComma.allowOptionDigit)
+        XCTAssertTrue(composingComma.allowOptionOppositePunct)
+        XCTAssertFalse(composingComma.hasBlockedMods)
+
+        let idleComma = InputSessionHost.KeyModifierClassification(event: optionComma, isComposing: false)
+        XCTAssertNil(idleComma.optionLiteralDigit)
+        XCTAssertFalse(idleComma.allowOptionDigit)
+        XCTAssertTrue(idleComma.allowOptionOppositePunct)
+        XCTAssertFalse(idleComma.hasBlockedMods)
+    }
+
+    func testKeyModifierClassificationCapsLockWithOptionCombinations() {
+        // CapsLock + Option + ',' is allowed while composing, but blocked when not composing.
+        let capsOptionComma = ShellKeyEvent(
+            sessionID: "mod-test",
+            kind: .keyDown,
+            keyCode: 43,
+            characters: "≤",
+            charactersIgnoringModifiers: ",",
+            modifiers: [.capsLock, .option]
+        )
+        let composingCapsComma = InputSessionHost.KeyModifierClassification(event: capsOptionComma, isComposing: true)
+        XCTAssertTrue(composingCapsComma.hasCapsLock)
+        XCTAssertTrue(composingCapsComma.allowOptionOppositePunct)
+        XCTAssertFalse(composingCapsComma.hasBlockedMods)
+
+        let idleCapsComma = InputSessionHost.KeyModifierClassification(event: capsOptionComma, isComposing: false)
+        XCTAssertTrue(idleCapsComma.hasCapsLock)
+        XCTAssertFalse(idleCapsComma.allowOptionOppositePunct)
+        XCTAssertTrue(idleCapsComma.hasBlockedMods)
+
+        // CapsLock + Option + '3' while composing is still allowed as literal digit (CapsLock does not block Option+digit).
+        let capsOptionThree = ShellKeyEvent(
+            sessionID: "mod-test",
+            kind: .keyDown,
+            keyCode: 20,
+            characters: "£",
+            charactersIgnoringModifiers: "3",
+            modifiers: [.capsLock, .option]
+        )
+        let composingCapsThree = InputSessionHost.KeyModifierClassification(event: capsOptionThree, isComposing: true)
+        XCTAssertTrue(composingCapsThree.hasCapsLock)
+        XCTAssertEqual(composingCapsThree.optionLiteralDigit, "3")
+        XCTAssertTrue(composingCapsThree.allowOptionDigit)
+        XCTAssertFalse(composingCapsThree.allowOptionOppositePunct)
+        XCTAssertFalse(composingCapsThree.hasBlockedMods)
+    }
 }
