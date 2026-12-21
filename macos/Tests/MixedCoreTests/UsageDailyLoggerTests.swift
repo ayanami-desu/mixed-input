@@ -627,4 +627,204 @@ final class UsageDailyLoggerTests: XCTestCase {
         XCTAssertEqual(r.postCommitDeletedChars5s, 3)
         XCTAssertEqual(r.postCommitDeletedCommits5s, 1)
     }
+
+    // MARK: - On-Demand Flush Timer & Concurrency
+
+    private func waitUntil(
+        timeout: TimeInterval,
+        pollInterval: TimeInterval = 0.01,
+        condition: () -> Bool
+    ) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() {
+                return true
+            }
+            Thread.sleep(forTimeInterval: pollInterval)
+        }
+        return condition()
+    }
+
+    func testOnDemandFlushTimerIdleArmsOnEventAndDisarmsAfterAutoFlush() throws {
+        let logURL = tempDir.appendingPathComponent("timer_auto_flush.jsonl")
+        let fixedDate = makeDate(year: 2026, month: 12, day: 20)
+        let logger = UsageDailyLogger(
+            logURL: logURL,
+            engineBuildHash: "0.2.0+timer",
+            modelManifestHash: "abc123def456",
+            flushEventThreshold: 20,
+            flushIntervalSeconds: 0.15,
+            clock: { fixedDate },
+            timeZone: TimeZone(secondsFromGMT: 0)!
+        )
+
+        // Idle right after initialization: no timer armed.
+        XCTAssertFalse(logger.isFlushTimerArmed)
+
+        // Blocked contexts and fallback-only commits must not arm the timer.
+        let secureCtx = TypingContext(frontmostBundleID: "com.apple.TextEdit", appPrior: .balanced, isSecureField: true)
+        logger.recordCommit(context: secureCtx, committedChars: 2, selectedRank1Based: 1)
+        logger.recordCommit(context: TypingContext(), committedChars: 2, selectedRank1Based: 1, isFallbackOnly: true)
+        XCTAssertFalse(logger.isFlushTimerArmed)
+
+        // Recording below threshold arms the one-shot timer.
+        let ctx = TypingContext(frontmostBundleID: "com.apple.TextEdit", appPrior: .balanced)
+        logger.recordCommit(context: ctx, committedChars: 3, selectedRank1Based: 1)
+        logger.recordCommit(context: ctx, committedChars: 2, selectedRank1Based: 2)
+        XCTAssertTrue(logger.isFlushTimerArmed)
+
+        // Wait for the one-shot timer to fire, flush, and disarm itself.
+        let flushed = waitUntil(timeout: 2.0) {
+            !logger.isFlushTimerArmed && FileManager.default.fileExists(atPath: logURL.path)
+        }
+        XCTAssertTrue(flushed, "Expected on-demand timer to flush and disarm within timeout")
+        XCTAssertFalse(logger.isFlushTimerArmed)
+
+        // Ensure any in-flight write on ioQueue is complete and check content.
+        logger.flush(sync: true)
+        let records = try readRecords(at: logURL)
+        XCTAssertEqual(records.count, 1)
+        XCTAssertEqual(records[0].commits, 2)
+        XCTAssertEqual(records[0].committedChars, 5)
+        XCTAssertEqual(records[0].rank1Commits, 1)
+        XCTAssertEqual(records[0].rank2To7Commits, 1)
+        XCTAssertFalse(logger.isFlushTimerArmed)
+    }
+
+    func testOnDemandFlushTimerCancelledImmediatelyByThresholdAndManualFlush() throws {
+        let logURL = tempDir.appendingPathComponent("timer_cancel.jsonl")
+        let fixedDate = makeDate(year: 2026, month: 12, day: 20)
+        let logger = UsageDailyLogger(
+            logURL: logURL,
+            engineBuildHash: "0.2.0+cancel",
+            modelManifestHash: "none",
+            flushEventThreshold: 3,
+            flushIntervalSeconds: 60.0,
+            clock: { fixedDate },
+            timeZone: TimeZone(secondsFromGMT: 0)!
+        )
+        let ctx = TypingContext(frontmostBundleID: "com.apple.TextEdit", appPrior: .balanced)
+
+        XCTAssertFalse(logger.isFlushTimerArmed)
+
+        // Below threshold -> timer armed.
+        logger.recordCommit(context: ctx, committedChars: 2, selectedRank1Based: 1)
+        logger.recordCommit(context: ctx, committedChars: 2, selectedRank1Based: 1)
+        XCTAssertTrue(logger.isFlushTimerArmed)
+
+        // Reaching threshold -> drains and disarms immediately.
+        logger.recordCommit(context: ctx, committedChars: 2, selectedRank1Based: 1)
+        XCTAssertFalse(logger.isFlushTimerArmed)
+
+        // Subsequent event below threshold re-arms timer; manual flush(sync: true) disarms it immediately.
+        logger.recordCommit(context: ctx, committedChars: 4, selectedRank1Based: 2)
+        XCTAssertTrue(logger.isFlushTimerArmed)
+        logger.flush(sync: true)
+        XCTAssertFalse(logger.isFlushTimerArmed)
+
+        let records = try readRecords(at: logURL)
+        let totalCommits = records.reduce(0) { $0 + $1.commits }
+        let totalChars = records.reduce(0) { $0 + $1.committedChars }
+        XCTAssertEqual(totalCommits, 4)
+        XCTAssertEqual(totalChars, 10)
+    }
+
+    func testFlushIntervalNonPositiveNeverArmsTimer() throws {
+        let logURL = tempDir.appendingPathComponent("timer_disabled.jsonl")
+        let fixedDate = makeDate(year: 2026, month: 12, day: 20)
+        let logger = UsageDailyLogger(
+            logURL: logURL,
+            engineBuildHash: "0.2.0+disabled",
+            modelManifestHash: "none",
+            flushEventThreshold: 20,
+            flushIntervalSeconds: 0,
+            clock: { fixedDate },
+            timeZone: TimeZone(secondsFromGMT: 0)!
+        )
+        let ctx = TypingContext(frontmostBundleID: "com.apple.TextEdit", appPrior: .balanced)
+        logger.recordCommit(context: ctx, committedChars: 2, selectedRank1Based: 1)
+        XCTAssertFalse(logger.isFlushTimerArmed)
+        logger.flush(sync: true)
+        XCTAssertFalse(logger.isFlushTimerArmed)
+    }
+
+    func testSteadyStateAppendRecoversWhenLogDirectoryIsRemovedAtRuntime() throws {
+        let nestedDir = tempDir.appendingPathComponent("nested/logs", isDirectory: true)
+        let logURL = nestedDir.appendingPathComponent("usage_daily.jsonl")
+        let fixedDate = makeDate(year: 2026, month: 12, day: 20)
+        let logger = UsageDailyLogger(
+            logURL: logURL,
+            engineBuildHash: "0.2.0+recover",
+            modelManifestHash: "none",
+            flushEventThreshold: 20,
+            flushIntervalSeconds: 0,
+            clock: { fixedDate },
+            timeZone: TimeZone(secondsFromGMT: 0)!
+        )
+        let ctx = TypingContext(frontmostBundleID: "com.apple.TextEdit", appPrior: .balanced)
+
+        // Initial write creates directory & file.
+        logger.recordCommit(context: ctx, committedChars: 2, selectedRank1Based: 1)
+        logger.flush(sync: true)
+        XCTAssertEqual(try readRecords(at: logURL).count, 1)
+
+        // Steady-state append writes via FileHandle.
+        logger.recordCommit(context: ctx, committedChars: 3, selectedRank1Based: 1)
+        logger.flush(sync: true)
+        XCTAssertEqual(try readRecords(at: logURL).count, 2)
+
+        // Remove directory at runtime; next flush must fall back to recreating directory + atomic write.
+        try FileManager.default.removeItem(at: nestedDir)
+        logger.recordCommit(context: ctx, committedChars: 4, selectedRank1Based: 2)
+        logger.flush(sync: true)
+
+        let recovered = try readRecords(at: logURL)
+        XCTAssertEqual(recovered.count, 1)
+        XCTAssertEqual(recovered[0].commits, 1)
+        XCTAssertEqual(recovered[0].committedChars, 4)
+        XCTAssertEqual(recovered[0].rank2To7Commits, 1)
+    }
+
+    func testConcurrentRecordFlushTimerAndDeinitPreservesExactCounts() throws {
+        let logURL = tempDir.appendingPathComponent("concurrent_usage.jsonl")
+        let fixedDate = makeDate(year: 2026, month: 12, day: 20)
+        let workerCount = 6
+        let commitsPerWorker = 100
+        let expectedTotalCommits = workerCount * commitsPerWorker
+
+        do {
+            let logger = UsageDailyLogger(
+                logURL: logURL,
+                engineBuildHash: "0.2.0+concurrent",
+                modelManifestHash: "deadbeef1234",
+                flushEventThreshold: 7,
+                flushIntervalSeconds: 0.1,
+                clock: { fixedDate },
+                timeZone: TimeZone(secondsFromGMT: 0)!
+            )
+            let ctx = TypingContext(frontmostBundleID: "com.apple.TextEdit", appPrior: .balanced)
+            DispatchQueue.concurrentPerform(iterations: workerCount) { worker in
+                for i in 0..<commitsPerWorker {
+                    logger.recordCommit(context: ctx, committedChars: 2, selectedRank1Based: 1)
+                    if (i + worker) % 13 == 0 {
+                        logger.flush(sync: false)
+                    } else if (i + worker) % 29 == 0 {
+                        logger.flush(sync: true)
+                    }
+                    if i % 25 == 0 {
+                        Thread.sleep(forTimeInterval: 0.005)
+                    }
+                }
+            }
+            // Leave any trailing buffered events to be flushed by deinit.
+        }
+
+        let records = try readRecords(at: logURL)
+        let totalCommits = records.reduce(0) { $0 + $1.commits }
+        let totalChars = records.reduce(0) { $0 + $1.committedChars }
+        let totalRank1 = records.reduce(0) { $0 + $1.rank1Commits }
+        XCTAssertEqual(totalCommits, expectedTotalCommits)
+        XCTAssertEqual(totalChars, expectedTotalCommits * 2)
+        XCTAssertEqual(totalRank1, expectedTotalCommits)
+    }
 }
