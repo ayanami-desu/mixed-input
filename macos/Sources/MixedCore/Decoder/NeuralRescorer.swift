@@ -45,9 +45,10 @@ public struct RescorerCallStats: Sendable, Equatable {
 ///
 /// Uses a 2-function weight-sharing `rescorer.mlmodelc` (`kv_prefill_<CAP>` + `kv_score_<T>_<CAP>_<K>`)
 /// paired with a zero-copy mmap embedding table (`rescorer_embed.bin`).
-/// Prefixed context lives in pre-allocated `MLMultiArray` KV slots (`bosSlot` + rolling `activeSlot`),
-/// 1-token candidates resolve via CPU dot-product against cached `prefix_h` (Zero-ANE), and multi-token
-/// candidate Tries attend to cached prefix KV with LCP boundary-healing mask truncation.
+/// Prefixed context lives in pre-allocated `MLMultiArray` KV slots (`bosSlot` + double-buffered
+/// `activeSlot`/`stagingSlot`), 1-token candidates resolve via lock-free CPU dot-product against
+/// cached `prefix_h` (Zero-ANE), and multi-token candidate Tries attend to cached prefix KV with
+/// LCP boundary-healing mask truncation.
 public final class NeuralRescorer: @unchecked Sendable {
     public let batchSize: Int
     public let seqLen: Int
@@ -62,12 +63,25 @@ public final class NeuralRescorer: @unchecked Sendable {
         #endif
     }
 
+    var hasForegroundPrefillWaiter: Bool {
+        #if canImport(CoreML)
+        kvPair.slotCoordinator.hasForegroundPrefillWaiter
+        #else
+        false
+        #endif
+    }
+
     #if canImport(CoreML)
     let embedTable: MmapEmbeddingTable
     /// Prefix KV-Cache Multi-Function pair (`kv_prefill_<CAP>` + `kv_score_<T>_<CAP>_<K>`).
     let kvPair: KVRescorerPair
-    let predictLock = NSLock()
+    let prefillLock: NSLock
+    let scoreLock: NSLock
+    let slotStateLock: NSCondition
     let statsLock = NSLock()
+    /// Test-only hook invoked inside `prefillSlotLocked` (holding `prefillLock`, never `slotStateLock`)
+    /// to inject deterministic prefill latency in concurrency regression tests.
+    var testPrefillDelayHook: (@Sendable () -> Void)? = nil
     private var _callGeneration: UInt64 = 0
     private var _lastCallStats: RescorerCallStats?
     /// Pre-built `[BOS]` prefix for empty context (zero lock, zero allocation).
@@ -131,6 +145,9 @@ public final class NeuralRescorer: @unchecked Sendable {
 
         self.embedTable = embTable
         self.kvPair = kv
+        self.prefillLock = kv.slotCoordinator.prefillLock
+        self.scoreLock = kv.slotCoordinator.scoreLock
+        self.slotStateLock = kv.slotCoordinator.slotStateLock
         self.tokenizer = tok
         self.emptyPrefixIDs = [tok.bosTokenID]
         self.batchSize = 8
@@ -238,32 +255,39 @@ public final class NeuralRescorer: @unchecked Sendable {
 
     private func warmup() {
         // Prefill permanent [BOS] KV slot and warm up the kv_score ANE plan once at startup.
-        predictLock.lock()
-        let bosOK = prefillSlotLocked(prefixIDs: emptyPrefixIDs, into: kvPair.bosSlot, prefill: kvPair.prefill)
+        let bosOK: Bool = prefillLock.withLock {
+            prefillSlotLocked(prefixIDs: emptyPrefixIDs, into: kvPair.bosSlot, prefill: kvPair.prefill)
+        }
         if bosOK {
-            let sc = kvPair.score
-            let posPtr = sc.posArray.dataPointer.bindMemory(to: Int32.self, capacity: sc.trieLen)
-            let sPosPtr = sc.scorePosArray.dataPointer.bindMemory(to: Int32.self, capacity: sc.maxEdges)
-            for i in 0..<sc.trieLen { posPtr[i] = 0 }
-            for e in 0..<sc.maxEdges { sPosPtr[e] = 0 }
-            posPtr[0] = 1
-            sc.nodeTokenIDs[0] = tokenizer.bosTokenID
-            sc.nodeTokenIDs.withUnsafeBufferPointer { idsBuf in
-                if let base = idsBuf.baseAddress {
-                    embedTable.fillInputEmbeddings(
-                        tokenIDs: base,
-                        usedNodes: 1,
-                        clearUpTo: sc.trieLen,
-                        into: sc.embedsArray
-                    )
+            slotStateLock.lock()
+            kvPair.bosSlot.cachedPrefixIDs = emptyPrefixIDs
+            kvPair.bosSlot.isValid = true
+            slotStateLock.unlock()
+
+            scoreLock.withLock {
+                let sc = kvPair.score
+                let posPtr = sc.posArray.dataPointer.bindMemory(to: Int32.self, capacity: sc.trieLen)
+                let sPosPtr = sc.scorePosArray.dataPointer.bindMemory(to: Int32.self, capacity: sc.maxEdges)
+                for i in 0..<sc.trieLen { posPtr[i] = 0 }
+                for e in 0..<sc.maxEdges { sPosPtr[e] = 0 }
+                posPtr[0] = 1
+                sc.nodeTokenIDs[0] = tokenizer.bosTokenID
+                sc.nodeTokenIDs.withUnsafeBufferPointer { idsBuf in
+                    if let base = idsBuf.baseAddress {
+                        embedTable.fillInputEmbeddings(
+                            tokenIDs: base,
+                            usedNodes: 1,
+                            clearUpTo: sc.trieLen,
+                            into: sc.embedsArray
+                        )
+                    }
+                }
+                sc.prevUsedNodes = 1
+                autoreleasepool {
+                    _ = try? sc.model.prediction(from: kvPair.bosSlot.scoreProvider)
                 }
             }
-            sc.prevUsedNodes = 1
-            autoreleasepool {
-                _ = try? sc.model.prediction(from: kvPair.bosSlot.scoreProvider)
-            }
         }
-        predictLock.unlock()
     }
     #endif
 }

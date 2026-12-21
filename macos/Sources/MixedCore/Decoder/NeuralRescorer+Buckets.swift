@@ -86,7 +86,6 @@ extension NeuralRescorer {
         var nodeTokenIDs: [Int32]
         var targetTokenIDs: [Int32]
         var edgeLogitsScratch: [Double]
-        var rootLogitsScratch: [Double]
         var prevUsedNodes: Int = 0
 
         init?(name: String, model: MLModel, expectedDim: Int, expectedCap: Int, expectedNL: Int, expectedNKV: Int, expectedHD: Int) {
@@ -144,11 +143,10 @@ extension NeuralRescorer {
             self.nodeTokenIDs = Array(repeating: 0, count: tLen)
             self.targetTokenIDs = Array(repeating: 0, count: maxE)
             self.edgeLogitsScratch = Array(repeating: 0.0, count: maxE)
-            self.rootLogitsScratch = Array(repeating: 0.0, count: 16)
         }
     }
 
-    final class KVCacheSlot {
+    final class KVCacheSlot: PrefixKVSlot, @unchecked Sendable {
         let kHist: MLMultiArray
         let vHist: MLMultiArray
         let prefixH: MLMultiArray
@@ -157,6 +155,7 @@ extension NeuralRescorer {
         let scoreProvider: MLDictionaryFeatureProvider
         var cachedPrefixIDs: [Int32] = []
         var isValid: Bool = false
+        var readerCount: Int = 0
 
         init?(prefill: KVPrefillBucket, score: KVScoreBucket) {
             guard let kh = try? MLMultiArray(shape: [NSNumber(value: prefill.nLayers), NSNumber(value: prefill.nKVHeads), NSNumber(value: prefill.cap), NSNumber(value: prefill.headDim)], dataType: .float16),
@@ -202,21 +201,27 @@ extension NeuralRescorer {
         }
     }
 
-    final class KVRescorerPair {
+    final class KVRescorerPair: @unchecked Sendable {
         let prefill: KVPrefillBucket
         let score: KVScoreBucket
-        let bosSlot: KVCacheSlot
-        let activeSlot: KVCacheSlot
+        let slotCoordinator: PrefixKVSlotCoordinator<KVCacheSlot>
+        var bosSlot: KVCacheSlot { slotCoordinator.bosSlot }
+        var activeSlot: KVCacheSlot { slotCoordinator.activeSlot }
+        var stagingSlot: KVCacheSlot { slotCoordinator.stagingSlot }
 
         init?(prefill: KVPrefillBucket, score: KVScoreBucket) {
             guard let bos = KVCacheSlot(prefill: prefill, score: score),
-                  let active = KVCacheSlot(prefill: prefill, score: score) else {
+                  let active = KVCacheSlot(prefill: prefill, score: score),
+                  let staging = KVCacheSlot(prefill: prefill, score: score) else {
                 return nil
             }
             self.prefill = prefill
             self.score = score
-            self.bosSlot = bos
-            self.activeSlot = active
+            self.slotCoordinator = PrefixKVSlotCoordinator(
+                bosSlot: bos,
+                activeSlot: active,
+                stagingSlot: staging
+            )
         }
     }
 

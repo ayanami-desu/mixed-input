@@ -75,10 +75,11 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
     let vocabScalarMap: WordLatticeDecoder.VocabScalarMap
 
     let parallelFallbackQueue = DispatchQueue(label: "io.mixedinput.neural.fallback", qos: .userInteractive)
-    private let prewarmQueue = DispatchQueue(label: "io.mixedinput.neural.rescorer.prewarm", qos: .utility)
+    private let prewarmQueue = DispatchQueue(label: "io.mixedinput.neural.rescorer.prewarm", qos: .userInitiated)
     private let prewarmStateLock = NSLock()
     private var pendingPrewarmContext: String? = nil
     private var prewarmScheduled: Bool = false
+    private var activeForegroundDecodeCount: Int = 0
 
     #if canImport(CoreML)
     final class DecoderBucket {
@@ -444,23 +445,61 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
         fallback.observeTopicText(text)
     }
 
-    /// Asynchronously pre-compute rescorer Prefix KV-Cache for `precedingText` off the keystroke critical path.
-    /// Rapid consecutive commits coalesce so only the latest preceding text is prefilled.
-    public func prewarmContext(_ precedingText: String) {
-        guard let rescorer, !precedingText.isEmpty else { return }
+    func beginForegroundDecode() {
         prewarmStateLock.lock()
-        pendingPrewarmContext = precedingText
-        if prewarmScheduled {
-            prewarmStateLock.unlock()
-            return
+        activeForegroundDecodeCount += 1
+        prewarmStateLock.unlock()
+    }
+
+    func endForegroundDecode() {
+        var shouldDispatch = false
+        prewarmStateLock.lock()
+        if activeForegroundDecodeCount > 0 {
+            activeForegroundDecodeCount -= 1
         }
-        prewarmScheduled = true
+        if activeForegroundDecodeCount == 0,
+           pendingPrewarmContext != nil,
+           !prewarmScheduled,
+           rescorer != nil {
+            prewarmScheduled = true
+            shouldDispatch = true
+        }
         prewarmStateLock.unlock()
 
+        if shouldDispatch, let rescorer {
+            dispatchPrewarmLoop(rescorer: rescorer)
+        }
+    }
+
+    /// Asynchronously pre-compute rescorer Prefix KV-Cache for `precedingText` off the keystroke critical path.
+    /// Rapid consecutive commits coalesce so only the latest preceding text is prefilled, and background prefill
+    /// yields while a foreground decode is active so it never contends with interactive keystroke scoring.
+    public func prewarmContext(_ precedingText: String) {
+        guard let rescorer, !precedingText.isEmpty else { return }
+        var shouldDispatch = false
+        prewarmStateLock.lock()
+        pendingPrewarmContext = precedingText
+        if !prewarmScheduled && activeForegroundDecodeCount == 0 {
+            prewarmScheduled = true
+            shouldDispatch = true
+        }
+        prewarmStateLock.unlock()
+
+        if shouldDispatch {
+            dispatchPrewarmLoop(rescorer: rescorer)
+        }
+    }
+
+    private func dispatchPrewarmLoop(rescorer: NeuralRescorer) {
         prewarmQueue.async { [weak self, rescorer] in
             while true {
                 guard let self else { return }
                 self.prewarmStateLock.lock()
+                if self.activeForegroundDecodeCount > 0 || rescorer.hasForegroundPrefillWaiter {
+                    self.prewarmScheduled = false
+                    self.prewarmStateLock.unlock()
+                    return
+                }
                 let nextCtx = self.pendingPrewarmContext
                 self.pendingPrewarmContext = nil
                 if nextCtx == nil {
