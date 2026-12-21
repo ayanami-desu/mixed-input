@@ -12,7 +12,7 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from collections.abc import Sequence
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "ml" / "src"))
@@ -62,7 +62,7 @@ class XiaoheVerifier:
         expected: str,
         allow_incomplete: bool = False,
         allow_fuzzy: bool = False,
-    ) -> Tuple[bool, str]:
+    ) -> tuple[bool, str]:
         """Verify that `raw_code` encodes `expected` in Xiaohe + mixed English."""
         code = raw_code.strip().lower()
         target = expected.strip()
@@ -82,8 +82,8 @@ class XiaoheVerifier:
         return False, detail
 
     @staticmethod
-    def _tokenize_expected(text: str) -> List[Tuple[str, str]]:
-        tokens: List[Tuple[str, str]] = []
+    def _tokenize_expected(text: str) -> list[tuple[str, str]]:
+        tokens: list[tuple[str, str]] = []
         i = 0
         while i < len(text):
             ch = text[i]
@@ -109,10 +109,10 @@ class XiaoheVerifier:
         self,
         code: str,
         pos: int,
-        tokens: Sequence[Tuple[str, str]],
+        tokens: Sequence[tuple[str, str]],
         idx: int,
         allow_incomplete: bool,
-    ) -> Tuple[bool, int, str]:
+    ) -> tuple[bool, int, str]:
         if idx == len(tokens):
             if pos == len(code):
                 return True, pos, "verified segment alignment"
@@ -174,10 +174,10 @@ class XiaoheVerifier:
         return False, pos, f"insufficient raw_code at offset {pos} for CJK {val!r}"
 
 
-def load_existing_rows(dataset_path: Path) -> List[Dict[str, object]]:
+def load_existing_rows(dataset_path: Path) -> list[dict[str, object]]:
     if not dataset_path.exists():
         return []
-    rows: List[Dict[str, object]] = []
+    rows: list[dict[str, object]] = []
     for line_no, raw in enumerate(dataset_path.read_text(encoding="utf-8").splitlines(), start=1):
         stripped = raw.strip()
         if not stripped:
@@ -189,7 +189,7 @@ def load_existing_rows(dataset_path: Path) -> List[Dict[str, object]]:
     return rows
 
 
-def next_pain_id(rows: Sequence[Dict[str, object]]) -> str:
+def next_pain_id(rows: Sequence[dict[str, object]]) -> str:
     max_num = 0
     for row in rows:
         cid = str(row.get("id", ""))
@@ -200,12 +200,12 @@ def next_pain_id(rows: Sequence[Dict[str, object]]) -> str:
 
 
 def find_duplicate(
-    rows: Sequence[Dict[str, object]],
+    rows: Sequence[dict[str, object]],
     raw_code: str,
     expected: str,
     context: str,
-    app_prior: Optional[str],
-) -> Optional[str]:
+    app_prior: str | None,
+) -> str | None:
     norm_code = raw_code.strip().lower()
     norm_exp = expected.strip()
     norm_ctx = context.strip()
@@ -220,7 +220,7 @@ def find_duplicate(
     return None
 
 
-def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Verify and append a real daily typing pain case to benchmark_real_pain.jsonl."
     )
@@ -267,7 +267,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     rows = load_existing_rows(args.dataset)
 
@@ -296,7 +296,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     hotwords = [h.strip() for h in args.hotwords.split(",") if h.strip()]
     topic_history = [t.strip() for t in args.topic_history.split(",") if t.strip()]
 
-    entry: Dict[str, object] = {
+    entry: dict[str, object] = {
         "id": new_id,
         "category": args.category,
         "context": args.context,

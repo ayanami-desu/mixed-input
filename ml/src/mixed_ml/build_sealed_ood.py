@@ -36,7 +36,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from collections.abc import Sequence
+from typing import Any
 
 from mixed_ml.build_wild_blind import (
     extract_clauses_with_limit,
@@ -59,7 +60,7 @@ DEFAULT_WEEKLY_DIR = Path("/tmp/ruanyf-weekly-ood")
 DEFAULT_CACHE_PATH = Path("/tmp/sealed_ood_raw_cache.json")
 
 # All 9 existing datasets in ml/data/ that MUST have ZERO overlap with benchmark_sealed_ood.jsonl
-ALL_EXISTING_DATASETS: Tuple[Path, ...] = (
+ALL_EXISTING_DATASETS: tuple[Path, ...] = (
     REPO_ROOT / "ml" / "data" / "real_multisource_train.jsonl",
     REPO_ROOT / "ml" / "data" / "real_multisource_heldout.jsonl",
     REPO_ROOT / "ml" / "data" / "benchmark_wild_blind.jsonl",
@@ -72,7 +73,7 @@ ALL_EXISTING_DATASETS: Tuple[Path, ...] = (
 )
 
 # Domain target quotas (sum = 3,000)
-DOMAIN_TARGETS: Dict[str, int] = {
+DOMAIN_TARGETS: dict[str, int] = {
     "tech_2025_2026": 750,
     "colloquial": 750,
     "wiki_encyclopedia": 600,
@@ -81,7 +82,7 @@ DOMAIN_TARGETS: Dict[str, int] = {
 }
 
 # Desired per-domain mixed/EN share so overall dataset lands cleanly in 40%-50% mixed / 50%-60% pure CN
-DOMAIN_MIXED_RATIO: Dict[str, float] = {
+DOMAIN_MIXED_RATIO: dict[str, float] = {
     "tech_2025_2026": 0.78,
     "tech_editorial": 0.78,
     "wiki_encyclopedia": 0.40,
@@ -89,13 +90,13 @@ DOMAIN_MIXED_RATIO: Dict[str, float] = {
     "colloquial": 0.22,
 }
 
-MIXED_CATEGORIES: Tuple[str, ...] = (
+MIXED_CATEGORIES: tuple[str, ...] = (
     "proper_noun_casing",
     "mixed_single_en",
     "mixed_multi_en",
     "short_code_disambig_en",
 )
-CN_CATEGORIES: Tuple[str, ...] = (
+CN_CATEGORIES: tuple[str, ...] = (
     "pure_chinese",
     "short_code_disambig_cn",
 )
@@ -135,7 +136,7 @@ REPOS_2025_2026: Sequence[str] = (
     "Yu9191/wloc",
 )
 
-OOD_BOILERPLATE_SUBSTRINGS: Tuple[str, ...] = (
+OOD_BOILERPLATE_SUBSTRINGS: tuple[str, ...] = (
     "科技爱好者周刊",
     "这里记录每周值得分享的科技内容",
     "欢迎投稿",
@@ -173,7 +174,7 @@ from mixed_ml.corpus_fetch import fetch_github_repo_blobs, load_jsonl_exclusions
 
 def load_all_leak_exclusions(
     paths: Sequence[Path] = ALL_EXISTING_DATASETS,
-) -> Tuple[Set[str], Set[str], Set[str], Set[str]]:
+) -> tuple[set[str], set[str], set[str], set[str]]:
     """Load exact & normalized expected and raw_code exclusion sets from all 9 datasets."""
     return load_jsonl_exclusions(
         paths,
@@ -184,7 +185,7 @@ def load_all_leak_exclusions(
     )
 
 
-def http_get_text(url: str, timeout: float = 25.0, retries: int = 3) -> Optional[str]:
+def http_get_text(url: str, timeout: float = 25.0, retries: int = 3) -> str | None:
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     for attempt in range(retries + 1):
         try:
@@ -210,7 +211,7 @@ def http_get_text(url: str, timeout: float = 25.0, retries: int = 3) -> Optional
     return None
 
 
-def http_get_json(url: str, timeout: float = 20.0, retries: int = 3) -> Optional[Any]:
+def http_get_json(url: str, timeout: float = 20.0, retries: int = 3) -> Any | None:
     raw = http_get_text(url, timeout=timeout, retries=retries)
     if raw is None:
         return None
@@ -228,9 +229,9 @@ def fetch_hf_rows_pages(
     offsets: Sequence[int],
     page_size: int = 100,
     delay: float = 0.35,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Fetch paginated rows from HuggingFace Datasets Server API at specified offsets."""
-    collected: List[Dict[str, Any]] = []
+    collected: list[dict[str, Any]] = []
     for off in offsets:
         url = (
             "https://datasets-server.huggingface.co/rows"
@@ -257,8 +258,8 @@ def fetch_hf_rows_pages(
 # ---------------------------------------------------------------------------
 # Domain 1: tech_2025_2026 (GitHub repos created > 2025-06-01)
 # ---------------------------------------------------------------------------
-def fetch_github_2025_2026(repos: Sequence[str] = REPOS_2025_2026, pages: int = 2) -> List[str]:
-    blobs: List[str] = []
+def fetch_github_2025_2026(repos: Sequence[str] = REPOS_2025_2026, pages: int = 2) -> list[str]:
+    blobs: list[str] = []
     for repo in repos:
         repo_blobs = fetch_github_repo_blobs(repo, pages=pages, since="2025-06-01")
         blobs.extend(repo_blobs)
@@ -277,8 +278,8 @@ def clean_weibo_text(raw: str) -> str:
     return s
 
 
-def fetch_colloquial_sources() -> Dict[str, List[str]]:
-    out: Dict[str, List[str]] = {}
+def fetch_colloquial_sources() -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
 
     # 2a. Sina Weibo colloquial posts (dispersed offsets across 120k posts)
     weibo_offsets = [i * 4000 for i in range(18)]  # 1,800 posts
@@ -290,7 +291,7 @@ def fetch_colloquial_sources() -> Dict[str, List[str]]:
     # 2b. CLUE C3 multi-turn everyday dialogues
     c3_offsets = [i * 900 for i in range(10)]  # 1,000 dialogues
     c3_rows = fetch_hf_rows_pages("clue/clue", "c3", "train", c3_offsets)
-    c3_blobs: List[str] = []
+    c3_blobs: list[str] = []
     for r in c3_rows:
         ctx = r.get("context")
         if isinstance(ctx, list):
@@ -309,12 +310,12 @@ def fetch_colloquial_sources() -> Dict[str, List[str]]:
     return out
 
 
-def fetch_multi_emotion_direct() -> List[str]:
+def fetch_multi_emotion_direct() -> list[str]:
     url = "https://huggingface.co/datasets/Johnson8187/Chinese_Multi-Emotion_Dialogue_Dataset/resolve/main/data.csv"
     raw = http_get_text(url, timeout=25.0)
     if not raw:
         return []
-    blobs: List[str] = []
+    blobs: list[str] = []
     reader = csv.DictReader(io.StringIO(raw))
     for row in reader:
         txt = str(row.get("text") or "").strip()
@@ -326,7 +327,7 @@ def fetch_multi_emotion_direct() -> List[str]:
 # ---------------------------------------------------------------------------
 # Domain 3: wiki_encyclopedia (zh.wiki random REST + wikimedia/wikipedia zh + COIG wiki)
 # ---------------------------------------------------------------------------
-def _fetch_one_wiki_random(_: int) -> Optional[str]:
+def _fetch_one_wiki_random(_: int) -> str | None:
     url = "https://zh.wikipedia.org/api/rest_v1/page/random/summary"
     data = http_get_json(url, timeout=10.0, retries=1)
     if not isinstance(data, dict):
@@ -339,11 +340,11 @@ def _fetch_one_wiki_random(_: int) -> Optional[str]:
     return WIKI_REF_RE.sub("", extract)
 
 
-def fetch_wiki_sources(random_count: int = 160) -> Dict[str, List[str]]:
-    out: Dict[str, List[str]] = {}
+def fetch_wiki_sources(random_count: int = 160) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
 
     # 3a. Live Chinese Wikipedia random summary REST API (polite concurrency = 4)
-    rand_blobs: List[str] = []
+    rand_blobs: list[str] = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         for res in pool.map(_fetch_one_wiki_random, range(random_count)):
             if res:
@@ -355,7 +356,7 @@ def fetch_wiki_sources(random_count: int = 160) -> Dict[str, List[str]]:
     # Sample dispersed offsets across 1.38M articles; take first ~1200 chars of each article
     wm_offsets = [5000 + i * 25000 for i in range(18)]  # 1,800 articles
     wm_rows = fetch_hf_rows_pages("wikimedia/wikipedia", "20231101.zh", "train", wm_offsets)
-    wm_blobs: List[str] = []
+    wm_blobs: list[str] = []
     for r in wm_rows:
         txt = str(r.get("text") or "").strip()
         if len(txt) >= 40:
@@ -366,7 +367,7 @@ def fetch_wiki_sources(random_count: int = 160) -> Dict[str, List[str]]:
     # 3c. COIG-CQIA `wiki` config (unused before)
     coig_wiki_offsets = [i * 500 for i in range(12)]  # 1,200 rows
     coig_wiki_rows = fetch_hf_rows_pages("m-a-p/COIG-CQIA", "wiki", "train", coig_wiki_offsets)
-    coig_wiki_blobs: List[str] = []
+    coig_wiki_blobs: list[str] = []
     for r in coig_wiki_rows:
         parts = [str(r.get(k) or "").strip() for k in ("instruction", "input", "output")]
         combined = "\n".join(p for p in parts if p)
@@ -381,12 +382,12 @@ def fetch_wiki_sources(random_count: int = 160) -> Dict[str, List[str]]:
 # ---------------------------------------------------------------------------
 # Domain 4: non_it_domain (Medical, Finance, Law, News)
 # ---------------------------------------------------------------------------
-def fetch_coig_finance_direct() -> List[str]:
+def fetch_coig_finance_direct() -> list[str]:
     url = "https://huggingface.co/datasets/m-a-p/COIG-CQIA/resolve/main/finance/finance_coig_pc.jsonl"
     raw = http_get_text(url, timeout=30.0)
     if not raw:
         return []
-    blobs: List[str] = []
+    blobs: list[str] = []
     dec = json.JSONDecoder(strict=False)
     idx = 0
     n = len(raw)
@@ -410,7 +411,7 @@ def fetch_coig_finance_direct() -> List[str]:
     return blobs
 
 
-def fetch_chinese_law_direct(max_files: int = 16) -> List[str]:
+def fetch_chinese_law_direct(max_files: int = 16) -> list[str]:
     tree = http_get_json("https://huggingface.co/api/datasets/Kuugo/Chinese_Law/tree/main", timeout=20.0)
     if not isinstance(tree, list):
         return []
@@ -418,7 +419,7 @@ def fetch_chinese_law_direct(max_files: int = 16) -> List[str]:
     # Pick diverse statutes spaced across the catalog
     step = max(1, len(txt_files) // max_files)
     chosen = txt_files[::step][:max_files]
-    blobs: List[str] = []
+    blobs: list[str] = []
     for path in chosen:
         url = f"https://huggingface.co/datasets/Kuugo/Chinese_Law/resolve/main/{urllib.parse.quote(path)}"
         txt = http_get_text(url, timeout=20.0)
@@ -428,19 +429,19 @@ def fetch_chinese_law_direct(max_files: int = 16) -> List[str]:
     return blobs
 
 
-def fetch_clue_tnews_pages() -> List[str]:
+def fetch_clue_tnews_pages() -> list[str]:
     news_offsets = [i * 5000 for i in range(10)]  # 1,000 headlines
     news_rows = fetch_hf_rows_pages("clue/clue", "tnews", "train", news_offsets, delay=0.5)
     return [str(r.get("sentence") or "") for r in news_rows if r.get("sentence")]
 
 
-def fetch_non_it_sources() -> Dict[str, List[str]]:
-    out: Dict[str, List[str]] = {}
+def fetch_non_it_sources() -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
 
     # 4a. Medical: FreedomIntelligence/Huatuo26M-Lite
     med_offsets = [1000 + i * 8000 for i in range(10)]  # 1,000 consultations
     med_rows = fetch_hf_rows_pages("FreedomIntelligence/Huatuo26M-Lite", "default", "train", med_offsets)
-    med_blobs: List[str] = []
+    med_blobs: list[str] = []
     for r in med_rows:
         q = str(r.get("question") or "").strip()
         a = str(r.get("answer") or "").strip()
@@ -470,7 +471,7 @@ def fetch_non_it_sources() -> Dict[str, List[str]]:
 # ---------------------------------------------------------------------------
 # Domain 5: tech_editorial (ruanyf/weekly strictly EVEN issue numbers)
 # ---------------------------------------------------------------------------
-def fetch_ruanyf_weekly_even(weekly_dir: Path = DEFAULT_WEEKLY_DIR, min_issue: int = 300) -> List[str]:
+def fetch_ruanyf_weekly_even(weekly_dir: Path = DEFAULT_WEEKLY_DIR, min_issue: int = 300) -> list[str]:
     docs_dir = weekly_dir / "docs"
     if not docs_dir.exists():
         if weekly_dir.exists():
@@ -486,7 +487,7 @@ def fetch_ruanyf_weekly_even(weekly_dir: Path = DEFAULT_WEEKLY_DIR, min_issue: i
             return []
 
     issue_re = re.compile(r"^issue-(\d+)\.md$")
-    even_files: List[Tuple[int, Path]] = []
+    even_files: list[tuple[int, Path]] = []
     for p in docs_dir.iterdir():
         m = issue_re.match(p.name)
         if not m:
@@ -497,7 +498,7 @@ def fetch_ruanyf_weekly_even(weekly_dir: Path = DEFAULT_WEEKLY_DIR, min_issue: i
             even_files.append((num, p))
     even_files.sort(key=lambda x: x[0], reverse=True)
 
-    blobs: List[str] = []
+    blobs: list[str] = []
     for _, path in even_files:
         try:
             blobs.append(path.read_text(encoding="utf-8", errors="ignore"))
@@ -516,9 +517,9 @@ def fetch_ruanyf_weekly_even(weekly_dir: Path = DEFAULT_WEEKLY_DIR, min_issue: i
 # ---------------------------------------------------------------------------
 def extract_ood_clauses(
     blob: str,
-    en_known: Set[str],
-    en_canonical: Dict[str, str],
-) -> List[Tuple[str, str]]:
+    en_known: set[str],
+    en_canonical: dict[str, str],
+) -> list[tuple[str, str]]:
     """Extract clean (context, clause) pairs valid for single-burst Xiaohe + EN typing."""
     return extract_clauses_with_limit(
         blob, en_known, en_canonical, max_len=28, extra_boilerplates=OOD_BOILERPLATE_SUBSTRINGS
@@ -529,19 +530,19 @@ def extract_ood_clauses(
 # Stratified selection across domains, sub-sources, and mixed/CN balance
 # ---------------------------------------------------------------------------
 def select_for_domain(
-    by_source: Dict[str, List[Dict[str, Any]]],
+    by_source: dict[str, list[dict[str, Any]]],
     target_n: int,
     mixed_ratio: float,
     rng: random.Random,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Select `target_n` items for a single domain with sub-source balance and target mixed ratio."""
     sources = sorted(s for s, items in by_source.items() if items)
     if not sources:
         return []
 
     # Partition each source into mixed vs pure CN pools, interleaving longer clauses (>=16 keys)
-    mixed_pools: Dict[str, List[Dict[str, Any]]] = {}
-    cn_pools: Dict[str, List[Dict[str, Any]]] = {}
+    mixed_pools: dict[str, list[dict[str, Any]]] = {}
+    cn_pools: dict[str, list[dict[str, Any]]] = {}
     for src in sources:
         m_items = [r for r in by_source[src] if r["category"] in MIXED_CATEGORIES]
         c_items = [r for r in by_source[src] if r["category"] in CN_CATEGORIES]
@@ -550,7 +551,7 @@ def select_for_domain(
             short_b = [x for x in bucket if len(str(x["raw_code"])) < 16]
             rng.shuffle(long_b)
             rng.shuffle(short_b)
-            interleaved: List[Dict[str, Any]] = []
+            interleaved: list[dict[str, Any]] = []
             li = si = 0
             while li < len(long_b) or si < len(short_b):
                 if li < len(long_b):
@@ -564,11 +565,11 @@ def select_for_domain(
             else:
                 cn_pools[src] = interleaved
 
-    selected: List[Dict[str, Any]] = []
-    seen_exp: Set[str] = set()
+    selected: list[dict[str, Any]] = []
+    seen_exp: set[str] = set()
     src_counts: collections.Counter[str] = collections.Counter()
 
-    def _draw(pools: Dict[str, List[Dict[str, Any]]], quota: int) -> int:
+    def _draw(pools: dict[str, list[dict[str, Any]]], quota: int) -> int:
         taken = 0
         while taken < quota:
             progressed = False
@@ -608,10 +609,10 @@ def select_for_domain(
 
 
 def collect_raw_by_domain(
-    cache_path: Optional[Path],
+    cache_path: Path | None,
     refresh: bool,
     weekly_dir: Path,
-) -> Dict[str, Dict[str, List[str]]]:
+) -> dict[str, dict[str, list[str]]]:
     if cache_path and cache_path.exists() and not refresh:
         print(f"Loading cached raw OOD blobs from {cache_path}...", file=sys.stderr)
         raw = json.loads(cache_path.read_text(encoding="utf-8"))
@@ -649,7 +650,7 @@ def collect_raw_by_domain(
             cache_path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
         return raw
 
-    raw: Dict[str, Dict[str, List[str]]] = {}
+    raw: dict[str, dict[str, list[str]]] = {}
 
     print("1/5 Fetching tech_2025_2026 (GitHub repos created > 2025-06-01)...", file=sys.stderr)
     raw["tech_2025_2026"] = {"github_2025": fetch_github_2025_2026()}
@@ -708,14 +709,14 @@ def main() -> int:
     cache_path = None if args.no_cache else args.cache_path
     raw_by_domain = collect_raw_by_domain(cache_path=cache_path, refresh=args.refresh, weekly_dir=args.weekly_dir)
 
-    seen_norm_exp: Set[str] = set(excl_norm_exp)
-    seen_norm_raw: Set[str] = set(excl_norm_raw)
-    candidates_by_domain: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
+    seen_norm_exp: set[str] = set(excl_norm_exp)
+    seen_norm_raw: set[str] = set(excl_norm_raw)
+    candidates_by_domain: dict[str, dict[str, list[dict[str, Any]]]] = {}
 
     for domain, source_map in raw_by_domain.items():
-        dom_map: Dict[str, List[Dict[str, Any]]] = {}
+        dom_map: dict[str, list[dict[str, Any]]] = {}
         for src, blobs in source_map.items():
-            src_rows: List[Dict[str, Any]] = []
+            src_rows: list[dict[str, Any]] = []
             cat_ctr: collections.Counter[str] = collections.Counter()
             for blob in blobs:
                 for ctx, clause in extract_ood_clauses(blob, encoder.en_known, en_canonical):
@@ -754,7 +755,7 @@ def main() -> int:
         candidates_by_domain[domain] = dom_map
 
     rng = random.Random(args.seed)
-    selected: List[Dict[str, Any]] = []
+    selected: list[dict[str, Any]] = []
     for domain, target_n in DOMAIN_TARGETS.items():
         dom_sel = select_for_domain(
             by_source=candidates_by_domain.get(domain, {}),

@@ -30,7 +30,6 @@ import struct
 import subprocess
 import time
 from pathlib import Path
-from typing import Dict, List, Tuple
 
 import coremltools as ct
 import coremltools.optimize.coreml as cto
@@ -66,7 +65,7 @@ class RMSNorm(nn.Module):
 
 def build_hunyuan_rope_tables(
     max_pos: int, head_dim: int, rope_theta: float = 10000.0, alpha: float = 1000.0
-) -> Tuple[torch.Tensor, torch.Tensor]:
+) -> tuple[torch.Tensor, torch.Tensor]:
     # Exact HunYuanDenseV1RotaryEmbedding NTK scaling when alpha > 1
     if alpha and alpha > 1.0:
         base = rope_theta * (alpha ** (head_dim / float(head_dim - 2)))
@@ -121,7 +120,7 @@ class HunyuanCoreMLBlock(nn.Module):
 
     def forward_with_kv_out(
         self, x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor, mask: torch.Tensor
-    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         residual = x
         h = self.input_layernorm(x)
         q = self.q_proj(h).reshape(1, self.l, self.n_heads, self.head_dim).transpose(1, 2)
@@ -223,8 +222,8 @@ class HunyuanPackedTrieCoreML(nn.Module):
 
     def __init__(
         self,
-        cfg: Dict,
-        logz_head_sd: Dict[str, torch.Tensor],
+        cfg: dict,
+        logz_head_sd: dict[str, torch.Tensor],
         seq_len: int = 64,
         cand_tokens: int = 48,
         use_maxabs_rms: bool = False,
@@ -271,7 +270,7 @@ class HunyuanPackedTrieCoreML(nn.Module):
         self.register_buffer("rope_cos", cos, persistent=False)
         self.register_buffer("rope_sin", sin, persistent=False)
 
-    def load_hf_state_dict(self, sd: Dict[str, torch.Tensor]) -> None:
+    def load_hf_state_dict(self, sd: dict[str, torch.Tensor]) -> None:
         self.norm.weight.data.copy_(sd["model.norm.weight"].float())
         for i, layer in enumerate(self.layers):
             p = f"model.layers.{i}"
@@ -293,7 +292,7 @@ class HunyuanPackedTrieCoreML(nn.Module):
         position_ids: torch.Tensor,
         attn_mask: torch.Tensor,
         score_pos: torch.Tensor,
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         x = inputs_embeds
         cos = torch.index_select(self.rope_cos, 0, position_ids).reshape(1, 1, self.seq_len, self.head_dim)
         sin = torch.index_select(self.rope_sin, 0, position_ids).reshape(1, 1, self.seq_len, self.head_dim)
@@ -310,7 +309,7 @@ class HunyuanPackedTrieCoreML(nn.Module):
 class HunyuanPrefixPrefillCoreML(HunyuanPackedTrieCoreML):
     """Pure-ANE prefix prefill function (`CAP` context tokens -> packed `k_hist`/`v_hist` + `prefix_h`/`prefix_lse`)."""
 
-    def __init__(self, cfg: Dict, logz_head_sd: Dict[str, torch.Tensor], cap: int = 64, use_maxabs_rms: bool = False):
+    def __init__(self, cfg: dict, logz_head_sd: dict[str, torch.Tensor], cap: int = 64, use_maxabs_rms: bool = False):
         super().__init__(cfg, logz_head_sd=logz_head_sd, seq_len=cap, cand_tokens=cap, use_maxabs_rms=use_maxabs_rms)
         self.cap = cap
 
@@ -319,13 +318,13 @@ class HunyuanPrefixPrefillCoreML(HunyuanPackedTrieCoreML):
         inputs_embeds: torch.Tensor,
         position_ids: torch.Tensor,
         attn_mask: torch.Tensor,
-    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         x = inputs_embeds
         cos = torch.index_select(self.rope_cos, 0, position_ids).reshape(1, 1, self.cap, self.head_dim)
         sin = torch.index_select(self.rope_sin, 0, position_ids).reshape(1, 1, self.cap, self.head_dim)
 
-        ks: List[torch.Tensor] = []
-        vs: List[torch.Tensor] = []
+        ks: list[torch.Tensor] = []
+        vs: list[torch.Tensor] = []
         for layer in self.layers:
             x, k, v = layer.forward_with_kv_out(x, cos, sin, attn_mask)
             ks.append(k)
@@ -341,7 +340,7 @@ class HunyuanPrefixPrefillCoreML(HunyuanPackedTrieCoreML):
 class HunyuanPackedTrieKVCoreML(HunyuanPackedTrieCoreML):
     """Pure-ANE Packed-Trie rescorer attending to read-only packed prefix KV (`k_hist`/`v_hist`)."""
 
-    def __init__(self, cfg: Dict, logz_head_sd: Dict[str, torch.Tensor], trie_len: int = 40, cap: int = 64, cand_tokens: int = 48, use_maxabs_rms: bool = False):
+    def __init__(self, cfg: dict, logz_head_sd: dict[str, torch.Tensor], trie_len: int = 40, cap: int = 64, cand_tokens: int = 48, use_maxabs_rms: bool = False):
         super().__init__(cfg, logz_head_sd=logz_head_sd, seq_len=trie_len, cand_tokens=cand_tokens, use_maxabs_rms=use_maxabs_rms)
         self.trie_len = trie_len
         self.cap = cap
@@ -354,7 +353,7 @@ class HunyuanPackedTrieKVCoreML(HunyuanPackedTrieCoreML):
         score_pos: torch.Tensor,
         k_hist: torch.Tensor,
         v_hist: torch.Tensor,
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         x = inputs_embeds
         cos = torch.index_select(self.rope_cos, 0, position_ids).reshape(1, 1, self.trie_len, self.head_dim)
         sin = torch.index_select(self.rope_sin, 0, position_ids).reshape(1, 1, self.trie_len, self.head_dim)
@@ -373,7 +372,7 @@ EMBED_VERSION = 1
 EMBED_DTYPE_INT8_SYM_FP16_SCALE = 1
 
 
-def export_embedding_binary(embed_weight: torch.Tensor, out_path: Path) -> Tuple[np.ndarray, np.ndarray]:
+def export_embedding_binary(embed_weight: torch.Tensor, out_path: Path) -> tuple[np.ndarray, np.ndarray]:
     """Export `[V, D]` tied embedding table as 64-byte aligned symmetric per-row INT8 + FP16 scale."""
     w_f32 = embed_weight.detach().float().cpu().numpy()
     vocab_size, hidden_dim = w_f32.shape
@@ -419,11 +418,11 @@ def lookup_quantized_embeddings(q_i8: np.ndarray, scales_f16: np.ndarray, ids: n
     return rows * sc
 
 
-def load_safetensors_dir(ckpt_dir: Path) -> Dict[str, torch.Tensor]:
+def load_safetensors_dir(ckpt_dir: Path) -> dict[str, torch.Tensor]:
     single = ckpt_dir / "model.safetensors"
     if single.exists():
         return load_file(str(single))
-    sd: Dict[str, torch.Tensor] = {}
+    sd: dict[str, torch.Tensor] = {}
     for sf in sorted(ckpt_dir.glob("*.safetensors")):
         sd.update(load_file(str(sf)))
     if not sd:
@@ -439,7 +438,7 @@ def dir_size_mb(path: Path) -> float:
     return total / (1024 * 1024)
 
 
-def resolve_bos_pad_ids(ckpt_dir: Path, cfg: Dict) -> Tuple[int, int]:
+def resolve_bos_pad_ids(ckpt_dir: Path, cfg: dict) -> tuple[int, int]:
     """Resolve true BOS/PAD IDs from tokenizer.json added_tokens first (HF Hunyuan-0.5B config.json lists legacy bos_token_id=1)."""
     bos_id = int(cfg.get("bos_token_id", 120000))
     pad_id = int(cfg.get("pad_token_id", 120002))
@@ -493,10 +492,10 @@ def quantize_coreml_model(
 
 
 def convert_kv_prefill(
-    cfg: Dict,
-    sd: Dict[str, torch.Tensor],
+    cfg: dict,
+    sd: dict[str, torch.Tensor],
     cap: int,
-    logz_sd: Dict[str, torch.Tensor],
+    logz_sd: dict[str, torch.Tensor],
     quant: str,
     use_maxabs_rms: bool = False,
     kmeans_workers: int = 4,
@@ -531,12 +530,12 @@ def convert_kv_prefill(
 
 
 def convert_kv_score(
-    cfg: Dict,
-    sd: Dict[str, torch.Tensor],
+    cfg: dict,
+    sd: dict[str, torch.Tensor],
     trie_len: int,
     cap: int,
     cand_tokens: int,
-    logz_sd: Dict[str, torch.Tensor],
+    logz_sd: dict[str, torch.Tensor],
     quant: str,
     use_maxabs_rms: bool = False,
     kmeans_workers: int = 4,
@@ -579,7 +578,7 @@ def convert_kv_score(
     return quantize_coreml_model(ml, quant, kmeans_workers=kmeans_workers)
 
 
-def _worker_export_job(args_tuple: Tuple) -> Tuple:
+def _worker_export_job(args_tuple: tuple) -> tuple:
     kind = args_tuple[0]
     ckpt_dir = Path(args_tuple[1])
     logz_sd = torch.load(args_tuple[2], map_location="cpu", weights_only=True)
@@ -651,7 +650,7 @@ def main() -> None:
 
     # ProcessPoolExecutor workers are daemonic and cannot spawn nested k-means worker pools.
     km_per_worker = 1 if args.workers > 1 else max(1, min(8, os.cpu_count() or 4))
-    jobs: List[Tuple] = [
+    jobs: list[tuple] = [
         ("kv_prefill", str(ckpt_dir), str(args.logz_head), args.kv_cap, args.quantize, use_maxabs_rms, km_per_worker, str(out_dir / f"_tmp_kv_prefill_{args.kv_cap}.mlpackage")),
         ("kv_score", str(ckpt_dir), str(args.logz_head), args.kv_trie_len, args.kv_cap, args.kv_cand_edges, args.quantize, use_maxabs_rms, km_per_worker, str(out_dir / f"_tmp_kv_score_{args.kv_trie_len}_{args.kv_cap}_{args.kv_cand_edges}.mlpackage")),
     ]

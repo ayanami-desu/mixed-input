@@ -19,7 +19,8 @@ import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from collections.abc import Callable, Sequence
+from typing import Any
 
 from .runner import append_asset_args, run_subprocess_cmd
 
@@ -28,7 +29,7 @@ DEFAULT_PERF_RUNS = 5
 DEFAULT_MAX_LOAD_RATIO = 0.5
 DEFAULT_MIN_LOAD_THRESHOLD = 2.0
 
-TRACKED_METRICS: Tuple[Tuple[str, bool], ...] = (
+TRACKED_METRICS: tuple[tuple[str, bool], ...] = (
     # (metric_key, lower_is_better)
     ("candidate_paint_p50_ms", True),
     ("candidate_paint_p95_ms", True),
@@ -59,10 +60,10 @@ class PreconditionCheck:
 @dataclass(frozen=True)
 class PreconditionResult:
     ok: bool
-    checks: List[PreconditionCheck]
-    reasons: List[str]
+    checks: list[PreconditionCheck]
+    reasons: list[str]
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "ok": self.ok,
             "checks": [asdict(c) for c in self.checks],
@@ -70,7 +71,7 @@ class PreconditionResult:
         }
 
 
-def _parse_batt_output(stdout: str) -> Tuple[bool, str]:
+def _parse_batt_output(stdout: str) -> tuple[bool, str]:
     text = stdout.strip()
     lower = text.lower()
     if "ac power" in lower:
@@ -82,9 +83,9 @@ def _parse_batt_output(stdout: str) -> Tuple[bool, str]:
     return False, f"unable to confirm AC power from pmset output: {text!r}"
 
 
-def _parse_therm_output(stdout: str) -> Tuple[bool, str]:
+def _parse_therm_output(stdout: str) -> tuple[bool, str]:
     text = stdout.strip()
-    issues: List[str] = []
+    issues: list[str] = []
 
     limits = [int(m.group(1)) for m in _THERM_LIMIT_RE.finditer(text)]
     for limit in limits:
@@ -115,9 +116,9 @@ def _parse_therm_output(stdout: str) -> Tuple[bool, str]:
 
 def check_perf_preconditions(
     *,
-    run_cmd: Optional[Callable[[Sequence[str]], Tuple[int, str, str]]] = None,
-    get_loadavg: Optional[Callable[[], Tuple[float, float, float]]] = None,
-    cpu_count: Optional[Callable[[], Optional[int]]] = None,
+    run_cmd: Callable[[Sequence[str]], tuple[int, str, str]] | None = None,
+    get_loadavg: Callable[[], tuple[float, float, float]] | None = None,
+    cpu_count: Callable[[], int | None] | None = None,
     max_load_ratio: float = DEFAULT_MAX_LOAD_RATIO,
     min_load_threshold: float = DEFAULT_MIN_LOAD_THRESHOLD,
 ) -> PreconditionResult:
@@ -126,8 +127,8 @@ def check_perf_preconditions(
     loadavg_fn = get_loadavg or os.getloadavg
     cpu_fn = cpu_count or os.cpu_count
 
-    checks: List[PreconditionCheck] = []
-    reasons: List[str] = []
+    checks: list[PreconditionCheck] = []
+    reasons: list[str] = []
 
     # 1. AC power via `pmset -g batt`
     try:
@@ -183,7 +184,7 @@ def _percentile(sorted_vals: Sequence[float], q: float) -> float:
     return float(sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * frac)
 
 
-def summarize_distribution(values: Sequence[float]) -> Dict[str, Any]:
+def summarize_distribution(values: Sequence[float]) -> dict[str, Any]:
     """Compute median, Q25, Q75, IQR, min, max over a sequence of numeric samples."""
     clean = sorted(float(v) for v in values)
     if not clean:
@@ -219,7 +220,7 @@ def _ru_maxrss_to_mb(ru_maxrss: int) -> float:
     return float(ru_maxrss) / 1024.0
 
 
-def _exec_bench_with_rss(cmd: Sequence[str]) -> Tuple[int, str, str, Optional[float]]:
+def _exec_bench_with_rss(cmd: Sequence[str]) -> tuple[int, str, str, float | None]:
     """Run a child command synchronously and capture its exact peak RSS via wait4."""
     proc = subprocess.Popen(
         list(cmd),
@@ -249,7 +250,7 @@ def prepare_interaction_dataset(dataset_path: Path, out_path: Path) -> Path:
     if "clauses" not in first:
         return dataset_path
 
-    out_rows: List[str] = []
+    out_rows: list[str] = []
     for raw in lines:
         doc = json.loads(raw)
         doc_id = str(doc.get("doc_id") or "doc")
@@ -277,13 +278,13 @@ def build_interaction_command(
     lexicon_bin: Path,
     scheme: Path,
     summary_json: Path,
-    models_dir: Optional[Path] = None,
-    hotwords: Optional[Path] = None,
-    workspace_noise: Optional[Path] = None,
+    models_dir: Path | None = None,
+    hotwords: Path | None = None,
+    workspace_noise: Path | None = None,
     noise_mode: str = "filtered",
     strict_assets: bool = True,
     gap_ms: int = 0,
-) -> List[str]:
+) -> list[str]:
     cmd = [
         str(bench_bin),
         "--mode", "interaction",
@@ -304,12 +305,12 @@ def build_interaction_command(
 
 
 def _extract_run_metrics(
-    summary: Dict[str, Any],
+    summary: dict[str, Any],
     *,
     run_index: int,
     wall_seconds: float,
-    process_rss_mb: Optional[float],
-) -> Dict[str, Any]:
+    process_rss_mb: float | None,
+) -> dict[str, Any]:
     json_rss = summary.get("engine_rss_mb")
     if json_rss is None:
         json_rss = summary.get("max_rss_mb")
@@ -348,17 +349,17 @@ def run_perf_bench(
     lexicon_bin: Path,
     scheme: Path,
     *,
-    models_dir: Optional[Path] = None,
-    hotwords: Optional[Path] = None,
-    workspace_noise: Optional[Path] = None,
+    models_dir: Path | None = None,
+    hotwords: Path | None = None,
+    workspace_noise: Path | None = None,
     noise_mode: str = "filtered",
     strict_assets: bool = True,
     gap_ms: int = 0,
     runs: int = DEFAULT_PERF_RUNS,
     force: bool = False,
-    run_cmd: Optional[Callable[[Sequence[str]], Tuple[Any, ...]]] = None,
-    check_preconditions_fn: Optional[Callable[[], PreconditionResult]] = None,
-) -> Dict[str, Any]:
+    run_cmd: Callable[[Sequence[str]], tuple[Any, ...]] | None = None,
+    check_preconditions_fn: Callable[[], PreconditionResult] | None = None,
+) -> dict[str, Any]:
     """Run single-process `mixed-bench --mode interaction` sequentially `runs` times."""
     if runs < 1:
         raise ValueError(f"runs must be >= 1, got {runs}")
@@ -384,7 +385,7 @@ def run_perf_bench(
         raise FileNotFoundError(f"models_dir not found: {models_dir}")
 
     exec_fn = run_cmd or _exec_bench_with_rss
-    run_records: List[Dict[str, Any]] = []
+    run_records: list[dict[str, Any]] = []
 
     with tempfile.TemporaryDirectory(prefix="mixed_perf_bench_") as tmp:
         work_dir = Path(tmp)
@@ -422,7 +423,7 @@ def run_perf_bench(
                 _extract_run_metrics(summary, run_index=idx, wall_seconds=wall, process_rss_mb=rss_mb)
             )
 
-    distributions: Dict[str, Dict[str, Any]] = {}
+    distributions: dict[str, dict[str, Any]] = {}
     for key, _lower_better in TRACKED_METRICS:
         vals = [float(r[key]) for r in run_records if r.get(key) is not None]
         if vals:
@@ -443,12 +444,12 @@ def run_perf_bench(
     }
 
 
-def compare_perf_runs(current: Dict[str, Any], baseline: Dict[str, Any]) -> Dict[str, Any]:
+def compare_perf_runs(current: dict[str, Any], baseline: dict[str, Any]) -> dict[str, Any]:
     """Compare two multi-run perf bench results using median deltas and range/IQR overlap."""
     cur_dist = current.get("distributions") or {}
     base_dist = baseline.get("distributions") or {}
 
-    metrics: Dict[str, Dict[str, Any]] = {}
+    metrics: dict[str, dict[str, Any]] = {}
     any_regressed = False
     for key, lower_is_better in TRACKED_METRICS:
         c = cur_dist.get(key)
@@ -501,15 +502,15 @@ def compare_perf_runs(current: Dict[str, Any], baseline: Dict[str, Any]) -> Dict
     }
 
 
-def _fmt_dist(d: Optional[Dict[str, Any]], unit: str) -> str:
+def _fmt_dist(d: dict[str, Any] | None, unit: str) -> str:
     if not d:
         return "n/a"
     return f"{d['median']:.2f}{unit} (IQR {d['iqr']:.2f}, range {d['min']:.2f}–{d['max']:.2f})"
 
 
 def render_perf_markdown(
-    current: Dict[str, Any],
-    comparison: Optional[Dict[str, Any]] = None,
+    current: dict[str, Any],
+    comparison: dict[str, Any] | None = None,
 ) -> str:
     """Render a concise Markdown summary of a single-process perf bench run."""
     pre = current.get("preconditions") or {}

@@ -13,7 +13,8 @@ import json
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from collections.abc import Callable, Sequence
+from typing import Any
 
 from .holdout_builder import append_access_log, record_holdout_access
 from .perf_bench import compare_perf_runs, render_perf_markdown, run_perf_bench
@@ -35,7 +36,7 @@ from .runner import (
 )
 
 
-def _try_import_usage_report() -> Optional[Any]:
+def _try_import_usage_report() -> Any | None:
     try:
         from . import usage_report  # type: ignore[attr-defined]
         return usage_report
@@ -46,8 +47,8 @@ def _try_import_usage_report() -> Optional[Any]:
 def retire_holdout_to_archive(
     holdout_path: Path,
     archive_path: Path,
-    access_log_path: Optional[Path] = None,
-) -> Dict[str, Any]:
+    access_log_path: Path | None = None,
+) -> dict[str, Any]:
     """Append completed holdout documents into `archive.jsonl` (deduping by `doc_id`)."""
     if not holdout_path.is_file():
         raise FileNotFoundError(f"holdout_path not found: {holdout_path}")
@@ -65,7 +66,7 @@ def retire_holdout_to_archive(
                 if doc_id is not None:
                     existing_ids.add(str(doc_id))
 
-    to_append: List[str] = []
+    to_append: list[str] = []
     skipped = 0
     total_holdout_docs = 0
     with holdout_path.open("r", encoding="utf-8") as fh:
@@ -118,11 +119,11 @@ def retire_holdout_to_archive(
 
 def run_rime_anchor(
     *,
-    rime_results_path: Optional[Path] = None,
-    rime_summary: Optional[Dict[str, Any]] = None,
-    rime_cmd: Optional[Sequence[str]] = None,
-    run_cmd: Optional[Callable[[Sequence[str]], Tuple[int, str, str]]] = None,
-) -> Optional[Dict[str, Any]]:
+    rime_results_path: Path | None = None,
+    rime_summary: dict[str, Any] | None = None,
+    rime_cmd: Sequence[str] | None = None,
+    run_cmd: Callable[[Sequence[str]], tuple[int, str, str]] | None = None,
+) -> dict[str, Any] | None:
     """Load or execute an external Rime anchor summary slot for Milestone comparison."""
     if rime_summary is not None:
         return {"available": True, "source": "inline", **rime_summary}
@@ -150,11 +151,11 @@ def run_rime_anchor(
 
 def _build_usage_section(
     *,
-    usage_summary: Optional[Dict[str, Any]] = None,
-    usage_daily_path: Optional[Path] = None,
-    since_date: Optional[str] = None,
-    until_date: Optional[str] = None,
-) -> Optional[Dict[str, Any]]:
+    usage_summary: dict[str, Any] | None = None,
+    usage_daily_path: Path | None = None,
+    since_date: str | None = None,
+    until_date: str | None = None,
+) -> dict[str, Any] | None:
     if usage_summary is not None:
         return {"available": True, "summary": usage_summary, "markdown": None}
     if usage_daily_path is None:
@@ -189,31 +190,31 @@ def run_milestone(
     *,
     holdout_path: Path,
     candidate_config: RunnerConfig,
-    baseline_config: Optional[RunnerConfig] = None,
-    baseline_report: Optional[Dict[str, Any]] = None,
-    access_log_path: Optional[Path] = None,
+    baseline_config: RunnerConfig | None = None,
+    baseline_report: dict[str, Any] | None = None,
+    access_log_path: Path | None = None,
     bootstrap_resamples: int = 2000,
-    perf_current: Optional[Dict[str, Any]] = None,
-    perf_baseline: Optional[Dict[str, Any]] = None,
-    perf_dataset_path: Optional[Path] = None,
+    perf_current: dict[str, Any] | None = None,
+    perf_baseline: dict[str, Any] | None = None,
+    perf_dataset_path: Path | None = None,
     perf_runs: int = 5,
     perf_force: bool = False,
     run_perf: bool = False,
-    usage_summary: Optional[Dict[str, Any]] = None,
-    usage_daily_path: Optional[Path] = None,
-    usage_since_date: Optional[str] = None,
-    usage_until_date: Optional[str] = None,
-    rime_results_path: Optional[Path] = None,
-    rime_summary: Optional[Dict[str, Any]] = None,
-    rime_cmd: Optional[Sequence[str]] = None,
+    usage_summary: dict[str, Any] | None = None,
+    usage_daily_path: Path | None = None,
+    usage_since_date: str | None = None,
+    usage_until_date: str | None = None,
+    rime_results_path: Path | None = None,
+    rime_summary: dict[str, Any] | None = None,
+    rime_cmd: Sequence[str] | None = None,
     retire: bool = False,
-    archive_path: Optional[Path] = None,
+    archive_path: Path | None = None,
     sealed: bool = True,
-    replay_fn: Optional[Callable[[Path, RunnerConfig], ReplayRunResult]] = None,
-    fingerprint_fn: Optional[Callable[..., Dict[str, Any]]] = None,
-    perf_bench_fn: Optional[Callable[..., Dict[str, Any]]] = None,
-    rime_run_cmd: Optional[Callable[[Sequence[str]], Tuple[int, str, str]]] = None,
-) -> Dict[str, Any]:
+    replay_fn: Callable[[Path, RunnerConfig], ReplayRunResult] | None = None,
+    fingerprint_fn: Callable[..., dict[str, Any]] | None = None,
+    perf_bench_fn: Callable[..., dict[str, Any]] | None = None,
+    rime_run_cmd: Callable[[Sequence[str]], tuple[int, str, str]] | None = None,
+) -> dict[str, Any]:
     """Orchestrate a complete Milestone evaluation on a single fresh holdout JSONL."""
     if not holdout_path.is_file():
         raise FileNotFoundError(f"holdout_path not found: {holdout_path}")
@@ -280,7 +281,7 @@ def run_milestone(
 
     # Build milestone decision checks (guardrails + primary paired verdict).
     cand_sum = cand_payload["summary"]
-    checks: List[Dict[str, Any]] = []
+    checks: list[dict[str, Any]] = []
     ucb = cand_sum.get("cn_hijack_ucb95")
     checks.append(
         {
@@ -324,7 +325,7 @@ def run_milestone(
     )
 
     # 4. Optional perf bench section.
-    perf_section: Optional[Dict[str, Any]] = None
+    perf_section: dict[str, Any] | None = None
     cur_perf = perf_current
     if cur_perf is None and run_perf:
         exec_perf = perf_bench_fn or run_perf_bench
@@ -362,7 +363,7 @@ def run_milestone(
     )
 
     # 7. Optional retirement into archive.
-    retirement: Optional[Dict[str, Any]] = None
+    retirement: dict[str, Any] | None = None
     if retire:
         if archive_path is None:
             raise ValueError("archive_path is required when retire=True")
@@ -407,7 +408,7 @@ def run_milestone(
     }
 
 
-def render_milestone_markdown(payload: Dict[str, Any]) -> str:
+def render_milestone_markdown(payload: dict[str, Any]) -> str:
     """Render an executive Markdown report for a Milestone evaluation."""
     status = "PASS" if payload.get("passed") else "FAIL"
     ho = payload.get("holdout") or {}
@@ -650,7 +651,7 @@ def run_milestone_cli(args: argparse.Namespace) -> int:
     return 0 if (not strict or payload["passed"]) else 1
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="MixedInput Evaluation Milestone Orchestrator.")
     add_milestone_arguments(parser)
     return run_milestone_cli(parser.parse_args(argv))

@@ -20,7 +20,7 @@ import json
 import sys
 import unittest
 from pathlib import Path
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = ROOT / "data"
@@ -31,7 +31,7 @@ from mixed_ml.build_wild_blind import normalize_expected_for_dedup, normalize_ra
 from mixed_ml.eval.dataset import POOL_SOURCES, TRAIN_FILE, normalize_text
 
 
-def _load_jsonl(path: Path) -> List[Dict[str, Any]]:
+def _load_jsonl(path: Path) -> list[dict[str, Any]]:
     return [
         json.loads(line)
         for line in path.read_text(encoding="utf-8").splitlines()
@@ -43,9 +43,9 @@ def _has_ascii_letter(text: str) -> bool:
     return any("a" <= ch.lower() <= "z" for ch in text)
 
 
-def _extract_source_pairs(path: Path) -> Tuple[Set[Tuple[str, str]], Set[Tuple[str, str]]]:
-    exact: Set[Tuple[str, str]] = set()
-    norm: Set[Tuple[str, str]] = set()
+def _extract_source_pairs(path: Path) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
+    exact: set[tuple[str, str]] = set()
+    norm: set[tuple[str, str]] = set()
     for row in _load_jsonl(path):
         if "raw_code" in row and "expected" in row:
             raw = str(row["raw_code"])
@@ -97,7 +97,7 @@ class TestCorpusHygiene(unittest.TestCase):
                 )
 
     def test_built_eval_sets_disjoint_unique_and_leak_free(self) -> None:
-        sets: Dict[str, List[Dict[str, Any]]] = {}
+        sets: dict[str, list[dict[str, Any]]] = {}
         for split in ("dev", "smoke", "archive"):
             path = EVAL_DIR / f"{split}.jsonl"
             self.assertTrue(path.exists(), f"Missing built eval split: {path}")
@@ -107,7 +107,7 @@ class TestCorpusHygiene(unittest.TestCase):
             doc_ids = [d["doc_id"] for d in docs]
             self.assertEqual(len(doc_ids), len(set(doc_ids)), f"{split}: duplicate doc_id")
 
-            norm_exps: List[str] = []
+            norm_exps: list[str] = []
             train_ov = 0
             for doc in docs:
                 for clause in doc["clauses"]:
@@ -155,7 +155,7 @@ class TestCorpusHygiene(unittest.TestCase):
         for row in rows:
             self.assertFalse(_has_ascii_letter(str(row["expected"])), f"ASCII letter in pure-CN guard row {row['id']}")
 
-        guard_exps: List[str] = []
+        guard_exps: list[str] = []
         for split in ("dev", "archive"):
             for doc in _load_jsonl(EVAL_DIR / f"{split}.jsonl"):
                 if doc.get("slice") == "cn_guard":

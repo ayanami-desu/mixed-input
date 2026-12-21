@@ -9,7 +9,6 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Optional
 from unittest import mock
 
 from mixed_ml.external_cs_eval import (
@@ -24,7 +23,7 @@ from mixed_ml.external_cs_eval import (
 class _DummyEncoder:
     """Minimal deterministic 2-letter-per-CJK + lowercase-EN encoder for unit tests."""
 
-    def encode_clause(self, clause: str) -> Optional[str]:
+    def encode_clause(self, clause: str) -> str | None:
         parts = []
         for ch in clause:
             if ch == " ":

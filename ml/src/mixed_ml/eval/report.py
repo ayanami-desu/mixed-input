@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from dataclasses import asdict
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from collections.abc import Sequence
+from typing import Any
 
 from .stats import clopper_pearson_upper, paired_cluster_bootstrap, per_document_ratio
 
@@ -21,7 +22,7 @@ def _percentile(sorted_vals: Sequence[float], q: float) -> float:
     return float(sorted_vals[idx])
 
 
-def _compact_clause(row: Dict[str, Any]) -> Dict[str, Any]:
+def _compact_clause(row: dict[str, Any]) -> dict[str, Any]:
     first_page = row.get("initial_first_page") or []
     return {
         "doc_id": row["doc_id"],
@@ -40,7 +41,7 @@ def _compact_clause(row: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def summarize_rows(rows: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+def summarize_rows(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """Compute primary EA/100c, outcome distribution, guardrails, and per-slice diagnostics."""
     docs = {r["doc_id"] for r in rows}
     clauses = len(rows)
@@ -64,11 +65,11 @@ def summarize_rows(rows: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
         if r.get("decodes") and r.get("decode_ms") is not None
     )
 
-    by_slice_rows: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    by_slice_rows: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in rows:
         by_slice_rows[r.get("slice") or "default"].append(r)
 
-    slices: Dict[str, Dict[str, Any]] = {}
+    slices: dict[str, dict[str, Any]] = {}
     for s_name in sorted(by_slice_rows):
         s_rows = by_slice_rows[s_name]
         s_chars = sum(int(r["target_chars"]) for r in s_rows)
@@ -112,8 +113,8 @@ def summarize_rows(rows: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
-def _doc_binary_ratio(rows: Sequence[Dict[str, Any]], flag_fn, denom_fn=lambda _: True) -> Dict[str, Tuple[float, float]]:
-    out: Dict[str, List[float]] = {}
+def _doc_binary_ratio(rows: Sequence[dict[str, Any]], flag_fn, denom_fn=lambda _: True) -> dict[str, tuple[float, float]]:
+    out: dict[str, list[float]] = {}
     for r in rows:
         if not denom_fn(r):
             continue
@@ -124,14 +125,14 @@ def _doc_binary_ratio(rows: Sequence[Dict[str, Any]], flag_fn, denom_fn=lambda _
 
 
 def compare_reports(
-    baseline: Dict[str, Any],
-    current: Dict[str, Any],
+    baseline: dict[str, Any],
+    current: dict[str, Any],
     *,
     n_resamples: int = 2000,
     seed: int = 0,
     top_movers: int = 8,
     require_same_dataset: bool = True,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Paired document-level bootstrap comparison of `current` against `baseline`."""
     base_sha = (baseline.get("fingerprint") or {}).get("dataset", {}).get("sha256")
     cur_sha = (current.get("fingerprint") or {}).get("dataset", {}).get("sha256")
@@ -233,14 +234,14 @@ def compare_reports(
 
 def evaluate_gates(
     profile: str,
-    summary: Dict[str, Any],
+    summary: dict[str, Any],
     *,
-    aa_check: Optional[Dict[str, Any]] = None,
-    comparison: Optional[Dict[str, Any]] = None,
-    smoke_baseline_ea: Optional[float] = None,
-) -> Tuple[List[Dict[str, Any]], bool]:
+    aa_check: dict[str, Any] | None = None,
+    comparison: dict[str, Any] | None = None,
+    smoke_baseline_ea: float | None = None,
+) -> tuple[list[dict[str, Any]], bool]:
     """Evaluate hard gates / guardrails and return `(checks, all_passed)`."""
-    checks: List[Dict[str, Any]] = []
+    checks: list[dict[str, Any]] = []
     if profile == "test":
         if aa_check is not None:
             checks.append({
@@ -298,15 +299,15 @@ def evaluate_gates(
 def build_report_payload(
     *,
     profile: str,
-    rows: Sequence[Dict[str, Any]],
+    rows: Sequence[dict[str, Any]],
     wall_seconds: float,
-    fingerprint: Dict[str, Any],
-    policy: Dict[str, Any],
-    aa_check: Optional[Dict[str, Any]] = None,
-    comparison: Optional[Dict[str, Any]] = None,
-    smoke_baseline_ea: Optional[float] = None,
-    diagnostic_slices: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
+    fingerprint: dict[str, Any],
+    policy: dict[str, Any],
+    aa_check: dict[str, Any] | None = None,
+    comparison: dict[str, Any] | None = None,
+    smoke_baseline_ea: float | None = None,
+    diagnostic_slices: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     summary = summarize_rows(rows)
     checks, passed = evaluate_gates(
         profile,
@@ -332,7 +333,7 @@ def build_report_payload(
     }
 
 
-def render_markdown(report: Dict[str, Any]) -> str:
+def render_markdown(report: dict[str, Any]) -> str:
     """Render a concise one-page Markdown summary of an evaluation run."""
     fp = report["fingerprint"]
     s = report["summary"]

@@ -27,7 +27,8 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from collections.abc import Sequence
+from typing import Any
 
 from mixed_ml.build_wild_blind import (
     CJK_RE,
@@ -69,7 +70,7 @@ class ConversionStats:
     skipped_no_valid_clause: int = 0
     skipped_encode_fail: int = 0
     skipped_duplicate: int = 0
-    by_category: Dict[str, int] = field(default_factory=dict)
+    by_category: dict[str, int] = field(default_factory=dict)
 
 
 def detokenize_stanford_zh_en(text: str) -> str:
@@ -95,8 +96,8 @@ def detokenize_stanford_zh_en(text: str) -> str:
     return normalize_pangu(s)
 
 
-def _split_clean_clauses(text: str) -> List[str]:
-    out: List[str] = []
+def _split_clean_clauses(text: str) -> list[str]:
+    out: list[str] = []
     for seg in CLAUSE_SPLIT_RE.split(text):
         cleaned = normalize_pangu(seg)
         if cleaned:
@@ -104,7 +105,7 @@ def _split_clean_clauses(text: str) -> List[str]:
     return out
 
 
-def _contains_oov_en(clause: str, en_known: Set[str]) -> bool:
+def _contains_oov_en(clause: str, en_known: set[str]) -> bool:
     for tok in EN_WORD_RE.findall(clause):
         if tok.lower() not in en_known:
             return True
@@ -118,21 +119,21 @@ def _has_short_en(clause: str, max_len: int = 4) -> bool:
 def convert_chieng_mix(
     json_path: Path,
     encoder: Any,
-    en_known: Set[str],
+    en_known: set[str],
     split: str = "all",
     include_cn_control: bool = True,
-) -> Tuple[List[Dict[str, Any]], ConversionStats, List[Dict[str, Any]], ConversionStats]:
+) -> tuple[list[dict[str, Any]], ConversionStats, list[dict[str, Any]], ConversionStats]:
     """Convert ChiEngMixBench JSON into mixed target cases and optional pure-CN controls."""
     records = json.loads(json_path.read_text(encoding="utf-8"))
     if not isinstance(records, list):
         raise ValueError(f"Expected JSON list in {json_path}")
 
-    mixed_cases: List[Dict[str, Any]] = []
-    cn_cases: List[Dict[str, Any]] = []
+    mixed_cases: list[dict[str, Any]] = []
+    cn_cases: list[dict[str, Any]] = []
     mixed_stats = ConversionStats(name=f"chieng_mix_{split}")
     cn_stats = ConversionStats(name="chieng_cn_control")
-    seen_mixed: Set[Tuple[str, str]] = set()
-    seen_cn: Set[Tuple[str, str]] = set()
+    seen_mixed: set[tuple[str, str]] = set()
+    seen_cn: set[tuple[str, str]] = set()
     cat_counts: collections.Counter[str] = collections.Counter()
     cn_cat_counts: collections.Counter[str] = collections.Counter()
 
@@ -150,7 +151,7 @@ def convert_chieng_mix(
         rec_id = item.get("id", idx)
 
         prev_ctx = prefix[-32:] if prefix else ""
-        matched_case: Optional[Dict[str, Any]] = None
+        matched_case: dict[str, Any] | None = None
         saw_adj_en = False
         saw_encode_fail = False
 
@@ -251,16 +252,16 @@ def convert_chieng_mix(
 def convert_lfang1_corpus(
     csv_path: Path,
     encoder: Any,
-    en_known: Set[str],
+    en_known: set[str],
     include_non_cs: bool = True,
-) -> Tuple[List[Dict[str, Any]], ConversionStats, List[Dict[str, Any]], ConversionStats]:
+) -> tuple[list[dict[str, Any]], ConversionStats, list[dict[str, Any]], ConversionStats]:
     """Convert lfang1/CodeSwitchingResearch CSV into CS and paired Non-CS cases."""
-    cs_cases: List[Dict[str, Any]] = []
-    non_cs_cases: List[Dict[str, Any]] = []
+    cs_cases: list[dict[str, Any]] = []
+    non_cs_cases: list[dict[str, Any]] = []
     cs_stats = ConversionStats(name="lfang1_cs")
     non_cs_stats = ConversionStats(name="lfang1_non_cs")
-    seen_cs: Set[Tuple[str, str]] = set()
-    seen_non: Set[Tuple[str, str]] = set()
+    seen_cs: set[tuple[str, str]] = set()
+    seen_non: set[tuple[str, str]] = set()
     cs_cats: collections.Counter[str] = collections.Counter()
     non_cats: collections.Counter[str] = collections.Counter()
 
@@ -278,7 +279,7 @@ def convert_lfang1_corpus(
                 clauses = _split_clean_clauses(raw_sent)
 
                 # Prefer the clause containing first_cs_word_form, else first mixed clause
-                candidate_indices: List[int] = []
+                candidate_indices: list[int] = []
                 if cs_word:
                     for i, seg in enumerate(clauses):
                         if cs_word in seg.lower() and EN_WORD_RE.search(seg):
@@ -387,7 +388,7 @@ def convert_lfang1_corpus(
 
 
 def resolve_repo_dir(
-    explicit_dir: Optional[Path],
+    explicit_dir: Path | None,
     cache_dir: Path,
     repo_name: str,
     repo_url: str,
@@ -395,7 +396,7 @@ def resolve_repo_dir(
     allow_fetch: bool,
 ) -> Path:
     """Locate an external dataset repo locally, optionally shallow-cloning into cache_dir."""
-    candidates: List[Path] = []
+    candidates: list[Path] = []
     if explicit_dir is not None:
         candidates.append(explicit_dir)
     candidates.append(cache_dir / repo_name)
@@ -436,10 +437,10 @@ def run_mixed_bench_replay(
     summary_json_path: Path,
     lexicon_bin: Path,
     scheme_path: Path,
-    models_dir: Optional[Path] = None,
+    models_dir: Path | None = None,
     no_fuzzy: bool = False,
     sealed: bool = True,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Run `mixed-bench --mode replay` and return parsed JSON summary."""
     replay_ds = ensure_replay_docs_jsonl(
         dataset_path,
@@ -452,7 +453,7 @@ def run_mixed_bench_replay(
         id_width=5,
         include_setup=False,
     )
-    cmd: List[str] = [
+    cmd: list[str] = [
         str(binary),
         "--mode", "replay",
         "--lexicon-bin", str(lexicon_bin),
@@ -481,21 +482,21 @@ def evaluate_external_cs(
     bench_bin: Path,
     lexicon_bin: Path,
     scheme_path: Path,
-    models_dir: Optional[Path],
+    models_dir: Path | None,
     work_dir: Path,
     cache_dir: Path = DEFAULT_CACHE_DIR,
-    chieng_dir: Optional[Path] = None,
-    lfang_dir: Optional[Path] = None,
+    chieng_dir: Path | None = None,
+    lfang_dir: Path | None = None,
     datasets: str = "both",
     chieng_split: str = "all",
     include_cn_control: bool = True,
     fetch: bool = False,
     with_no_fuzzy: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Run external code-switching benchmarks (Dim 9) and return structured aggregate results."""
-    chieng_json: Optional[Path] = None
-    lfang_csv: Optional[Path] = None
-    missing_notes: List[str] = []
+    chieng_json: Path | None = None
+    lfang_csv: Path | None = None
+    missing_notes: list[str] = []
 
     if datasets in ("both", "chieng"):
         try:
@@ -526,7 +527,7 @@ def evaluate_external_cs(
     encoder = build_encoder(lexicon_bin)
     en_known = set(load_canonical_english_map(lexicon_bin).keys())
 
-    datasets_to_eval: List[Tuple[ConversionStats, List[Dict[str, Any]]]] = []
+    datasets_to_eval: list[tuple[ConversionStats, list[dict[str, Any]]]] = []
     if chieng_json is not None:
         m_cases, m_stats, cn_cases, cn_stats = convert_chieng_mix(
             chieng_json, encoder, en_known, split=chieng_split, include_cn_control=include_cn_control
@@ -543,14 +544,14 @@ def evaluate_external_cs(
         if include_cn_control and non_cases:
             datasets_to_eval.append((non_stats, non_cases))
 
-    variant_specs: List[Tuple[str, bool]] = []
+    variant_specs: list[tuple[str, bool]] = []
     if with_no_fuzzy:
         variant_specs.append(("MixedInput (No-Fuzzy)", True))
     variant_specs.append(("MixedInput (Full)", False))
 
     ext_dir = work_dir / "external_cs"
     ext_dir.mkdir(parents=True, exist_ok=True)
-    results_by_dataset: Dict[str, Dict[str, Dict[str, Any]]] = {}
+    results_by_dataset: dict[str, dict[str, dict[str, Any]]] = {}
 
     for st, cases in datasets_to_eval:
         ds_path = ext_dir / f"{st.name}.jsonl"
@@ -589,7 +590,7 @@ def evaluate_external_cs(
         for st, cases in datasets_to_eval
     ]
 
-    payload: Dict[str, Any] = {
+    payload: dict[str, Any] = {
         "conversion_stats": conversion_stats_payload,
         "results": results_by_dataset,
         "variants": [lbl for lbl, _ in variant_specs],
