@@ -32,7 +32,8 @@ import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any
+from collections.abc import Sequence
 
 from mixed_ml.build_wild_blind import (
     ENGLISH_STOPWORDS,
@@ -60,7 +61,7 @@ DEFAULT_OUTPUT = REPO_ROOT / "ml" / "data" / "benchmark_paragraphs.jsonl"
 RUANYF_CLONE_DIR = Path("/tmp/ruanyf-weekly-para")
 
 # All 9 existing datasets in ml/data/ that MUST have strict ZERO overlap
-EXISTING_NINE_DATASETS: Tuple[Path, ...] = (
+EXISTING_NINE_DATASETS: tuple[Path, ...] = (
     REPO_ROOT / "ml" / "data" / "real_multisource_train.jsonl",
     REPO_ROOT / "ml" / "data" / "real_multisource_heldout.jsonl",
     REPO_ROOT / "ml" / "data" / "benchmark_wild_blind.jsonl",
@@ -138,7 +139,7 @@ from mixed_ml.corpus_fetch import http_get_json as _shared_http_get_json, load_j
 def load_all_existing_normalized_expected(
     paths: Sequence[Path] = EXISTING_NINE_DATASETS,
     extra_optional: Sequence[Path] = (REPO_ROOT / "ml" / "data" / "benchmark_sealed_ood.jsonl",),
-) -> Set[str]:
+) -> set[str]:
     """Load normalized expected strings from all 9 existing datasets (plus optional sealed set)."""
     all_paths = list(paths) + [p for p in extra_optional if p.exists()]
     _, norm_exp, _, _ = load_jsonl_exclusions(
@@ -153,11 +154,11 @@ def load_all_existing_normalized_expected(
 def clean_and_encode_clause(
     raw_seg: str,
     encoder: PhraseFirstXiaoheEncoder,
-    en_canonical: Dict[str, str],
-    excluded_norm: Set[str],
+    en_canonical: dict[str, str],
+    excluded_norm: set[str],
     min_raw_len: int = 6,
     max_raw_len: int = 44,
-) -> Optional[Dict[str, str]]:
+) -> dict[str, str] | None:
     """Validate, normalize, and encode a single real clause into {raw_code, expected}."""
     canon_s, _ = validate_and_canonicalize_clause(raw_seg, encoder.en_known, en_canonical, max_len=24)
     if canon_s is None:
@@ -174,12 +175,12 @@ def clean_and_encode_clause(
 def extract_consecutive_runs_from_paragraph(
     paragraph_text: str,
     encoder: PhraseFirstXiaoheEncoder,
-    en_canonical: Dict[str, str],
-    excluded_norm: Set[str],
+    en_canonical: dict[str, str],
+    excluded_norm: set[str],
     min_sentences: int = 5,
     max_sentences: int = 8,
     max_gap: int = 1,
-) -> List[List[Dict[str, str]]]:
+) -> list[list[dict[str, str]]]:
     """Extract sequential 5..8 sentence runs from a single coherent paragraph block.
 
     Allows at most `max_gap` skipped noisy segments (e.g. a date/year clause with digits)
@@ -191,9 +192,9 @@ def extract_consecutive_runs_from_paragraph(
         return []
 
     segments = [seg.strip() for seg in CLAUSE_SPLIT_RE.split(cleaned) if seg.strip()]
-    runs: List[List[Dict[str, str]]] = []
-    current: List[Dict[str, str]] = []
-    seen_in_run: Set[str] = set()
+    runs: list[list[dict[str, str]]] = []
+    current: list[dict[str, str]] = []
+    seen_in_run: set[str] = set()
     gap = 0
 
     for seg in segments:
@@ -226,18 +227,18 @@ def extract_consecutive_runs_from_paragraph(
     return runs
 
 
-def _http_get_json(url: str, timeout: float = 15.0) -> Optional[Any]:
+def _http_get_json(url: str, timeout: float = 15.0) -> Any | None:
     return _shared_http_get_json(url, user_agent=USER_AGENT, timeout=timeout, warn_url_limit=0)
 
 
-def _has_en(sentences: Sequence[Dict[str, str]]) -> bool:
+def _has_en(sentences: Sequence[dict[str, str]]) -> bool:
     return any(bool(EN_WORD_RE.search(s["expected"])) for s in sentences)
 
 
-def _topic_repeat_score(sentences: Sequence[Dict[str, str]]) -> int:
+def _topic_repeat_score(sentences: Sequence[dict[str, str]]) -> int:
     """Count repeated 2-char CJK terms or English tokens across sentences in a paragraph."""
-    en_seen: Dict[str, int] = collections.Counter()
-    cjk_seen: Dict[str, int] = collections.Counter()
+    en_seen: dict[str, int] = collections.Counter()
+    cjk_seen: dict[str, int] = collections.Counter()
     for sent in sentences:
         text = sent["expected"]
         for tok in set(t.lower() for t in EN_WORD_RE.findall(text)):
@@ -256,15 +257,15 @@ def _topic_repeat_score(sentences: Sequence[Dict[str, str]]) -> int:
 # ---------------------------------------------------------------------------
 def collect_ruanyf_editorial_paragraphs(
     encoder: PhraseFirstXiaoheEncoder,
-    en_canonical: Dict[str, str],
-    excluded_norm: Set[str],
+    en_canonical: dict[str, str],
+    excluded_norm: set[str],
     target_pool: int = 120,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Collect continuous multi-sentence paragraphs from odd-numbered ruanyf/weekly issues."""
     if RUANYF_CLONE_DIR.exists():
         shutil.rmtree(RUANYF_CLONE_DIR, ignore_errors=True)
 
-    candidates: List[Dict[str, Any]] = []
+    candidates: list[dict[str, Any]] = []
     try:
         proc = subprocess.run(
             [
@@ -284,7 +285,7 @@ def collect_ruanyf_editorial_paragraphs(
             return []
 
         docs_dir = RUANYF_CLONE_DIR / "docs"
-        odd_files: List[Tuple[int, Path]] = []
+        odd_files: list[tuple[int, Path]] = []
         for md_file in docs_dir.glob("issue-*.md"):
             m = ISSUE_NUM_RE.search(md_file.name)
             if not m:
@@ -305,8 +306,8 @@ def collect_ruanyf_editorial_paragraphs(
             blocks = re.split(r"\n{2,}", raw_md)
             per_issue = 0
             # Merge adjacent short prose blocks within the same subsection only if neither is heading/code/image
-            prose_blocks: List[str] = []
-            buf: List[str] = []
+            prose_blocks: list[str] = []
+            buf: list[str] = []
             for blk in blocks:
                 st = blk.strip()
                 if (
@@ -368,7 +369,7 @@ def collect_ruanyf_editorial_paragraphs(
 # ---------------------------------------------------------------------------
 # Source 2: Chinese Wikipedia (`zh.wikipedia.org/w/api.php`, `variant=zh-hans`)
 # ---------------------------------------------------------------------------
-def _fetch_wiki_extracts_by_titles(titles: Sequence[str]) -> Dict[str, str]:
+def _fetch_wiki_extracts_by_titles(titles: Sequence[str]) -> dict[str, str]:
     if not titles:
         return {}
     params = urllib.parse.urlencode(
@@ -388,7 +389,7 @@ def _fetch_wiki_extracts_by_titles(titles: Sequence[str]) -> Dict[str, str]:
     if not isinstance(data, dict):
         return {}
     pages = data.get("query", {}).get("pages", {})
-    out: Dict[str, str] = {}
+    out: dict[str, str] = {}
     for page in pages.values():
         if not isinstance(page, dict):
             continue
@@ -401,15 +402,15 @@ def _fetch_wiki_extracts_by_titles(titles: Sequence[str]) -> Dict[str, str]:
 
 def collect_wiki_encyclopedia_paragraphs(
     encoder: PhraseFirstXiaoheEncoder,
-    en_canonical: Dict[str, str],
-    excluded_norm: Set[str],
+    en_canonical: dict[str, str],
+    excluded_norm: set[str],
     target_pool: int = 120,
     seed: int = 20260601,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Collect continuous multi-sentence Simplified Chinese Wikipedia paragraphs."""
     rng = random.Random(seed)
-    titles: List[str] = []
-    seen_titles: Set[str] = set()
+    titles: list[str] = []
+    seen_titles: set[str] = set()
 
     # 1. Gather high-quality article titles from curated categories
     for cat in WIKI_CATEGORIES:
@@ -434,9 +435,9 @@ def collect_wiki_encyclopedia_paragraphs(
         time.sleep(0.10)
 
     rng.shuffle(titles)
-    candidates: List[Dict[str, Any]] = []
+    candidates: list[dict[str, Any]] = []
 
-    def _process_extract(title: str, extract: str) -> Optional[Dict[str, Any]]:
+    def _process_extract(title: str, extract: str) -> dict[str, Any] | None:
         clean_ext = WIKI_FOOTNOTE_RE.sub("", extract)
         clean_ext = WIKI_PAREN_NOISE_RE.sub("，", clean_ext)
         # Try single paragraphs first, then full intro if intro paragraphs are tightly related
@@ -518,7 +519,7 @@ def collect_wiki_encyclopedia_paragraphs(
 # ---------------------------------------------------------------------------
 # Source 3: Multi-turn Chinese GitHub issue threads created after 2025-06-01
 # ---------------------------------------------------------------------------
-def _gh_api_json(endpoint: str) -> Optional[Any]:
+def _gh_api_json(endpoint: str) -> Any | None:
     proc = subprocess.run(
         ["gh", "api", endpoint],
         capture_output=True,
@@ -535,14 +536,14 @@ def _gh_api_json(endpoint: str) -> Optional[Any]:
 
 def collect_github_discussion_paragraphs(
     encoder: PhraseFirstXiaoheEncoder,
-    en_canonical: Dict[str, str],
-    excluded_norm: Set[str],
+    en_canonical: dict[str, str],
+    excluded_norm: set[str],
     target_pool: int = 110,
     since_iso: str = "2025-06-01T00:00:00Z",
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Collect multi-turn sequential paragraphs from Chinese GitHub issue threads (>2025-06-01)."""
-    candidates: List[Dict[str, Any]] = []
-    seen_threads: Set[str] = set()
+    candidates: list[dict[str, Any]] = []
+    seen_threads: set[str] = set()
 
     for repo in GITHUB_DISCUSSION_REPOS:
         if len(candidates) >= target_pool:
@@ -583,7 +584,7 @@ def collect_github_discussion_paragraphs(
                 continue
 
             # Build sequential multi-turn utterances from the same issue thread
-            turns: List[str] = []
+            turns: list[str] = []
             if title or body:
                 turns.append(f"{title}\n{body}")
             for cm in comments:
@@ -601,8 +602,8 @@ def collect_github_discussion_paragraphs(
                 continue
 
             # Collect sequential clean clauses across turns of this issue thread
-            thread_sentences: List[Dict[str, str]] = []
-            seen_in_thread: Set[str] = set()
+            thread_sentences: list[dict[str, str]] = []
+            seen_in_thread: set[str] = set()
             for turn_text in turns:
                 cleaned = strip_markdown_noise(turn_text)
                 if not cleaned:
@@ -645,14 +646,14 @@ def collect_github_discussion_paragraphs(
 
 
 def select_balanced_paragraphs(
-    domain_pools: Dict[str, List[Dict[str, Any]]],
+    domain_pools: dict[str, list[dict[str, Any]]],
     per_domain: int,
     seed: int,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Select balanced, globally sentence-unique paragraphs across domains."""
     rng = random.Random(seed)
-    used_sentences: Set[str] = set()
-    selected: List[Dict[str, Any]] = []
+    used_sentences: set[str] = set()
+    selected: list[dict[str, Any]] = []
 
     for domain in ("tech_editorial", "wiki_encyclopedia", "tech_discussion"):
         pool = list(domain_pools.get(domain, []))
@@ -680,7 +681,7 @@ def select_balanced_paragraphs(
             chosen_for_domain += 1
 
     # Assign sequential deterministic IDs para_001 .. para_NNN
-    final_rows: List[Dict[str, Any]] = []
+    final_rows: list[dict[str, Any]] = []
     for idx, row in enumerate(selected, 1):
         final_rows.append(
             {
@@ -694,15 +695,15 @@ def select_balanced_paragraphs(
     return final_rows
 
 
-def summarize_dataset(rows: Sequence[Dict[str, Any]], excluded_norm: Set[str]) -> Dict[str, Any]:
+def summarize_dataset(rows: Sequence[dict[str, Any]], excluded_norm: set[str]) -> dict[str, Any]:
     """Compute sealed-safe aggregate statistics (never emits any individual sentence)."""
-    by_domain_paras: Dict[str, int] = collections.Counter()
-    by_domain_sents: Dict[str, int] = collections.Counter()
+    by_domain_paras: dict[str, int] = collections.Counter()
+    by_domain_sents: dict[str, int] = collections.Counter()
     mixed_sents = 0
     pure_cn_sents = 0
     overlap_count = 0
     total_sents = 0
-    raw_lens: List[int] = []
+    raw_lens: list[int] = []
 
     for row in rows:
         dom = str(row["domain"])
@@ -758,7 +759,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
 
     pool_target = max(args.per_domain * 2, 100)
-    domain_pools: Dict[str, List[Dict[str, Any]]] = {
+    domain_pools: dict[str, list[dict[str, Any]]] = {
         "tech_editorial": collect_ruanyf_editorial_paragraphs(
             encoder, en_canonical, excluded_norm, target_pool=pool_target
         ),

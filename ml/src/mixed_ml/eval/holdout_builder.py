@@ -22,11 +22,12 @@ import random
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any
+from collections.abc import Callable, Iterable, Sequence
 
 from .dataset import load_jsonl, normalize_text
 
-DEFAULT_DOMAIN_QUOTAS: Dict[str, int] = {
+DEFAULT_DOMAIN_QUOTAS: dict[str, int] = {
     "tech": 900,
     "community": 900,
     "news_wiki": 600,
@@ -40,7 +41,7 @@ DEFAULT_CODE_THRESHOLD = 0.75
 DEFAULT_AUDIT_SAMPLE_SIZE = 100
 
 
-def parse_iso_date(value: Optional[str]) -> Optional[date]:
+def parse_iso_date(value: str | None) -> date | None:
     """Parse `YYYY-MM-DD` or ISO-8601 datetime strings into a calendar `date`."""
     if not value or not isinstance(value, str):
         return None
@@ -74,7 +75,7 @@ def _normalize_code(raw_code: str) -> str:
     return "".join(ch for ch in raw_code.casefold() if not ch.isspace())
 
 
-def char_ngrams(text: str, n: int) -> FrozenSet[str]:
+def char_ngrams(text: str, n: int) -> frozenset[str]:
     """Return character n-gram shingles; for strings shorter than `n`, return `{text}`."""
     if not text:
         return frozenset()
@@ -85,7 +86,7 @@ def char_ngrams(text: str, n: int) -> FrozenSet[str]:
     return frozenset(text[i : i + n] for i in range(len(text) - n + 1))
 
 
-def jaccard_similarity(a: FrozenSet[str], b: FrozenSet[str]) -> float:
+def jaccard_similarity(a: frozenset[str], b: frozenset[str]) -> float:
     if not a or not b:
         return 0.0
     inter = len(a & b)
@@ -110,14 +111,14 @@ class NGramDedupIndex:
         self.text_threshold = text_threshold
         self.code_threshold = code_threshold
 
-        self._exact_texts: Set[str] = set()
-        self._exact_codes: Set[str] = set()
-        self._text_shingles: List[FrozenSet[str]] = []
-        self._code_shingles: List[FrozenSet[str]] = []
-        self._text_inv: Dict[str, List[int]] = defaultdict(list)
-        self._code_inv: Dict[str, List[int]] = defaultdict(list)
+        self._exact_texts: set[str] = set()
+        self._exact_codes: set[str] = set()
+        self._text_shingles: list[frozenset[str]] = []
+        self._code_shingles: list[frozenset[str]] = []
+        self._text_inv: dict[str, list[int]] = defaultdict(list)
+        self._code_inv: dict[str, list[int]] = defaultdict(list)
 
-    def add(self, text: Optional[str] = None, raw_code: Optional[str] = None) -> None:
+    def add(self, text: str | None = None, raw_code: str | None = None) -> None:
         if text:
             nt = normalize_text(text)
             if nt and nt not in self._exact_texts:
@@ -142,13 +143,13 @@ class NGramDedupIndex:
     def _check_space(
         self,
         norm_val: str,
-        exact_set: Set[str],
-        shingles_list: List[FrozenSet[str]],
-        inv_index: Dict[str, List[int]],
+        exact_set: set[str],
+        shingles_list: list[frozenset[str]],
+        inv_index: dict[str, list[int]],
         n: int,
         threshold: float,
         label: str,
-    ) -> Optional[str]:
+    ) -> str | None:
         if not norm_val:
             return None
         if norm_val in exact_set:
@@ -172,7 +173,7 @@ class NGramDedupIndex:
                 return f"ngram_{label}"
         return None
 
-    def match_reason(self, text: str, raw_code: str) -> Optional[str]:
+    def match_reason(self, text: str, raw_code: str) -> str | None:
         nt = normalize_text(text)
         reason = self._check_space(
             nt,
@@ -236,7 +237,7 @@ class NGramDedupIndex:
         return count
 
 
-def normalize_candidate_doc(raw: Dict[str, Any], index: int) -> Optional[Dict[str, Any]]:
+def normalize_candidate_doc(raw: dict[str, Any], index: int) -> dict[str, Any] | None:
     """Normalize a raw candidate dict (single-clause or doc) into the document schema."""
     domain = str(raw.get("domain") or "non_it").strip() or "non_it"
     source = str(raw.get("source") or "unknown").strip() or "unknown"
@@ -247,13 +248,13 @@ def normalize_candidate_doc(raw: Dict[str, Any], index: int) -> Optional[Dict[st
     setup = dict(raw.get("setup") or {})
     doc_id = str(raw.get("doc_id") or raw.get("id") or f"mh_{domain}_{source}_{index:05d}")
 
-    clauses_in: List[Dict[str, Any]]
+    clauses_in: list[dict[str, Any]]
     if "clauses" in raw and isinstance(raw["clauses"], list):
         clauses_in = raw["clauses"]
     else:
         clauses_in = [raw]
 
-    clauses: List[Dict[str, Any]] = []
+    clauses: list[dict[str, Any]] = []
     for c in clauses_in:
         expected = str(c.get("expected") or "").strip()
         raw_code = str(c.get("raw_code") or "").strip()
@@ -261,7 +262,7 @@ def normalize_candidate_doc(raw: Dict[str, Any], index: int) -> Optional[Dict[st
             return None
         segs = c.get("segments")
         if isinstance(segs, list):
-            segments: Optional[List[str]] = [str(s) for s in segs]
+            segments: list[str] | None = [str(s) for s in segs]
         else:
             segments = None
         accept = [str(a) for a in (c.get("accept") or [])]
@@ -292,12 +293,12 @@ def normalize_candidate_doc(raw: Dict[str, Any], index: int) -> Optional[Dict[st
 
 
 def filter_by_date_window(
-    docs: Sequence[Dict[str, Any]],
+    docs: Sequence[dict[str, Any]],
     *,
     cutoff: date,
-) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """Keep only documents whose calendar date is strictly newer than `cutoff`."""
-    kept: List[Dict[str, Any]] = []
+    kept: list[dict[str, Any]] = []
     dropped_missing = 0
     dropped_before = 0
     for d in docs:
@@ -316,14 +317,14 @@ def filter_by_date_window(
     }
 
 
-def _largest_remainder_alloc(budget: int, sizes: Dict[str, int]) -> Dict[str, int]:
+def _largest_remainder_alloc(budget: int, sizes: dict[str, int]) -> dict[str, int]:
     total = sum(sizes.values())
     if total == 0 or budget <= 0:
         return {k: 0 for k in sizes}
     if budget >= total:
         return dict(sizes)
-    alloc: Dict[str, int] = {}
-    rems: List[Tuple[float, str]] = []
+    alloc: dict[str, int] = {}
+    rems: list[tuple[float, str]] = []
     for k in sorted(sizes):
         exact = budget * sizes[k] / float(total)
         alloc[k] = min(int(exact), sizes[k])
@@ -339,17 +340,17 @@ def _largest_remainder_alloc(budget: int, sizes: Dict[str, int]) -> Dict[str, in
 
 
 def stratified_sample_by_domain(
-    docs: Sequence[Dict[str, Any]],
-    domain_quotas: Dict[str, int],
+    docs: Sequence[dict[str, Any]],
+    domain_quotas: dict[str, int],
     seed: int,
-) -> Tuple[List[Dict[str, Any]], Dict[str, Dict[str, int]]]:
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, int]]]:
     """Deterministically sample whole documents per domain, balanced across sources."""
-    by_domain: Dict[str, Dict[str, List[Dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
+    by_domain: dict[str, dict[str, list[dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
     for d in docs:
         by_domain[d["domain"]][d["source"]].append(d)
 
-    selected: List[Dict[str, Any]] = []
-    report: Dict[str, Dict[str, int]] = {}
+    selected: list[dict[str, Any]] = []
+    report: dict[str, dict[str, int]] = {}
     for domain in sorted(domain_quotas):
         quota = int(domain_quotas[domain])
         sources = by_domain.get(domain, {})
@@ -358,7 +359,7 @@ def stratified_sample_by_domain(
             continue
         sizes = {src: sum(len(d["clauses"]) for d in items) for src, items in sources.items()}
         alloc = _largest_remainder_alloc(quota, sizes)
-        dom_picked: List[Dict[str, Any]] = []
+        dom_picked: list[dict[str, Any]] = []
         used_dom = 0
         for src in sorted(sources):
             rng = random.Random(f"{seed}:{domain}:{src}")
@@ -382,9 +383,9 @@ def stratified_sample_by_domain(
     return selected, report
 
 
-def append_access_log(log_path: Path, event: str, **details: Any) -> Dict[str, Any]:
+def append_access_log(log_path: Path, event: str, **details: Any) -> dict[str, Any]:
     """Append a text-free sealed audit record to `holdout_access.jsonl`."""
-    entry: Dict[str, Any] = {
+    entry: dict[str, Any] = {
         "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "event": event,
         **details,
@@ -401,7 +402,7 @@ def record_holdout_access(
     holdout_sha256: str,
     purpose: str,
     actor: str = "mixed_eval",
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     return append_access_log(
         access_log_path,
         "holdout_accessed",
@@ -412,15 +413,15 @@ def record_holdout_access(
 
 
 def export_audit_sample(
-    docs: Sequence[Dict[str, Any]],
+    docs: Sequence[dict[str, Any]],
     audit_out_path: Path,
     *,
     sample_size: int = DEFAULT_AUDIT_SAMPLE_SIZE,
     seed: int = 0,
-    access_log_path: Optional[Path] = None,
-) -> Dict[str, Any]:
+    access_log_path: Path | None = None,
+) -> dict[str, Any]:
     """Export a deterministic clause sample for manual `raw_code`/`segments` verification."""
-    all_clauses: List[Dict[str, Any]] = []
+    all_clauses: list[dict[str, Any]] = []
     for d in docs:
         for idx, c in enumerate(d["clauses"]):
             all_clauses.append(
@@ -464,14 +465,14 @@ def export_audit_sample(
 
 
 def build_fresh_holdout(
-    candidates: Iterable[Dict[str, Any]],
+    candidates: Iterable[dict[str, Any]],
     *,
     out_path: Path,
     manifest_path: Path,
     access_log_path: Path,
     last_milestone_date: str,
     model_train_cutoff_date: str,
-    domain_quotas: Optional[Dict[str, int]] = None,
+    domain_quotas: dict[str, int] | None = None,
     exclusion_jsonl_paths: Sequence[Path] = (),
     hotword_paths: Sequence[Path] = (),
     text_ngram_n: int = DEFAULT_TEXT_NGRAM_N,
@@ -479,10 +480,10 @@ def build_fresh_holdout(
     text_threshold: float = DEFAULT_TEXT_THRESHOLD,
     code_threshold: float = DEFAULT_CODE_THRESHOLD,
     seed: int = 20261220,
-    audit_sample_path: Optional[Path] = None,
+    audit_sample_path: Path | None = None,
     audit_sample_size: int = DEFAULT_AUDIT_SAMPLE_SIZE,
-    extra_meta: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
+    extra_meta: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Build a fresh sealed Milestone holdout JSONL + manifest + access log entry.
 
     Never prints any sentence text.
@@ -490,7 +491,7 @@ def build_fresh_holdout(
     quotas = dict(domain_quotas or DEFAULT_DOMAIN_QUOTAS)
     cutoff = effective_cutoff_date(last_milestone_date, model_train_cutoff_date)
 
-    normalized: List[Dict[str, Any]] = []
+    normalized: list[dict[str, Any]] = []
     dropped_invalid = 0
     for idx, raw in enumerate(candidates):
         doc = normalize_candidate_doc(raw, idx)
@@ -514,11 +515,11 @@ def build_fresh_holdout(
     for p in hotword_paths:
         hotword_terms_indexed += dedup.add_terms_file(p)
 
-    deduped: List[Dict[str, Any]] = []
+    deduped: list[dict[str, Any]] = []
     dedup_drops: Counter = Counter()
     # Sort deterministically by doc_id before internal dedup so results are reproducible.
     for doc in sorted(date_kept, key=lambda d: d["doc_id"]):
-        drop_reason: Optional[str] = None
+        drop_reason: str | None = None
         for clause in doc["clauses"]:
             reason = dedup.match_reason(clause["expected"], clause["raw_code"])
             if reason is not None:
@@ -540,7 +541,7 @@ def build_fresh_holdout(
 
     by_domain: Counter = Counter()
     by_source: Counter = Counter()
-    dates: List[str] = []
+    dates: list[str] = []
     for d in selected:
         n_cl = len(d["clauses"])
         by_domain[d["domain"]] += n_cl
@@ -548,7 +549,7 @@ def build_fresh_holdout(
         if d.get("date"):
             dates.append(d["date"])
 
-    manifest: Dict[str, Any] = {
+    manifest: dict[str, Any] = {
         "schema_version": 1,
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "sealed": True,
@@ -616,12 +617,12 @@ def collect_github_fresh_candidates(
     encoder: Any,
     *,
     since: str,
-    candidate_date: Optional[str] = None,
+    candidate_date: str | None = None,
     pages: int = 2,
     domain: str = "tech",
     source: str = "github_issue",
-    fetch_blobs_fn: Optional[Callable[..., List[str]]] = None,
-) -> List[Dict[str, Any]]:
+    fetch_blobs_fn: Callable[..., list[str]] | None = None,
+) -> list[dict[str, Any]]:
     """Optional online adapter wrapping `corpus_fetch.fetch_github_repo_blobs`.
 
     `since` is treated as an exclusive cutoff (`date > since`): we query GitHub with
@@ -646,7 +647,7 @@ def collect_github_fresh_candidates(
         stamped_date = fetch_since
 
     fetcher = fetch_blobs_fn or fetch_github_repo_blobs
-    candidates: List[Dict[str, Any]] = []
+    candidates: list[dict[str, Any]] = []
     idx = 0
     for repo in repos:
         blobs = fetcher(repo, pages=pages, since=fetch_since)

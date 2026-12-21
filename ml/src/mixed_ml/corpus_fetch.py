@@ -9,7 +9,8 @@ import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any
+from collections.abc import Callable, Sequence
 
 
 def http_get_json(
@@ -18,7 +19,7 @@ def http_get_json(
     user_agent: str,
     timeout: float = 15.0,
     warn_url_limit: int = 90,
-) -> Optional[Any]:
+) -> Any | None:
     req = urllib.request.Request(url, headers={"User-Agent": user_agent})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -33,9 +34,9 @@ def fetch_github_repo_blobs(
     repo: str,
     *,
     pages: int = 2,
-    since: Optional[str] = None,
-) -> List[str]:
-    blobs: List[str] = []
+    since: str | None = None,
+) -> list[str]:
+    blobs: list[str] = []
     if since:
         issue_jq = (
             f'.[] | select(.pull_request == null and (.created_at // "") >= "{since}") '
@@ -81,10 +82,10 @@ def fetch_v2ex_posts(
     min_replies: int = 6,
     node_sleep: float = 0.12,
     reply_sleep: float = 0.10,
-) -> Tuple[List[str], int]:
-    blobs: List[str] = []
-    seen_ids: Set[int] = set()
-    hot_topic_ids: List[int] = []
+) -> tuple[list[str], int]:
+    blobs: list[str] = []
+    seen_ids: set[int] = set()
+    hot_topic_ids: list[int] = []
 
     endpoints = [
         "https://www.v2ex.com/api/topics/hot.json",
@@ -135,8 +136,8 @@ def fetch_hf_coig_rows(
     end_offset: int,
     user_agent: str,
     delay: float = 0.06,
-) -> Tuple[List[str], int]:
-    blobs: List[str] = []
+) -> tuple[list[str], int]:
+    blobs: list[str] = []
     offset = start_offset
     page_size = 100
     while offset < end_offset:
@@ -175,20 +176,20 @@ def load_jsonl_exclusions(
     top_text_keys: Sequence[str],
     step_text_keys: Sequence[str] = (),
     norm_text_fn: Callable[[str], str],
-    norm_raw_fn: Optional[Callable[[str], str]] = None,
-) -> Tuple[Set[str], Set[str], Set[str], Set[str]]:
-    exact_exp: Set[str] = set()
-    norm_exp: Set[str] = set()
-    exact_raw: Set[str] = set()
-    norm_raw: Set[str] = set()
+    norm_raw_fn: Callable[[str], str] | None = None,
+) -> tuple[set[str], set[str], set[str], set[str]]:
+    exact_exp: set[str] = set()
+    norm_exp: set[str] = set()
+    exact_raw: set[str] = set()
+    norm_raw: set[str] = set()
 
-    def _add(val: str, exact_set: Set[str], norm_set: Set[str], norm_fn: Callable[[str], str]) -> None:
+    def _add(val: str, exact_set: set[str], norm_set: set[str], norm_fn: Callable[[str], str]) -> None:
         exact_set.add(val)
         n = norm_fn(val)
         if n:
             norm_set.add(n)
 
-    def _collect_obj(obj: Dict[str, Any], text_keys: Sequence[str]) -> None:
+    def _collect_obj(obj: dict[str, Any], text_keys: Sequence[str]) -> None:
         for key in text_keys:
             v = obj.get(key)
             if isinstance(v, str) and v.strip():

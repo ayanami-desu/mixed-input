@@ -26,7 +26,8 @@ import unicodedata
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any
+from collections.abc import Iterable, Sequence
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 DATA_DIR = REPO_ROOT / "ml" / "data"
@@ -37,7 +38,7 @@ DEFAULT_SMOKE_CLAUSES = 300
 
 # Legacy datasets merged into the evaluation pool, in dedup priority order (earlier wins).
 # `slice` groups datasets for stratification and reporting.
-POOL_SOURCES: Tuple[Tuple[str, str], ...] = (
+POOL_SOURCES: tuple[tuple[str, str], ...] = (
     ("benchmark_paragraphs.jsonl", "paragraph"),
     ("benchmark_real_pain.jsonl", "real_pain"),
     ("benchmark_cn_hijack_guard.jsonl", "cn_guard"),
@@ -50,7 +51,7 @@ POOL_SOURCES: Tuple[Tuple[str, str], ...] = (
 TRAIN_FILE = "real_multisource_train.jsonl"
 
 # Clause budget share per slice in the dev set (remainder after rounding goes to `wild`).
-SLICE_SHARES: Dict[str, float] = {
+SLICE_SHARES: dict[str, float] = {
     "paragraph": 0.15,
     "real_pain": 0.06,
     "cn_guard": 0.10,
@@ -72,10 +73,10 @@ class Clause:
     expected: str
     raw_code: str
     category: str
-    segments: Optional[List[str]] = None
-    accept: List[str] = field(default_factory=list)
+    segments: list[str] | None = None
+    accept: list[str] = field(default_factory=list)
 
-    def to_json(self) -> Dict[str, Any]:
+    def to_json(self) -> dict[str, Any]:
         return {
             "expected": self.expected,
             "raw_code": self.raw_code,
@@ -94,16 +95,16 @@ class Document:
     source: str
     app_prior: str
     preceding_context: str
-    clauses: List[Clause]
-    setup: Dict[str, Any] = field(default_factory=dict)
+    clauses: list[Clause]
+    setup: dict[str, Any] = field(default_factory=dict)
 
     @property
-    def stratum(self) -> Tuple[str, str]:
+    def stratum(self) -> tuple[str, str]:
         # Paragraphs stratify by domain; single-clause docs by clause category.
         key = self.domain if self.slice == "paragraph" else self.clauses[0].category
         return (self.slice, key)
 
-    def to_json(self) -> Dict[str, Any]:
+    def to_json(self) -> dict[str, Any]:
         return {
             "doc_id": self.doc_id,
             "origin_dataset": self.origin_dataset,
@@ -117,14 +118,14 @@ class Document:
         }
 
 
-def load_jsonl(path: Path) -> List[Dict[str, Any]]:
+def load_jsonl(path: Path) -> list[dict[str, Any]]:
     with path.open(encoding="utf-8") as f:
         return [json.loads(line) for line in f if line.strip()]
 
 
-def legacy_rows_to_documents(rows: Iterable[Dict[str, Any]], dataset: str, slice_name: str) -> List[Document]:
+def legacy_rows_to_documents(rows: Iterable[dict[str, Any]], dataset: str, slice_name: str) -> list[Document]:
     stem = dataset.removesuffix(".jsonl")
-    docs: List[Document] = []
+    docs: list[Document] = []
     seen_ids: Counter = Counter()
     for row in rows:
         if "sentences" in row:
@@ -163,9 +164,9 @@ class PoolStats:
 
 
 def build_pool(
-    sources: Sequence[Tuple[str, Sequence[Document]]],
-    train_rows: Iterable[Dict[str, Any]],
-) -> Tuple[List[Document], PoolStats]:
+    sources: Sequence[tuple[str, Sequence[Document]]],
+    train_rows: Iterable[dict[str, Any]],
+) -> tuple[list[Document], PoolStats]:
     """Merge documents in priority order, removing cross-dataset duplicates and train overlap."""
     train_texts = set()
     train_codes = set()
@@ -175,7 +176,7 @@ def build_pool(
 
     stats = PoolStats()
     seen: set = set()
-    pool: List[Document] = []
+    pool: list[Document] = []
     for _, docs in sources:
         for doc in docs:
             stats.loaded_docs += 1
@@ -194,15 +195,15 @@ def build_pool(
     return pool, stats
 
 
-def _allocate(budget: int, sizes: Dict[Any, int]) -> Dict[Any, int]:
+def _allocate(budget: int, sizes: dict[Any, int]) -> dict[Any, int]:
     """Largest-remainder proportional allocation of `budget` over strata, capped by stratum size."""
     total = sum(sizes.values())
     if total == 0 or budget <= 0:
         return {k: 0 for k in sizes}
     if budget >= total:
         return dict(sizes)
-    alloc: Dict[Any, int] = {}
-    remainders: List[Tuple[float, Any]] = []
+    alloc: dict[Any, int] = {}
+    remainders: list[tuple[float, Any]] = []
     for k in sorted(sizes):
         exact = budget * sizes[k] / total
         alloc[k] = min(int(exact), sizes[k])
@@ -217,11 +218,11 @@ def _allocate(budget: int, sizes: Dict[Any, int]) -> Dict[Any, int]:
     return alloc
 
 
-def _sample_docs(docs: List[Document], clause_budget: int, rng: random.Random) -> List[Document]:
+def _sample_docs(docs: list[Document], clause_budget: int, rng: random.Random) -> list[Document]:
     """Sample whole documents until the clause budget is met (documents are never split)."""
     order = sorted(docs, key=lambda d: d.doc_id)
     rng.shuffle(order)
-    picked: List[Document] = []
+    picked: list[Document] = []
     used = 0
     for doc in order:
         if used >= clause_budget:
@@ -235,11 +236,11 @@ def stratified_select(
     pool: Sequence[Document],
     clause_budget: int,
     seed: int,
-    slice_shares: Optional[Dict[str, float]] = None,
-) -> List[Document]:
+    slice_shares: dict[str, float] | None = None,
+) -> list[Document]:
     """Two-level stratified sample: slice shares, then proportional to clause count per stratum."""
     shares = slice_shares or SLICE_SHARES
-    by_slice: Dict[str, List[Document]] = defaultdict(list)
+    by_slice: dict[str, list[Document]] = defaultdict(list)
     for d in pool:
         by_slice[d.slice].append(d)
 
@@ -247,9 +248,9 @@ def stratified_select(
     share_total = sum(present.values()) or 1.0
     slice_budget = {s: int(round(clause_budget * w / share_total)) for s, w in present.items()}
 
-    selected: List[Document] = []
+    selected: list[Document] = []
     for s in sorted(by_slice):
-        strata: Dict[Tuple[str, str], List[Document]] = defaultdict(list)
+        strata: dict[tuple[str, str], list[Document]] = defaultdict(list)
         for d in by_slice[s]:
             strata[d.stratum].append(d)
         sizes = {k: sum(len(d.clauses) for d in v) for k, v in strata.items()}
@@ -265,7 +266,7 @@ def clause_count(docs: Iterable[Document]) -> int:
     return sum(len(d.clauses) for d in docs)
 
 
-def summarize(docs: Sequence[Document]) -> Dict[str, Any]:
+def summarize(docs: Sequence[Document]) -> dict[str, Any]:
     by_slice = Counter()
     by_category = Counter()
     for d in docs:
@@ -292,7 +293,7 @@ def build_sets(
     seed: int = DEFAULT_SEED,
     dev_clauses: int = DEFAULT_DEV_CLAUSES,
     smoke_clauses: int = DEFAULT_SMOKE_CLAUSES,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     sources = []
     source_hashes = {}
     for name, slice_name in POOL_SOURCES:
@@ -323,7 +324,7 @@ def build_sets(
     return manifest
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build dev / smoke / archive evaluation document sets from legacy benchmarks.")
     parser.add_argument("--data-dir", type=Path, default=DATA_DIR)
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)

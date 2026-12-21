@@ -22,7 +22,7 @@ import zlib
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from collections.abc import Iterable, Sequence
 
 from mixed_ml.shuangpin import ShuangpinScheme
 
@@ -214,11 +214,11 @@ class DartsCloneBuilder:
     """Pure-Python Darts-clone Double-Array Trie builder matching `MmapLexicon.swift` units."""
 
     def __init__(self) -> None:
-        self._units: List[int] = [0] * 256
+        self._units: list[int] = [0] * 256
         self._used = bytearray(256)
         self._used_bases = bytearray(256)
-        self._block_free: List[int] = [256]
-        self._open_blocks: List[int] = [0]
+        self._block_free: list[int] = [256]
+        self._open_blocks: list[int] = [0]
         self._used[0] = 1
         self._block_free[0] = 255
 
@@ -231,7 +231,7 @@ class DartsCloneBuilder:
         self._open_blocks.append(block_id)
         return block_id
 
-    def _find_valid_offset(self, node_pos: int, labels: List[int]) -> int:
+    def _find_valid_offset(self, node_pos: int, labels: list[int]) -> int:
         first_label = labels[0]
         needed = len(labels)
         used = self._used
@@ -242,7 +242,7 @@ class DartsCloneBuilder:
         node_high = node_pos & ~0xFF
 
         scan_idx = 0
-        retired: List[int] = []
+        retired: list[int] = []
         while scan_idx < len(open_blocks):
             b = open_blocks[scan_idx]
             if block_free[b] < needed:
@@ -307,7 +307,7 @@ class DartsCloneBuilder:
         # In a fresh empty block, offset = node_pos ^ base_b ^ first_label places first_label at base_b
         return node_pos ^ base_b ^ first_label
 
-    def build(self, sorted_items: Sequence[Tuple[bytes, int]]) -> List[int]:
+    def build(self, sorted_items: Sequence[tuple[bytes, int]]) -> list[int]:
         """Build Darts-clone `uint32_t` array from sorted unique `(key_bytes, val)` pairs."""
         if not sorted_items:
             return [0]
@@ -321,7 +321,7 @@ class DartsCloneBuilder:
                 raise ValueError(f"DAT keys must be strictly sorted & unique near index {i}")
 
         # Explicit stack entries: (node_pos, node_label, begin, end, depth)
-        stack: List[Tuple[int, int, int, int, int]] = [(0, 0, 0, len(sorted_items), 0)]
+        stack: list[tuple[int, int, int, int, int]] = [(0, 0, 0, len(sorted_items), 0)]
         used = self._used
         units = self._units
         block_free = self._block_free
@@ -336,8 +336,8 @@ class DartsCloneBuilder:
                 leaf_val = sorted_items[begin][1]
                 child_begin = begin + 1
 
-            labels: List[int] = []
-            spans: List[Tuple[int, int, int]] = []
+            labels: list[int] = []
+            spans: list[tuple[int, int, int]] = []
             if has_leaf:
                 labels.append(0)
             idx = child_begin
@@ -382,7 +382,7 @@ class DartsCloneBuilder:
         return units[: last_used + 1]
 
 
-def dat_exact_lookup(units: Sequence[int], key_bytes: bytes) -> Optional[int]:
+def dat_exact_lookup(units: Sequence[int], key_bytes: bytes) -> int | None:
     """Lookup exact key in Darts-clone `uint32_t` array (mirrors `MmapLexicon.swift`)."""
     n = len(units)
     if n == 0 or not key_bytes:
@@ -426,12 +426,12 @@ class BinaryEntryRecord:
 def write_lexicon_bin(
     output_path: Path,
     scheme: ShuangpinScheme,
-    cn_entries_by_code: Dict[str, List[Tuple[str, int, int]]],
-    cn_initial_top: Dict[str, List[Tuple[str, int, int]]],
-    en_entries_by_key: Dict[str, List[Tuple[str, int, int]]],
+    cn_entries_by_code: dict[str, list[tuple[str, int, int]]],
+    cn_initial_top: dict[str, list[tuple[str, int, int]]],
+    en_entries_by_key: dict[str, list[tuple[str, int, int]]],
     *,
-    max_symspell_words: Optional[int] = 35_000,
-) -> Dict[str, int]:
+    max_symspell_words: int | None = 35_000,
+) -> dict[str, int]:
     """Compile and atomically write Lexicon Binary v1 (MXLEX01) `lexicon.bin`.
 
     Parameters
@@ -447,9 +447,9 @@ def write_lexicon_bin(
 
     # 1. Deduplicated UTF-8 string blob
     blob = bytearray()
-    intern: Dict[str, Tuple[int, int]] = {}
+    intern: dict[str, tuple[int, int]] = {}
 
-    def intern_str(s: str) -> Tuple[int, int]:
+    def intern_str(s: str) -> tuple[int, int]:
         cached = intern.get(s)
         if cached is not None:
             return cached
@@ -464,8 +464,8 @@ def write_lexicon_bin(
 
     # 2. Pack CnEntryPool + CnDAT keys + track 4/6/8-char indices for CnOddPrefixTopTable
     cn_pool_bytes = bytearray()
-    cn_dat_items: List[Tuple[bytes, int]] = []
-    odd_prefix_candidates: Dict[int, List[Tuple[int, str, int]]] = defaultdict(list)
+    cn_dat_items: list[tuple[bytes, int]] = []
+    odd_prefix_candidates: dict[int, list[tuple[int, str, int]]] = defaultdict(list)
 
     sorted_cn_codes = sorted(cn_entries_by_code.keys())
     cn_entry_count = 0
@@ -522,7 +522,7 @@ def write_lexicon_bin(
         cands.sort(key=lambda item: (-item[0], item[1]))
         if prefix_len >= 5 and cands[0][0] < min_long_odd_score_q:
             continue
-        chosen: List[int] = []
+        chosen: list[int] = []
         seen_texts = set()
         for _, text, pool_idx in cands:
             if text in seen_texts:
@@ -539,10 +539,10 @@ def write_lexicon_bin(
 
     # 5. EnEntryPool + EnDAT + collect eligible entries for SymSpellDelete1Table
     en_pool_bytes = bytearray()
-    en_dat_items: List[Tuple[bytes, int]] = []
+    en_dat_items: list[tuple[bytes, int]] = []
     # Deduplicate fuzzy-eligible English entries by canonical.lower()
     # Tuple: (is_tech, score_q, is_prop, canonical, pool_idx)
-    fuzzy_by_lower: Dict[str, Tuple[int, int, int, str, int]] = {}
+    fuzzy_by_lower: dict[str, tuple[int, int, int, str, int]] = {}
 
     sorted_en_keys = sorted(en_entries_by_key.keys())
     en_entry_count = 0
@@ -587,7 +587,7 @@ def write_lexicon_bin(
     else:
         selected_fuzzy = list(fuzzy_by_lower.items())
     sorted_fuzzy = sorted(selected_fuzzy, key=lambda kv: (-kv[1][1], kv[0]))
-    delete1_buckets: Dict[bytes, List[int]] = defaultdict(list)
+    delete1_buckets: dict[bytes, list[int]] = defaultdict(list)
     for can_lower, (_, _, _, _, pool_idx) in sorted_fuzzy:
         lower_b = can_lower.encode("ascii")
         seen_dels = set()
@@ -600,8 +600,8 @@ def write_lexicon_bin(
             if len(bucket) < 16:
                 bucket.append(pool_idx)
 
-    symspell_dat_items: List[Tuple[bytes, int]] = []
-    symspell_bucket_pool: List[int] = []
+    symspell_dat_items: list[tuple[bytes, int]] = []
+    symspell_bucket_pool: list[int] = []
     for del_key in sorted(delete1_buckets.keys()):
         b_indices = delete1_buckets[del_key]
         b_off = len(symspell_bucket_pool)
@@ -831,7 +831,7 @@ class LexiconBinaryReader:
         bit = 676 + c0
         return (self._bitmap[bit >> 6] & (1 << (bit & 63))) != 0
 
-    def lookup_chinese(self, sp_code: str, limit: int = 6) -> List[BinaryEntryRecord]:
+    def lookup_chinese(self, sp_code: str, limit: int = 6) -> list[BinaryEntryRecord]:
         val = dat_exact_lookup(self._cn_dat, sp_code.lower().encode("ascii"))
         if val is None:
             return []
@@ -840,7 +840,7 @@ class LexiconBinaryReader:
         take = min(count, max(0, limit))
         return [self._read_entry(self.cn_pool_offset, pool_off + i) for i in range(take)]
 
-    def lookup_chinese_initial(self, initial: str, limit: int = 6) -> List[BinaryEntryRecord]:
+    def lookup_chinese_initial(self, initial: str, limit: int = 6) -> list[BinaryEntryRecord]:
         if len(initial) != 1:
             return []
         c0 = ord(initial.lower()) - 97
@@ -850,7 +850,7 @@ class LexiconBinaryReader:
         count = min(struct.unpack_from("<I", self._data, bucket_off)[0], 20, max(0, limit))
         return [self._read_entry(bucket_off + 8, i) for i in range(count)]
 
-    def lookup_chinese_odd_prefix(self, sp_prefix: str, limit: int = 3) -> List[BinaryEntryRecord]:
+    def lookup_chinese_odd_prefix(self, sp_prefix: str, limit: int = 3) -> list[BinaryEntryRecord]:
         b = sp_prefix.lower().encode("ascii")
         if len(b) not in (3, 5, 7) or not all(97 <= x <= 122 for x in b):
             return []
@@ -860,7 +860,7 @@ class LexiconBinaryReader:
             mid = (lo + hi) >> 1
             k = self._odd_keys[mid]
             if k == target:
-                out: List[BinaryEntryRecord] = []
+                out: list[BinaryEntryRecord] = []
                 base = mid * 3
                 for j in range(min(3, max(0, limit))):
                     idx = self._odd_triples[base + j]
@@ -874,13 +874,13 @@ class LexiconBinaryReader:
                 hi = mid - 1
         return []
 
-    def lookup_english(self, key: str, limit: int = 4) -> List[BinaryEntryRecord]:
+    def lookup_english(self, key: str, limit: int = 4) -> list[BinaryEntryRecord]:
         val = dat_exact_lookup(self._en_dat, key.lower().encode("ascii"))
         if val is None:
             return []
         pool_off = val & 0x3F_FFFF
         count = (val >> 22) & 0x1FF
-        out: List[BinaryEntryRecord] = []
+        out: list[BinaryEntryRecord] = []
         for i in range(count):
             rec = self._read_entry(self.en_pool_offset, pool_off + i)
             if (rec.flags & FLAG_IS_ENGLISH) and not (rec.flags & FLAG_IS_MIXED_CN_EN):
@@ -889,13 +889,13 @@ class LexiconBinaryReader:
                     break
         return out
 
-    def lookup_mixed_cn_en(self, code: str, limit: int = 4) -> List[BinaryEntryRecord]:
+    def lookup_mixed_cn_en(self, code: str, limit: int = 4) -> list[BinaryEntryRecord]:
         val = dat_exact_lookup(self._en_dat, code.lower().encode("ascii"))
         if val is None:
             return []
         pool_off = val & 0x3F_FFFF
         count = (val >> 22) & 0x1FF
-        out: List[BinaryEntryRecord] = []
+        out: list[BinaryEntryRecord] = []
         for i in range(count):
             rec = self._read_entry(self.en_pool_offset, pool_off + i)
             if rec.flags & FLAG_IS_MIXED_CN_EN:
@@ -904,7 +904,7 @@ class LexiconBinaryReader:
                     break
         return out
 
-    def lookup_symspell_delete1(self, del_key: str) -> List[BinaryEntryRecord]:
+    def lookup_symspell_delete1(self, del_key: str) -> list[BinaryEntryRecord]:
         val = dat_exact_lookup(self._sym_dat, del_key.lower().encode("ascii"))
         if val is None:
             return []
@@ -916,11 +916,11 @@ class LexiconBinaryReader:
         ]
 
     @staticmethod
-    def _iter_dat_items(units: Sequence[int], alphabet: Sequence[int]) -> Iterable[Tuple[str, int]]:
+    def _iter_dat_items(units: Sequence[int], alphabet: Sequence[int]) -> Iterable[tuple[str, int]]:
         n = len(units)
         if n == 0:
             return
-        stack: List[Tuple[int, bytearray]] = [(0, bytearray())]
+        stack: list[tuple[int, bytearray]] = [(0, bytearray())]
         while stack:
             pos, prefix = stack.pop()
             unit = units[pos]
@@ -939,7 +939,7 @@ class LexiconBinaryReader:
                     child.append(b)
                     stack.append((nxt, child))
 
-    def iter_cn_entries(self) -> Iterable[Tuple[str, BinaryEntryRecord]]:
+    def iter_cn_entries(self) -> Iterable[tuple[str, BinaryEntryRecord]]:
         """Yield `(sp_code, BinaryEntryRecord)` for every Chinese entry in `CnDAT`."""
         for sp_code, val in self._iter_dat_items(self._cn_dat, range(97, 123)):
             pool_off = val & 0x3F_FFFF
@@ -947,7 +947,7 @@ class LexiconBinaryReader:
             for i in range(count):
                 yield sp_code, self._read_entry(self.cn_pool_offset, pool_off + i)
 
-    def iter_en_entries(self) -> Iterable[Tuple[str, BinaryEntryRecord]]:
+    def iter_en_entries(self) -> Iterable[tuple[str, BinaryEntryRecord]]:
         """Yield `(lower_key, BinaryEntryRecord)` for every English / mixed CN-EN entry in `EnDAT`."""
         for lower_key, val in self._iter_dat_items(self._en_dat, range(33, 127)):
             pool_off = val & 0x3F_FFFF

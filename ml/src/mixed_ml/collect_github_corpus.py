@@ -23,7 +23,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from collections.abc import Sequence
 
 from mixed_ml.lexicon_binary import FLAG_IS_ENGLISH, FLAG_IS_MIXED_CN_EN, LexiconBinaryReader
 
@@ -48,12 +48,12 @@ DEFAULT_REPOS: Sequence[str] = (
     "AUTOMATIC1111/stable-diffusion-webui",
 )
 
-SHORT_TECH_ACRONYMS: Set[str] = {
+SHORT_TECH_ACRONYMS: set[str] = {
     "ui", "ts", "go", "ai", "js", "os", "pr", "db", "ml", "pm", "ux",
     "ci", "cd", "qa", "kv", "vm", "io", "ip", "id", "api", "sdk", "llm", "mcp",
 }
 
-TEMPLATE_BOILERPLATE_SUBSTRINGS: Tuple[str, ...] = (
+TEMPLATE_BOILERPLATE_SUBSTRINGS: tuple[str, ...] = (
     "复现步骤", "预期行为", "实际行为", "问题描述", "环境信息", "补充信息",
     "请描述", "是否已搜索", "确认已阅读", "最新版本", "截图如下", "日志如下",
     "系统版本", "浏览器版本", "重现步骤", "期望结果", "实际结果", "相关日志",
@@ -98,7 +98,7 @@ def normalize_pangu(text: str) -> str:
     s = re.sub(r"([\u4e00-\u9fff])\s+([\u4e00-\u9fff])", r"\1\2", s)
 
     chars = list(s)
-    out: List[str] = []
+    out: list[str] = []
     for idx, ch in enumerate(chars):
         if idx > 0:
             prev = chars[idx - 1]
@@ -122,15 +122,15 @@ class PhraseFirstXiaoheEncoder:
     """Zero-dependency phrase-first MaxMatch Xiaohe Shuangpin encoder backed by lexicon.bin."""
 
     def __init__(self, lexicon_bin_path: Path) -> None:
-        self.phrase_to_code: Dict[str, str] = {}
-        self.char_to_code: Dict[str, str] = {}
-        self.mixed_to_code: Dict[str, str] = {}
-        self.en_known: Set[str] = set()
+        self.phrase_to_code: dict[str, str] = {}
+        self.char_to_code: dict[str, str] = {}
+        self.mixed_to_code: dict[str, str] = {}
+        self.en_known: set[str] = set()
         self.max_phrase_len = 6
 
         reader = LexiconBinaryReader(lexicon_bin_path, verify_crc=False)
-        best_char_q: Dict[str, int] = {}
-        best_phrase_q: Dict[str, int] = {}
+        best_char_q: dict[str, int] = {}
+        best_phrase_q: dict[str, int] = {}
         for sp_code, rec in reader.iter_cn_entries():
             text = rec.text
             if len(sp_code) == 2 and len(text) == 1 and is_cjk(text):
@@ -142,7 +142,7 @@ class PhraseFirstXiaoheEncoder:
                     best_phrase_q[text] = rec.score_q
                     self.phrase_to_code[text] = sp_code
 
-        best_mix_q: Dict[str, int] = {}
+        best_mix_q: dict[str, int] = {}
         for lower_key, rec in reader.iter_en_entries():
             if rec.flags & FLAG_IS_MIXED_CN_EN:
                 text = rec.text
@@ -181,11 +181,11 @@ class PhraseFirstXiaoheEncoder:
         self.phrase_to_code["行业"] = "hhye"
         self.phrase_to_code["银行"] = "ybhh"
 
-    def encode_clause(self, clause: str) -> Optional[str]:
+    def encode_clause(self, clause: str) -> str | None:
         """Encode a clean mixed CN/EN clause into lowercase Xiaohe Shuangpin + English stream."""
         n = len(clause)
         i = 0
-        parts: List[str] = []
+        parts: list[str] = []
 
         while i < n:
             ch = clause[i]
@@ -251,7 +251,7 @@ class PhraseFirstXiaoheEncoder:
         return raw if len(raw) >= 4 else None
 
 
-def clean_markdown_to_clauses(body: str) -> List[Tuple[str, str]]:
+def clean_markdown_to_clauses(body: str) -> list[tuple[str, str]]:
     """Return list of (preceding_context, clean_clause) extracted from raw Markdown text."""
     if not body:
         return []
@@ -266,7 +266,7 @@ def clean_markdown_to_clauses(body: str) -> List[Tuple[str, str]]:
     text = INLINE_CODE_RE.sub(lambda m: f" {m.group(1).strip()} " if len(m.group(1).strip().split()) <= 2 else "\n", text)
 
     raw_clauses = CLAUSE_SPLIT_RE.split(text)
-    results: List[Tuple[str, str]] = []
+    results: list[tuple[str, str]] = []
     prev_clean = ""
 
     for seg in raw_clauses:
@@ -306,7 +306,7 @@ def clean_markdown_to_clauses(body: str) -> List[Tuple[str, str]]:
     return results
 
 
-def classify_clause(clause: str, raw_code: str, en_known: Set[str]) -> str:
+def classify_clause(clause: str, raw_code: str, en_known: set[str]) -> str:
     en_tokens = EN_TOKEN_RE.findall(clause)
     if not en_tokens:
         # Check if raw_code contains high-conflict 2-letter Xiaohe syllables like `ui`/`ts`/`go`/`ai`/`ci`
@@ -336,7 +336,7 @@ def classify_clause(clause: str, raw_code: str, en_known: Set[str]) -> str:
 from mixed_ml.corpus_fetch import fetch_github_repo_blobs
 
 
-def fetch_repo_texts(repo: str, pages: int = 2) -> List[str]:
+def fetch_repo_texts(repo: str, pages: int = 2) -> list[str]:
     return fetch_github_repo_blobs(repo, pages=pages)
 
 
@@ -362,9 +362,9 @@ def main() -> int:
         file=sys.stderr,
     )
 
-    by_category: Dict[str, List[Dict[str, object]]] = collections.defaultdict(list)
-    seen_expected: Set[str] = set()
-    seen_raw: Set[str] = set()
+    by_category: dict[str, list[dict[str, object]]] = collections.defaultdict(list)
+    seen_expected: set[str] = set()
+    seen_raw: set[str] = set()
 
     for repo in DEFAULT_REPOS:
         blobs = fetch_repo_texts(repo, pages=args.pages)
@@ -400,7 +400,7 @@ def main() -> int:
 
     # Stratified sampling so pure Chinese and mixed categories stay balanced
     rng = random.Random(args.seed)
-    target_ratios: Dict[str, float] = {
+    target_ratios: dict[str, float] = {
         "pure_chinese": 0.24,
         "short_code_disambig_cn": 0.14,
         "short_code_disambig_en": 0.20,
@@ -411,8 +411,8 @@ def main() -> int:
         "mixed_cn_en_compounds": 0.02,
     }
 
-    selected: List[Dict[str, object]] = []
-    remaining_pool: List[Dict[str, object]] = []
+    selected: list[dict[str, object]] = []
+    remaining_pool: list[dict[str, object]] = []
     for cat, items in by_category.items():
         rng.shuffle(items)
         quota = int(args.target_total * target_ratios.get(cat, 0.05))
@@ -427,12 +427,12 @@ def main() -> int:
     # Deterministic split into heldout & train stratified by category
     rng.shuffle(selected)
     heldout_ratio = min(0.35, max(0.10, args.heldout_size / max(len(selected), 1)))
-    grouped_sel: Dict[str, List[Dict[str, object]]] = collections.defaultdict(list)
+    grouped_sel: dict[str, list[dict[str, object]]] = collections.defaultdict(list)
     for row in selected:
         grouped_sel[str(row["category"])].append(row)
 
-    heldout: List[Dict[str, object]] = []
-    train: List[Dict[str, object]] = []
+    heldout: list[dict[str, object]] = []
+    train: list[dict[str, object]] = []
     for cat, items in sorted(grouped_sel.items()):
         h_n = max(1, int(round(len(items) * heldout_ratio))) if len(items) >= 4 else 0
         heldout.extend(items[:h_n])

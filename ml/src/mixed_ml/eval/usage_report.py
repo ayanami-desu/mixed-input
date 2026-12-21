@@ -12,19 +12,20 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any
+from collections.abc import Iterable, Mapping, Sequence
 
 SCHEMA_VERSION = 1
 Z_95 = 1.959963984540054
 
-KEY_FIELDS: Tuple[str, ...] = (
+KEY_FIELDS: tuple[str, ...] = (
     "date",
     "engine_build_hash",
     "model_manifest_hash",
     "app_prior",
 )
 
-COUNTER_FIELDS: Tuple[str, ...] = (
+COUNTER_FIELDS: tuple[str, ...] = (
     "commits",
     "committed_chars",
     "rank_1_commits",
@@ -39,12 +40,12 @@ COUNTER_FIELDS: Tuple[str, ...] = (
 
 @dataclass(frozen=True)
 class UsageDailyLoadResult:
-    rows: List[Dict[str, Any]]
+    rows: list[dict[str, Any]]
     skipped_lines: int
     raw_rows: int
 
 
-def wilson_ci(successes: int, total: int, z: float = Z_95) -> Optional[Tuple[float, float]]:
+def wilson_ci(successes: int, total: int, z: float = Z_95) -> tuple[float, float] | None:
     """Two-sided Wilson score confidence interval for a binomial proportion."""
     if total <= 0:
         return None
@@ -64,7 +65,7 @@ def _is_valid_int(val: Any) -> bool:
     return isinstance(val, int) and not isinstance(val, bool)
 
 
-def _parse_usage_row(raw: Any) -> Optional[Tuple[Tuple[str, str, str, str], Dict[str, int]]]:
+def _parse_usage_row(raw: Any) -> tuple[tuple[str, str, str, str], dict[str, int]] | None:
     if not isinstance(raw, dict):
         return None
     if "schema_version" in raw:
@@ -72,14 +73,14 @@ def _parse_usage_row(raw: Any) -> Optional[Tuple[Tuple[str, str, str, str], Dict
         if not _is_valid_int(sv) or sv != SCHEMA_VERSION:
             return None
 
-    key_vals: List[str] = []
+    key_vals: list[str] = []
     for field in KEY_FIELDS:
         val = raw.get(field)
         if not isinstance(val, str) or not val.strip():
             return None
         key_vals.append(val.strip())
 
-    counters: Dict[str, int] = {}
+    counters: dict[str, int] = {}
     for field in COUNTER_FIELDS:
         val = raw.get(field, 0)
         if not _is_valid_int(val) or val < 0:
@@ -98,7 +99,7 @@ def load_usage_daily(path: Path) -> UsageDailyLoadResult:
     if not path.is_file():
         return UsageDailyLoadResult(rows=[], skipped_lines=0, raw_rows=0)
 
-    merged: Dict[Tuple[str, str, str, str], Dict[str, int]] = {}
+    merged: dict[tuple[str, str, str, str], dict[str, int]] = {}
     skipped = 0
     raw_rows = 0
 
@@ -122,10 +123,10 @@ def load_usage_daily(path: Path) -> UsageDailyLoadResult:
             for f in COUNTER_FIELDS:
                 acc[f] += counters[f]
 
-    rows: List[Dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
     for key in sorted(merged):
         date_str, engine_hash, manifest_hash, app_prior = key
-        row: Dict[str, Any] = {
+        row: dict[str, Any] = {
             "schema_version": SCHEMA_VERSION,
             "date": date_str,
             "engine_build_hash": engine_hash,
@@ -138,7 +139,7 @@ def load_usage_daily(path: Path) -> UsageDailyLoadResult:
     return UsageDailyLoadResult(rows=rows, skipped_lines=skipped, raw_rows=raw_rows)
 
 
-def _extract_iso_date(value: Any) -> Optional[str]:
+def _extract_iso_date(value: Any) -> str | None:
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
@@ -164,7 +165,7 @@ def _extract_iso_date(value: Any) -> Optional[str]:
     return None
 
 
-def load_friction_summary(path: Path) -> Dict[str, Any]:
+def load_friction_summary(path: Path) -> dict[str, Any]:
     """Summarize `friction_log.jsonl` event counts and date range without retaining any text.
 
     Tolerates unknown and legacy event `type` values (e.g. `punctuation_flip`).
@@ -183,8 +184,8 @@ def load_friction_summary(path: Path) -> Dict[str, Any]:
     counts: Counter = Counter()
     skipped = 0
     total = 0
-    date_min: Optional[str] = None
-    date_max: Optional[str] = None
+    date_min: str | None = None
+    date_max: str | None = None
 
     with path.open("r", encoding="utf-8", errors="replace") as fh:
         for line in fh:
@@ -221,7 +222,7 @@ def load_friction_summary(path: Path) -> Dict[str, Any]:
     }
 
 
-def _compute_metrics(counters: Mapping[str, int]) -> Dict[str, Any]:
+def _compute_metrics(counters: Mapping[str, int]) -> dict[str, Any]:
     commits = int(counters.get("commits", 0))
     committed_chars = int(counters.get("committed_chars", 0))
     r1 = int(counters.get("rank_1_commits", 0))
@@ -234,21 +235,21 @@ def _compute_metrics(counters: Mapping[str, int]) -> Dict[str, Any]:
 
     non_top1_num = r2_7 + r_paged
     if commits > 0:
-        non_top1_rate: Optional[float] = round(non_top1_num / commits, 6)
+        non_top1_rate: float | None = round(non_top1_num / commits, 6)
         non_top1_bounds = wilson_ci(non_top1_num, commits)
-        non_top1_ci: Optional[Dict[str, float]] = (
+        non_top1_ci: dict[str, float] | None = (
             {"low": round(non_top1_bounds[0], 6), "high": round(non_top1_bounds[1], 6)}
             if non_top1_bounds is not None
             else None
         )
-        post_edit_rate: Optional[float] = round(backspace_5s / commits, 6)
+        post_edit_rate: float | None = round(backspace_5s / commits, 6)
         post_edit_bounds = wilson_ci(backspace_5s, commits)
-        post_edit_ci: Optional[Dict[str, float]] = (
+        post_edit_ci: dict[str, float] | None = (
             {"low": round(post_edit_bounds[0], 6), "high": round(post_edit_bounds[1], 6)}
             if post_edit_bounds is not None
             else None
         )
-        paged_rate: Optional[float] = round(r_paged / commits, 6)
+        paged_rate: float | None = round(r_paged / commits, 6)
     else:
         non_top1_rate = None
         non_top1_ci = None
@@ -257,7 +258,7 @@ def _compute_metrics(counters: Mapping[str, int]) -> Dict[str, Any]:
         paged_rate = None
 
     extra_actions_approx = r2_7 + r_paged + page_flips + prefix + backspace_5s
-    real_ea_approx: Optional[float] = (
+    real_ea_approx: float | None = (
         round(100.0 * extra_actions_approx / committed_chars, 4) if committed_chars > 0 else None
     )
 
@@ -280,20 +281,20 @@ def _compute_metrics(counters: Mapping[str, int]) -> Dict[str, Any]:
     }
 
 
-def _zero_counters() -> Dict[str, int]:
+def _zero_counters() -> dict[str, int]:
     return {f: 0 for f in COUNTER_FIELDS}
 
 
 def summarize_usage(
     rows: Iterable[Mapping[str, Any]],
     *,
-    since_date: Optional[str] = None,
-    until_date: Optional[str] = None,
+    since_date: str | None = None,
+    until_date: str | None = None,
     skipped_lines: int = 0,
-    friction_summary: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
+    friction_summary: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Aggregate usage rows by `(engine_build_hash, model_manifest_hash)` with `app_prior` breakdown."""
-    filtered: List[Mapping[str, Any]] = []
+    filtered: list[Mapping[str, Any]] = []
     for row in rows:
         date_str = str(row.get("date", ""))
         if since_date is not None and date_str < since_date:
@@ -303,10 +304,10 @@ def summarize_usage(
         filtered.append(row)
 
     overall_acc = _zero_counters()
-    group_acc: Dict[Tuple[str, str], Dict[str, int]] = defaultdict(_zero_counters)
-    group_app_acc: Dict[Tuple[str, str], Dict[str, Dict[str, int]]] = defaultdict(lambda: defaultdict(_zero_counters))
-    group_dates: Dict[Tuple[str, str], List[str]] = defaultdict(list)
-    all_dates: List[str] = []
+    group_acc: dict[tuple[str, str], dict[str, int]] = defaultdict(_zero_counters)
+    group_app_acc: dict[tuple[str, str], dict[str, dict[str, int]]] = defaultdict(lambda: defaultdict(_zero_counters))
+    group_dates: dict[tuple[str, str], list[str]] = defaultdict(list)
+    all_dates: list[str] = []
 
     for row in filtered:
         engine_hash = str(row.get("engine_build_hash", "unknown"))
@@ -323,7 +324,7 @@ def summarize_usage(
             group_acc[gkey][field] += val
             group_app_acc[gkey][app_prior][field] += val
 
-    groups: List[Dict[str, Any]] = []
+    groups: list[dict[str, Any]] = []
     for gkey in sorted(
         group_acc,
         key=lambda k: (min(group_dates[k]) if group_dates[k] else "", k[0], k[1]),
@@ -357,7 +358,7 @@ def summarize_usage(
     }
 
 
-def _fmt_rate_ci(rate: Optional[float], ci: Optional[Mapping[str, float]]) -> str:
+def _fmt_rate_ci(rate: float | None, ci: Mapping[str, float] | None) -> str:
     if rate is None:
         return "N/A"
     if ci is None:
@@ -365,17 +366,17 @@ def _fmt_rate_ci(rate: Optional[float], ci: Optional[Mapping[str, float]]) -> st
     return f"{rate * 100:.2f}% [{ci['low'] * 100:.2f}%, {ci['high'] * 100:.2f}%]"
 
 
-def _fmt_opt_rate(rate: Optional[float]) -> str:
+def _fmt_opt_rate(rate: float | None) -> str:
     return "N/A" if rate is None else f"{rate * 100:.2f}%"
 
 
-def _fmt_opt_ea(ea: Optional[float]) -> str:
+def _fmt_opt_ea(ea: float | None) -> str:
     return "N/A" if ea is None else f"{ea:.2f}"
 
 
 def render_usage_markdown(summary: Mapping[str, Any]) -> str:
     """Render a concise Markdown usage report section suitable for CLI and Milestone reports."""
-    lines: List[str] = ["## Real Usage Report (`usage_daily.jsonl`)", ""]
+    lines: list[str] = ["## Real Usage Report (`usage_daily.jsonl`)", ""]
 
     date_min = summary.get("date_min")
     date_max = summary.get("date_max")
@@ -410,7 +411,7 @@ def render_usage_markdown(summary: Mapping[str, Any]) -> str:
                 f"{g['page_flips']} | {g['forgets']} |"
             )
 
-        app_rows: List[str] = []
+        app_rows: list[str] = []
         for g in groups:
             for app, m in (g.get("by_app_prior") or {}).items():
                 app_rows.append(

@@ -23,7 +23,7 @@ import math
 import re
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from collections.abc import Sequence
 
 DEFAULT_LEXICON_BIN = Path.home() / "Library" / "Application Support" / "MixedInput" / "lexicon.bin"
 DEFAULT_INPUT = Path(__file__).resolve().parents[1] / "data" / "benchmark_all.jsonl"
@@ -58,15 +58,15 @@ def is_cjk(ch: str) -> bool:
 class OracleLexicon:
     """Zero-dependency Hanzi/phrase -> Xiaohe code lookup backed by lexicon.bin."""
 
-    def __init__(self, lexicon_bin_path: Optional[Path]) -> None:
-        self.char_codes: Dict[str, List[str]] = {}
-        self.phrase_codes: Dict[str, Tuple[str, int]] = {}
+    def __init__(self, lexicon_bin_path: Path | None) -> None:
+        self.char_codes: dict[str, list[str]] = {}
+        self.phrase_codes: dict[str, tuple[str, int]] = {}
         if not lexicon_bin_path or not lexicon_bin_path.exists():
             return
 
         reader = LexiconBinaryReader(lexicon_bin_path, verify_crc=False)
-        char_scores: Dict[str, Dict[str, int]] = {}
-        phrase_best_q: Dict[str, Tuple[str, int]] = {}
+        char_scores: dict[str, dict[str, int]] = {}
+        phrase_best_q: dict[str, tuple[str, int]] = {}
         for sp_code, rec in reader.iter_cn_entries():
             text = rec.text
             if len(sp_code) == 2 and len(text) == 1 and is_cjk(text):
@@ -84,7 +84,7 @@ class OracleLexicon:
             weight = max(1, int(round(score_q_to_weight(score_q))))
             self.phrase_codes[text] = (sp_code, weight)
 
-    def codes_for_char(self, ch: str) -> List[str]:
+    def codes_for_char(self, ch: str) -> list[str]:
         codes = list(self.char_codes.get(ch, ()))
         if _HAS_PYPINYIN and _SCHEME is not None:
             syl = lazy_pinyin(ch, style=Style.NORMAL, strict=False)[0]
@@ -93,7 +93,7 @@ class OracleLexicon:
                 codes.append(c)
         return codes
 
-    def encode_cn_fallback(self, text: str) -> Optional[str]:
+    def encode_cn_fallback(self, text: str) -> str | None:
         """Encode a pure CJK string using pypinyin (if available) or lexicon.bin DP."""
         global _PYPINYIN_PHRASES_LOADED
         if _HAS_PYPINYIN and _SCHEME is not None:
@@ -111,7 +111,7 @@ class OracleLexicon:
                 _PYPINYIN_PHRASES_LOADED = True
             syls = lazy_pinyin(text, style=Style.NORMAL, strict=False)
             if len(syls) == len(text):
-                parts: List[str] = []
+                parts: list[str] = []
                 ok = True
                 for ch, syl in zip(text, syls):
                     c = _SCHEME.encode_syllable(syl)
@@ -127,8 +127,8 @@ class OracleLexicon:
 
         # DP segmentation maximizing phrase length + log(weight), falling back to top single char.
         n = len(text)
-        best_score: List[float] = [-1e18] * (n + 1)
-        best_prev: List[Tuple[int, str]] = [(-1, "")] * (n + 1)
+        best_score: list[float] = [-1e18] * (n + 1)
+        best_prev: list[tuple[int, str]] = [(-1, "")] * (n + 1)
         best_score[0] = 0.0
 
         for i in range(n):
@@ -157,7 +157,7 @@ class OracleLexicon:
         if best_score[n] < -1e17:
             return None
 
-        segs: List[str] = []
+        segs: list[str] = []
         cur = n
         while cur > 0:
             prev_i, sp_code = best_prev[cur]
@@ -167,9 +167,9 @@ class OracleLexicon:
         return "".join(segs)
 
 
-def tokenize_expected(expected: str) -> List[Tuple[str, str]]:
+def tokenize_expected(expected: str) -> list[tuple[str, str]]:
     """Split expected text into ('cn', run) and ('en', word) tokens."""
-    tokens: List[Tuple[str, str]] = []
+    tokens: list[tuple[str, str]] = []
     for m in TOKEN_RE.finditer(expected):
         seg = m.group()
         if is_cjk(seg[0]):
@@ -180,10 +180,10 @@ def tokenize_expected(expected: str) -> List[Tuple[str, str]]:
     return tokens
 
 
-def ascii_variants(word: str) -> List[str]:
+def ascii_variants(word: str) -> list[str]:
     """Candidate raw_code forms for an ASCII/non-CJK token."""
     low = word.lower()
-    variants: List[str] = [low]
+    variants: list[str] = [low]
     for pattern in (r"[^a-z0-9.:_-]", r"[^a-z0-9.:]", r"[^a-z0-9]"):
         cleaned = re.sub(pattern, "", low)
         if cleaned and cleaned not in variants:
@@ -192,21 +192,21 @@ def ascii_variants(word: str) -> List[str]:
 
 
 def align_with_raw_code(
-    tokens: Sequence[Tuple[str, str]],
+    tokens: Sequence[tuple[str, str]],
     raw_code: str,
     lex: OracleLexicon,
-) -> Optional[List[str]]:
+) -> list[str] | None:
     """Align expected tokens exactly against raw_code to disambiguate polyphones."""
     raw = raw_code.replace("'", "").lower()
     if not raw:
         return None
 
-    def dfs(ti: int, ri: int) -> Optional[List[str]]:
+    def dfs(ti: int, ri: int) -> list[str] | None:
         if ti == len(tokens):
             return [] if ri == len(raw) else None
         kind, txt = tokens[ti]
         if kind == "cn":
-            def dfs_cn(ci: int, rj: int, acc: List[str]) -> Optional[List[str]]:
+            def dfs_cn(ci: int, rj: int, acc: list[str]) -> list[str] | None:
                 if ci == len(txt):
                     rest = dfs(ti + 1, rj)
                     return ["".join(acc)] + rest if rest is not None else None
@@ -238,7 +238,7 @@ def oracle_code(
     expected: str,
     lex: OracleLexicon,
     raw_code: str = "",
-) -> Optional[str]:
+) -> str | None:
     """Segment expected text into Chinese runs and English/ASCII tokens, encode each."""
     tokens = tokenize_expected(expected)
     if not tokens:
@@ -264,7 +264,7 @@ def oracle_code(
     return "'".join(parts) if parts else None
 
 
-def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Generate apostrophe-delimited Xiaohe Shuangpin oracle JSONL."
     )
@@ -295,7 +295,7 @@ def main() -> int:
 
     lex = OracleLexicon(args.lexicon_bin)
     rows = [json.loads(line) for line in src.open("r", encoding="utf-8") if line.strip()]
-    out: List[dict] = []
+    out: list[dict] = []
     skipped = 0
     for r in rows:
         code = oracle_code(r["expected"], lex, raw_code=r.get("raw_code", ""))

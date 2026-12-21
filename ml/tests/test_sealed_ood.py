@@ -15,7 +15,7 @@ import re
 import sys
 import unittest
 from pathlib import Path
-from typing import Any, Dict, List, Set
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = ROOT.parent
@@ -41,7 +41,7 @@ ID_RE = re.compile(r"^sood_\d{4,}$")
 
 
 class TestSealedOODDataset(unittest.TestCase):
-    rows: List[Dict[str, Any]]
+    rows: list[dict[str, Any]]
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -56,7 +56,7 @@ class TestSealedOODDataset(unittest.TestCase):
 
     def test_minimum_size_and_unique_ids(self) -> None:
         self.assertGreaterEqual(len(self.rows), 2800, f"Expected >= 2800 cases, got {len(self.rows)}")
-        ids: Set[str] = set()
+        ids: set[str] = set()
         for idx, row in enumerate(self.rows, 1):
             rid = row.get("id")
             self.assertIsInstance(rid, str, f"Row {idx} missing string id")
@@ -65,8 +65,8 @@ class TestSealedOODDataset(unittest.TestCase):
             ids.add(rid)
 
     def test_schema_fields_zero_hotwords_and_raw_code_format(self) -> None:
-        seen_norm_exp: Set[str] = set()
-        seen_norm_raw: Set[str] = set()
+        seen_norm_exp: set[str] = set()
+        seen_norm_raw: set[str] = set()
         for row in self.rows:
             rid = row.get("id", "<unknown>")
             for field in REQUIRED_NONEMPTY_STR_FIELDS:
@@ -148,8 +148,8 @@ class TestSealedOODDataset(unittest.TestCase):
 
         para_path = REPO_ROOT / "ml" / "data" / "benchmark_paragraphs.jsonl"
         if para_path.exists():
-            para_exp: Set[str] = set()
-            para_raw: Set[str] = set()
+            para_exp: set[str] = set()
+            para_raw: set[str] = set()
             for line in para_path.read_text(encoding="utf-8").splitlines():
                 if not line.strip():
                     continue

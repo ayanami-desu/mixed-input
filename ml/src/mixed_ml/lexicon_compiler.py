@@ -8,7 +8,8 @@ import re
 import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any
+from collections.abc import Iterable
 
 from mixed_ml.lexicon_binary import (
     compute_cn_flags,
@@ -26,9 +27,9 @@ DEFAULT_BLOCKLIST_PATH = (
 )
 
 
-def parse_lexicon_blocklist(path: Optional[Path]) -> Dict[str, Set[str]]:
+def parse_lexicon_blocklist(path: Path | None) -> dict[str, set[str]]:
     """Parse declarative blocklist (`en:<lower>`, `cn:<text>`, `mixed:<text>`)."""
-    out: Dict[str, Set[str]] = {"en": set(), "cn": set(), "mixed": set()}
+    out: dict[str, set[str]] = {"en": set(), "cn": set(), "mixed": set()}
     if not path or not path.exists():
         return out
     with path.open("r", encoding="utf-8") as fh:
@@ -47,14 +48,14 @@ def parse_lexicon_blocklist(path: Optional[Path]) -> Dict[str, Set[str]]:
 
 def parse_base_en_dict_yaml(
     path: Path, default_weight: int = 10
-) -> Iterable[Tuple[str, str, int, int, int]]:
+) -> Iterable[tuple[str, str, int, int, int]]:
     """Stream (lower_key, canonical, calibrated_weight, is_proper, raw_weight) from Wanxiang en.dict.yaml.
 
     Deduplicates case variants that tie on identical raw weight in favor of the all-lowercase
     spelling (avoiding spurious `IN`/`He`/`Be` proper-noun flags), and compresses raw corpus
     frequencies monotonically into `[50, 5000]` so common English words never overpower Chinese.
     """
-    grouped: Dict[str, List[Tuple[str, int, int]]] = defaultdict(list)
+    grouped: dict[str, list[tuple[str, int, int]]] = defaultdict(list)
     for lk, can, raw_w, prop in parse_rime_en_dict_yaml(path, default_weight=default_weight):
         if not lk.isascii() or not can.isascii() or " " in can:
             continue
@@ -84,7 +85,7 @@ def strip_pinyin_tones(syllable: str) -> str:
     if syllable.isascii():
         return syllable.lower()
     nfd = unicodedata.normalize("NFD", syllable.lower())
-    out: List[str] = []
+    out: list[str] = []
     i = 0
     n = len(nfd)
     while i < n:
@@ -126,7 +127,7 @@ def _parse_int(parts: Sequence[str], idx: int, default: int) -> int:
         return default
 
 
-def parse_rime_dict_yaml(path: Path) -> Iterable[Tuple[str, List[str], int]]:
+def parse_rime_dict_yaml(path: Path) -> Iterable[tuple[str, list[str], int]]:
     """Stream (text, full_pinyin_syllables, weight) rows from a Rime .dict.yaml file (plain or tone-marked)."""
     for line in _iter_rime_body(path):
         parts = line.split("\t")
@@ -141,11 +142,11 @@ def parse_rime_dict_yaml(path: Path) -> Iterable[Tuple[str, List[str], int]]:
 
 def parse_rime_unannotated_dict_yaml(
     path: Path,
-    char_pinyins: Dict[str, List[Tuple[str, int]]],
+    char_pinyins: dict[str, list[tuple[str, int]]],
     max_chars: int = 8,
     max_polyphone_combos: int = 4,
     default_weight: int = 100,
-) -> Iterable[Tuple[str, List[str], int]]:
+) -> Iterable[tuple[str, list[str], int]]:
     """Stream (text, syllables, weight) from a Rime unannotated dict (e.g. tencent.dict.yaml).
 
     Mirrors Rime's built-in auto-annotation rule from 8105.dict.yaml: for each character, keep its
@@ -153,7 +154,7 @@ def parse_rime_unannotated_dict_yaml(
     to `max_polyphone_combos` per phrase to avoid combinatorial blowup.
     """
     # Precompute eligible readings per character using Rime's 5% threshold
-    eligible: Dict[str, List[str]] = {}
+    eligible: dict[str, list[str]] = {}
     for ch, readings in char_pinyins.items():
         if not readings:
             continue
@@ -172,7 +173,7 @@ def parse_rime_unannotated_dict_yaml(
             continue
         weight = _parse_int(parts, 1, default_weight)
 
-        per_char: List[List[str]] = []
+        per_char: list[list[str]] = []
         ok = True
         for ch in text:
             pys = eligible.get(ch)
@@ -184,9 +185,9 @@ def parse_rime_unannotated_dict_yaml(
             continue
 
         # Expand up to max_polyphone_combos combinations (always includes primary reading first)
-        combos: List[List[str]] = [[]]
+        combos: list[list[str]] = [[]]
         for pys in per_char:
-            next_combos: List[List[str]] = []
+            next_combos: list[list[str]] = []
             for prefix in combos:
                 for py in pys:
                     next_combos.append(prefix + [py])
@@ -202,7 +203,7 @@ def parse_rime_unannotated_dict_yaml(
 
 def parse_rime_en_dict_yaml(
     path: Path, default_weight: int = 5000
-) -> Iterable[Tuple[str, str, int, int]]:
+) -> Iterable[tuple[str, str, int, int]]:
     """Stream (lower_key, canonical, weight, is_proper_noun) from Rime en.dict.yaml / en_ext.dict.yaml."""
     for line in _iter_rime_body(path):
         parts = line.split("\t")
@@ -225,7 +226,7 @@ def parse_rime_en_dict_yaml(
         yield lower_key, canonical, weight, is_proper
 
 
-def parse_chinese_tsv(path: Path, default_weight: int = 10000) -> Iterable[Tuple[str, List[str], int]]:
+def parse_chinese_tsv(path: Path, default_weight: int = 10000) -> Iterable[tuple[str, list[str], int]]:
     """Parse Chinese supplement TSV: `text<TAB>pinyin_syllables<TAB>[weight]`."""
     with path.open("r", encoding="utf-8") as fh:
         for raw_line in fh:
@@ -249,7 +250,7 @@ PROVINCE_PLATE_PREFIXES = frozenset("京津沪渝冀豫云辽黑湘皖鲁新苏�
 
 def parse_rime_mixed_dict_yaml(
     path: Path, scheme: ShuangpinScheme, default_weight: int = 12000
-) -> Iterable[Tuple[str, str, str, int]]:
+) -> Iterable[tuple[str, str, str, int]]:
     """Stream (sp_code, sp_code, text, weight) from Wanxiang mixed.dict.yaml (`AB胶\\tAB'jiāo`)."""
     for line in _iter_rime_body(path):
         parts = line.split("\t")
@@ -271,7 +272,7 @@ def parse_rime_mixed_dict_yaml(
         weight = _parse_int(parts, 2, default_weight)
 
         tokens = [tok for tok in raw_code.split("'") if tok]
-        sp_parts: List[str] = []
+        sp_parts: list[str] = []
         syl_count = 0
         ok = True
         text_lower = text.lower()
@@ -298,7 +299,7 @@ def parse_rime_mixed_dict_yaml(
 
 def parse_rime_mixed_table(
     path: Path, default_weight: int = 12000
-) -> Iterable[Tuple[str, str, str, int]]:
+) -> Iterable[tuple[str, str, str, int]]:
     """Stream (sp_code, pinyin_placeholder, text, weight) from rime-ice cn_en_flypy.txt."""
     with path.open("r", encoding="utf-8") as fh:
         for raw_line in fh:
@@ -315,7 +316,7 @@ def parse_rime_mixed_table(
                 yield sp_code, sp_code, text, weight
 
 
-def parse_english_tsv(path: Path) -> Iterable[Tuple[str, str, int, int]]:
+def parse_english_tsv(path: Path) -> Iterable[tuple[str, str, int, int]]:
     """Parse TSV/whitespace English word list: `canonical [weight]`.
 
     Lines starting with `#` are ignored. Words containing uppercase letters,
@@ -335,11 +336,11 @@ def parse_english_tsv(path: Path) -> Iterable[Tuple[str, str, int, int]]:
             yield canonical.lower(), canonical, weight, is_proper
 
 
-def parse_simple_hotwords_yaml(path: Path) -> List[Tuple[str, str, int, int]]:
+def parse_simple_hotwords_yaml(path: Path) -> list[tuple[str, str, int, int]]:
     """Zero-dependency parser for config/user_hotwords.example.yaml format."""
-    rows: List[Tuple[str, str, int, int]] = []
-    current_text: Optional[str] = None
-    current_aliases: List[str] = []
+    rows: list[tuple[str, str, int, int]] = []
+    current_text: str | None = None
+    current_aliases: list[str] = []
     current_weight = 150
 
     def flush() -> None:
@@ -389,7 +390,7 @@ def _has_dangling_boundary(text: str) -> bool:
 
 def _should_keep_cleaned_cn_entry(
     text: str,
-    syllables: List[str],
+    syllables: list[str],
     sp_code: str,
     weight: int,
     *,
@@ -435,35 +436,35 @@ def _should_keep_cleaned_cn_entry(
 
 def _collect_lexicon_entries(
     scheme: ShuangpinScheme,
-    rime_dicts: Optional[List[Path]] = None,
-    rime_unannotated_dicts: Optional[List[Path]] = None,
-    rime_en_dicts: Optional[List[Path]] = None,
-    base_en_dicts: Optional[List[Path]] = None,
-    rime_mixed_tables: Optional[List[Path]] = None,
-    cn_dicts: Optional[List[Path]] = None,
-    en_dicts: Optional[List[Path]] = None,
-    general_en_dicts: Optional[List[Path]] = None,
+    rime_dicts: list[Path] | None = None,
+    rime_unannotated_dicts: list[Path] | None = None,
+    rime_en_dicts: list[Path] | None = None,
+    base_en_dicts: list[Path] | None = None,
+    rime_mixed_tables: list[Path] | None = None,
+    cn_dicts: list[Path] | None = None,
+    en_dicts: list[Path] | None = None,
+    general_en_dicts: list[Path] | None = None,
     min_general_en_weight: int = 5,
-    hotwords_yaml: Optional[Path] = None,
-    blocklist_path: Optional[Path] = None,
+    hotwords_yaml: Path | None = None,
+    blocklist_path: Path | None = None,
     clean_noise: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Parse, clean, and deduplicate Chinese, mixed CN-EN, and English entries."""
     blocklist = parse_lexicon_blocklist(blocklist_path)
     # Deduplicate Chinese entries keeping max weight per (sp_code, text), while
     # summing same-reading tones from single-character `zi.dict.yaml` and protecting
     # explicitly weighted entries from flat-default (`weight=100`) overwrites.
-    cn_best: Dict[Tuple[str, str], Tuple[str, int, bool]] = {}
-    cn_explicit: set[Tuple[str, str]] = set()
-    mixed_best: Dict[Tuple[str, str], Tuple[str, int]] = {}
-    char_pinyins: Dict[str, List[Tuple[str, int]]] = {}
-    in_word_char_weight: Dict[Tuple[str, str], int] = defaultdict(int)
+    cn_best: dict[tuple[str, str], tuple[str, int, bool]] = {}
+    cn_explicit: set[tuple[str, str]] = set()
+    mixed_best: dict[tuple[str, str], tuple[str, int]] = {}
+    char_pinyins: dict[str, list[tuple[str, int]]] = {}
+    in_word_char_weight: dict[tuple[str, str], int] = defaultdict(int)
     base_word_mass = 0
 
     cn_skipped = 0
     raw_by_source: Counter[str] = Counter()
     kept_by_source: Counter[str] = Counter()
-    kept_by_source_len: Dict[str, Counter[int]] = defaultdict(Counter)
+    kept_by_source_len: dict[str, Counter[int]] = defaultdict(Counter)
 
     for dict_path in rime_dicts or []:
         parsed_rows = list(parse_rime_dict_yaml(dict_path))
@@ -612,7 +613,7 @@ def _collect_lexicon_entries(
                 cn_best[key] = (prev[0], prev[1], True)
 
     # English entries: (weight, is_proper, is_tech, is_rare_tail)
-    en_best: Dict[Tuple[str, str], Tuple[int, int, bool, bool]] = {}
+    en_best: dict[tuple[str, str], tuple[int, int, bool, bool]] = {}
 
     def add_en_row(
         lower_key: str,
@@ -727,20 +728,20 @@ def _collect_lexicon_entries(
 def compile_binary_lexicon(
     output_bin: Path,
     scheme_path: Path = DEFAULT_XIAOHE_PATH,
-    rime_dicts: Optional[List[Path]] = None,
-    rime_unannotated_dicts: Optional[List[Path]] = None,
-    rime_en_dicts: Optional[List[Path]] = None,
-    base_en_dicts: Optional[List[Path]] = None,
-    rime_mixed_tables: Optional[List[Path]] = None,
-    cn_dicts: Optional[List[Path]] = None,
-    en_dicts: Optional[List[Path]] = None,
-    general_en_dicts: Optional[List[Path]] = None,
+    rime_dicts: list[Path] | None = None,
+    rime_unannotated_dicts: list[Path] | None = None,
+    rime_en_dicts: list[Path] | None = None,
+    base_en_dicts: list[Path] | None = None,
+    rime_mixed_tables: list[Path] | None = None,
+    cn_dicts: list[Path] | None = None,
+    en_dicts: list[Path] | None = None,
+    general_en_dicts: list[Path] | None = None,
     min_general_en_weight: int = 5,
-    hotwords_yaml: Optional[Path] = None,
-    blocklist_path: Optional[Path] = None,
+    hotwords_yaml: Path | None = None,
+    blocklist_path: Path | None = None,
     clean_noise: bool = True,
-    max_symspell_words: Optional[int] = 35_000,
-) -> Dict[str, Any]:
+    max_symspell_words: int | None = 35_000,
+) -> dict[str, Any]:
     """Compile cleaned dictionaries into Lexicon Binary v1 (MXLEX01) zero-copy `lexicon.bin`."""
     scheme = ShuangpinScheme.from_json(scheme_path)
 
@@ -760,8 +761,8 @@ def compile_binary_lexicon(
         clean_noise=clean_noise,
     )
 
-    cn_entries_by_code: Dict[str, List[Tuple[str, int, int]]] = defaultdict(list)
-    initial_best: Dict[str, Dict[str, Tuple[int, int]]] = defaultdict(dict)
+    cn_entries_by_code: dict[str, list[tuple[str, int, int]]] = defaultdict(list)
+    initial_best: dict[str, dict[str, tuple[int, int]]] = defaultdict(dict)
 
     for (sp_code, text), (_, weight, is_tech) in collected["cn_best"].items():
         flags = compute_cn_flags(text, is_tech=is_tech, is_mixed=False)
@@ -777,7 +778,7 @@ def compile_binary_lexicon(
     for code, entries in cn_entries_by_code.items():
         entries.sort(key=lambda item: (-item[2], item[0]))
 
-    cn_initial_top: Dict[str, List[Tuple[str, int, int]]] = {}
+    cn_initial_top: dict[str, list[tuple[str, int, int]]] = {}
     for init_ch, char_map in initial_best.items():
         ranked = [
             (text, flags, score_to_score_q(cal_w))
@@ -787,7 +788,7 @@ def compile_binary_lexicon(
         cn_initial_top[init_ch] = ranked[:20]
 
     # Build EnEntryPool (English + mixed CN-EN)
-    en_entries_by_key: Dict[str, List[Tuple[str, int, int]]] = defaultdict(list)
+    en_entries_by_key: dict[str, list[tuple[str, int, int]]] = defaultdict(list)
     for (lk, can), (w, prop, is_tech, is_rare_tail) in collected["en_best"].items():
         flags = compute_en_flags(lk, can, w, prop, is_tech=is_tech)
         # Rare non-tech general English tail carries a modest -3.0 prior offset so 1-edit SymSpell
@@ -805,7 +806,7 @@ def compile_binary_lexicon(
 
     for lk, entries in en_entries_by_key.items():
         # Deduplicate case-insensitively for English tokens, keeping mixed CN-EN distinct
-        dedup_en: Dict[Tuple[bool, str], Tuple[str, int, int]] = {}
+        dedup_en: dict[tuple[bool, str], tuple[str, int, int]] = {}
         for text, flags, score_q in entries:
             is_mixed = bool(flags & (1 << 5))
             d_key = (is_mixed, text if is_mixed else text.lower())

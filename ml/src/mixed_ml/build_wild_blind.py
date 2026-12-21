@@ -29,7 +29,8 @@ import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any
+from collections.abc import Sequence
 
 from mixed_ml.collect_github_corpus import (
     DEFAULT_LEXICON_BIN,
@@ -48,7 +49,7 @@ DEFAULT_OUTPUT = REPO_ROOT / "ml" / "data" / "benchmark_wild_blind.jsonl"
 DEFAULT_CACHE_PATH = Path("/tmp/wild_blind_raw_cache.json")
 
 # All existing datasets that MUST have ZERO overlap with benchmark_wild_blind.jsonl
-LEAK_CHECK_FILES: Tuple[Path, ...] = (
+LEAK_CHECK_FILES: tuple[Path, ...] = (
     REPO_ROOT / "ml" / "data" / "real_multisource_train.jsonl",
     REPO_ROOT / "ml" / "data" / "real_multisource_heldout.jsonl",
     REPO_ROOT / "ml" / "data" / "benchmark_all.jsonl",
@@ -132,7 +133,7 @@ V2EX_NODES: Sequence[str] = (
 )
 
 # Direct COIG-CQIA JSONL paths on HuggingFace (beyond already-used rows in collect_community_corpus.py)
-HF_COIG_JSONL_SPECS: Sequence[Tuple[str, Sequence[str]]] = (
+HF_COIG_JSONL_SPECS: Sequence[tuple[str, Sequence[str]]] = (
     ("douban", (
         "douban/tv_reviews.jsonl",
         "douban/tv_synopsis_more_prompt.jsonl",
@@ -144,11 +145,11 @@ HF_COIG_JSONL_SPECS: Sequence[Tuple[str, Sequence[str]]] = (
 )
 
 # HF COIG-CQIA paginated API specs (used for zhihu offset >= 2000)
-HF_COIG_SPECS: Sequence[Tuple[str, str, int, int]] = (
+HF_COIG_SPECS: Sequence[tuple[str, str, int, int]] = (
     ("zhihu", "zhihu", 2000, 5631),
 )
 
-EXTRA_BOILERPLATE_SUBSTRINGS: Tuple[str, ...] = (
+EXTRA_BOILERPLATE_SUBSTRINGS: tuple[str, ...] = (
     "欢迎关注", "点赞收藏", "一键三连", "小红书", "原文链接", "转载请注明出处",
     "免责声明", "版权声明", "运行环境", "系统信息", "报错信息", "如下所示",
     "如下图", "代码如下", "详情请见", "点击进入", "私信联系", "扫码关注",
@@ -157,7 +158,7 @@ EXTRA_BOILERPLATE_SUBSTRINGS: Tuple[str, ...] = (
 )
 
 # English function words that indicate half-English sentences when embedded in Chinese text
-ENGLISH_STOPWORDS: Set[str] = {
+ENGLISH_STOPWORDS: set[str] = {
     "the", "of", "in", "on", "at", "to", "for", "is", "are", "was", "were",
     "be", "been", "being", "by", "with", "from", "as", "or", "and", "but",
     "so", "it", "its", "we", "you", "he", "she", "they", "my", "your", "our",
@@ -171,7 +172,7 @@ ENGLISH_STOPWORDS: Set[str] = {
     "whom", "which", "what", "whose", "an", "am",
 }
 
-TRAILING_DANGLING_CHARS: Set[str] = set("和与及或把被将向以按跟比从对于")
+TRAILING_DANGLING_CHARS: set[str] = set("和与及或把被将向以按跟比从对于")
 
 FENCE_RE = re.compile(r"(```|~~~).*?\1", re.DOTALL)
 INLINE_CODE_RE = re.compile(r"`([^`\n]{1,40})`")
@@ -222,7 +223,7 @@ from mixed_ml.corpus_fetch import (
 
 def load_leak_exclusion_sets(
     paths: Sequence[Path] = LEAK_CHECK_FILES,
-) -> Tuple[Set[str], Set[str], Set[str], Set[str]]:
+) -> tuple[set[str], set[str], set[str], set[str]]:
     """Return (exact_expected, norm_expected, exact_raw, norm_raw) across all reference files."""
     return load_jsonl_exclusions(
         paths,
@@ -232,10 +233,10 @@ def load_leak_exclusion_sets(
     )
 
 
-def load_canonical_english_map(lexicon_bin_path: Path) -> Dict[str, str]:
+def load_canonical_english_map(lexicon_bin_path: Path) -> dict[str, str]:
     """Load highest-score canonical pure-alpha English casing from lexicon.bin."""
     reader = LexiconBinaryReader(lexicon_bin_path, verify_crc=False)
-    best: Dict[str, Tuple[str, int]] = {}
+    best: dict[str, tuple[str, int]] = {}
     for lower_key, rec in reader.iter_en_entries():
         if not (rec.flags & FLAG_IS_ENGLISH):
             continue
@@ -249,12 +250,12 @@ def load_canonical_english_map(lexicon_bin_path: Path) -> Dict[str, str]:
     return {k: v[0] for k, v in best.items()}
 
 
-def http_get_json(url: str, timeout: float = 15.0) -> Optional[Any]:
+def http_get_json(url: str, timeout: float = 15.0) -> Any | None:
     return _shared_http_get_json(url, user_agent=USER_AGENT, timeout=timeout)
 
 
-def fetch_github_blobs(repos: Sequence[str], pages: int = 2) -> List[str]:
-    blobs: List[str] = []
+def fetch_github_blobs(repos: Sequence[str], pages: int = 2) -> list[str]:
+    blobs: list[str] = []
     for repo in repos:
         repo_blobs = fetch_github_repo_blobs(repo, pages=pages)
         blobs.extend(repo_blobs)
@@ -262,7 +263,7 @@ def fetch_github_blobs(repos: Sequence[str], pages: int = 2) -> List[str]:
     return blobs
 
 
-def fetch_v2ex_blobs(max_reply_topics: int = 60) -> List[str]:
+def fetch_v2ex_blobs(max_reply_topics: int = 60) -> list[str]:
     blobs, topic_count = fetch_v2ex_posts(
         V2EX_NODES,
         user_agent=USER_AGENT,
@@ -275,8 +276,8 @@ def fetch_v2ex_blobs(max_reply_topics: int = 60) -> List[str]:
     return blobs
 
 
-def fetch_hf_coig_jsonl(src_tag: str, rel_paths: Sequence[str]) -> List[str]:
-    blobs: List[str] = []
+def fetch_hf_coig_jsonl(src_tag: str, rel_paths: Sequence[str]) -> list[str]:
+    blobs: list[str] = []
     dec = json.JSONDecoder(strict=False)
     for rel_path in rel_paths:
         url = f"https://huggingface.co/datasets/m-a-p/COIG-CQIA/resolve/main/{rel_path}"
@@ -311,7 +312,7 @@ def fetch_hf_coig_jsonl(src_tag: str, rel_paths: Sequence[str]) -> List[str]:
     return blobs
 
 
-def fetch_hf_coig_range(config: str, start_offset: int, end_offset: int) -> List[str]:
+def fetch_hf_coig_range(config: str, start_offset: int, end_offset: int) -> list[str]:
     blobs, offset = fetch_hf_coig_rows(
         config,
         start_offset=start_offset,
@@ -344,7 +345,7 @@ def strip_markdown_noise(raw_text: str) -> str:
     )
     text = text.replace("**", "").replace("__", "").replace("~~", "")
 
-    cleaned_lines: List[str] = []
+    cleaned_lines: list[str] = []
     for line in text.splitlines():
         if LINE_HR_RE.match(line) or LINE_LOG_RE.match(line):
             cleaned_lines.append("")
@@ -365,9 +366,9 @@ def strip_markdown_noise(raw_text: str) -> str:
 
 def canonicalize_english_tokens(
     clause: str,
-    en_known: Set[str],
-    en_canonical: Dict[str, str],
-) -> Optional[str]:
+    en_known: set[str],
+    en_canonical: dict[str, str],
+) -> str | None:
     """Validate English tokens and normalize sloppy all-lowercase proper nouns/acronyms."""
     tokens = EN_WORD_RE.findall(clause)
     if len(tokens) > 3:
@@ -400,12 +401,12 @@ def canonicalize_english_tokens(
 
 def validate_and_canonicalize_clause(
     raw_seg: str,
-    en_known: Set[str],
-    en_canonical: Dict[str, str],
+    en_known: set[str],
+    en_canonical: dict[str, str],
     *,
     max_len: int = 24,
     extra_boilerplates: Sequence[str] = (),
-) -> Tuple[Optional[str], str]:
+) -> tuple[str | None, str]:
     """Validate and canonicalize a single segment, returning `(canon_clause, fallback_ctx)`."""
     s = re.sub(r"\s+", " ", EDGE_STRIP_RE.sub("", raw_seg)).strip()
     if not s or not STRICT_CLAUSE_RE.fullmatch(s):
@@ -437,16 +438,16 @@ def validate_and_canonicalize_clause(
 
 def extract_clauses_with_limit(
     blob: str,
-    en_known: Set[str],
-    en_canonical: Dict[str, str],
+    en_known: set[str],
+    en_canonical: dict[str, str],
     *,
     max_len: int = 24,
     extra_boilerplates: Sequence[str] = (),
-) -> List[Tuple[str, str]]:
+) -> list[tuple[str, str]]:
     cleaned_doc = strip_markdown_noise(blob)
     if not cleaned_doc:
         return []
-    results: List[Tuple[str, str]] = []
+    results: list[tuple[str, str]] = []
     prev_clean = ""
     for seg in CLAUSE_SPLIT_RE.split(cleaned_doc):
         canon_s, next_ctx = validate_and_canonicalize_clause(
@@ -462,9 +463,9 @@ def extract_clauses_with_limit(
 
 def extract_strict_clauses(
     blob: str,
-    en_known: Set[str],
-    en_canonical: Dict[str, str],
-) -> List[Tuple[str, str]]:
+    en_known: set[str],
+    en_canonical: dict[str, str],
+) -> list[tuple[str, str]]:
     """Extract (clean_context, clean_clause) pairs strictly valid for single-IME-burst typing."""
     return extract_clauses_with_limit(blob, en_known, en_canonical, max_len=24)
 
@@ -494,12 +495,12 @@ def build_encoder(lexicon_bin_path: Path) -> PhraseFirstXiaoheEncoder:
     return enc
 
 
-def collect_all_blobs(cache_path: Optional[Path], refresh: bool) -> Dict[str, List[str]]:
+def collect_all_blobs(cache_path: Path | None, refresh: bool) -> dict[str, list[str]]:
     if cache_path and cache_path.exists() and not refresh:
         print(f"Loading cached raw blobs from {cache_path}...", file=sys.stderr)
         return json.loads(cache_path.read_text(encoding="utf-8"))
 
-    raw_by_source: Dict[str, List[str]] = {}
+    raw_by_source: dict[str, list[str]] = {}
     print("Fetching GitHub issues & comments via gh CLI...", file=sys.stderr)
     raw_by_source["github"] = fetch_github_blobs(FRESH_GITHUB_REPOS, pages=2)
 
@@ -522,15 +523,15 @@ def collect_all_blobs(cache_path: Optional[Path], refresh: bool) -> Dict[str, Li
 
 
 def stratify_select(
-    candidates_by_source: Dict[str, List[Dict[str, Any]]],
+    candidates_by_source: dict[str, list[dict[str, Any]]],
     target_total: int,
     seed: int,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Select balanced cases across >=4 sources, 50/50 mixed vs CN, and >=500 long clauses."""
     rng = random.Random(seed)
 
     # Desired category ratios: 50% mixed (4 categories), 50% pure/ambig CN (2 categories)
-    cat_targets: Dict[str, int] = {
+    cat_targets: dict[str, int] = {
         "proper_noun_casing": int(round(target_total * 0.17)),
         "mixed_single_en": int(round(target_total * 0.14)),
         "mixed_multi_en": int(round(target_total * 0.11)),
@@ -542,7 +543,7 @@ def stratify_select(
     cat_targets["pure_chinese"] += target_total - sum(cat_targets.values())
 
     # Preferred source targets (sum == target_total across 6 core sources + optional ruozhiba)
-    source_caps: Dict[str, int] = {
+    source_caps: dict[str, int] = {
         "github": int(round(target_total * 0.22)),
         "v2ex": int(round(target_total * 0.22)),
         "zhihu": int(round(target_total * 0.18)),
@@ -553,7 +554,7 @@ def stratify_select(
     }
 
     # Build shuffled pools per (category, source), interleaving longer clauses (>=14) early
-    pools: Dict[Tuple[str, str], List[Dict[str, Any]]] = collections.defaultdict(list)
+    pools: dict[tuple[str, str], list[dict[str, Any]]] = collections.defaultdict(list)
     for src, rows in candidates_by_source.items():
         for r in rows:
             pools[(str(r["category"]), src)].append(r)
@@ -563,7 +564,7 @@ def stratify_select(
         short_items = [x for x in items if len(str(x["raw_code"])) < 14]
         rng.shuffle(long_items)
         rng.shuffle(short_items)
-        merged: List[Dict[str, Any]] = []
+        merged: list[dict[str, Any]] = []
         li = si = 0
         while li < len(long_items) or si < len(short_items):
             if li < len(long_items):
@@ -574,8 +575,8 @@ def stratify_select(
                 si += 1
         pools[key] = merged
 
-    selected: List[Dict[str, Any]] = []
-    selected_ids_seen: Set[str] = set()
+    selected: list[dict[str, Any]] = []
+    selected_ids_seen: set[str] = set()
     src_counts: collections.Counter[str] = collections.Counter()
     cat_counts: collections.Counter[str] = collections.Counter()
 
@@ -625,7 +626,7 @@ def stratify_select(
         nonlocal selected
         if needed <= 0:
             return
-        candidates: List[Dict[str, Any]] = []
+        candidates: list[dict[str, Any]] = []
         for c in allowed_cats:
             for src in sources:
                 candidates.extend(pools[(c, src)])
@@ -668,7 +669,7 @@ def stratify_select(
         for cat in list(cat_targets.keys()):
             if long_count >= 550:
                 break
-            extra_long: List[Dict[str, Any]] = []
+            extra_long: list[dict[str, Any]] = []
             for src in sources:
                 extra_long.extend(
                     r for r in pools[(cat, src)]
@@ -720,12 +721,12 @@ def main() -> int:
 
     raw_by_source = collect_all_blobs(args.cache_path, refresh=args.refresh)
 
-    seen_norm_exp: Set[str] = set(excl_norm_exp)
-    seen_norm_raw: Set[str] = set(excl_norm_raw)
-    candidates_by_source: Dict[str, List[Dict[str, Any]]] = {}
+    seen_norm_exp: set[str] = set(excl_norm_exp)
+    seen_norm_raw: set[str] = set(excl_norm_raw)
+    candidates_by_source: dict[str, list[dict[str, Any]]] = {}
 
     for src, blobs in raw_by_source.items():
-        src_rows: List[Dict[str, Any]] = []
+        src_rows: list[dict[str, Any]] = []
         cat_ctr: collections.Counter[str] = collections.Counter()
         for blob in blobs:
             for ctx, clause in extract_strict_clauses(blob, encoder.en_known, en_canonical):

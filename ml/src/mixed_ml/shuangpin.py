@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Set, Tuple
+from collections.abc import Sequence
 
 
 DEFAULT_XIAOHE_PATH = (
@@ -17,25 +17,25 @@ DEFAULT_XIAOHE_PATH = (
 class ShuangpinScheme:
     name: str
     display_name: str
-    initials: Dict[str, str]
-    finals: Dict[str, Tuple[str, ...]]
-    zero_initials: Dict[str, str]
-    valid_syllables: Set[str]
-    code_to_syllable: Dict[str, str]
-    syllable_to_code: Dict[str, str]
+    initials: dict[str, str]
+    finals: dict[str, tuple[str, ...]]
+    zero_initials: dict[str, str]
+    valid_syllables: set[str]
+    code_to_syllable: dict[str, str]
+    syllable_to_code: dict[str, str]
 
     @classmethod
-    def from_json(cls, path: Path | str = DEFAULT_XIAOHE_PATH) -> "ShuangpinScheme":
+    def from_json(cls, path: Path | str = DEFAULT_XIAOHE_PATH) -> ShuangpinScheme:
         raw = json.loads(Path(path).read_text(encoding="utf-8"))
-        initials: Dict[str, str] = dict(raw["initials"])
-        finals: Dict[str, Tuple[str, ...]] = {
+        initials: dict[str, str] = dict(raw["initials"])
+        finals: dict[str, tuple[str, ...]] = {
             k: tuple(v) for k, v in raw["finals"].items()
         }
-        zero_initials: Dict[str, str] = dict(raw["zero_initials"])
-        valid_syllables: Set[str] = set(raw["valid_syllables"])
+        zero_initials: dict[str, str] = dict(raw["zero_initials"])
+        valid_syllables: set[str] = set(raw["valid_syllables"])
 
-        code_to_syllable: Dict[str, str] = {}
-        syllable_to_code: Dict[str, str] = {}
+        code_to_syllable: dict[str, str] = {}
+        syllable_to_code: dict[str, str] = {}
 
         # Zero-initial syllables
         for code, syl in zero_initials.items():
@@ -67,18 +67,18 @@ class ShuangpinScheme:
             syllable_to_code=syllable_to_code,
         )
 
-    def decode_code(self, two_key_code: str) -> Optional[str]:
+    def decode_code(self, two_key_code: str) -> str | None:
         """Convert a 2-key Shuangpin code (e.g. 'hr') to Full Pinyin ('huan')."""
         return self.code_to_syllable.get(two_key_code.lower())
 
-    def encode_syllable(self, full_pinyin: str) -> Optional[str]:
+    def encode_syllable(self, full_pinyin: str) -> str | None:
         """Convert a Full Pinyin syllable (e.g. 'huan', 'lv', 'ang') to a 2-key code."""
         normalized = full_pinyin.lower().replace("ü", "v").replace("u:", "v")
         return self.syllable_to_code.get(normalized)
 
-    def encode_syllables(self, syllables: Sequence[str]) -> Optional[str]:
+    def encode_syllables(self, syllables: Sequence[str]) -> str | None:
         """Encode a sequence of Full Pinyin syllables into concatenated Shuangpin code."""
-        out: List[str] = []
+        out: list[str] = []
         for syl in syllables:
             code = self.encode_syllable(syl)
             if code is None:
@@ -86,12 +86,12 @@ class ShuangpinScheme:
             out.append(code)
         return "".join(out)
 
-    def decode_full_stream(self, raw_code: str) -> Optional[List[str]]:
+    def decode_full_stream(self, raw_code: str) -> list[str] | None:
         """Decode an even-length pure Shuangpin string into Full Pinyin syllables."""
         s = raw_code.lower()
         if len(s) == 0 or len(s) % 2 != 0:
             return None
-        syllables: List[str] = []
+        syllables: list[str] = []
         for idx in range(0, len(s), 2):
             syl = self.decode_code(s[idx : idx + 2])
             if syl is None:
@@ -99,7 +99,7 @@ class ShuangpinScheme:
             syllables.append(syl)
         return syllables
 
-    def possible_initial_prefix(self, single_key: str) -> Optional[str]:
+    def possible_initial_prefix(self, single_key: str) -> str | None:
         """Return Mandarin initial if a single trailing key can start a syllable."""
         k = single_key.lower()
         if k in self.initials:
@@ -117,9 +117,9 @@ def encode_annotated_segments(
     segments: Sequence[object],
     scheme: ShuangpinScheme,
     lowercase_english: bool = True,
-) -> Optional[str]:
+) -> str | None:
     """Encode mixed segments: (pinyin, hanzi) tuples and plain English strings."""
-    pieces: List[str] = []
+    pieces: list[str] = []
     for seg in segments:
         if isinstance(seg, tuple):
             pinyin, _hanzi = seg
