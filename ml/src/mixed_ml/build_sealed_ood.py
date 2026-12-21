@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from mixed_ml.build_wild_blind import (
+    extract_clauses_v2,
     extract_clauses_with_limit,
     CLAUSE_SPLIT_RE,
     CJK_RE,
@@ -49,9 +50,13 @@ from mixed_ml.build_wild_blind import (
     STRICT_CLAUSE_RE,
     STRICT_RAW_CODE_RE,
     TRAILING_DANGLING_CHARS,
+    V2_MIXED_CATEGORIES,
     build_encoder,
     canonicalize_english_tokens,
     classify_blind_clause,
+    classify_blind_clause_v2,
+    compute_clause_slice_tags,
+    encode_clause_spaced_en,
     load_canonical_english_map,
     normalize_expected_for_dedup,
     normalize_raw_for_dedup,
@@ -67,6 +72,7 @@ from mixed_ml.collect_github_corpus import (
 USER_AGENT = "MixedInputSealedOODBuilder/1.0 (+https://github.com/ayanami-desu/mixed-input)"
 
 DEFAULT_OUTPUT = REPO_ROOT / "ml" / "data" / "benchmark_sealed_ood.jsonl"
+DEFAULT_V2_OUTPUT = REPO_ROOT / "ml" / "data" / "benchmark_sealed_ood_v2.jsonl"
 DEFAULT_WEEKLY_DIR = Path("/tmp/ruanyf-weekly-ood")
 DEFAULT_CACHE_PATH = Path("/tmp/sealed_ood_raw_cache.json")
 
@@ -81,6 +87,13 @@ ALL_EXISTING_DATASETS: Tuple[Path, ...] = (
     REPO_ROOT / "ml" / "data" / "benchmark_fluency_v2.jsonl",
     REPO_ROOT / "ml" / "data" / "benchmark_sessions.jsonl",
     REPO_ROOT / "ml" / "data" / "benchmark_formatting.jsonl",
+)
+
+V2_EXISTING_DATASETS: Tuple[Path, ...] = ALL_EXISTING_DATASETS + (
+    REPO_ROOT / "ml" / "data" / "benchmark_sealed_ood.jsonl",
+    REPO_ROOT / "ml" / "data" / "benchmark_paragraphs.jsonl",
+    REPO_ROOT / "ml" / "data" / "benchmark_cn_hijack_guard.jsonl",
+    REPO_ROOT / "ml" / "data" / "benchmark_wild_blind_v2.jsonl",
 )
 
 # Domain target quotas (sum = 3,000)
@@ -537,6 +550,13 @@ def extract_ood_clauses(
     )
 
 
+def extract_ood_clauses_v2(blob: str) -> List[Tuple[str, str]]:
+    """Extract clean (context, clause) pairs for v2 with zero lexicon.bin English coupling."""
+    return extract_clauses_v2(
+        blob, max_len=64, extra_boilerplates=OOD_BOILERPLATE_SUBSTRINGS
+    )
+
+
 # ---------------------------------------------------------------------------
 # Stratified selection across domains, sub-sources, and mixed/CN balance
 # ---------------------------------------------------------------------------
@@ -546,32 +566,56 @@ def select_for_domain(
     target_n: int,
     mixed_ratio: float,
     rng: random.Random,
+    *,
+    mixed_categories: Sequence[str] = MIXED_CATEGORIES,
+    prioritize_v2_slices: bool = False,
 ) -> List[Dict[str, Any]]:
     """Select `target_n` items for a single domain with sub-source balance and target mixed ratio."""
     sources = sorted(s for s, items in by_source.items() if items)
     if not sources:
         return []
 
+    mixed_cat_set = set(mixed_categories)
     # Partition each source into mixed vs pure CN pools, interleaving longer clauses (>=16 keys)
     mixed_pools: Dict[str, List[Dict[str, Any]]] = {}
     cn_pools: Dict[str, List[Dict[str, Any]]] = {}
     for src in sources:
-        m_items = [r for r in by_source[src] if r["category"] in MIXED_CATEGORIES]
+        m_items = [r for r in by_source[src] if r["category"] in mixed_cat_set]
         c_items = [r for r in by_source[src] if r["category"] in CN_CATEGORIES]
         for bucket in (m_items, c_items):
-            long_b = [x for x in bucket if len(str(x["raw_code"])) >= 16]
-            short_b = [x for x in bucket if len(str(x["raw_code"])) < 16]
-            rng.shuffle(long_b)
-            rng.shuffle(short_b)
-            interleaved: List[Dict[str, Any]] = []
-            li = si = 0
-            while li < len(long_b) or si < len(short_b):
-                if li < len(long_b):
-                    interleaved.append(long_b[li])
-                    li += 1
-                if si < len(short_b):
-                    interleaved.append(short_b[si])
-                    si += 1
+            if prioritize_v2_slices and bucket is m_items:
+                prio_b: List[Dict[str, Any]] = []
+                other_b: List[Dict[str, Any]] = []
+                for x in bucket:
+                    if x.get("has_adjacent_en") or x.get("has_over3_en") or x.get("has_en_stopword"):
+                        prio_b.append(x)
+                    else:
+                        other_b.append(x)
+                rng.shuffle(prio_b)
+                rng.shuffle(other_b)
+                interleaved: List[Dict[str, Any]] = []
+                pi = oi = 0
+                while pi < len(prio_b) or oi < len(other_b):
+                    if pi < len(prio_b):
+                        interleaved.append(prio_b[pi])
+                        pi += 1
+                    if oi < len(other_b):
+                        interleaved.append(other_b[oi])
+                        oi += 1
+            else:
+                long_b = [x for x in bucket if len(str(x["raw_code"])) >= 16]
+                short_b = [x for x in bucket if len(str(x["raw_code"])) < 16]
+                rng.shuffle(long_b)
+                rng.shuffle(short_b)
+                interleaved = []
+                li = si = 0
+                while li < len(long_b) or si < len(short_b):
+                    if li < len(long_b):
+                        interleaved.append(long_b[li])
+                        li += 1
+                    if si < len(short_b):
+                        interleaved.append(short_b[si])
+                        si += 1
             if bucket is m_items:
                 mixed_pools[src] = interleaved
             else:
@@ -624,6 +668,7 @@ def collect_raw_by_domain(
     cache_path: Optional[Path],
     refresh: bool,
     weekly_dir: Path,
+    github_pages: int = 2,
 ) -> Dict[str, Dict[str, List[str]]]:
     if cache_path and cache_path.exists() and not refresh:
         print(f"Loading cached raw OOD blobs from {cache_path}...", file=sys.stderr)
@@ -665,7 +710,7 @@ def collect_raw_by_domain(
     raw: Dict[str, Dict[str, List[str]]] = {}
 
     print("1/5 Fetching tech_2025_2026 (GitHub repos created > 2025-06-01)...", file=sys.stderr)
-    raw["tech_2025_2026"] = {"github_2025": fetch_github_2025_2026()}
+    raw["tech_2025_2026"] = {"github_2025": fetch_github_2025_2026(pages=github_pages)}
 
     print("2/5 Fetching colloquial (Weibo, CLUE C3, Multi-Emotion)...", file=sys.stderr)
     raw["colloquial"] = fetch_colloquial_sources()
@@ -687,43 +732,55 @@ def collect_raw_by_domain(
     return raw
 
 
-def main() -> int:
+def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Build Sealed Cross-Domain & Time-Split OOD Blind Evaluation Dataset.")
     parser.add_argument("--lexicon-bin", type=Path, default=DEFAULT_LEXICON_BIN)
-    parser.add_argument("--out", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("--out", type=Path, default=None)
+    parser.add_argument("--v2", action="store_true", help="Build lexicon-decoupled v2 OOD dataset")
     parser.add_argument("--seed", type=int, default=20261209)
     parser.add_argument("--weekly-dir", type=Path, default=DEFAULT_WEEKLY_DIR)
     parser.add_argument("--cache-path", type=Path, default=DEFAULT_CACHE_PATH)
+    parser.add_argument("--github-pages", type=int, default=2)
     parser.add_argument("--no-cache", action="store_true", help="Do not read/write raw cache in /tmp")
     parser.add_argument("--refresh", action="store_true", help="Ignore existing cache and re-fetch")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+
+    out_path = args.out or (DEFAULT_V2_OUTPUT if args.v2 else DEFAULT_OUTPUT)
 
     if not args.lexicon_bin.exists():
         print(f"Error: lexicon.bin not found at {args.lexicon_bin}", file=sys.stderr)
         return 2
 
-    print("Loading leak-check exclusion sets from all 9 existing datasets...", file=sys.stderr)
-    excl_exact_exp, excl_norm_exp, excl_exact_raw, excl_norm_raw = load_all_leak_exclusions()
+    excl_paths = V2_EXISTING_DATASETS if args.v2 else ALL_EXISTING_DATASETS
+    print(f"Loading leak-check exclusion sets from {len(excl_paths)} existing datasets...", file=sys.stderr)
+    excl_exact_exp, excl_norm_exp, excl_exact_raw, excl_norm_raw = load_all_leak_exclusions(excl_paths)
     print(
         f"  Loaded {len(excl_norm_exp)} normalized expected + {len(excl_norm_raw)} normalized raw_code exclusions",
         file=sys.stderr,
     )
 
-    print("Loading PhraseFirstXiaoheEncoder and canonical English lexicon...", file=sys.stderr)
+    print("Loading PhraseFirstXiaoheEncoder...", file=sys.stderr)
     encoder = build_encoder(args.lexicon_bin)
-    en_canonical = load_canonical_english_map(args.lexicon_bin)
+    en_canonical = {} if args.v2 else load_canonical_english_map(args.lexicon_bin)
     print(
-        f"  Encoder ready: {len(encoder.char_to_code)} chars, {len(encoder.phrase_to_code)} phrases, "
-        f"{len(encoder.en_known)} known EN words",
+        f"  Encoder ready: {len(encoder.char_to_code)} chars, {len(encoder.phrase_to_code)} phrases "
+        f"(mode={'v2-decoupled' if args.v2 else 'v1'})",
         file=sys.stderr,
     )
 
     cache_path = None if args.no_cache else args.cache_path
-    raw_by_domain = collect_raw_by_domain(cache_path=cache_path, refresh=args.refresh, weekly_dir=args.weekly_dir)
+    raw_by_domain = collect_raw_by_domain(
+        cache_path=cache_path,
+        refresh=args.refresh,
+        weekly_dir=args.weekly_dir,
+        github_pages=args.github_pages,
+    )
 
     seen_norm_exp: Set[str] = set(excl_norm_exp)
     seen_norm_raw: Set[str] = set(excl_norm_raw)
     candidates_by_domain: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
+    mixed_cats = V2_MIXED_CATEGORIES if args.v2 else MIXED_CATEGORIES
+    max_raw_len = 80 if args.v2 else 44
 
     for domain, source_map in raw_by_domain.items():
         dom_map: Dict[str, List[Dict[str, Any]]] = {}
@@ -731,35 +788,46 @@ def main() -> int:
             src_rows: List[Dict[str, Any]] = []
             cat_ctr: collections.Counter[str] = collections.Counter()
             for blob in blobs:
-                for ctx, clause in extract_ood_clauses(blob, encoder.en_known, en_canonical):
+                pairs = (
+                    extract_ood_clauses_v2(blob)
+                    if args.v2
+                    else extract_ood_clauses(blob, encoder.en_known, en_canonical)
+                )
+                for ctx, clause in pairs:
                     norm_e = normalize_expected_for_dedup(clause)
                     if not norm_e or norm_e in seen_norm_exp:
                         continue
                     raw_code = encoder.encode_clause(clause)
                     if raw_code is None or not STRICT_RAW_CODE_RE.fullmatch(raw_code):
                         continue
-                    if len(raw_code) < 6 or len(raw_code) > 44:
+                    if len(raw_code) < 6 or len(raw_code) > max_raw_len:
                         continue
                     norm_r = normalize_raw_for_dedup(raw_code)
                     if norm_r in seen_norm_raw:
                         continue
-                    cat = classify_blind_clause(clause, raw_code)
+                    cat = classify_blind_clause_v2(clause, raw_code) if args.v2 else classify_blind_clause(clause, raw_code)
                     seen_norm_exp.add(norm_e)
                     seen_norm_raw.add(norm_r)
                     cat_ctr[cat] += 1
-                    src_rows.append(
-                        {
-                            "domain": domain,
-                            "source": src,
-                            "category": cat,
-                            "context": ctx,
-                            "hotwords": [],
-                            "raw_code": raw_code,
-                            "expected": clause,
-                        }
-                    )
+                    row_item: Dict[str, Any] = {
+                        "domain": domain,
+                        "source": src,
+                        "category": cat,
+                        "context": ctx,
+                        "hotwords": [],
+                        "raw_code": raw_code,
+                        "expected": clause,
+                    }
+                    if args.v2:
+                        tags = compute_clause_slice_tags(clause, en_known=None)
+                        row_item.update(tags)
+                        if tags["has_adjacent_en"]:
+                            spaced = encode_clause_spaced_en(encoder, clause)
+                            if spaced:
+                                row_item["raw_code_spaced_en"] = spaced
+                    src_rows.append(row_item)
             dom_map[src] = src_rows
-            mixed_cnt = sum(cat_ctr[c] for c in MIXED_CATEGORIES)
+            mixed_cnt = sum(cat_ctr[c] for c in mixed_cats)
             print(
                 f"  [pool:{domain:18s}/{src:18s}] total={len(src_rows):5d} | mixed={mixed_cnt:4d}",
                 file=sys.stderr,
@@ -775,16 +843,19 @@ def main() -> int:
             target_n=target_n,
             mixed_ratio=DOMAIN_MIXED_RATIO[domain],
             rng=rng,
+            mixed_categories=mixed_cats,
+            prioritize_v2_slices=args.v2,
         )
         selected.extend(dom_sel)
 
     rng.shuffle(selected)
 
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    with args.out.open("w", encoding="utf-8") as fh:
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    id_prefix = "sood2" if args.v2 else "sood"
+    with out_path.open("w", encoding="utf-8") as fh:
         for idx, row in enumerate(selected, 1):
-            out_row = {
-                "id": f"sood_{idx:04d}",
+            out_row: Dict[str, Any] = {
+                "id": f"{id_prefix}_{idx:04d}",
                 "domain": row["domain"],
                 "source": row["source"],
                 "category": row["category"],
@@ -793,13 +864,21 @@ def main() -> int:
                 "raw_code": row["raw_code"],
                 "expected": row["expected"],
             }
+            if args.v2:
+                out_row["en_token_count"] = row["en_token_count"]
+                out_row["has_en_stopword"] = row["has_en_stopword"]
+                out_row["has_adjacent_en"] = row["has_adjacent_en"]
+                out_row["has_over3_en"] = row["has_over3_en"]
+                out_row["keystream_convention"] = row["keystream_convention"]
+                if "raw_code_spaced_en" in row:
+                    out_row["raw_code_spaced_en"] = row["raw_code_spaced_en"]
             fh.write(json.dumps(out_row, ensure_ascii=False) + "\n")
 
     # Aggregate-only summary & leak verification (NEVER print individual sealed sentences)
     dom_summary = collections.Counter(str(r["domain"]) for r in selected)
     src_summary = collections.Counter(str(r["source"]) for r in selected)
     cat_summary = collections.Counter(str(r["category"]) for r in selected)
-    mixed_total = sum(cat_summary[c] for c in MIXED_CATEGORIES)
+    mixed_total = sum(cat_summary[c] for c in mixed_cats)
     cn_total = sum(cat_summary[c] for c in CN_CATEGORIES)
     key_lens = [len(str(r["raw_code"])) for r in selected]
     avg_keys = sum(key_lens) / max(len(key_lens), 1)
@@ -814,7 +893,7 @@ def main() -> int:
     overlap_exact_exp = sum(1 for r in selected if str(r["expected"]) in excl_exact_exp)
     overlap_exact_raw = sum(1 for r in selected if str(r["raw_code"]) in excl_exact_raw)
 
-    print(f"\nWrote {len(selected)} sealed OOD cases -> {args.out}", file=sys.stderr)
+    print(f"\nWrote {len(selected)} sealed OOD cases -> {out_path}", file=sys.stderr)
     print(f"  Domains ({len(dom_summary)}): {dict(sorted(dom_summary.items()))}", file=sys.stderr)
     print(f"  Sources ({len(src_summary)}): {dict(sorted(src_summary.items()))}", file=sys.stderr)
     print(f"  Categories ({len(cat_summary)}): {dict(sorted(cat_summary.items()))}", file=sys.stderr)

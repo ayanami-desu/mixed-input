@@ -25,9 +25,13 @@ from .runner import (
     DEFAULT_NOISE,
     DEFAULT_SCHEME,
     DEFAULT_SMOKE_DATASET,
+    DEFAULT_V2_DEV_BASELINE,
+    DEFAULT_V2_DEV_DATASET,
+    DEFAULT_V2_SMOKE_DATASET,
     RunnerConfig,
     check_aa_determinism,
     collect_fingerprint,
+    load_en_known_from_lexicon,
     run_fluency_diagnostic,
     run_replay,
     run_streaming_diagnostic,
@@ -72,6 +76,7 @@ def _attach_milestone_arguments(parser: argparse.ArgumentParser) -> None:
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="MixedInput Evaluation (conservative-user replay + paired bootstrap).")
     p.add_argument("--profile", choices=("test", "dev", "milestone"), default="dev")
+    p.add_argument("--track", choices=("v1", "v2"), default="v1", help="Benchmark track: v1 (frozen historical) or v2 (lexicon-decoupled)")
     p.add_argument("--dataset", type=Path, default=None, help="Override dataset JSONL (defaults to ml/data/eval/ smoke/dev)")
     p.add_argument("--workers", type=int, default=None, help="Document-sharded workers (default: 1 for test, 2 for dev)")
     p.add_argument("--bench-bin", type=Path, default=DEFAULT_BENCH_BIN)
@@ -86,7 +91,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     p.add_argument("--compare", type=Path, default=None, help="Baseline report JSON to compare against")
     p.add_argument("--no-compare", action="store_true", help="Disable automatic comparison with dev_baseline.json")
     p.add_argument("--pin-baseline", action="store_true", help="Pin this run's JSON as the dev baseline")
-    p.add_argument("--baseline-path", type=Path, default=DEFAULT_DEV_BASELINE)
+    p.add_argument("--baseline-path", type=Path, default=None)
     p.add_argument("--archive-dir", type=Path, default=DEFAULT_ARCHIVE_DIR)
     p.add_argument("--no-archive", action="store_true")
     p.add_argument("--tag", type=str, default=None)
@@ -159,7 +164,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             args.workers = 2
         return run_milestone_cli(args)
 
-    dataset_path = args.dataset or (DEFAULT_SMOKE_DATASET if args.profile == "test" else DEFAULT_DEV_DATASET)
+    default_smoke = DEFAULT_V2_SMOKE_DATASET if args.track == "v2" else DEFAULT_SMOKE_DATASET
+    default_dev = DEFAULT_V2_DEV_DATASET if args.track == "v2" else DEFAULT_DEV_DATASET
+    baseline_path = args.baseline_path or (DEFAULT_V2_DEV_BASELINE if args.track == "v2" else DEFAULT_DEV_BASELINE)
+    dataset_path = args.dataset or (default_smoke if args.profile == "test" else default_dev)
     workers = args.workers if args.workers is not None else (1 if args.profile == "test" else 2)
     config = RunnerConfig(
         bench_bin=args.bench_bin,
@@ -173,6 +181,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         workers=max(1, workers),
     )
 
+    en_known = load_en_known_from_lexicon(config.lexicon_bin)
+
     run_a = run_replay(dataset_path, config)
     aa_check: Optional[Dict[str, Any]] = None
     total_wall = run_a.wall_seconds
@@ -181,7 +191,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         aa_check = check_aa_determinism(run_a.rows, run_b.rows)
         total_wall = round(run_a.wall_seconds + run_b.wall_seconds, 2)
 
-    fp = collect_fingerprint(config, dataset_path, profile=args.profile, diagnostics=run_a.diagnostics)
+    fp = collect_fingerprint(config, dataset_path, profile=args.profile, track=args.track, diagnostics=run_a.diagnostics)
     draft = build_report_payload(
         profile=args.profile,
         rows=run_a.rows,
@@ -189,13 +199,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         fingerprint=fp,
         policy=run_a.policy,
         aa_check=aa_check,
+        en_known=en_known,
     )
 
     comparison: Optional[Dict[str, Any]] = None
     smoke_baseline_ea: Optional[float] = None
     compare_path: Optional[Path] = args.compare
-    if compare_path is None and not args.no_compare and args.baseline_path.is_file():
-        compare_path = args.baseline_path
+    if compare_path is None and not args.no_compare and baseline_path.is_file():
+        compare_path = baseline_path
 
     if compare_path is not None:
         baseline = _load_json(compare_path)
@@ -234,6 +245,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         comparison=comparison,
         smoke_baseline_ea=smoke_baseline_ea,
         diagnostic_slices=diagnostic_slices,
+        en_known=en_known,
     )
     markdown = render_markdown(report)
     print(markdown)
@@ -258,9 +270,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print("Error: refusing to pin baseline because one or more checks failed.", file=sys.stderr)
             return 1
         else:
-            args.baseline_path.parent.mkdir(parents=True, exist_ok=True)
-            args.baseline_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            print(f"Pinned dev baseline -> {args.baseline_path}", file=sys.stderr)
+            baseline_path.parent.mkdir(parents=True, exist_ok=True)
+            baseline_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            print(f"Pinned dev baseline -> {baseline_path}", file=sys.stderr)
 
     return 0 if (not args.strict or report["passed"]) else 1
 

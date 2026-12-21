@@ -5,13 +5,25 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from dataclasses import asdict
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
+from mixed_ml.build_wild_blind import ADJ_EN_WORDS_RE, ENGLISH_STOPWORDS, EN_WORD_RE
 from .stats import clopper_pearson_upper, paired_cluster_bootstrap, per_document_ratio
 
 CN_HIJACK_UCB95_LIMIT = 0.01  # 1.0%
 SMOKE_COLLAPSE_FACTOR = 1.5
 OUTCOME_ORDER = ("one_shot_top1", "one_shot_first_page", "prefix_steps", "paged", "unreachable")
+STRATIFIED_SLICE_ORDER = (
+    "pure_cn",
+    "mixed_all",
+    "en_in_vocab",
+    "en_oov",
+    "en_single_word",
+    "en_multiword_adjacent",
+    "en_over3_words",
+    "en_with_stopword",
+    "external_cs_multiword",
+)
 
 
 def _percentile(sorted_vals: Sequence[float], q: float) -> float:
@@ -40,7 +52,85 @@ def _compact_clause(row: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def summarize_rows(rows: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+def _aggregate_bucket(bucket_rows: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    s_chars = sum(int(r["target_chars"]) for r in bucket_rows)
+    s_extra = sum(int(r["extra_actions"]) for r in bucket_rows)
+    s_top1 = sum(1 for r in bucket_rows if r["outcome"] == "one_shot_top1")
+    s_first_page = s_top1 + sum(1 for r in bucket_rows if r["outcome"] == "one_shot_first_page")
+    s_unreach = sum(1 for r in bucket_rows if r["outcome"] == "unreachable")
+    n = len(bucket_rows)
+    return {
+        "documents": len({r["doc_id"] for r in bucket_rows}),
+        "clauses": n,
+        "target_chars": s_chars,
+        "extra_actions": s_extra,
+        "ea_per_100c": round(100.0 * s_extra / s_chars, 4) if s_chars else 0.0,
+        "one_shot_top1_rate": round(s_top1 / n, 4) if n else 0.0,
+        "first_page_rate": round(s_first_page / n, 4) if n else 0.0,
+        "unreachable_rate": round(s_unreach / n, 4) if n else 0.0,
+    }
+
+
+def stratify_clause_rows(
+    rows: Sequence[Dict[str, Any]],
+    en_known: Optional[Set[str]] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """Compute post-hoc OOV, multiword, stopword, and >3-EN-word stratified slices."""
+    buckets: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for r in rows:
+        expected = r.get("expected")
+        category = str(r.get("category") or "")
+        if isinstance(expected, str) and expected:
+            en_tokens = EN_WORD_RE.findall(expected)
+            low_tokens = [t.lower() for t in en_tokens]
+            en_count = len(en_tokens)
+            has_en = en_count > 0
+            has_adj = bool(ADJ_EN_WORDS_RE.search(expected))
+            has_stop = any(t in ENGLISH_STOPWORDS for t in low_tokens)
+            has_oov: Optional[bool] = (
+                any(t not in en_known for t in low_tokens) if (en_known is not None and has_en) else None
+            )
+        else:
+            # Sealed fallback when expected text is redacted: use metadata/category tags if present
+            en_count = int(r.get("en_token_count") or 0)
+            has_en = bool(r.get("has_en")) or en_count > 0 or (not bool(r.get("cn_target", True)))
+            has_adj = bool(r.get("has_adjacent_en")) or ("multiword" in category) or (category == "mixed_adjacent_en")
+            has_stop = bool(r.get("has_en_stopword")) or (category == "mixed_stopword_en")
+            has_oov = r.get("has_oov_en") if "has_oov_en" in r else (
+                True if ("oov" in category and has_en) else (False if ("in_vocab" in category and has_en) else None)
+            )
+
+        if not has_en:
+            buckets["pure_cn"].append(r)
+        else:
+            buckets["mixed_all"].append(r)
+            if has_oov is True:
+                buckets["en_oov"].append(r)
+            elif has_oov is False:
+                buckets["en_in_vocab"].append(r)
+            if en_count == 1:
+                buckets["en_single_word"].append(r)
+            if has_adj:
+                buckets["en_multiword_adjacent"].append(r)
+            if en_count > 3 or bool(r.get("has_over3_en")) or category == "mixed_over3_en":
+                buckets["en_over3_words"].append(r)
+            if has_stop:
+                buckets["en_with_stopword"].append(r)
+        if "multiword" in category:
+            buckets["external_cs_multiword"].append(r)
+
+    ordered: Dict[str, Dict[str, Any]] = {}
+    for key in STRATIFIED_SLICE_ORDER:
+        if buckets.get(key):
+            ordered[key] = _aggregate_bucket(buckets[key])
+    return ordered
+
+
+def summarize_rows(
+    rows: Sequence[Dict[str, Any]],
+    *,
+    en_known: Optional[Set[str]] = None,
+) -> Dict[str, Any]:
     """Compute primary EA/100c, outcome distribution, guardrails, and per-slice diagnostics."""
     docs = {r["doc_id"] for r in rows}
     clauses = len(rows)
@@ -109,6 +199,7 @@ def summarize_rows(rows: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
         "decode_p50_ms": round(_percentile(per_decode_ms, 0.50), 3),
         "decode_p95_ms": round(_percentile(per_decode_ms, 0.95), 3),
         "slices": slices,
+        "stratified_slices": stratify_clause_rows(rows, en_known=en_known),
     }
 
 
@@ -216,6 +307,23 @@ def compare_reports(
     improved = sorted((d for d in diffs if d["delta_extra_actions"] < 0), key=lambda d: (d["delta_extra_actions"], d["doc_id"]))[:top_movers]
     regressed = sorted((d for d in diffs if d["delta_extra_actions"] > 0), key=lambda d: (-d["delta_extra_actions"], d["doc_id"]))[:top_movers]
 
+    base_strat = (baseline.get("summary") or {}).get("stratified_slices") or stratify_clause_rows(base_rows)
+    cur_strat = (current.get("summary") or {}).get("stratified_slices") or stratify_clause_rows(cur_rows)
+    stratified_deltas: Dict[str, Dict[str, Any]] = {}
+    for name in STRATIFIED_SLICE_ORDER:
+        if name in base_strat and name in cur_strat:
+            b_sl = base_strat[name]
+            c_sl = cur_strat[name]
+            stratified_deltas[name] = {
+                "clauses": c_sl["clauses"],
+                "baseline_ea_per_100c": b_sl["ea_per_100c"],
+                "current_ea_per_100c": c_sl["ea_per_100c"],
+                "delta_ea_per_100c": round(c_sl["ea_per_100c"] - b_sl["ea_per_100c"], 4),
+                "baseline_top1_rate": b_sl["one_shot_top1_rate"],
+                "current_top1_rate": c_sl["one_shot_top1_rate"],
+                "delta_top1_pp": round((c_sl["one_shot_top1_rate"] - b_sl["one_shot_top1_rate"]) * 100.0, 2),
+            }
+
     return {
         "baseline_git_commit": (baseline.get("fingerprint") or {}).get("git_commit"),
         "baseline_generated_at": baseline.get("generated_at"),
@@ -223,6 +331,7 @@ def compare_reports(
         "cn_hijack_pp": cn_hijack,
         "unreachable_pp": asdict(unreachable),
         "one_shot_top1_pp": asdict(top1),
+        "stratified_deltas": stratified_deltas,
         "changed_clauses": len(diffs),
         "improved_clauses": sum(1 for d in diffs if d["delta_extra_actions"] < 0),
         "regressed_clauses": sum(1 for d in diffs if d["delta_extra_actions"] > 0),
@@ -306,8 +415,9 @@ def build_report_payload(
     comparison: Optional[Dict[str, Any]] = None,
     smoke_baseline_ea: Optional[float] = None,
     diagnostic_slices: Optional[Dict[str, Any]] = None,
+    en_known: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
-    summary = summarize_rows(rows)
+    summary = summarize_rows(rows, en_known=en_known)
     checks, passed = evaluate_gates(
         profile,
         summary,
@@ -344,8 +454,10 @@ def render_markdown(report: Dict[str, Any]) -> str:
     ds_sha = (fp.get("dataset") or {}).get("sha256") or "unknown"
     status = "PASS" if report["passed"] else "FAIL"
 
+    track = (fp.get("config") or {}).get("track")
+    track_badge = f" / `{track}`" if track else ""
     lines = [
-        f"# MixedInput Evaluation (`{report['profile']}`) — **{status}**",
+        f"# MixedInput Evaluation (`{report['profile']}`{track_badge}) — **{status}**",
         "",
         f"- Generated: `{report['generated_at']}` | Wall: `{report['wall_seconds']}s` (workers=`{fp['config']['workers']}`)",
         f"- Commit: `{commit}` | Dataset: `{ds_sha[:12]}` | Lexicon: `{(assets.get('lexicon_bin') or 'n/a')[:12]}` | Models: `{(assets.get('models_manifest') or 'n/a')[:12]}`",
@@ -400,6 +512,25 @@ def render_markdown(report: Dict[str, Any]) -> str:
             f"| `{name}` | {sl['documents']} | {sl['clauses']} | {sl['ea_per_100c']:.2f} | "
             f"{sl['one_shot_top1_rate']*100:.1f}% | {sl['unreachable_rate']*100:.1f}% | {sl['cn_hijack_fp']}/{sl['cn_targets']} |"
         )
+
+    strat = s.get("stratified_slices") or {}
+    strat_deltas = (cmp_data or {}).get("stratified_deltas") or {}
+    if strat:
+        lines.extend([
+            "",
+            "## Stratified English Slices (OOV / Multiword / Stopwords, not gated)",
+            "",
+            "| Stratum | Docs | Clauses | EA/100c | Δ EA | Top-1 | First-Page | Unreachable |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|",
+        ])
+        for name, sl in strat.items():
+            d_info = strat_deltas.get(name)
+            delta_str = f"`{d_info['delta_ea_per_100c']:+.2f}`" if d_info else "-"
+            lines.append(
+                f"| `{name}` | {sl['documents']} | {sl['clauses']} | {sl['ea_per_100c']:.2f} | "
+                f"{delta_str} | {sl['one_shot_top1_rate']*100:.1f}% | "
+                f"{sl['first_page_rate']*100:.1f}% | {sl['unreachable_rate']*100:.1f}% |"
+            )
 
     diag_slices = report.get("diagnostics_slices")
     if isinstance(diag_slices, dict) and diag_slices:

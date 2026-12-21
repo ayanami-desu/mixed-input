@@ -45,6 +45,7 @@ from mixed_ml.lexicon_binary import FLAG_IS_ENGLISH, LexiconBinaryReader
 USER_AGENT = "MixedInputWildBlindBuilder/1.0 (+https://github.com/ayanami-desu/mixed-input)"
 
 DEFAULT_OUTPUT = REPO_ROOT / "ml" / "data" / "benchmark_wild_blind.jsonl"
+DEFAULT_V2_OUTPUT = REPO_ROOT / "ml" / "data" / "benchmark_wild_blind_v2.jsonl"
 DEFAULT_CACHE_PATH = Path("/tmp/wild_blind_raw_cache.json")
 
 # All existing datasets that MUST have ZERO overlap with benchmark_wild_blind.jsonl
@@ -55,6 +56,15 @@ LEAK_CHECK_FILES: Tuple[Path, ...] = (
     REPO_ROOT / "ml" / "data" / "benchmark_heldout.jsonl",
     REPO_ROOT / "ml" / "data" / "benchmark_real_pain.jsonl",
     REPO_ROOT / "ml" / "data" / "benchmark_fluency_v2.jsonl",
+)
+
+V2_LEAK_CHECK_FILES: Tuple[Path, ...] = LEAK_CHECK_FILES + (
+    REPO_ROOT / "ml" / "data" / "benchmark_wild_blind.jsonl",
+    REPO_ROOT / "ml" / "data" / "benchmark_sealed_ood.jsonl",
+    REPO_ROOT / "ml" / "data" / "benchmark_paragraphs.jsonl",
+    REPO_ROOT / "ml" / "data" / "benchmark_sessions.jsonl",
+    REPO_ROOT / "ml" / "data" / "benchmark_formatting.jsonl",
+    REPO_ROOT / "ml" / "data" / "benchmark_cn_hijack_guard.jsonl",
 )
 
 # Fresh GitHub repos distinct from collect_github_corpus.DEFAULT_REPOS
@@ -199,7 +209,24 @@ STRICT_CLAUSE_RE = re.compile(r"^[\u4e00-\u9fffA-Za-z ]+$")
 STRICT_RAW_CODE_RE = re.compile(r"^[a-z]+$")
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 EN_WORD_RE = re.compile(r"[A-Za-z]+")
+ADJ_EN_WORDS_RE = re.compile(r"[A-Za-z]+\s+[A-Za-z]+")
 REPEAT_CHAR_RE = re.compile(r"(.)\1{3,}")
+VOWEL_RE = re.compile(r"[aeiouyAEIOUY]")
+
+KEYSTREAM_CONVENTION_CONTIGUOUS = "contiguous_lowercase"
+V2_MAX_EN_TOKENS = 8
+V2_MAX_EN_TOKEN_LEN = 32
+V2_MIN_CJK_CHARS = 3
+V2_MIN_CJK_RATIO = 0.15
+V2_MIXED_CATEGORIES: Tuple[str, ...] = (
+    "proper_noun_casing",
+    "mixed_single_en",
+    "mixed_multi_en",
+    "short_code_disambig_en",
+    "mixed_adjacent_en",
+    "mixed_stopword_en",
+    "mixed_over3_en",
+)
 
 
 def normalize_expected_for_dedup(text: str) -> str:
@@ -460,6 +487,211 @@ def extract_clauses_with_limit(
     return results
 
 
+def strip_markdown_noise_v2(raw_text: str) -> str:
+    """Clean raw Markdown / community text for v2 while keeping multi-word English inline spans."""
+    if not raw_text:
+        return ""
+    text = html.unescape(raw_text)
+    text = FENCE_RE.sub("\n", text)
+    text = MD_IMAGE_RE.sub("\n", text)
+    text = MD_LINK_RE.sub(lambda m: m.group(1) if "http" not in m.group(1).lower() else "\n", text)
+    text = URL_RE.sub("\n", text)
+    text = EMAIL_RE.sub("\n", text)
+    text = PATH_RE.sub("\n", text)
+    text = HTML_TAG_RE.sub(" ", text)
+    text = MENTION_RE.sub(" ", text)
+    text = ISSUE_REF_RE.sub(" ", text)
+    text = XHS_EMOJI_RE.sub(" ", text)
+    text = INLINE_CODE_RE.sub(
+        lambda m: (
+            f" {m.group(1).strip()} "
+            if re.fullmatch(r"[A-Za-z]+(?:\s+[A-Za-z]+){0,4}", m.group(1).strip())
+            and len(m.group(1).strip()) <= 40
+            else "\n"
+        ),
+        text,
+    )
+    text = text.replace("**", "").replace("__", "").replace("~~", "")
+
+    cleaned_lines: List[str] = []
+    for line in text.splitlines():
+        if LINE_HR_RE.match(line) or LINE_LOG_RE.match(line):
+            cleaned_lines.append("")
+            continue
+        cur = line
+        for _ in range(4):
+            nxt = LINE_QUOTE_RE.sub("", cur)
+            nxt = LINE_HEADING_RE.sub("", nxt)
+            nxt = LINE_TASK_RE.sub("", nxt)
+            nxt = LINE_BULLET_RE.sub("", nxt)
+            nxt = LINE_OLIST_RE.sub("", nxt)
+            if nxt == cur:
+                break
+            cur = nxt
+        cleaned_lines.append(cur.strip())
+    return "\n".join(cleaned_lines)
+
+
+def validate_english_tokens_v2(
+    clause: str,
+    *,
+    max_en_tokens: int = V2_MAX_EN_TOKENS,
+    max_token_len: int = V2_MAX_EN_TOKEN_LEN,
+) -> Optional[str]:
+    """Lexicon-independent English token validator preserving original author casing.
+
+    Does NOT read `en_known` or `en_canonical`, does NOT ban `ENGLISH_STOPWORDS`,
+    allows single-char English words (e.g. `C`, `R`, `a`, `I`) and longer technical
+    identifiers up to `max_token_len`, while rejecting gibberish/hash-like runs.
+    """
+    tokens = EN_WORD_RE.findall(clause)
+    if len(tokens) > max_en_tokens:
+        return None
+    for tok in tokens:
+        if len(tok) < 1 or len(tok) > max_token_len:
+            return None
+        if REPEAT_CHAR_RE.search(tok):
+            return None
+        # Reject long vowelless consonant strings (likely hashes/gibberish rather than words/acronyms)
+        if len(tok) >= 12 and not VOWEL_RE.search(tok):
+            return None
+    return clause
+
+
+def validate_clause_v2(
+    raw_seg: str,
+    *,
+    max_len: int = 64,
+    min_cjk_chars: int = V2_MIN_CJK_CHARS,
+    min_cjk_ratio: float = V2_MIN_CJK_RATIO,
+    max_en_tokens: int = V2_MAX_EN_TOKENS,
+    max_token_len: int = V2_MAX_EN_TOKEN_LEN,
+    extra_boilerplates: Sequence[str] = (),
+) -> Tuple[Optional[str], str]:
+    """Lexicon-independent v2 clause validator preserving original casing and Pangu spacing."""
+    s = re.sub(r"\s+", " ", EDGE_STRIP_RE.sub("", raw_seg)).strip()
+    if not s or not STRICT_CLAUSE_RE.fullmatch(s):
+        return None, ""
+    s = normalize_pangu(s)
+    if not s or not STRICT_CLAUSE_RE.fullmatch(s):
+        return None, ""
+    cjk_count = len(CJK_RE.findall(s))
+    non_space_len = len(s.replace(" ", ""))
+    if cjk_count < min_cjk_chars or len(s) < 4 or len(s) > max_len:
+        fallback_ctx = s[-max_len:] if cjk_count >= min_cjk_chars and len(s) <= max_len + 8 else ""
+        return None, fallback_ctx
+    if non_space_len == 0 or (cjk_count / non_space_len) < min_cjk_ratio:
+        return None, ""
+    if s[-1] in TRAILING_DANGLING_CHARS:
+        return None, ""
+    if len(s) >= 4 and s[0] in ("但", "因", "虽", "若", "如") and s[-1] == "的":
+        return None, ""
+    if REPEAT_CHAR_RE.search(s):
+        return None, ""
+    for bp_list in (TEMPLATE_BOILERPLATE_SUBSTRINGS, EXTRA_BOILERPLATE_SUBSTRINGS, extra_boilerplates):
+        if any(bp in s for bp in bp_list):
+            return None, ""
+    valid = validate_english_tokens_v2(
+        s,
+        max_en_tokens=max_en_tokens,
+        max_token_len=max_token_len,
+    )
+    if valid is None:
+        return None, ""
+    return valid, valid[-max_len:]
+
+
+def extract_clauses_v2(
+    blob: str,
+    *,
+    max_len: int = 64,
+    min_cjk_chars: int = V2_MIN_CJK_CHARS,
+    min_cjk_ratio: float = V2_MIN_CJK_RATIO,
+    max_en_tokens: int = V2_MAX_EN_TOKENS,
+    max_token_len: int = V2_MAX_EN_TOKEN_LEN,
+    extra_boilerplates: Sequence[str] = (),
+) -> List[Tuple[str, str]]:
+    """Extract (context, clause) pairs with zero lexicon.bin English coupling."""
+    cleaned_doc = strip_markdown_noise_v2(blob)
+    if not cleaned_doc:
+        return []
+    results: List[Tuple[str, str]] = []
+    prev_clean = ""
+    for seg in CLAUSE_SPLIT_RE.split(cleaned_doc):
+        valid_s, next_ctx = validate_clause_v2(
+            seg,
+            max_len=max_len,
+            min_cjk_chars=min_cjk_chars,
+            min_cjk_ratio=min_cjk_ratio,
+            max_en_tokens=max_en_tokens,
+            max_token_len=max_token_len,
+            extra_boilerplates=extra_boilerplates,
+        )
+        if valid_s is None:
+            prev_clean = next_ctx
+            continue
+        results.append((prev_clean[-max_len:] if prev_clean else "", valid_s))
+        prev_clean = next_ctx
+    return results
+
+
+def encode_clause_spaced_en(encoder: Any, clause: str) -> Optional[str]:
+    """Encode clause while preserving spaces between adjacent English words for auditability.
+
+    The primary `raw_code` from `PhraseFirstXiaoheEncoder.encode_clause` strips all spaces
+    (`contiguous_lowercase`). For clauses containing adjacent English words (e.g. `deep learning`),
+    this helper records the space-delimited English keystream alongside `raw_code`.
+    """
+    if not ADJ_EN_WORDS_RE.search(clause):
+        return encoder.encode_clause(clause)
+    # Split on spaces between adjacent ASCII letters while keeping each chunk contiguous.
+    pieces = re.split(r"(?<=[A-Za-z])\s+(?=[A-Za-z])", clause)
+    encoded_pieces: List[str] = []
+    for piece in pieces:
+        piece_clean = piece.strip()
+        if not piece_clean:
+            continue
+        if re.fullmatch(r"[A-Za-z]+", piece_clean):
+            encoded_pieces.append(piece_clean.lower())
+        else:
+            # Encode mixed/CJK piece; fallback to char-level for short pieces (< 4 keys)
+            enc = encoder.encode_clause(piece_clean)
+            if enc is None:
+                # Try padding with dummy ASCII if piece was short (< 4 keys)
+                padded = encoder.encode_clause(f"{piece_clean}xxxx")
+                if padded is None or not padded.endswith("xxxx"):
+                    return None
+                enc = padded[:-4]
+            encoded_pieces.append(enc)
+    return " ".join(encoded_pieces) if encoded_pieces else None
+
+
+def compute_clause_slice_tags(
+    expected: str,
+    en_known: Optional[Set[str]] = None,
+) -> Dict[str, Any]:
+    """Compute read-only stratified metadata tags for a clause.
+
+    When `en_known` is None (build time), `has_oov_en` is omitted (`None`) so corpus
+    construction remains strictly decoupled from `lexicon.bin`. When `en_known` is
+    supplied at audit/evaluation time, `has_oov_en` is computed post-hoc.
+    """
+    en_tokens = EN_WORD_RE.findall(expected)
+    low_tokens = [t.lower() for t in en_tokens]
+    has_adjacent = bool(ADJ_EN_WORDS_RE.search(expected))
+    tags: Dict[str, Any] = {
+        "en_token_count": len(en_tokens),
+        "has_en": bool(en_tokens),
+        "has_en_stopword": any(t in ENGLISH_STOPWORDS for t in low_tokens),
+        "has_adjacent_en": has_adjacent,
+        "has_over3_en": len(en_tokens) > 3,
+        "keystream_convention": KEYSTREAM_CONVENTION_CONTIGUOUS,
+    }
+    if en_known is not None:
+        tags["has_oov_en"] = any(t not in en_known for t in low_tokens)
+    return tags
+
+
 def extract_strict_clauses(
     blob: str,
     en_known: Set[str],
@@ -487,6 +719,176 @@ def classify_blind_clause(clause: str, raw_code: str) -> str:
     return "mixed_single_en"
 
 
+def classify_blind_clause_v2(clause: str, raw_code: str) -> str:
+    """Lexicon-independent v2 classification ensuring adjacent multiword & stopword quotas."""
+    en_tokens = EN_WORD_RE.findall(clause)
+    if not en_tokens:
+        for tok in ("ui", "ts", "go", "ai", "ci", "db", "pr", "pm"):
+            if tok in raw_code:
+                return "short_code_disambig_cn"
+        return "pure_chinese"
+
+    if ADJ_EN_WORDS_RE.search(clause):
+        return "mixed_adjacent_en"
+    if len(en_tokens) > 3:
+        return "mixed_over3_en"
+    if any(t.lower() in ENGLISH_STOPWORDS for t in en_tokens):
+        return "mixed_stopword_en"
+    if any(t.lower() in SHORT_TECH_ACRONYMS for t in en_tokens):
+        return "short_code_disambig_en"
+    if len(en_tokens) >= 2:
+        return "mixed_multi_en"
+    if any(any(ch.isupper() for ch in t) for t in en_tokens):
+        return "proper_noun_casing"
+    return "mixed_single_en"
+
+
+def stratify_select_v2(
+    candidates_by_source: Dict[str, List[Dict[str, Any]]],
+    target_total: int,
+    seed: int,
+) -> List[Dict[str, Any]]:
+    """Lexicon-independent v2 stratified selection giving explicit quotas to multiword & stopword EN."""
+    rng = random.Random(seed)
+
+    cat_targets: Dict[str, int] = {
+        "mixed_adjacent_en": int(round(target_total * 0.14)),
+        "mixed_stopword_en": int(round(target_total * 0.08)),
+        "mixed_over3_en": int(round(target_total * 0.04)),
+        "proper_noun_casing": int(round(target_total * 0.12)),
+        "mixed_single_en": int(round(target_total * 0.08)),
+        "mixed_multi_en": int(round(target_total * 0.08)),
+        "short_code_disambig_en": int(round(target_total * 0.06)),
+        "pure_chinese": int(round(target_total * 0.24)),
+        "short_code_disambig_cn": int(round(target_total * 0.16)),
+    }
+    cat_targets["pure_chinese"] += target_total - sum(cat_targets.values())
+
+    source_caps: Dict[str, int] = {
+        "github": int(round(target_total * 0.22)),
+        "v2ex": int(round(target_total * 0.22)),
+        "zhihu": int(round(target_total * 0.18)),
+        "douban": int(round(target_total * 0.13)),
+        "xhs": int(round(target_total * 0.12)),
+        "wikihow": int(round(target_total * 0.10)),
+        "ruozhiba": int(round(target_total * 0.03)),
+    }
+
+    pools: Dict[Tuple[str, str], List[Dict[str, Any]]] = collections.defaultdict(list)
+    for src, rows in candidates_by_source.items():
+        for r in rows:
+            pools[(str(r["category"]), src)].append(r)
+
+    for key, items in pools.items():
+        # Prioritize clauses with >3 EN words or stopwords inside multiword/adjacent pools
+        high_prio: List[Dict[str, Any]] = []
+        rest: List[Dict[str, Any]] = []
+        for x in items:
+            if x.get("has_over3_en") or x.get("has_en_stopword") or len(str(x["raw_code"])) >= 14:
+                high_prio.append(x)
+            else:
+                rest.append(x)
+        rng.shuffle(high_prio)
+        rng.shuffle(rest)
+        merged: List[Dict[str, Any]] = []
+        hi = ri = 0
+        while hi < len(high_prio) or ri < len(rest):
+            if hi < len(high_prio):
+                merged.append(high_prio[hi])
+                hi += 1
+            if ri < len(rest):
+                merged.append(rest[ri])
+                ri += 1
+        pools[key] = merged
+
+    selected: List[Dict[str, Any]] = []
+    selected_ids_seen: Set[str] = set()
+    src_counts: collections.Counter[str] = collections.Counter()
+    cat_counts: collections.Counter[str] = collections.Counter()
+    sources = sorted(candidates_by_source.keys())
+
+    cat_order = (
+        "mixed_over3_en",
+        "mixed_stopword_en",
+        "mixed_adjacent_en",
+        "short_code_disambig_en",
+        "mixed_multi_en",
+        "mixed_single_en",
+        "proper_noun_casing",
+        "short_code_disambig_cn",
+        "pure_chinese",
+    )
+    for cat in cat_order:
+        target_n = cat_targets[cat]
+        while cat_counts[cat] < target_n:
+            progressed = False
+            ordered_srcs = sorted(
+                sources,
+                key=lambda s: (src_counts[s] / max(source_caps.get(s, 100), 1), s),
+            )
+            for src in ordered_srcs:
+                if cat_counts[cat] >= target_n:
+                    break
+                pool = pools[(cat, src)]
+                while pool:
+                    cand = pool.pop(0)
+                    exp_key = str(cand["expected"])
+                    if exp_key in selected_ids_seen:
+                        continue
+                    selected_ids_seen.add(exp_key)
+                    selected.append(cand)
+                    src_counts[src] += 1
+                    cat_counts[cat] += 1
+                    progressed = True
+                    break
+            if not progressed:
+                break
+
+    cn_cats = ("pure_chinese", "short_code_disambig_cn")
+
+    def _fill_from(allowed_cats: Sequence[str], needed: int) -> None:
+        if needed <= 0:
+            return
+        candidates: List[Dict[str, Any]] = []
+        for c in allowed_cats:
+            for src in sources:
+                candidates.extend(pools[(c, src)])
+        candidates.sort(
+            key=lambda r: (
+                src_counts[str(r["source"])] / max(source_caps.get(str(r["source"]), 200), 1),
+                0 if len(str(r["raw_code"])) >= 14 else 1,
+            )
+        )
+        added = 0
+        for cand in candidates:
+            if added >= needed:
+                break
+            exp_key = str(cand["expected"])
+            if exp_key in selected_ids_seen:
+                continue
+            selected_ids_seen.add(exp_key)
+            selected.append(cand)
+            src_counts[str(cand["source"])] += 1
+            cat_counts[str(cand["category"])] += 1
+            added += 1
+
+    mixed_target = sum(cat_targets[c] for c in V2_MIXED_CATEGORIES)
+    mixed_cur = sum(cat_counts[c] for c in V2_MIXED_CATEGORIES)
+    if mixed_cur < mixed_target:
+        _fill_from(V2_MIXED_CATEGORIES, mixed_target - mixed_cur)
+
+    cn_target = target_total - sum(cat_counts[c] for c in V2_MIXED_CATEGORIES)
+    cn_cur = sum(cat_counts[c] for c in cn_cats)
+    if cn_cur < cn_target:
+        _fill_from(cn_cats, cn_target - cn_cur)
+
+    if len(selected) < target_total:
+        _fill_from(list(cat_targets.keys()), target_total - len(selected))
+
+    rng.shuffle(selected)
+    return selected[:target_total]
+
+
 def build_encoder(lexicon_bin_path: Path) -> PhraseFirstXiaoheEncoder:
     enc = PhraseFirstXiaoheEncoder(lexicon_bin_path)
     # Standalone '得' (when not matched inside phrases like 总得/还得) is structural 'de'
@@ -494,14 +896,21 @@ def build_encoder(lexicon_bin_path: Path) -> PhraseFirstXiaoheEncoder:
     return enc
 
 
-def collect_all_blobs(cache_path: Optional[Path], refresh: bool) -> Dict[str, List[str]]:
+def collect_all_blobs(
+    cache_path: Optional[Path],
+    refresh: bool,
+    github_pages: int = 2,
+) -> Dict[str, List[str]]:
     if cache_path and cache_path.exists() and not refresh:
         print(f"Loading cached raw blobs from {cache_path}...", file=sys.stderr)
         return json.loads(cache_path.read_text(encoding="utf-8"))
 
     raw_by_source: Dict[str, List[str]] = {}
-    print("Fetching GitHub issues & comments via gh CLI...", file=sys.stderr)
-    raw_by_source["github"] = fetch_github_blobs(FRESH_GITHUB_REPOS, pages=2)
+    if github_pages > 0:
+        print("Fetching GitHub issues & comments...", file=sys.stderr)
+        raw_by_source["github"] = fetch_github_blobs(FRESH_GITHUB_REPOS, pages=github_pages)
+    else:
+        raw_by_source["github"] = []
 
     print("Fetching V2EX topics & replies...", file=sys.stderr)
     raw_by_source["v2ex"] = fetch_v2ex_blobs(max_reply_topics=60)
@@ -688,90 +1097,112 @@ def stratify_select(
     return selected[:target_total]
 
 
-def main() -> int:
+def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Build clean zero-leakage wild blind evaluation dataset.")
     parser.add_argument("--lexicon-bin", type=Path, default=DEFAULT_LEXICON_BIN)
-    parser.add_argument("--out", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("--out", type=Path, default=None)
+    parser.add_argument("--v2", action="store_true", help="Build lexicon-decoupled v2 dataset preserving OOV/stopwords/multiword EN")
     parser.add_argument("--target-total", type=int, default=2000)
     parser.add_argument("--seed", type=int, default=20261208)
     parser.add_argument("--cache-path", type=Path, default=DEFAULT_CACHE_PATH)
+    parser.add_argument("--github-pages", type=int, default=2)
     parser.add_argument("--refresh", action="store_true", help="Ignore raw blob cache and re-fetch from sources")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+
+    out_path = args.out or (DEFAULT_V2_OUTPUT if args.v2 else DEFAULT_OUTPUT)
 
     if not args.lexicon_bin.exists():
         print(f"Error: lexicon.bin not found at {args.lexicon_bin}", file=sys.stderr)
         return 2
 
+    leak_files = V2_LEAK_CHECK_FILES if args.v2 else LEAK_CHECK_FILES
     print("Loading leak-check exclusion sets...", file=sys.stderr)
-    excl_exact_exp, excl_norm_exp, excl_exact_raw, excl_norm_raw = load_leak_exclusion_sets()
+    excl_exact_exp, excl_norm_exp, excl_exact_raw, excl_norm_raw = load_leak_exclusion_sets(leak_files)
     print(
         f"  Loaded {len(excl_norm_exp)} normalized expected + {len(excl_norm_raw)} normalized raw_code exclusions",
         file=sys.stderr,
     )
 
-    print("Loading PhraseFirstXiaoheEncoder and canonical English lexicon...", file=sys.stderr)
+    print("Loading PhraseFirstXiaoheEncoder...", file=sys.stderr)
     encoder = build_encoder(args.lexicon_bin)
-    en_canonical = load_canonical_english_map(args.lexicon_bin)
+    en_canonical = {} if args.v2 else load_canonical_english_map(args.lexicon_bin)
     print(
-        f"  Encoder ready: {len(encoder.char_to_code)} chars, {len(encoder.phrase_to_code)} phrases, "
-        f"{len(encoder.en_known)} known EN words",
+        f"  Encoder ready: {len(encoder.char_to_code)} chars, {len(encoder.phrase_to_code)} phrases "
+        f"(mode={'v2-decoupled' if args.v2 else 'v1'})",
         file=sys.stderr,
     )
 
-    raw_by_source = collect_all_blobs(args.cache_path, refresh=args.refresh)
+    raw_by_source = collect_all_blobs(args.cache_path, refresh=args.refresh, github_pages=args.github_pages)
 
     seen_norm_exp: Set[str] = set(excl_norm_exp)
     seen_norm_raw: Set[str] = set(excl_norm_raw)
     candidates_by_source: Dict[str, List[Dict[str, Any]]] = {}
 
+    max_raw_len = 80 if args.v2 else 32
     for src, blobs in raw_by_source.items():
         src_rows: List[Dict[str, Any]] = []
         cat_ctr: collections.Counter[str] = collections.Counter()
         for blob in blobs:
-            for ctx, clause in extract_strict_clauses(blob, encoder.en_known, en_canonical):
+            pairs = (
+                extract_clauses_v2(blob, max_len=64)
+                if args.v2
+                else extract_strict_clauses(blob, encoder.en_known, en_canonical)
+            )
+            for ctx, clause in pairs:
                 norm_e = normalize_expected_for_dedup(clause)
                 if not norm_e or norm_e in seen_norm_exp:
                     continue
                 raw_code = encoder.encode_clause(clause)
                 if raw_code is None or not STRICT_RAW_CODE_RE.fullmatch(raw_code):
                     continue
-                if len(raw_code) < 8 or len(raw_code) > 32:
+                if len(raw_code) < 8 or len(raw_code) > max_raw_len:
                     continue
                 norm_r = normalize_raw_for_dedup(raw_code)
                 if norm_r in seen_norm_raw:
                     continue
-                cat = classify_blind_clause(clause, raw_code)
+                cat = classify_blind_clause_v2(clause, raw_code) if args.v2 else classify_blind_clause(clause, raw_code)
                 seen_norm_exp.add(norm_e)
                 seen_norm_raw.add(norm_r)
                 cat_ctr[cat] += 1
-                src_rows.append(
-                    {
-                        "source": src,
-                        "category": cat,
-                        "context": ctx,
-                        "hotwords": [],
-                        "raw_code": raw_code,
-                        "expected": clause,
-                    }
-                )
+                row_item: Dict[str, Any] = {
+                    "source": src,
+                    "category": cat,
+                    "context": ctx,
+                    "hotwords": [],
+                    "raw_code": raw_code,
+                    "expected": clause,
+                }
+                if args.v2:
+                    tags = compute_clause_slice_tags(clause, en_known=None)
+                    row_item.update(tags)
+                    if tags["has_adjacent_en"]:
+                        spaced = encode_clause_spaced_en(encoder, clause)
+                        if spaced:
+                            row_item["raw_code_spaced_en"] = spaced
+                src_rows.append(row_item)
         candidates_by_source[src] = src_rows
-        mixed_cnt = sum(
-            cat_ctr[c]
-            for c in ("proper_noun_casing", "mixed_single_en", "mixed_multi_en", "short_code_disambig_en")
+        mixed_set = V2_MIXED_CATEGORIES if args.v2 else (
+            "proper_noun_casing", "mixed_single_en", "mixed_multi_en", "short_code_disambig_en"
         )
+        mixed_cnt = sum(cat_ctr[c] for c in mixed_set)
         print(
             f"  [pool:{src:8s}] total={len(src_rows):5d} | mixed={mixed_cnt:4d} "
             f"| cats={dict(sorted(cat_ctr.items()))}",
             file=sys.stderr,
         )
 
-    selected = stratify_select(candidates_by_source, target_total=args.target_total, seed=args.seed)
+    selected = (
+        stratify_select_v2(candidates_by_source, target_total=args.target_total, seed=args.seed)
+        if args.v2
+        else stratify_select(candidates_by_source, target_total=args.target_total, seed=args.seed)
+    )
 
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    with args.out.open("w", encoding="utf-8") as fh:
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    id_prefix = "wb2" if args.v2 else "wb"
+    with out_path.open("w", encoding="utf-8") as fh:
         for idx, row in enumerate(selected, 1):
-            out_row = {
-                "id": f"wb_{idx:04d}",
+            out_row: Dict[str, Any] = {
+                "id": f"{id_prefix}_{idx:04d}",
                 "source": row["source"],
                 "category": row["category"],
                 "context": row["context"],
@@ -779,21 +1210,29 @@ def main() -> int:
                 "raw_code": row["raw_code"],
                 "expected": row["expected"],
             }
+            if args.v2:
+                out_row["en_token_count"] = row["en_token_count"]
+                out_row["has_en_stopword"] = row["has_en_stopword"]
+                out_row["has_adjacent_en"] = row["has_adjacent_en"]
+                out_row["has_over3_en"] = row["has_over3_en"]
+                out_row["keystream_convention"] = row["keystream_convention"]
+                if "raw_code_spaced_en" in row:
+                    out_row["raw_code_spaced_en"] = row["raw_code_spaced_en"]
             fh.write(json.dumps(out_row, ensure_ascii=False) + "\n")
 
     # Summary & leak verification
     src_summary = collections.Counter(str(r["source"]) for r in selected)
     cat_summary = collections.Counter(str(r["category"]) for r in selected)
-    mixed_total = sum(
-        cat_summary[c]
-        for c in ("proper_noun_casing", "mixed_single_en", "mixed_multi_en", "short_code_disambig_en")
+    mixed_cats = V2_MIXED_CATEGORIES if args.v2 else (
+        "proper_noun_casing", "mixed_single_en", "mixed_multi_en", "short_code_disambig_en"
     )
+    mixed_total = sum(cat_summary[c] for c in mixed_cats)
     long_total = sum(1 for r in selected if len(str(r["raw_code"])) >= 14)
 
     overlap_exp = sum(1 for r in selected if normalize_expected_for_dedup(str(r["expected"])) in excl_norm_exp)
     overlap_raw = sum(1 for r in selected if normalize_raw_for_dedup(str(r["raw_code"])) in excl_norm_raw)
 
-    print(f"\nWrote {len(selected)} cases -> {args.out}", file=sys.stderr)
+    print(f"\nWrote {len(selected)} cases -> {out_path}", file=sys.stderr)
     print(f"  Sources ({len(src_summary)}): {dict(sorted(src_summary.items()))}", file=sys.stderr)
     print(f"  Categories ({len(cat_summary)}): {dict(sorted(cat_summary.items()))}", file=sys.stderr)
     print(

@@ -29,6 +29,34 @@ def http_get_json(
         return None
 
 
+def _github_api_get_json(endpoint: str, user_agent: str = "MixedInputCorpusFetch/1.0") -> Optional[Any]:
+    """Fetch a GitHub REST API endpoint via `gh api`, falling back to unauthenticated HTTPS."""
+    try:
+        proc = subprocess.run(
+            ["gh", "api", endpoint],
+            capture_output=True,
+            text=True,
+            timeout=25,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return json.loads(proc.stdout)
+    except Exception:
+        pass
+    url = f"https://api.github.com/{endpoint.lstrip('/')}"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": user_agent,
+            "Accept": "application/vnd.github+json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15.0) as resp:
+            return json.loads(resp.read().decode("utf-8", errors="ignore"))
+    except Exception:
+        return None
+
+
 def fetch_github_repo_blobs(
     repo: str,
     *,
@@ -36,40 +64,38 @@ def fetch_github_repo_blobs(
     since: Optional[str] = None,
 ) -> List[str]:
     blobs: List[str] = []
-    if since:
-        issue_jq = (
-            f'.[] | select(.pull_request == null and (.created_at // "") >= "{since}") '
-            '| [(.title // ""), (.body // "")] | join("\n")'
-        )
-        comment_jq = f'.[] | select((.created_at // "") >= "{since}") | (.body // "")'
-    else:
-        issue_jq = '.[] | select(.pull_request == null) | [(.title // ""), (.body // "")] | join("\n")'
-        comment_jq = '.[] | (.body // "")'
-
     for page in range(1, pages + 1):
-        proc = subprocess.run(
-            ["gh", "api", f"repos/{repo}/issues?state=all&per_page=100&page={page}", "--jq", issue_jq],
-            capture_output=True,
-            text=True,
-        )
-        if proc.returncode != 0:
+        issues = _github_api_get_json(f"repos/{repo}/issues?state=all&per_page=100&page={page}")
+        if not isinstance(issues, list) or not issues:
             break
-        if proc.stdout.strip():
-            blobs.append(proc.stdout)
+        issue_lines: List[str] = []
+        for item in issues:
+            if not isinstance(item, dict) or item.get("pull_request") is not None:
+                continue
+            if since and str(item.get("created_at") or "") < since:
+                continue
+            title = str(item.get("title") or "")
+            body = str(item.get("body") or "")
+            if title or body:
+                issue_lines.append(f"{title}\n{body}")
+        if issue_lines:
+            blobs.append("\n".join(issue_lines))
 
-        proc_c = subprocess.run(
-            [
-                "gh",
-                "api",
-                f"repos/{repo}/issues/comments?sort=updated&direction=desc&per_page=100&page={page}",
-                "--jq",
-                comment_jq,
-            ],
-            capture_output=True,
-            text=True,
+        comments = _github_api_get_json(
+            f"repos/{repo}/issues/comments?sort=updated&direction=desc&per_page=100&page={page}"
         )
-        if proc_c.returncode == 0 and proc_c.stdout.strip():
-            blobs.append(proc_c.stdout)
+        if isinstance(comments, list) and comments:
+            comment_lines: List[str] = []
+            for item in comments:
+                if not isinstance(item, dict):
+                    continue
+                if since and str(item.get("created_at") or "") < since:
+                    continue
+                body = str(item.get("body") or "")
+                if body:
+                    comment_lines.append(body)
+            if comment_lines:
+                blobs.append("\n".join(comment_lines))
     return blobs
 
 
@@ -214,5 +240,10 @@ def load_jsonl_exclusions(
                     for step in obj["steps"]:
                         if isinstance(step, dict):
                             _collect_obj(step, step_text_keys)
+                for nested_key in ("sentences", "clauses"):
+                    if isinstance(obj.get(nested_key), list):
+                        for child in obj[nested_key]:
+                            if isinstance(child, dict):
+                                _collect_obj(child, top_text_keys)
 
     return exact_exp, norm_exp, exact_raw, norm_raw

@@ -16,12 +16,14 @@ from typing import Any, Dict, List, Optional, Sequence
 from .dataset import (
     DEFAULT_OUT_DIR,
     DEFAULT_SEED,
+    DEFAULT_V2_OUT_DIR,
     REPO_ROOT,
     legacy_rows_to_documents,
     load_jsonl,
     stratified_select,
     write_jsonl,
 )
+from mixed_ml.lexicon_binary import FLAG_IS_ENGLISH, LexiconBinaryReader
 
 DEFAULT_APP_SUPPORT = Path.home() / "Library" / "Application Support" / "MixedInput"
 DEFAULT_BENCH_BIN = REPO_ROOT / "macos" / ".build" / "release" / "mixed-bench"
@@ -32,10 +34,13 @@ DEFAULT_HOTWORDS = REPO_ROOT / "config" / "user_hotwords.example.yaml"
 DEFAULT_NOISE = REPO_ROOT / "ml" / "data" / "workspace_noise_500.txt"
 DEFAULT_SMOKE_DATASET = DEFAULT_OUT_DIR / "smoke.jsonl"
 DEFAULT_DEV_DATASET = DEFAULT_OUT_DIR / "dev.jsonl"
+DEFAULT_V2_SMOKE_DATASET = DEFAULT_V2_OUT_DIR / "smoke.jsonl"
+DEFAULT_V2_DEV_DATASET = DEFAULT_V2_OUT_DIR / "dev.jsonl"
 DEFAULT_FLUENCY_DATASET = REPO_ROOT / "ml" / "data" / "benchmark_fluency_v2.jsonl"
 DEFAULT_DIAGNOSTIC_CLAUSES = 200
 DEFAULT_ARCHIVE_DIR = REPO_ROOT / "ml" / "artifacts" / "eval" / "runs"
 DEFAULT_DEV_BASELINE = REPO_ROOT / "ml" / "artifacts" / "eval" / "dev_baseline.json"
+DEFAULT_V2_DEV_BASELINE = REPO_ROOT / "ml" / "artifacts" / "eval" / "dev_v2_baseline.json"
 
 
 @dataclass(frozen=True)
@@ -87,11 +92,27 @@ def _short_cmd(cmd: Sequence[str], cwd: Optional[Path] = None) -> Optional[str]:
         return None
 
 
+def load_en_known_from_lexicon(lexicon_bin: Optional[Path]) -> Optional[set[str]]:
+    """Load lowercase English vocabulary from lexicon.bin for post-hoc OOV slice tagging."""
+    if lexicon_bin is None or not lexicon_bin.is_file():
+        return None
+    try:
+        reader = LexiconBinaryReader(lexicon_bin, verify_crc=False)
+        return {
+            lower_key
+            for lower_key, rec in reader.iter_en_entries()
+            if (rec.flags & FLAG_IS_ENGLISH) and lower_key.isascii() and lower_key.isalpha()
+        }
+    except Exception:
+        return None
+
+
 def collect_fingerprint(
     config: RunnerConfig,
     dataset_path: Path,
     *,
     profile: str,
+    track: str = "v1",
     repo_root: Path = REPO_ROOT,
     diagnostics: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
@@ -115,6 +136,7 @@ def collect_fingerprint(
             "python_version": sys.version.split()[0],
         },
         "config": {
+            "track": track,
             "neural_enabled": config.models_dir is not None,
             "noise_mode": config.noise_mode,
             "strict_assets": config.strict_assets,

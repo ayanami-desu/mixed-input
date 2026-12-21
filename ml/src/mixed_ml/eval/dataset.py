@@ -31,6 +31,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 REPO_ROOT = Path(__file__).resolve().parents[4]
 DATA_DIR = REPO_ROOT / "ml" / "data"
 DEFAULT_OUT_DIR = DATA_DIR / "eval"
+DEFAULT_V2_OUT_DIR = DATA_DIR / "eval" / "v2"
 DEFAULT_SEED = 20261218
 DEFAULT_DEV_CLAUSES = 2000
 DEFAULT_SMOKE_CLAUSES = 300
@@ -46,6 +47,18 @@ POOL_SOURCES: Tuple[Tuple[str, str], ...] = (
     ("real_multisource_heldout.jsonl", "wild"),
     ("benchmark_wild_blind.jsonl", "wild"),
     ("benchmark_sealed_ood.jsonl", "ood"),
+)
+
+# Decoupled v2 benchmark pool (uses v2 wild_blind / sealed_ood / paragraphs benchmarks).
+V2_POOL_SOURCES: Tuple[Tuple[str, str], ...] = (
+    ("benchmark_paragraphs_v2.jsonl", "paragraph"),
+    ("benchmark_real_pain.jsonl", "real_pain"),
+    ("benchmark_cn_hijack_guard.jsonl", "cn_guard"),
+    ("benchmark_all.jsonl", "curated"),
+    ("benchmark_heldout.jsonl", "curated"),
+    ("real_multisource_heldout.jsonl", "wild"),
+    ("benchmark_wild_blind_v2.jsonl", "wild"),
+    ("benchmark_sealed_ood_v2.jsonl", "ood"),
 )
 TRAIN_FILE = "real_multisource_train.jsonl"
 
@@ -288,14 +301,20 @@ def write_jsonl(path: Path, docs: Sequence[Document]) -> str:
 
 def build_sets(
     data_dir: Path = DATA_DIR,
-    out_dir: Path = DEFAULT_OUT_DIR,
+    out_dir: Optional[Path] = None,
     seed: int = DEFAULT_SEED,
     dev_clauses: int = DEFAULT_DEV_CLAUSES,
     smoke_clauses: int = DEFAULT_SMOKE_CLAUSES,
+    *,
+    track: str = "v1",
 ) -> Dict[str, Any]:
+    if track not in ("v1", "v2"):
+        raise ValueError(f"Unsupported evaluation track: {track!r}")
+    pool_spec = V2_POOL_SOURCES if track == "v2" else POOL_SOURCES
+    resolved_out_dir = out_dir or (DEFAULT_V2_OUT_DIR if track == "v2" else DEFAULT_OUT_DIR)
     sources = []
     source_hashes = {}
-    for name, slice_name in POOL_SOURCES:
+    for name, slice_name in pool_spec:
         path = data_dir / name
         source_hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest()
         sources.append((name, legacy_rows_to_documents(load_jsonl(path), name, slice_name)))
@@ -308,31 +327,40 @@ def build_sets(
     dev_ids = {d.doc_id for d in dev}
     archive = [d for d in pool if d.doc_id not in dev_ids]
 
-    out_dir.mkdir(parents=True, exist_ok=True)
+    resolved_out_dir.mkdir(parents=True, exist_ok=True)
     manifest = {
         "schema_version": 1,
+        "track": track,
         "seed": seed,
         "source_sha256": source_hashes,
         "pool_stats": stats.__dict__,
         "sets": {},
     }
     for name, docs in (("dev", dev), ("smoke", smoke), ("archive", archive)):
-        digest = write_jsonl(out_dir / f"{name}.jsonl", docs)
+        digest = write_jsonl(resolved_out_dir / f"{name}.jsonl", docs)
         manifest["sets"][name] = {"sha256": digest, **summarize(docs)}
-    (out_dir / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    (resolved_out_dir / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return manifest
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Build dev / smoke / archive evaluation document sets from legacy benchmarks.")
+    parser = argparse.ArgumentParser(description="Build dev / smoke / archive evaluation document sets from benchmarks.")
     parser.add_argument("--data-dir", type=Path, default=DATA_DIR)
-    parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
+    parser.add_argument("--out-dir", type=Path, default=None)
+    parser.add_argument("--track", choices=("v1", "v2"), default="v1")
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--dev-clauses", type=int, default=DEFAULT_DEV_CLAUSES)
     parser.add_argument("--smoke-clauses", type=int, default=DEFAULT_SMOKE_CLAUSES)
     args = parser.parse_args(argv)
-    manifest = build_sets(args.data_dir, args.out_dir, args.seed, args.dev_clauses, args.smoke_clauses)
-    print(json.dumps({"pool_stats": manifest["pool_stats"], **{k: {kk: v[kk] for kk in ("documents", "clauses", "clauses_by_slice")} for k, v in manifest["sets"].items()}}, ensure_ascii=False, indent=2))
+    manifest = build_sets(
+        args.data_dir,
+        args.out_dir,
+        args.seed,
+        args.dev_clauses,
+        args.smoke_clauses,
+        track=args.track,
+    )
+    print(json.dumps({"track": args.track, "pool_stats": manifest["pool_stats"], **{k: {kk: v[kk] for kk in ("documents", "clauses", "clauses_by_slice")} for k, v in manifest["sets"].items()}}, ensure_ascii=False, indent=2))
     return 0
 
 

@@ -34,9 +34,11 @@ from mixed_ml.build_wild_blind import (
     CJK_RE,
     CLAUSE_SPLIT_RE,
     EN_WORD_RE,
+    KEYSTREAM_CONVENTION_CONTIGUOUS,
     STRICT_CLAUSE_RE,
     STRICT_RAW_CODE_RE,
     build_encoder,
+    encode_clause_spaced_en,
     load_canonical_english_map,
 )
 from mixed_ml.collect_github_corpus import (
@@ -66,6 +68,7 @@ class ConversionStats:
     source_rows: int = 0
     converted: int = 0
     oov_en_cases: int = 0
+    adjacent_en_cases: int = 0
     skipped_adjacent_en: int = 0
     skipped_no_valid_clause: int = 0
     skipped_encode_fail: int = 0
@@ -152,18 +155,15 @@ def convert_chieng_mix(
 
         prev_ctx = prefix[-32:] if prefix else ""
         matched_case: Optional[Dict[str, Any]] = None
-        saw_adj_en = False
         saw_encode_fail = False
 
         for seg in _split_clean_clauses(sent_a):
             contains_target = bool(term) and (term.lower() in seg.lower())
             has_en = bool(EN_WORD_RE.search(seg))
             if (contains_target or (not term and has_en)) and STRICT_CLAUSE_RE.fullmatch(seg):
-                if ADJ_EN_WORDS_RE.search(seg):
-                    saw_adj_en = True
-                elif len(CJK_RE.findall(seg)) >= 2:
+                if len(CJK_RE.findall(seg)) >= 2:
                     raw = encoder.encode_clause(seg)
-                    if raw and STRICT_RAW_CODE_RE.fullmatch(raw) and 4 <= len(raw) <= 64:
+                    if raw and STRICT_RAW_CODE_RE.fullmatch(raw) and 4 <= len(raw) <= 80:
                         dedup_key = (prev_ctx, seg)
                         if dedup_key in seen_mixed:
                             mixed_stats.skipped_duplicate += 1
@@ -171,9 +171,10 @@ def convert_chieng_mix(
                             break
                         seen_mixed.add(dedup_key)
                         is_oov = _contains_oov_en(seg, en_known)
+                        is_adj = bool(ADJ_EN_WORDS_RE.search(seg))
                         tier = "strict" if is_strict else "extended"
                         vocab_tag = "oov" if is_oov else "in_vocab"
-                        category = f"{tier}_{vocab_tag}"
+                        category = f"{tier}_multiword_{vocab_tag}" if is_adj else f"{tier}_{vocab_tag}"
                         matched_case = {
                             "id": f"chieng_a_{rec_id}",
                             "category": category,
@@ -181,7 +182,14 @@ def convert_chieng_mix(
                             "expected": seg,
                             "context": prev_ctx,
                             "hotwords": [],
+                            "has_adjacent_en": is_adj,
+                            "keystream_convention": KEYSTREAM_CONVENTION_CONTIGUOUS,
                         }
+                        if is_adj:
+                            spaced = encode_clause_spaced_en(encoder, seg)
+                            if spaced:
+                                matched_case["raw_code_spaced_en"] = spaced
+                            mixed_stats.adjacent_en_cases += 1
                         if is_oov:
                             mixed_stats.oov_en_cases += 1
                         cat_counts[category] += 1
@@ -194,9 +202,7 @@ def convert_chieng_mix(
             mixed_cases.append(matched_case)
             mixed_stats.converted += 1
         elif matched_case is None:
-            if saw_adj_en:
-                mixed_stats.skipped_adjacent_en += 1
-            elif saw_encode_fail:
+            if saw_encode_fail:
                 mixed_stats.skipped_encode_fail += 1
             else:
                 mixed_stats.skipped_no_valid_clause += 1
@@ -289,19 +295,15 @@ def convert_lfang1_corpus(
                         candidate_indices.append(i)
 
                 added = False
-                saw_adj_en = False
                 saw_enc_fail = False
                 for i in candidate_indices:
                     seg = clauses[i]
                     if not STRICT_CLAUSE_RE.fullmatch(seg):
                         continue
-                    if ADJ_EN_WORDS_RE.search(seg):
-                        saw_adj_en = True
-                        continue
                     if len(CJK_RE.findall(seg)) < 2:
                         continue
                     raw = encoder.encode_clause(seg)
-                    if not (raw and STRICT_RAW_CODE_RE.fullmatch(raw) and 4 <= len(raw) <= 64):
+                    if not (raw and STRICT_RAW_CODE_RE.fullmatch(raw) and 4 <= len(raw) <= 80):
                         saw_enc_fail = True
                         continue
                     prev_ctx = "，".join(clauses[:i])[-32:] if i > 0 else ""
@@ -312,30 +314,41 @@ def convert_lfang1_corpus(
                         break
                     seen_cs.add(dkey)
                     is_oov = _contains_oov_en(seg, en_known)
-                    if is_oov:
+                    is_adj = bool(ADJ_EN_WORDS_RE.search(seg))
+                    if is_adj:
+                        category = "cs_multiword_oov" if is_oov else "cs_multiword_in_vocab"
+                        cs_stats.adjacent_en_cases += 1
+                        if is_oov:
+                            cs_stats.oov_en_cases += 1
+                    elif is_oov:
                         category = "cs_oov"
                         cs_stats.oov_en_cases += 1
                     elif _has_short_en(seg, max_len=4):
                         category = "cs_short_en_in_vocab"
                     else:
                         category = "cs_regular_en_in_vocab"
-                    cs_cases.append({
+                    cs_item: Dict[str, Any] = {
                         "id": f"lfang_cs_{univ}_{sent_id}",
                         "category": category,
                         "raw_code": raw,
                         "expected": seg,
                         "context": prev_ctx,
                         "hotwords": [],
-                    })
+                        "has_adjacent_en": is_adj,
+                        "keystream_convention": KEYSTREAM_CONVENTION_CONTIGUOUS,
+                    }
+                    if is_adj:
+                        spaced = encode_clause_spaced_en(encoder, seg)
+                        if spaced:
+                            cs_item["raw_code_spaced_en"] = spaced
+                    cs_cases.append(cs_item)
                     cs_stats.converted += 1
                     cs_cats[category] += 1
                     added = True
                     break
 
                 if not added:
-                    if saw_adj_en:
-                        cs_stats.skipped_adjacent_en += 1
-                    elif saw_enc_fail:
+                    if saw_enc_fail:
                         cs_stats.skipped_encode_fail += 1
                     else:
                         cs_stats.skipped_no_valid_clause += 1
@@ -608,11 +621,13 @@ def evaluate_external_cs(
             "source_rows": st.source_rows,
             "converted": st.converted,
             "oov_en_cases": st.oov_en_cases,
+            "adjacent_en_cases": st.adjacent_en_cases,
             "skipped_adjacent_en": st.skipped_adjacent_en,
             "skipped_no_valid_clause": st.skipped_no_valid_clause,
             "skipped_encode_fail": st.skipped_encode_fail,
             "skipped_duplicate": st.skipped_duplicate,
             "by_category": st.by_category,
+            "multiword_categories": {k: v for k, v in st.by_category.items() if "multiword" in k},
             "cases": len(cases),
             "mixed_count": sum(1 for c in cases if any(ch.isascii() and ch.isalpha() for ch in str(c.get("expected", "")))),
             "total_keystrokes": sum(len(str(c.get("raw_code", ""))) for c in cases),
