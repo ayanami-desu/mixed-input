@@ -502,4 +502,119 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
         XCTAssertTrue(sel.selectedIndices.contains(targetIdx), "Lattice #1 candidate must be admitted even when it also appeared deep in neural beam")
         XCTAssertFalse(sel.shouldSkipRescorer, "Lattice #1 disagreeing with neural top-1 must block early-exit")
     }
+
+    func testSecureFieldSuppressesLearningWorkspaceHotwordsAndContextBufferCommands() {
+        let engine = StubInputEngine(map: [
+            "n": [makeCandidate("你", rawCode: "n")],
+            "ni": [makeCandidate("你", rawCode: "ni"), makeCandidate("拟", rawCode: "ni")],
+        ])
+        let workspaceTexts = LockedBox<[String]>([])
+        let host = InputSessionHost(
+            settings: AppSettingsSnapshot(),
+            engineProvider: { engine },
+            onCommittedWorkspaceText: { text in
+                workspaceTexts.withLock { $0.append(text) }
+            }
+        )
+
+        let secureCtx = TypingContext(
+            precedingText: "中文",
+            frontmostBundleID: "com.apple.Terminal",
+            appPrior: .englishHeavy,
+            isSecureField: true
+        )
+        let secureSid = "secure-field-session"
+
+        // 1. Composition + Space commit: commits still work, but learning, hotwords, prewarm, and context buffer are suppressed.
+        _ = host.handleKeyEvent(ShellKeyEvent(
+            sessionID: secureSid, generation: 1, sequence: 1, kind: .keyDown,
+            keyCode: 45, characters: "n", charactersIgnoringModifiers: "n", context: secureCtx
+        ))
+        _ = host.handleKeyEvent(ShellKeyEvent(
+            sessionID: secureSid, generation: 1, sequence: 2, kind: .keyDown,
+            keyCode: 34, characters: "i", charactersIgnoringModifiers: "i", context: secureCtx
+        ))
+        let secureCommit = host.handleKeyEvent(ShellKeyEvent(
+            sessionID: secureSid, generation: 1, sequence: 3, kind: .keyDown,
+            keyCode: 49, characters: " ", charactersIgnoringModifiers: " ", context: secureCtx
+        ))
+        XCTAssertEqual(secureCommit.commits.map(\.text), ["你"])
+        XCTAssertTrue(secureCommit.contextBufferCommands.isEmpty, "Secure field commit must not emit contextBufferCommands")
+
+        // 2. Punctuation path: commits still work, but contextBufferCommands and prewarmContext are suppressed.
+        let securePunct = host.handleKeyEvent(ShellKeyEvent(
+            sessionID: secureSid, generation: 1, sequence: 4, kind: .keyDown,
+            keyCode: 43, characters: ",", charactersIgnoringModifiers: ",", context: secureCtx
+        ))
+        XCTAssertFalse(securePunct.commits.isEmpty)
+        XCTAssertTrue(securePunct.contextBufferCommands.isEmpty, "Secure field punctuation must not emit contextBufferCommands")
+
+        // 3. Pass-through paths (Pangu digit formatting, idle space, idle backspace): no contextBufferCommands.
+        let secureDigit = host.handleKeyEvent(ShellKeyEvent(
+            sessionID: secureSid, generation: 1, sequence: 5, kind: .keyDown,
+            keyCode: 18, characters: "1", charactersIgnoringModifiers: "1", context: secureCtx
+        ))
+        XCTAssertEqual(secureDigit.commits.map(\.text), [" 1"])
+        XCTAssertTrue(secureDigit.contextBufferCommands.isEmpty, "Secure field Pangu digit must not emit contextBufferCommands")
+
+        let secureIdleSpace = host.handleKeyEvent(ShellKeyEvent(
+            sessionID: secureSid, generation: 1, sequence: 6, kind: .keyDown,
+            keyCode: 49, characters: " ", charactersIgnoringModifiers: " ", context: secureCtx
+        ))
+        XCTAssertFalse(secureIdleSpace.consumed)
+        XCTAssertTrue(secureIdleSpace.contextBufferCommands.isEmpty, "Secure field pass-through space must not emit contextBufferCommands")
+
+        let secureIdleBackspace = host.handleKeyEvent(ShellKeyEvent(
+            sessionID: secureSid, generation: 1, sequence: 7, kind: .keyDown,
+            keyCode: 51, characters: "\u{7F}", charactersIgnoringModifiers: "\u{7F}", context: secureCtx
+        ))
+        XCTAssertFalse(secureIdleBackspace.consumed)
+        XCTAssertTrue(secureIdleBackspace.contextBufferCommands.isEmpty, "Secure field pass-through backspace must not emit contextBufferCommands")
+
+        // 4. Shift+Backspace forget in secure field must not persist to UserMemory.
+        _ = host.handleKeyEvent(ShellKeyEvent(
+            sessionID: secureSid, generation: 1, sequence: 8, kind: .keyDown,
+            keyCode: 45, characters: "n", charactersIgnoringModifiers: "n", context: secureCtx
+        ))
+        _ = host.handleKeyEvent(ShellKeyEvent(
+            sessionID: secureSid, generation: 1, sequence: 9, kind: .keyDown,
+            keyCode: 34, characters: "i", charactersIgnoringModifiers: "i", context: secureCtx
+        ))
+        _ = host.handleKeyEvent(ShellKeyEvent(
+            sessionID: secureSid, generation: 1, sequence: 10, kind: .keyDown,
+            keyCode: 51, characters: "\u{7F}", charactersIgnoringModifiers: "\u{7F}",
+            modifiers: [.shift], context: secureCtx
+        ))
+        _ = host.handleKeyEvent(ShellKeyEvent(
+            sessionID: secureSid, generation: 1, sequence: 11, kind: .keyDown,
+            keyCode: 53, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", context: secureCtx
+        ))
+
+        host.drainLearningQueue()
+        XCTAssertTrue(engine.recordedFeedbacks.isEmpty, "Secure field must never invoke recordSelectionWithFeedback")
+        XCTAssertTrue(engine.forgotten.isEmpty, "Secure field must never invoke forgetSelection")
+        XCTAssertTrue(engine.prewarmedContexts.isEmpty, "Secure field must never invoke prewarmContext")
+        XCTAssertTrue(workspaceTexts.withLock { $0 }.isEmpty, "Secure field must never invoke onCommittedWorkspaceText")
+
+        // 5. Control check: normal (non-secure) field still records learning, workspace text, and contextBufferCommands.
+        let normalCtx = TypingContext(precedingText: "", appPrior: .balanced, isSecureField: false)
+        let normalSid = "normal-field-session"
+        _ = host.handleKeyEvent(ShellKeyEvent(
+            sessionID: normalSid, generation: 1, sequence: 1, kind: .keyDown,
+            keyCode: 45, characters: "n", charactersIgnoringModifiers: "n", context: normalCtx
+        ))
+        _ = host.handleKeyEvent(ShellKeyEvent(
+            sessionID: normalSid, generation: 1, sequence: 2, kind: .keyDown,
+            keyCode: 34, characters: "i", charactersIgnoringModifiers: "i", context: normalCtx
+        ))
+        let normalCommit = host.handleKeyEvent(ShellKeyEvent(
+            sessionID: normalSid, generation: 1, sequence: 3, kind: .keyDown,
+            keyCode: 49, characters: " ", charactersIgnoringModifiers: " ", context: normalCtx
+        ))
+        host.drainLearningQueue()
+        XCTAssertEqual(normalCommit.commits.map(\.text), ["你"])
+        XCTAssertEqual(normalCommit.contextBufferCommands, [.append("你")])
+        XCTAssertFalse(engine.recordedFeedbacks.isEmpty, "Normal field commit should record learning feedback")
+        XCTAssertEqual(workspaceTexts.withLock { $0 }, ["你"])
+    }
 }

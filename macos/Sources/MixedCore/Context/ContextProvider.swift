@@ -123,6 +123,11 @@ public final class ContextProvider: @unchecked Sendable {
     }
 
     public func appendCommittedText(_ text: String, bundleID: String? = nil) {
+        #if canImport(Carbon)
+        if IsSecureEventInputEnabled() {
+            return
+        }
+        #endif
         let now = nowProvider()
         let activeBundle = bundleID ?? frontmostBundleIdentifier()
         lock.lock()

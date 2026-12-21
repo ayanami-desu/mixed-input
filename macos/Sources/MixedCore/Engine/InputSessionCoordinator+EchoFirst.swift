@@ -796,6 +796,9 @@ extension InputSessionHost {
         let hasCommand = event.modifiers.contains(.command)
         let hasCapsLock = event.modifiers.contains(.capsLock)
 
+        let isSecureField = (state.sessionBaseContext?.isSecureField ?? false)
+            || (event.context?.isSecureField ?? false)
+
         if !state.session.isComposing,
            settings.enablePanguSpacing,
            !hasShift, !hasCommand, !hasControl, !hasOption, !hasCapsLock,
@@ -813,7 +816,9 @@ extension InputSessionHost {
                 state.pendingEnglishAutoSpace = false
                 state.lastLearnedCommit = nil
                 builder.commits.append(CommitTextAction(text: formatted))
-                builder.contextBufferCommands.append(.append(formatted))
+                if !isSecureField {
+                    builder.contextBufferCommands.append(.append(formatted))
+                }
                 builder.consumed = true
                 return
             }
@@ -839,15 +844,17 @@ extension InputSessionHost {
         if effect.resetsQuoteState {
             state.quoteState.reset()
         }
-        switch effect.sessionBufferUpdate {
-        case .none:
-            break
-        case .clear:
-            builder.contextBufferCommands.append(.clear)
-        case .deleteLast(let count):
-            builder.contextBufferCommands.append(.deleteLast(count))
-        case .append(let text):
-            builder.contextBufferCommands.append(.append(text))
+        if !isSecureField {
+            switch effect.sessionBufferUpdate {
+            case .none:
+                break
+            case .clear:
+                builder.contextBufferCommands.append(.clear)
+            case .deleteLast(let count):
+                builder.contextBufferCommands.append(.deleteLast(count))
+            case .append(let text):
+                builder.contextBufferCommands.append(.append(text))
+            }
         }
         builder.consumed = false
     }
@@ -861,6 +868,8 @@ extension InputSessionHost {
         fullSpanOverride: [Candidate]? = nil,
         sequence: UInt64
     ) {
+        let isSecureField = (state.sessionBaseContext?.isSecureField ?? false)
+            || (fallbackContext?.isSecureField ?? false)
         var postCommitContext = fallbackContext ?? state.sessionBaseContext ?? TypingContext()
         if state.session.isComposing {
             let baseCtx = state.sessionBaseContext ?? fallbackContext ?? TypingContext()
@@ -884,10 +893,12 @@ extension InputSessionHost {
             invertWidth: invertWidth
         )
         builder.commits.append(CommitTextAction(text: punct))
-        builder.contextBufferCommands.append(.append(punct))
-        builder.deferredLearningActions.append(
-            .prewarmContext(precedingText: postCommitContext.appendingPrecedingText(punct).precedingText)
-        )
+        if !isSecureField && !postCommitContext.isSecureField {
+            builder.contextBufferCommands.append(.append(punct))
+            builder.deferredLearningActions.append(
+                .prewarmContext(precedingText: postCommitContext.appendingPrecedingText(punct).precedingText)
+            )
+        }
         builder.consumed = true
     }
 
