@@ -11,7 +11,7 @@ import tempfile
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .dataset import (
     DEFAULT_OUT_DIR,
@@ -69,6 +69,22 @@ def sha256_file(path: Optional[Path]) -> Optional[str]:
         for chunk in iter(lambda: fh.read(1024 * 1024), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def run_subprocess_cmd(
+    cmd: Sequence[str],
+    timeout: Optional[float] = None,
+) -> Tuple[int, str, str]:
+    """Run a subprocess command capturing UTF-8 stdout/stderr and return (rc, stdout, stderr)."""
+    proc = subprocess.run(
+        list(cmd),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+    return proc.returncode, proc.stdout, proc.stderr
 
 
 def _short_cmd(cmd: Sequence[str], cwd: Optional[Path] = None) -> Optional[str]:
@@ -155,6 +171,51 @@ def split_jsonl_shards(dataset_path: Path, workers: int, work_dir: Path) -> List
     return paths
 
 
+def append_asset_args(
+    cmd: List[str],
+    config: Optional[RunnerConfig] = None,
+    *,
+    models_dir: Optional[Path] = None,
+    hotwords: Optional[Path] = None,
+    workspace_noise: Optional[Path] = None,
+    noise_mode: str = "filtered",
+    strict_assets: bool = True,
+    sealed: bool = False,
+) -> List[str]:
+    """Append optional `mixed-bench` asset and mode flags from a `RunnerConfig` or explicit args."""
+    if config is not None:
+        models_dir = config.models_dir
+        hotwords = config.hotwords
+        workspace_noise = config.workspace_noise
+        noise_mode = config.noise_mode
+        strict_assets = config.strict_assets
+        sealed = config.sealed
+    if models_dir is not None:
+        cmd.extend(["--models-dir", str(models_dir)])
+    if hotwords is not None and hotwords.is_file():
+        cmd.extend(["--hotwords", str(hotwords)])
+    if workspace_noise is not None and workspace_noise.is_file():
+        cmd.extend(["--workspace-noise", str(workspace_noise), "--noise-mode", noise_mode])
+    if strict_assets and models_dir is not None:
+        cmd.append("--strict-assets")
+    if sealed:
+        cmd.append("--sealed")
+    return cmd
+
+
+def _validate_runner_paths(dataset_path: Path, config: RunnerConfig) -> None:
+    for label, path in (
+        ("bench_bin", config.bench_bin),
+        ("lexicon_bin", config.lexicon_bin),
+        ("scheme", config.scheme),
+        ("dataset", dataset_path),
+    ):
+        if not path.is_file():
+            raise FileNotFoundError(f"{label} not found: {path}")
+    if config.models_dir is not None and not config.models_dir.is_dir():
+        raise FileNotFoundError(f"models_dir not found: {config.models_dir}")
+
+
 def build_bench_command(
     config: RunnerConfig,
     dataset_path: Path,
@@ -170,26 +231,12 @@ def build_bench_command(
         "--output", str(out_jsonl),
         "--summary-json", str(summary_json),
     ]
-    if config.models_dir is not None:
-        cmd.extend(["--models-dir", str(config.models_dir)])
-    if config.hotwords is not None and config.hotwords.is_file():
-        cmd.extend(["--hotwords", str(config.hotwords)])
-    if config.workspace_noise is not None and config.workspace_noise.is_file():
-        cmd.extend(["--workspace-noise", str(config.workspace_noise), "--noise-mode", config.noise_mode])
-    if config.strict_assets and config.models_dir is not None:
-        cmd.append("--strict-assets")
-    if config.sealed:
-        cmd.append("--sealed")
-    return cmd
+    return append_asset_args(cmd, config)
 
 
 def run_replay(dataset_path: Path, config: RunnerConfig) -> ReplayRunResult:
     """Run `mixed-bench --mode replay` across 1 or more document shards and merge rows in order."""
-    for label, path in (("bench_bin", config.bench_bin), ("lexicon_bin", config.lexicon_bin), ("scheme", config.scheme), ("dataset", dataset_path)):
-        if not path.is_file():
-            raise FileNotFoundError(f"{label} not found: {path}")
-    if config.models_dir is not None and not config.models_dir.is_dir():
-        raise FileNotFoundError(f"models_dir not found: {config.models_dir}")
+    _validate_runner_paths(dataset_path, config)
 
     t0 = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="mixed_eval_") as tmp:
@@ -261,19 +308,6 @@ def check_aa_determinism(
     }
 
 
-def _append_asset_args(cmd: List[str], config: RunnerConfig) -> None:
-    if config.models_dir is not None:
-        cmd.extend(["--models-dir", str(config.models_dir)])
-    if config.hotwords is not None and config.hotwords.is_file():
-        cmd.extend(["--hotwords", str(config.hotwords)])
-    if config.workspace_noise is not None and config.workspace_noise.is_file():
-        cmd.extend(["--workspace-noise", str(config.workspace_noise), "--noise-mode", config.noise_mode])
-    if config.strict_assets and config.models_dir is not None:
-        cmd.append("--strict-assets")
-    if config.sealed:
-        cmd.append("--sealed")
-
-
 def build_streaming_bench_command(
     config: RunnerConfig,
     dataset_path: Path,
@@ -290,8 +324,7 @@ def build_streaming_bench_command(
         "--output", str(out_jsonl),
         "--summary-json", str(summary_json),
     ]
-    _append_asset_args(cmd, config)
-    return cmd
+    return append_asset_args(cmd, config)
 
 
 def prepare_streaming_slice_jsonl(
@@ -342,16 +375,7 @@ def run_streaming_diagnostic(
     max_clauses: int = DEFAULT_DIAGNOSTIC_CLAUSES,
 ) -> Dict[str, Any]:
     """Run the diagnostic-only streaming slice in a single process (avoids ANE contention)."""
-    for label, path in (
-        ("bench_bin", config.bench_bin),
-        ("lexicon_bin", config.lexicon_bin),
-        ("scheme", config.scheme),
-        ("dataset", dataset_path),
-    ):
-        if not path.is_file():
-            raise FileNotFoundError(f"{label} not found: {path}")
-    if config.models_dir is not None and not config.models_dir.is_dir():
-        raise FileNotFoundError(f"models_dir not found: {config.models_dir}")
+    _validate_runner_paths(dataset_path, config)
 
     t0 = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="mixed_eval_stream_") as tmp:

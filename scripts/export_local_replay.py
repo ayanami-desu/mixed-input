@@ -29,6 +29,12 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+_ML_SRC = str(REPO_ROOT / "ml" / "src")
+if _ML_SRC not in sys.path:
+    sys.path.insert(0, _ML_SRC)
+
+from mixed_ml.eval.dataset import ensure_replay_docs_jsonl, write_jsonl_records  # noqa: E402
+
 APP_SUPPORT = Path.home() / "Library" / "Application Support" / "MixedInput"
 DEFAULT_LOG = APP_SUPPORT / "friction_log.jsonl"
 DEFAULT_OUT = APP_SUPPORT / "personal_replay.jsonl"
@@ -180,43 +186,6 @@ def build_replay_cases(
     return ordered_rows, dict(stats)
 
 
-def write_jsonl(path: Path, rows: Sequence[Dict[str, Any]]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as fh:
-        for row in rows:
-            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
-
-
-def _to_replay_docs_jsonl(dataset_path: Path, out_path: Path) -> Path:
-    lines = [ln for ln in dataset_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
-    if lines and "clauses" in json.loads(lines[0]):
-        return dataset_path
-    docs: List[str] = []
-    for idx, ln in enumerate(lines, 1):
-        row = json.loads(ln)
-        doc = {
-            "doc_id": str(row.get("id") or f"local_{idx:04d}"),
-            "origin_dataset": dataset_path.name,
-            "slice": "local_replay",
-            "domain": "local_replay",
-            "source": "friction_log",
-            "app_prior": row.get("app_prior") or "balanced",
-            "preceding_context": row.get("context") or "",
-            "setup": {},
-            "clauses": [
-                {
-                    "expected": row["expected"],
-                    "raw_code": row["raw_code"],
-                    "category": row.get("category") or "real_pain",
-                    "accept": [],
-                }
-            ],
-        }
-        docs.append(json.dumps(doc, ensure_ascii=False))
-    out_path.write_text(("\n".join(docs) + "\n") if docs else "", encoding="utf-8")
-    return out_path
-
-
 def run_bench_summary(
     bench_bin: Path,
     dataset_path: Path,
@@ -229,7 +198,17 @@ def run_bench_summary(
 ) -> Dict[str, Any]:
     sum_path = work_dir / f"{tag}_summary.json"
     out_path = work_dir / f"{tag}_rows.jsonl"
-    replay_docs = _to_replay_docs_jsonl(dataset_path, work_dir / f"{tag}_docs.jsonl")
+    replay_docs = ensure_replay_docs_jsonl(
+        dataset_path,
+        work_dir / f"{tag}_docs.jsonl",
+        slice_name="local_replay",
+        domain="local_replay",
+        source="friction_log",
+        default_category="real_pain",
+        id_prefix="local",
+        id_width=4,
+        include_setup=False,
+    )
     cmd = [
         str(bench_bin),
         "--mode",
@@ -347,14 +326,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         n_heldout = max(1, int(round(len(rows) * args.heldout_ratio)))
         dev_rows = rows[:-n_heldout]
         heldout_rows = rows[-n_heldout:]
-        write_jsonl(args.out, dev_rows)
-        write_jsonl(args.heldout_out, heldout_rows)
+        write_jsonl_records(args.out, dev_rows)
+        write_jsonl_records(args.heldout_out, heldout_rows)
         print(
             f"Exported {len(dev_rows)} dev replay cases -> {args.out}\n"
             f"Exported {len(heldout_rows)} chronological blind heldout cases -> {args.heldout_out}"
         )
     else:
-        write_jsonl(args.out, rows)
+        write_jsonl_records(args.out, rows)
         print(f"Exported {len(rows)} replay cases -> {args.out}")
 
     print(

@@ -44,6 +44,7 @@ from mixed_ml.collect_github_corpus import (
     REPO_ROOT,
     normalize_pangu,
 )
+from mixed_ml.eval.dataset import ensure_replay_docs_jsonl, write_jsonl_records
 
 CHIENG_REPO_URL = "https://github.com/LingLing0117/ChiEngMixBench.git"
 LFANG_REPO_URL = "https://github.com/lfang1/CodeSwitchingResearch.git"
@@ -431,46 +432,6 @@ def resolve_repo_dir(
     return target
 
 
-def write_jsonl(path: Path, records: Sequence[Dict[str, Any]]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as fh:
-        for rec in records:
-            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
-
-
-def _ensure_replay_docs_jsonl(dataset_path: Path, out_dir: Path) -> Path:
-    if not dataset_path.is_file():
-        return dataset_path
-    lines = [ln for ln in dataset_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
-    if not lines or "clauses" in json.loads(lines[0]):
-        return dataset_path
-    doc_path = out_dir / f"{dataset_path.stem}.replay_docs.jsonl"
-    out_lines: List[str] = []
-    for idx, ln in enumerate(lines, 1):
-        row = json.loads(ln)
-        doc = {
-            "doc_id": str(row.get("id") or f"ext_{idx:05d}"),
-            "origin_dataset": dataset_path.name,
-            "slice": "external_cs",
-            "domain": "external_cs",
-            "source": "external_cs",
-            "app_prior": row.get("app_prior") or "balanced",
-            "preceding_context": row.get("context") or "",
-            "setup": {},
-            "clauses": [
-                {
-                    "expected": row["expected"],
-                    "raw_code": row["raw_code"],
-                    "category": row.get("category") or "external_cs",
-                    "accept": [],
-                }
-            ],
-        }
-        out_lines.append(json.dumps(doc, ensure_ascii=False))
-    doc_path.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
-    return doc_path
-
-
 def run_mixed_bench_replay(
     binary: Path,
     dataset_path: Path,
@@ -482,7 +443,17 @@ def run_mixed_bench_replay(
     sealed: bool = True,
 ) -> Dict[str, Any]:
     """Run `mixed-bench --mode replay` and return parsed JSON summary."""
-    replay_ds = _ensure_replay_docs_jsonl(dataset_path, summary_json_path.parent)
+    replay_ds = ensure_replay_docs_jsonl(
+        dataset_path,
+        summary_json_path.parent / f"{dataset_path.stem}.replay_docs.jsonl",
+        slice_name="external_cs",
+        domain="external_cs",
+        source="external_cs",
+        default_category="external_cs",
+        id_prefix="ext",
+        id_width=5,
+        include_setup=False,
+    )
     cmd: List[str] = [
         str(binary),
         "--mode", "replay",
@@ -585,7 +556,7 @@ def evaluate_external_cs(
 
     for st, cases in datasets_to_eval:
         ds_path = ext_dir / f"{st.name}.jsonl"
-        write_jsonl(ds_path, cases)
+        write_jsonl_records(ds_path, cases)
         results_by_dataset[st.name] = {}
         for label, no_fuzzy in variant_specs:
             safe_lbl = re.sub(r"[^a-zA-Z0-9_]+", "_", label).strip("_")
