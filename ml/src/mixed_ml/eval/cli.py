@@ -10,6 +10,7 @@ from pathlib import Path
 from collections.abc import Sequence
 from typing import Any
 
+from .holdout_builder import main as run_build_holdout_cli
 from .milestone import add_milestone_arguments, run_milestone_cli
 from .report import build_report_payload, compare_reports, render_markdown, summarize_rows
 from .runner import (
@@ -71,7 +72,11 @@ def _attach_milestone_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="MixedInput Evaluation (conservative-user replay + paired bootstrap).")
+    p = argparse.ArgumentParser(
+        description="MixedInput Evaluation (conservative-user replay + paired bootstrap).",
+        epilog="Subcommands:\n  build-holdout   Build a fresh sealed Milestone holdout dataset (run `scripts/eval.py build-holdout --help`).",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     p.add_argument("--profile", choices=("test", "dev", "milestone"), default="dev")
     p.add_argument("--dataset", type=Path, default=None, help="Override dataset JSONL (defaults to ml/data/eval/ smoke/dev)")
     p.add_argument("--workers", type=int, default=None, help="Document-sharded workers (default: 1 for test, 2 for dev)")
@@ -146,7 +151,10 @@ def _run_usage_only(args: argparse.Namespace) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    args = parse_args(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] == "build-holdout":
+        return run_build_holdout_cli(raw_argv[1:])
+    args = parse_args(raw_argv)
     if args.usage_only:
         return _run_usage_only(args)
     if args.profile == "milestone":
