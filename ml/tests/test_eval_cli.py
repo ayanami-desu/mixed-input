@@ -436,6 +436,21 @@ class EvalCLITests(unittest.TestCase):
             names = [c["name"] for c in rep["checks"] if not c["passed"]]
             self.assertIn("Baseline Required", names)
 
+    def test_build_holdout_subcommand_dispatches_to_holdout_builder(self):
+        buf = io.StringIO()
+        with self.assertRaises(SystemExit) as ctx, redirect_stdout(buf):
+            eval_main(["build-holdout", "--help"])
+        self.assertEqual(ctx.exception.code, 0)
+        help_text = buf.getvalue()
+        for flag in (
+            "--last-milestone-date",
+            "--model-train-cutoff-date",
+            "--extra-candidates",
+            "--allow-partial-quotas",
+            "--offline",
+        ):
+            self.assertIn(flag, help_text)
+
 
 if __name__ == "__main__":
     unittest.main()

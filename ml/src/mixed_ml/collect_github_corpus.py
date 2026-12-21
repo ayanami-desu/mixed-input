@@ -179,11 +179,12 @@ class PhraseFirstXiaoheEncoder:
         self.phrase_to_code["行业"] = "hhye"
         self.phrase_to_code["银行"] = "ybhh"
 
-    def encode_clause(self, clause: str) -> str | None:
-        """Encode a clean mixed CN/EN clause into lowercase Xiaohe Shuangpin + English stream."""
+    def encode_clause_with_segments(self, clause: str) -> tuple[str, list[str]] | None:
+        """Encode a clean mixed CN/EN clause into `(raw_code, segments)`."""
         n = len(clause)
         i = 0
         parts: list[str] = []
+        segments: list[str] = []
 
         while i < n:
             ch = clause[i]
@@ -199,6 +200,7 @@ class PhraseFirstXiaoheEncoder:
                     code = self.mixed_to_code.get(sub)
                     if code is not None:
                         parts.append(code)
+                        segments.append(sub)
                         i += length
                         matched_mix = True
                         break
@@ -216,18 +218,21 @@ class PhraseFirstXiaoheEncoder:
                 while p < rlen:
                     matched = None
                     for l in range(min(self.max_phrase_len, rlen - p), 1, -1):
-                        code = self.phrase_to_code.get(run[p : p + l])
+                        sub_phrase = run[p : p + l]
+                        code = self.phrase_to_code.get(sub_phrase)
                         if code is not None:
-                            matched = (l, code)
+                            matched = (l, code, sub_phrase)
                             break
                     if matched is not None:
                         parts.append(matched[1])
+                        segments.append(matched[2])
                         p += matched[0]
                     else:
                         c = self.char_to_code.get(run[p])
                         if c is None:
                             return None
                         parts.append(c)
+                        segments.append(run[p])
                         p += 1
                 i = j
                 continue
@@ -240,13 +245,21 @@ class PhraseFirstXiaoheEncoder:
                 tok = clause[i:j]
                 # Keep lowercase typed code (simulate no-Shift typing) unless explicit CamelCase/Upper > 1
                 parts.append(tok.lower())
+                segments.append(tok)
                 i = j
                 continue
 
             return None
 
         raw = "".join(parts)
-        return raw if len(raw) >= 4 else None
+        if len(raw) < 4 or not segments:
+            return None
+        return raw, segments
+
+    def encode_clause(self, clause: str) -> str | None:
+        """Encode a clean mixed CN/EN clause into lowercase Xiaohe Shuangpin + English stream."""
+        encoded = self.encode_clause_with_segments(clause)
+        return encoded[0] if encoded is not None else None
 
 
 def clean_markdown_to_clauses(body: str) -> list[tuple[str, str]]:
