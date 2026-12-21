@@ -62,18 +62,43 @@ public struct DecodeTrace: Codable, Sendable, Equatable {
     public var rawCode: String
     public var precedingContext: String
     public var rescorerBudget: Int
+    public var rescorerRan: Bool
+    public var skippedEarlyExit: Bool
     public var stages: [DecodeStageSnapshot]
+
+    private enum CodingKeys: String, CodingKey {
+        case rawCode
+        case precedingContext
+        case rescorerBudget
+        case rescorerRan
+        case skippedEarlyExit
+        case stages
+    }
 
     public init(
         rawCode: String = "",
         precedingContext: String = "",
         rescorerBudget: Int = 8,
+        rescorerRan: Bool = false,
+        skippedEarlyExit: Bool = false,
         stages: [DecodeStageSnapshot] = []
     ) {
         self.rawCode = rawCode
         self.precedingContext = precedingContext
         self.rescorerBudget = rescorerBudget
+        self.rescorerRan = rescorerRan
+        self.skippedEarlyExit = skippedEarlyExit
         self.stages = stages
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.rawCode = try container.decode(String.self, forKey: .rawCode)
+        self.precedingContext = try container.decode(String.self, forKey: .precedingContext)
+        self.rescorerBudget = try container.decode(Int.self, forKey: .rescorerBudget)
+        self.rescorerRan = try container.decodeIfPresent(Bool.self, forKey: .rescorerRan) ?? false
+        self.skippedEarlyExit = try container.decodeIfPresent(Bool.self, forKey: .skippedEarlyExit) ?? false
+        self.stages = try container.decode([DecodeStageSnapshot].self, forKey: .stages)
     }
 
     public mutating func record(stage: String, candidates: [StageCandidateSnapshot], cap: Int = 20) {
@@ -108,8 +133,12 @@ public struct DecodeTrace: Codable, Sendable, Equatable {
             }
 
             if snap.stage == "mergedPool" {
-                if let er = exactRank, er < rescorerBudget { inBudgetExact = true }
-                if let cr = ciRank, cr < rescorerBudget { inBudgetCI = true }
+                if let er = exactRank, er < rescorerBudget, snap.candidates[er].source != "tail" {
+                    inBudgetExact = true
+                }
+                if let cr = ciRank, cr < rescorerBudget, snap.candidates[cr].source != "tail" {
+                    inBudgetCI = true
+                }
             }
 
             let pos = TargetStagePosition(
@@ -152,7 +181,13 @@ public struct DecodeTrace: Codable, Sendable, Equatable {
         } else if let finalCI = finalPos?.ciRank, finalCI >= 5 {
             outcome = "ranked_beyond_5"
         } else if inBudgetCI {
-            outcome = "demoted_after_rescorer"
+            if skippedEarlyExit {
+                outcome = "early_exit_missed"
+            } else if !(rescorerRan || posByStage["rescored"] != nil) {
+                outcome = "rescorer_not_run"
+            } else {
+                outcome = "demoted_after_rescorer"
+            }
         } else {
             outcome = "lost_in_pipeline"
         }
