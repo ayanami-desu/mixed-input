@@ -324,15 +324,11 @@ public enum NeuralModelInstaller {
         return inspectInstalled(modelsRoot: modelsRoot, verifyChecksums: false)
     }
 
-    /// Trigger a synchronous hot-reload on the running `MixedInputEngine.xpc` via `DistributedNotificationCenter`.
+    /// Trigger a synchronous hot-reload on the running `MixedInputEngine.xpc` via the authenticated control socket.
     /// Returns `nil` if `MixedInputEngine.xpc` is not currently running (it will automatically pick up the new models on launch).
     public static func reloadLiveEngine(timeoutSeconds: TimeInterval = 20.0) -> EngineStatusResponse? {
         #if os(macOS)
-        return EngineXPCClient.requestStatusViaNotification(
-            requestNotificationName: MixedInputEngineXPC.reloadNotificationName,
-            resultNotificationName: MixedInputEngineXPC.reloadResultNotificationName,
-            timeoutSeconds: timeoutSeconds
-        )
+        return EngineControlClient.reloadEngine(timeoutSeconds: timeoutSeconds)
         #else
         return nil
         #endif

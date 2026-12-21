@@ -68,19 +68,15 @@ final class SharedRuntime: @unchecked Sendable {
         engineClient.updateSettings(settings.snapshot)
     }
 
-    func openManagerApp(tab: String, autoDownload: Bool = false) {
+    func openManagerApp(tab: String) {
         let helperBundleID = "io.mixedinput.inputmethod.MixedInputManager"
         if let running = NSRunningApplication.runningApplications(withBundleIdentifier: helperBundleID)
             .first(where: { !$0.isTerminated }) {
             running.activate(options: [.activateAllWindows])
-            var info: [String: Any] = ["tab": tab]
-            if autoDownload {
-                info["autoDownload"] = true
-            }
             DistributedNotificationCenter.default().postNotificationName(
                 Notification.Name("io.mixedinput.openManagerTab"),
                 object: nil,
-                userInfo: info,
+                userInfo: ["tab": tab],
                 deliverImmediately: true
             )
             return
@@ -92,7 +88,7 @@ final class SharedRuntime: @unchecked Sendable {
 
         let config = NSWorkspace.OpenConfiguration()
         config.activates = true
-        config.arguments = autoDownload ? ["--tab", tab, "--auto-download"] : ["--tab", tab]
+        config.arguments = ["--tab", tab]
 
         NSWorkspace.shared.openApplication(at: helperURL, configuration: config) { _, _ in }
     }

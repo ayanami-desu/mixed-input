@@ -25,10 +25,9 @@ private func encodeStatusJSON(_ status: EngineStatusResponse) -> String {
     return str
 }
 
-private func runNotificationCommand(
+private func runControlCommand(
     args: [String],
-    requestNotificationName: String,
-    resultNotificationName: String,
+    operation: EngineControlOperation,
     defaultRequireEngine: String?,
     allowProbeFlag: Bool
 ) -> Int32 {
@@ -81,18 +80,15 @@ private func runNotificationCommand(
     }
 
     #if os(macOS)
-    let requestID = UUID().uuidString
-    let outgoingObject = runProbe ? "\(requestID):probe" : requestID
-    let status = EngineXPCClient.requestStatusViaNotification(
-        requestNotificationName: requestNotificationName,
-        resultNotificationName: resultNotificationName,
-        requestID: requestID,
-        outgoingObject: outgoingObject,
+    let response = EngineControlClient.send(
+        operation: operation,
+        runProbe: runProbe,
         timeoutSeconds: timeoutSeconds
     )
-    guard let status else {
-        stderrPrint("ERROR: timed out after \(String(format: "%.1f", timeoutSeconds))s waiting for MixedInputEngine confirmation (requestID=\(requestID)).")
-        stderrPrint("HINT: Ensure the running MixedInputEngine.xpc supports synchronous replies (run `bash scripts/hot_update_engine.sh` once to update the XPC binary).")
+    guard let response, response.ok, let status = response.status else {
+        let reason = response?.error ?? "connection refused, unauthorized peer, or timed out"
+        stderrPrint("ERROR: control-plane request '\(operation.rawValue)' failed after up to \(String(format: "%.1f", timeoutSeconds))s (\(reason)).")
+        stderrPrint("HINT: Ensure MixedInputEngine.xpc is running with the authenticated control socket and mixed-engine-control is signed with a matching identity (run `bash scripts/hot_update_engine.sh`).")
         return 2
     }
 
@@ -146,20 +142,18 @@ private func runNotificationCommand(
 }
 
 private func runReloadCommand(args: [String]) -> Int32 {
-    runNotificationCommand(
+    runControlCommand(
         args: args,
-        requestNotificationName: MixedInputEngineXPC.reloadNotificationName,
-        resultNotificationName: MixedInputEngineXPC.reloadResultNotificationName,
+        operation: .reloadEngine,
         defaultRequireEngine: "neural",
         allowProbeFlag: false
     )
 }
 
 private func runStatusCommand(args: [String]) -> Int32 {
-    runNotificationCommand(
+    runControlCommand(
         args: args,
-        requestNotificationName: MixedInputEngineXPC.statusNotificationName,
-        resultNotificationName: MixedInputEngineXPC.statusResultNotificationName,
+        operation: .status,
         defaultRequireEngine: nil,
         allowProbeFlag: true
     )
