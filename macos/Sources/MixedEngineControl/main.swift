@@ -3,7 +3,7 @@ import MixedCore
 import os
 
 private func stderrPrint(_ message: String) {
-    FileHandle.standardError.write(Data((message + "\n").utf8))
+    try? FileHandle.standardError.write(contentsOf: Data((message + "\n").utf8))
 }
 
 private func printUsage() {

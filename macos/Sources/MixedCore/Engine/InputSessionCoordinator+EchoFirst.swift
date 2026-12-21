@@ -8,53 +8,24 @@ extension InputSessionHost {
     // MARK: - Echo-First Fast Allowlist & Async Decode Helpers
 
     func classifyFastAllowlist(event: ShellKeyEvent, state: SessionState) -> FastAllowlistAction? {
-        let hasShift = event.modifiers.contains(.shift)
-        let hasControl = event.modifiers.contains(.control)
-        let hasOption = event.modifiers.contains(.option)
-        let hasCommand = event.modifiers.contains(.command)
-        let hasCapsLock = event.modifiers.contains(.capsLock)
+        let mods = KeyModifierClassification(event: event, isComposing: state.session.isComposing)
 
-        let allowOptionDigit = state.session.isComposing
-            && hasOption
-            && !hasCommand
-            && !hasControl
-            && !hasShift
-            && CompositionKeyRouter.literalDigit(
-                keyCode: event.keyCode,
-                charactersIgnoringModifiers: event.charactersIgnoringModifiers
-            ) != nil
-        let allowOptionOppositePunct = hasOption
-            && !hasCommand
-            && !hasControl
-            && (state.session.isComposing || !hasCapsLock)
-            && !allowOptionDigit
-            && CompositionKeyRouter.oppositeWidthPunctuation(
-                keyCode: event.keyCode,
-                hasShift: hasShift,
-                charactersIgnoringModifiers: event.charactersIgnoringModifiers
-            ) != nil
-        let hasBlockedMods = hasCommand || hasControl || (hasOption && !allowOptionDigit && !allowOptionOppositePunct)
-
-        if hasBlockedMods {
+        if mods.hasBlockedMods {
             return .passThrough
         }
-        if allowOptionOppositePunct {
+        if mods.allowOptionOppositePunct {
             return nil
         }
-        if hasCapsLock && !state.session.isComposing {
+        if mods.hasCapsLock && !state.session.isComposing {
             return .passThrough
         }
-        if event.keyCode == 51 && !hasShift {
+        if event.keyCode == 51 && !mods.hasShift {
             return state.session.isComposing ? .backspace : .passThrough
         }
         if event.keyCode == 53 {
             return state.session.isComposing ? .clearComposition : .passThrough
         }
-        if allowOptionDigit,
-           let digit = CompositionKeyRouter.literalDigit(
-               keyCode: event.keyCode,
-               charactersIgnoringModifiers: event.charactersIgnoringModifiers
-           ) {
+        if let digit = mods.optionLiteralDigit {
             return .appendRawChar(digit)
         }
         if !Self.specialNonLetterKeyCodes.contains(event.keyCode),
