@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import XCTest
 @testable import MixedCore
@@ -311,6 +312,222 @@ final class MixedCoreTests: XCTestCase {
         wait(for: [replacedExp], timeout: 3.0)
         XCTAssertTrue(lexicon.lookupEnglish(key: "alphatool", limit: 1).isEmpty)
         XCTAssertEqual(lexicon.lookupEnglish(key: "betatool", limit: 1).first?.text, "BetaTool")
+    }
+
+    func testHotwordsFileWatcherShortCircuitsSiblingFileWrites() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mixedinput-hotwords-sibling-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let hotwordsURL = tempDir.appendingPathComponent("hotwords.yaml")
+        let initialYAML = """
+        hotwords:
+          - text: StableTool
+            aliases: ["stabletool"]
+            weight: 220
+        """
+        try initialYAML.write(to: hotwordsURL, atomically: false, encoding: .utf8)
+
+        final class CounterBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func increment() {
+                lock.lock()
+                value += 1
+                lock.unlock()
+            }
+            var count: Int {
+                lock.lock()
+                defer { lock.unlock() }
+                return value
+            }
+        }
+
+        let callbackCount = CounterBox()
+        let watcher = HotwordsFileWatcher(url: hotwordsURL, debounceInterval: 0.03) {
+            callbackCount.increment()
+        }
+        defer { watcher.stop() }
+
+        XCTAssertEqual(watcher.retainedDigestByteCount, 32)
+        let readsBefore = watcher.contentReadCount
+
+        // Simulate high-frequency SQLite WAL / journal / JSONL log writes and atomic renames in shared parent directory.
+        let walURL = tempDir.appendingPathComponent("user.sqlite-wal")
+        let logURL = tempDir.appendingPathComponent("usage_daily.jsonl")
+        let frictionURL = tempDir.appendingPathComponent("friction_log.jsonl")
+        for i in 0..<25 {
+            try "wal-frame-\(i)\n".write(to: walURL, atomically: false, encoding: .utf8)
+            try "{\"event\":\(i)}\n".write(to: logURL, atomically: true, encoding: .utf8)
+            try "{\"friction\":\(i)}\n".write(to: frictionURL, atomically: false, encoding: .utf8)
+            if i % 5 == 0 {
+                Thread.sleep(forTimeInterval: 0.04)
+            }
+        }
+        // Allow multiple debounce windows to settle.
+        Thread.sleep(forTimeInterval: 0.15)
+
+        XCTAssertEqual(watcher.contentReadCount, readsBefore, "Unrelated sibling writes must not read hotwords.yaml")
+        XCTAssertEqual(callbackCount.count, 0, "Unrelated sibling writes must not trigger onChange")
+    }
+
+    func testHotwordsFileWatcherDetectsSameTimestampSameSizeInPlaceOverwrite() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mixedinput-hotwords-sametime-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let hotwordsURL = tempDir.appendingPathComponent("hotwords.yaml")
+        let contentV1 = "hotwords:\n  - text: AAAA\n"
+        let contentV2 = "hotwords:\n  - text: BBBB\n"
+        XCTAssertEqual(contentV1.utf8.count, contentV2.utf8.count)
+        try contentV1.write(to: hotwordsURL, atomically: false, encoding: .utf8)
+
+        var st = stat()
+        XCTAssertEqual(fstatat(AT_FDCWD, hotwordsURL.path, &st, 0), 0)
+        let originalMtime = st.st_mtimespec
+        let originalInode = st.st_ino
+
+        let changedExp = expectation(description: "Watcher detects same-timestamp same-size in-place overwrite")
+        final class FulfillOnce: @unchecked Sendable {
+            private let lock = NSLock()
+            private var done = false
+            func run(_ body: () -> Void) {
+                lock.lock()
+                let shouldRun = !done
+                done = true
+                lock.unlock()
+                if shouldRun { body() }
+            }
+        }
+        let once = FulfillOnce()
+        let watcher = HotwordsFileWatcher(url: hotwordsURL, debounceInterval: 0.04) {
+            once.run { changedExp.fulfill() }
+        }
+        defer { watcher.stop() }
+
+        let readsBefore = watcher.contentReadCount
+
+        // Overwrite in-place preserving inode, byte length, and exact mtime.
+        let handle = try FileHandle(forWritingTo: hotwordsURL)
+        try handle.seek(toOffset: 0)
+        try handle.write(contentsOf: Data(contentV2.utf8))
+        try handle.close()
+
+        var times = [originalMtime, originalMtime]
+        XCTAssertEqual(utimensat(AT_FDCWD, hotwordsURL.path, &times, 0), 0)
+
+        var stAfter = stat()
+        XCTAssertEqual(fstatat(AT_FDCWD, hotwordsURL.path, &stAfter, 0), 0)
+        XCTAssertEqual(stAfter.st_ino, originalInode)
+        XCTAssertEqual(stAfter.st_size, st.st_size)
+        XCTAssertEqual(stAfter.st_mtimespec.tv_sec, originalMtime.tv_sec)
+        XCTAssertEqual(stAfter.st_mtimespec.tv_nsec, originalMtime.tv_nsec)
+
+        wait(for: [changedExp], timeout: 3.0)
+        XCTAssertGreaterThan(watcher.contentReadCount, readsBefore)
+        XCTAssertEqual(watcher.retainedDigestByteCount, 32)
+    }
+
+    func testHotwordsFileWatcherDetectsDeleteRecreateAndBoundsDigestMemory() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mixedinput-hotwords-lifecycle-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let hotwordsURL = tempDir.appendingPathComponent("hotwords.yaml")
+        // Write a ~512 KiB file to verify retained digest stays fixed at 32 bytes.
+        let largePayload = String(repeating: "# hotword padding line\n", count: 23_000)
+        try largePayload.write(to: hotwordsURL, atomically: false, encoding: .utf8)
+
+        let deletedExp = expectation(description: "Watcher detects file deletion")
+        let recreatedExp = expectation(description: "Watcher detects file recreation")
+        let oversizedExp = expectation(description: "Watcher detects oversized file (>1 MiB) via metadata")
+
+        final class LifecycleStage: @unchecked Sendable {
+            private let lock = NSLock()
+            private var stage = 0
+            func advanceIf(expected: Int, next: Int) -> Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                guard stage == expected else { return false }
+                stage = next
+                return true
+            }
+        }
+        let stage = LifecycleStage()
+
+        let watcher = HotwordsFileWatcher(url: hotwordsURL, debounceInterval: 0.04) {
+            let exists = FileManager.default.fileExists(atPath: hotwordsURL.path)
+            if !exists, stage.advanceIf(expected: 0, next: 1) {
+                deletedExp.fulfill()
+            } else if exists {
+                let size = ((try? FileManager.default.attributesOfItem(atPath: hotwordsURL.path)[.size]) as? NSNumber)?.uint64Value ?? 0
+                if size < 1_048_576, stage.advanceIf(expected: 1, next: 2) {
+                    recreatedExp.fulfill()
+                } else if size > 1_048_576, stage.advanceIf(expected: 2, next: 3) {
+                    oversizedExp.fulfill()
+                }
+            }
+        }
+        defer { watcher.stop() }
+
+        XCTAssertEqual(watcher.retainedDigestByteCount, 32)
+
+        // 1. Delete file
+        try FileManager.default.removeItem(at: hotwordsURL)
+        wait(for: [deletedExp], timeout: 3.0)
+        XCTAssertNil(watcher.retainedDigestByteCount)
+
+        // 2. Recreate file
+        try "hotwords:\n  - text: RebornTool\n".write(to: hotwordsURL, atomically: false, encoding: .utf8)
+        wait(for: [recreatedExp], timeout: 3.0)
+        XCTAssertEqual(watcher.retainedDigestByteCount, 32)
+
+        // 3. Oversized file (> 1 MiB): digest remains nil, metadata change still triggers callback
+        let oversizedData = Data(repeating: UInt8(ascii: "a"), count: 1_048_577)
+        try oversizedData.write(to: hotwordsURL, options: .atomic)
+        wait(for: [oversizedExp], timeout: 3.0)
+        XCTAssertNil(watcher.retainedDigestByteCount)
+    }
+
+    func testHotwordsFileWatcherConcurrentDirectoryEventsAndStopSafety() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mixedinput-hotwords-concurrent-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let hotwordsURL = tempDir.appendingPathComponent("hotwords.yaml")
+        try "hotwords: []\n".write(to: hotwordsURL, atomically: false, encoding: .utf8)
+
+        for iteration in 0..<8 {
+            let watcher = HotwordsFileWatcher(url: hotwordsURL, debounceInterval: 0.01) {}
+            let group = DispatchGroup()
+            let workerQueue = DispatchQueue.global(qos: .userInitiated)
+
+            for worker in 0..<4 {
+                group.enter()
+                workerQueue.async {
+                    defer { group.leave() }
+                    let siblingURL = tempDir.appendingPathComponent("sibling-\(iteration)-\(worker).tmp")
+                    for step in 0..<10 {
+                        try? "payload-\(step)".write(to: siblingURL, atomically: false, encoding: .utf8)
+                    }
+                    try? FileManager.default.removeItem(at: siblingURL)
+                }
+            }
+
+            group.enter()
+            workerQueue.asyncAfter(deadline: .now() + 0.005) {
+                watcher.stop()
+                // Calling stop() multiple times must be idempotent and safe.
+                watcher.stop()
+                group.leave()
+            }
+
+            XCTAssertEqual(group.wait(timeout: .now() + 5.0), .success)
+        }
     }
 
     func testPhoneticGuardBlocksTypoContaminationInUserPhrases() {
