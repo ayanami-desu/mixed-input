@@ -113,7 +113,9 @@ extension InputSessionHost {
             sequence: sequence,
             engineTimings: timings
         )
+        let deferredLearning = builder.deferredLearningActions
         lock.unlock()
+        dispatchDeferredLearningActions(deferredLearning)
         InteractionSignposts.end("EngineHandleKeyEvent", spState, detail: signpostDetail)
         return resp
     }
@@ -469,7 +471,8 @@ extension InputSessionHost {
             state.pendingDecodeJob = nil
             let (decodeCode, ctx) = buildDecodeInputsLocked(state: &state, fallbackContext: fallbackContext)
 
-            if let eng = lastKnownEngine,
+            if builder.deferredLearningActions.isEmpty,
+               let eng = lastKnownEngine,
                let cacheKey = makePrefixCacheKey(engine: eng, decodeCode: decodeCode, context: ctx),
                let cached = state.prefixDecodeCache[cacheKey] {
                 let decSp = isCommand ? nil : InteractionSignposts.begin("EngineDecode", generation: state.generation, sequence: sequence)
@@ -488,8 +491,14 @@ extension InputSessionHost {
             }
 
             var capturedEpoch = engineEpoch
+            let preDecodeLearning = builder.deferredLearningActions
+            builder.deferredLearningActions.removeAll()
             saveSessionLocked(state, id: sessionID)
             lock.unlock()
+
+            if !preDecodeLearning.isEmpty {
+                flushDeferredLearningActionsSync(preDecodeLearning)
+            }
 
             var decodeNs: UInt64 = 0
             var engine: (any InputEngine)? = nil
@@ -621,7 +630,9 @@ extension InputSessionHost {
         if isCommand {
             saveSessionLocked(state, id: sessionID)
             let resp = makeResponse(from: builder, state: state, generation: generation, sequence: sequence)
+            let deferredLearning = builder.deferredLearningActions
             lock.unlock()
+            dispatchDeferredLearningActions(deferredLearning)
             InteractionSignposts.end("EngineHandleCommand", spState, detail: "ok")
             return resp
         }
@@ -647,39 +658,6 @@ extension InputSessionHost {
             collectTimings: false, state: &state, builder: &builder,
             spState: spState, tStart: 0, tLocked: 0, isCommand: true
         )
-    }
-
-    func applyBarrierTimeoutFallbackLocked(
-        state: inout SessionState,
-        timedOutJob: DecodeJob,
-        fallbackContext: TypingContext?
-    ) {
-        if state.pendingDecodeJob?.id == timedOutJob.id {
-            timedOutJob.markSuperseded()
-            state.pendingDecodeJob = nil
-        }
-        let decodeCode = state.session.activeDecodeCode
-        guard !decodeCode.isEmpty else { return }
-        let currentMatchesCode = !state.normalPanel.candidates.isEmpty && state.normalPanel.decodedRawCode == decodeCode
-        guard !currentMatchesCode else { return }
-
-        let (_, ctx) = buildDecodeInputsLocked(state: &state, fallbackContext: fallbackContext)
-        // Only run pure-CPU fallback (never ANE or slow mock engine) on barrier timeout.
-        if let neural = lastKnownEngine as? NeuralEngine {
-            let fallbackCands = neural.fallback.decode(
-                rawCode: decodeCode,
-                context: ctx,
-                limit: 210,
-                includePrefixes: true
-            )
-            if !fallbackCands.isEmpty {
-                state.normalPanel.set(fallbackCands, decodedRawCode: decodeCode, isFallbackOnly: true)
-                state.hasUnpresentedPanelUpdate = true
-                return
-            }
-        }
-        state.normalPanel.set(Self.fallbackCandidates(rawCode: decodeCode), decodedRawCode: decodeCode, isFallbackOnly: true)
-        state.hasUnpresentedPanelUpdate = true
     }
 
     // MARK: - Per-Bucket Adaptive Sync-Wait Budget
@@ -881,7 +859,7 @@ extension InputSessionHost {
             state.pendingEnglishAutoSpace = false
         }
         if effect.triggersBackspaceUndo {
-            handlePostCommitBackspaceUndoLocked(state: &state)
+            handlePostCommitBackspaceUndoLocked(state: &state, builder: &builder)
             handlePostCommitBackspaceTelemetryLocked(state: &state)
         } else {
             state.lastLearnedCommit = nil
@@ -920,7 +898,8 @@ extension InputSessionHost {
                 fallbackContext: fallbackContext,
                 builder: &builder,
                 fullSpanOverride: fullSpanOverride,
-                sequence: sequence
+                sequence: sequence,
+                shouldPrewarm: false
             )
             postCommitContext = baseCtx.appendingPrecedingText(committedOutput)
         }
@@ -935,7 +914,9 @@ extension InputSessionHost {
         )
         builder.commits.append(CommitTextAction(text: punct))
         builder.contextBufferCommands.append(.append(punct))
-        engineProvider()?.prewarmContext(postCommitContext.appendingPrecedingText(punct).precedingText)
+        builder.deferredLearningActions.append(
+            .prewarmContext(precedingText: postCommitContext.appendingPrecedingText(punct).precedingText)
+        )
         builder.consumed = true
     }
 

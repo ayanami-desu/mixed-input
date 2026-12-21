@@ -201,7 +201,8 @@ extension InputSessionHost {
         fallbackContext: TypingContext?,
         builder: inout ResponseBuilder,
         fullSpanOverride: [Candidate]? = nil,
-        sequence: UInt64 = 0
+        sequence: UInt64 = 0,
+        shouldPrewarm: Bool = true
     ) -> String {
         let isViewingPrefixOnly = state.session.activeDecodeCode.count < state.session.remainingRawCode.count
         let panelMatchesRemaining = !isViewingPrefixOnly && state.normalPanel.decodedRawCode == state.session.remainingRawCode
@@ -263,6 +264,7 @@ extension InputSessionHost {
             finalStepText: stepText,
             selectedRank1Based: selectedRank1Based,
             isFallbackOnly: isFallbackPanel,
+            shouldPrewarm: shouldPrewarm,
             builder: &builder
         )
         state.latestDecodeSequence = sequence
@@ -282,6 +284,7 @@ extension InputSessionHost {
         finalStepText: String = "",
         selectedRank1Based: Int? = nil,
         isFallbackOnly: Bool = false,
+        shouldPrewarm: Bool = true,
         builder: inout ResponseBuilder
     ) -> String {
         let ctx = state.sessionBaseContext ?? fallbackContext ?? TypingContext()
@@ -294,7 +297,11 @@ extension InputSessionHost {
         builder.commits.append(CommitTextAction(text: finalOutput))
         builder.contextBufferCommands.append(.append(finalOutput))
         onCommittedWorkspaceText(finalOutput)
-        engineProvider()?.prewarmContext(ctx.appendingPrecedingText(finalOutput).precedingText)
+        if shouldPrewarm {
+            builder.deferredLearningActions.append(
+                .prewarmContext(precedingText: ctx.appendingPrecedingText(finalOutput).precedingText)
+            )
+        }
 
         let nowTs = nowProvider()
         if let selectedRank1Based, !result.text.isEmpty {
@@ -314,9 +321,6 @@ extension InputSessionHost {
         if recordLearning && !result.learnedSelections.isEmpty {
             var feedbackRecords: [FeedbackRecord] = []
             feedbackRecords.reserveCapacity(result.learnedSelections.count)
-            var feedbackBatch: [SelectionFeedbackItem] = []
-            feedbackBatch.reserveCapacity(result.learnedSelections.count)
-            let engine = engineProvider()
 
             for (idx, learned) in result.learnedSelections.enumerated() {
                 let key = feedbackKey(rawCode: learned.rawCode, text: learned.text)
@@ -328,20 +332,18 @@ extension InputSessionHost {
                    canApplyFinalStepSkipped {
                     skipped = finalStepSkipped
                 }
-                feedbackBatch.append(
-                    SelectionFeedbackItem(
-                        rawCode: learned.rawCode,
-                        chosenText: learned.text,
-                        skippedTopTexts: skipped,
-                        precedingText: ctx.precedingText,
-                        appPrior: ctx.appPrior
-                    )
-                )
                 feedbackRecords.append(
                     FeedbackRecord(rawCode: learned.rawCode, chosenText: learned.text, skippedTopTexts: skipped)
                 )
             }
-            engine?.recordSelectionsWithFeedback(feedbackBatch)
+
+            builder.deferredLearningActions.append(
+                .recordSelections(
+                    records: feedbackRecords,
+                    precedingText: ctx.precedingText,
+                    appPrior: ctx.appPrior
+                )
+            )
 
             state.lastLearnedCommit = LearnedCommitState(
                 records: feedbackRecords,
@@ -395,7 +397,10 @@ extension InputSessionHost {
         return finalOutput
     }
 
-    func handlePostCommitBackspaceUndoLocked(state: inout SessionState) {
+    func handlePostCommitBackspaceUndoLocked(
+        state: inout SessionState,
+        builder: inout ResponseBuilder
+    ) {
         guard var pending = state.lastLearnedCommit else { return }
         let now = nowProvider()
         guard now - pending.timestamp <= 4.0 else {
@@ -404,17 +409,13 @@ extension InputSessionHost {
         }
         pending.deletedChars += 1
         if pending.deletedChars >= pending.committedLength {
-            let engine = engineProvider()
-            let revertBatch = pending.records.map { record in
-                SelectionFeedbackItem(
-                    rawCode: record.rawCode,
-                    chosenText: record.chosenText,
-                    skippedTopTexts: record.skippedTopTexts,
+            builder.deferredLearningActions.append(
+                .revertSelections(
+                    records: pending.records,
                     precedingText: pending.precedingText,
                     appPrior: pending.appPrior
                 )
-            }
-            engine?.revertSelectionsWithFeedback(revertBatch)
+            )
             if let first = pending.records.first {
                 state.recentUndoneCommit = (rawCode: first.rawCode, text: first.chosenText, timestamp: now)
             }
@@ -439,7 +440,8 @@ extension InputSessionHost {
 
     func forgetHighlightedCandidateLocked(
         state: inout SessionState,
-        fallbackContext: TypingContext?
+        fallbackContext: TypingContext?,
+        builder: inout ResponseBuilder
     ) -> Bool {
         guard state.session.isComposing, let chosen = state.normalPanel.activeCandidate else { return false }
         // Emoji suggestions are never persisted to UserMemory or its forgotten table.
@@ -459,7 +461,13 @@ extension InputSessionHost {
                 chosenRank: state.normalPanel.selectedIndex
             )
         }
-        (engineProvider() ?? lastKnownEngine)?.forgetSelection(rawCode: rawSlice, selectedText: chosen.text)
+        builder.deferredLearningActions.append(
+            .forgetSelection(
+                rawCode: rawSlice,
+                selectedText: chosen.text,
+                fallbackEngine: lastKnownEngine
+            )
+        )
         state.prefixDecodeCache.removeAll(keepingCapacity: true)
         return true
     }

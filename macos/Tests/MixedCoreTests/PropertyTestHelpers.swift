@@ -345,6 +345,7 @@ final class StubInputEngine: InputEngine, @unchecked Sendable {
     private var _recordedFeedbacks: [FeedbackCall] = []
     private var _revertedFeedbacks: [FeedbackCall] = []
     private var _forgotten: [(String, String)] = []
+    private var _prewarmedContexts: [String] = []
 
     init(
         identity: UInt? = nil,
@@ -369,6 +370,7 @@ final class StubInputEngine: InputEngine, @unchecked Sendable {
     var recordedFeedbacks: [FeedbackCall] { lock.withLock { _recordedFeedbacks } }
     var revertedFeedbacks: [FeedbackCall] { lock.withLock { _revertedFeedbacks } }
     var forgotten: [(String, String)] { lock.withLock { _forgotten } }
+    var prewarmedContexts: [String] { lock.withLock { _prewarmedContexts } }
 
     func setDelay(ms: Int, for bucket: InputSessionHost.DecodeLengthBucket) {
         lock.withLock { delayByBucket[bucket] = ms }
@@ -434,6 +436,10 @@ final class StubInputEngine: InputEngine, @unchecked Sendable {
 
     func forgetSelection(rawCode: String, selectedText: String) {
         lock.withLock { _forgotten.append((rawCode, selectedText)) }
+    }
+
+    func prewarmContext(_ precedingText: String) {
+        lock.withLock { _prewarmedContexts.append(precedingText) }
     }
 }
 

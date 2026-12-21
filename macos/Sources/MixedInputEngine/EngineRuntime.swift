@@ -422,12 +422,16 @@ final class EngineRuntime: @unchecked Sendable {
         sessionHost.invalidateCache()
     }
 
+    func currentEngineSnapshot() -> (any InputEngine)? {
+        stateLock.withLock { activeEngine }
+    }
+
     private func waitUntilReady(timeout: TimeInterval = 4.0) -> (any InputEngine)? {
-        if let eng = stateLock.withLock({ activeEngine }) {
+        if let eng = currentEngineSnapshot() {
             return eng
         }
         _ = bootstrapGroup.wait(timeout: .now() + timeout)
-        return stateLock.withLock { activeEngine }
+        return currentEngineSnapshot()
     }
 
     // MARK: - Public Service API
@@ -550,7 +554,7 @@ final class EngineRuntime: @unchecked Sendable {
             let newTokens = currentTokens.subtracting(self.lastObservedWorkspaceTokens)
             self.lastObservedWorkspaceTokens = currentTokens
             if !newTokens.isEmpty {
-                self.stateLock.withLock { self.activeEngine }?.observeTopicText(newTokens.joined(separator: " "))
+                self.currentEngineSnapshot()?.observeTopicText(newTokens.joined(separator: " "))
             }
         }
     }
@@ -565,7 +569,7 @@ final class EngineRuntime: @unchecked Sendable {
             self.workspaceSnapshotApplier.apply(snap, to: lex) {
                 self.invalidateFallbackCache()
             }
-            self.stateLock.withLock { self.activeEngine }?.observeTopicText(text)
+            self.currentEngineSnapshot()?.observeTopicText(text)
         }
     }
 }

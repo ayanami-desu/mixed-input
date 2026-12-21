@@ -1,3 +1,4 @@
+import Foundation
 import XCTest
 #if canImport(CoreML)
 import CoreML
@@ -230,4 +231,324 @@ final class RescorerTelemetryTests: XCTestCase {
             XCTAssertGreaterThan(try XCTUnwrap(stats2).generation, try XCTUnwrap(stats1).generation)
         }
     }
+    private final class MockKVSlot: PrefixKVSlot, @unchecked Sendable {
+        let name: String
+        var cachedPrefixIDs: [Int32] = []
+        var isValid: Bool = false
+        var readerCount: Int = 0
+        var writtenPrefix: [Int32] = []
+
+        init(name: String) {
+            self.name = name
+        }
+    }
+
+    func testDoubleBufferedKVSlotCoordinatorNonBlockingDuringSlowBackgroundPrefill() {
+        let bos = MockKVSlot(name: "bos")
+        bos.cachedPrefixIDs = [1]
+        bos.writtenPrefix = [1]
+        bos.isValid = true
+
+        let coordinator = PrefixKVSlotCoordinator(
+            bosSlot: bos,
+            activeSlot: MockKVSlot(name: "slotA"),
+            stagingSlot: MockKVSlot(name: "slotB")
+        )
+
+        // Seed activeSlot with prefix [1, 10, 20].
+        let prefixA: [Int32] = [1, 10, 20]
+        let seeded = coordinator.prewarm(prefixIDs: prefixA) { slot in
+            slot.writtenPrefix = prefixA
+            return true
+        }
+        XCTAssertTrue(seeded)
+
+        // Start a slow background prefill for a different prefix [1, 30, 40] that blocks inside prefillLock for >=150ms.
+        let prefillEntered = DispatchSemaphore(value: 0)
+        let prefillRelease = DispatchSemaphore(value: 0)
+        let prefillDone = DispatchSemaphore(value: 0)
+        let prefixB: [Int32] = [1, 30, 40]
+
+        DispatchQueue.global(qos: .utility).async {
+            let ok = coordinator.prewarm(prefixIDs: prefixB) { slot in
+                prefillEntered.signal()
+                _ = prefillRelease.wait(timeout: .now() + 2.0)
+                Thread.sleep(forTimeInterval: 0.15)
+                slot.writtenPrefix = prefixB
+                return true
+            }
+            XCTAssertTrue(ok)
+            prefillDone.signal()
+        }
+
+        XCTAssertEqual(prefillEntered.wait(timeout: .now() + 1.0), .success)
+
+        // 1. Empty-context bosSlot read must complete immediately with zero prefillLock wait.
+        let tBos0 = DispatchTime.now().uptimeNanoseconds
+        XCTAssertTrue(coordinator.bosSlot.isValid)
+        XCTAssertEqual(coordinator.bosSlot.writtenPrefix, [1])
+        let bosMs = Double(DispatchTime.now().uptimeNanoseconds &- tBos0) / 1_000_000.0
+        XCTAssertLessThan(bosMs, 20.0)
+
+        // 2. Cached activeSlot Zero-ANE read (no prefillLock, no scoreLock) must NOT block on background prefill.
+        let tZero0 = DispatchTime.now().uptimeNanoseconds
+        let pinnedZero = coordinator.acquirePinnedSlot(covering: prefixA) { _ in
+            XCTFail("Cached activeSlot hit must not invoke prefill")
+            return false
+        }
+        XCTAssertNotNil(pinnedZero)
+        XCTAssertEqual(pinnedZero?.writtenPrefix, prefixA)
+        if let pinnedZero { coordinator.unpinSlot(pinnedZero) }
+        let zeroAneMs = Double(DispatchTime.now().uptimeNanoseconds &- tZero0) / 1_000_000.0
+        XCTAssertLessThan(zeroAneMs, 30.0, "Zero-ANE cached-slot scoring must not block on slow background prefill (fails under single coarse lock)")
+
+        // 3. Cached activeSlot kv_score read (acquiring scoreLock) must NOT block on background prefill.
+        let tScore0 = DispatchTime.now().uptimeNanoseconds
+        let pinnedScore = coordinator.acquirePinnedSlot(covering: prefixA) { _ in
+            XCTFail("Cached activeSlot hit must not invoke prefill")
+            return false
+        }
+        XCTAssertNotNil(pinnedScore)
+        coordinator.scoreLock.withLock {
+            XCTAssertEqual(pinnedScore?.writtenPrefix, prefixA)
+        }
+        if let pinnedScore { coordinator.unpinSlot(pinnedScore) }
+        let scoreMs = Double(DispatchTime.now().uptimeNanoseconds &- tScore0) / 1_000_000.0
+        XCTAssertLessThan(scoreMs, 30.0, "Cached-slot kv_score must not block on slow background prefill (fails under single coarse lock)")
+
+        prefillRelease.signal()
+        XCTAssertEqual(prefillDone.wait(timeout: .now() + 2.0), .success)
+
+        // After background prefill publishes, activeSlot now covers prefixB.
+        let pinnedB = coordinator.acquirePinnedSlot(covering: prefixB) { _ in
+            XCTFail("Published prefixB must hit activeSlot without re-prefilling")
+            return false
+        }
+        XCTAssertEqual(pinnedB?.writtenPrefix, prefixB)
+        if let pinnedB { coordinator.unpinSlot(pinnedB) }
+    }
+
+    func testDoubleBufferedKVSlotCoordinatorWaitsForPinnedReaderBeforeOverwrite() {
+        let bos = MockKVSlot(name: "bos")
+        bos.isValid = true
+        let coordinator = PrefixKVSlotCoordinator(
+            bosSlot: bos,
+            activeSlot: MockKVSlot(name: "slotA"),
+            stagingSlot: MockKVSlot(name: "slotB")
+        )
+
+        let prefixA: [Int32] = [1, 10]
+        let prefixB: [Int32] = [1, 20]
+        let prefixC: [Int32] = [1, 30]
+        XCTAssertTrue(coordinator.prewarm(prefixIDs: prefixA) { $0.writtenPrefix = prefixA; return true })
+
+        // Pin activeSlot (holds prefixA).
+        let pinnedA = coordinator.acquirePinnedSlot(covering: prefixA) { _ in false }
+        XCTAssertNotNil(pinnedA)
+
+        // First prewarm writes into stagingSlot (unpinned) and swaps activeSlot -> prefixB, stagingSlot -> pinnedA.
+        XCTAssertTrue(coordinator.prewarm(prefixIDs: prefixB) { $0.writtenPrefix = prefixB; return true })
+
+        // Second prewarm wants to write into stagingSlot (which is still pinnedA!). It MUST wait until unpinSlot(pinnedA).
+        let secondPrefillStartedWrite = DispatchSemaphore(value: 0)
+        let secondPrefillFinished = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let ok = coordinator.prewarm(prefixIDs: prefixC) { slot in
+                secondPrefillStartedWrite.signal()
+                slot.writtenPrefix = prefixC
+                return true
+            }
+            XCTAssertTrue(ok)
+            secondPrefillFinished.signal()
+        }
+
+        // While pinnedA is still held, the second writer must NOT enter runPrefill.
+        XCTAssertEqual(
+            secondPrefillStartedWrite.wait(timeout: .now() + 0.08),
+            .timedOut,
+            "Writer must never overwrite a slot while a foreground reader still holds a pin"
+        )
+        XCTAssertEqual(pinnedA?.writtenPrefix, prefixA)
+
+        // Unpin pinnedA -> writer unblocks and completes safely.
+        if let pinnedA { coordinator.unpinSlot(pinnedA) }
+        XCTAssertEqual(secondPrefillStartedWrite.wait(timeout: .now() + 1.0), .success)
+        XCTAssertEqual(secondPrefillFinished.wait(timeout: .now() + 1.0), .success)
+    }
+
+    func testDoubleBufferedKVSlotCoordinatorDeduplicatesInFlightSamePrefixPrefill() {
+        let bos = MockKVSlot(name: "bos")
+        bos.isValid = true
+        let coordinator = PrefixKVSlotCoordinator(
+            bosSlot: bos,
+            activeSlot: MockKVSlot(name: "slotA"),
+            stagingSlot: MockKVSlot(name: "slotB")
+        )
+
+        final class Counter: @unchecked Sendable {
+            let lock = NSLock()
+            var count = 0
+            func inc() { lock.withLock { count += 1 } }
+            var value: Int { lock.withLock { count } }
+        }
+        let prefillCount = Counter()
+        let prefillEntered = DispatchSemaphore(value: 0)
+        let prefillRelease = DispatchSemaphore(value: 0)
+        let targetPrefix: [Int32] = [1, 42, 43, 44]
+
+        // Background prewarm starts prefilling targetPrefix.
+        let bgDone = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let ok = coordinator.prewarm(prefixIDs: targetPrefix) { slot in
+                prefillCount.inc()
+                prefillEntered.signal()
+                _ = prefillRelease.wait(timeout: .now() + 2.0)
+                slot.writtenPrefix = targetPrefix
+                return true
+            }
+            XCTAssertTrue(ok)
+            bgDone.signal()
+        }
+
+        XCTAssertEqual(prefillEntered.wait(timeout: .now() + 1.0), .success)
+
+        // Foreground requests the exact same prefix (or a shorter covered prefix) while background prefill is in-flight.
+        let fgDone = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInteractive).async {
+            let slot = coordinator.acquirePinnedSlot(covering: [1, 42, 43]) { _ in
+                prefillCount.inc()
+                return true
+            }
+            XCTAssertNotNil(slot)
+            XCTAssertEqual(slot?.writtenPrefix, targetPrefix)
+            if let slot { coordinator.unpinSlot(slot) }
+            fgDone.signal()
+        }
+
+        // Give foreground a moment to enter the in-flight wait, then release background prefill.
+        Thread.sleep(forTimeInterval: 0.02)
+        prefillRelease.signal()
+
+        XCTAssertEqual(bgDone.wait(timeout: .now() + 2.0), .success)
+        XCTAssertEqual(fgDone.wait(timeout: .now() + 2.0), .success)
+        XCTAssertEqual(prefillCount.value, 1, "Foreground must reuse in-flight same-prefix prefill instead of running a duplicate kv_prefill")
+    }
+
+    func testDoubleBufferedKVSlotCoordinatorConcurrentStressTSanClean() {
+        let bos = MockKVSlot(name: "bos")
+        bos.cachedPrefixIDs = [1]
+        bos.writtenPrefix = [1]
+        bos.isValid = true
+        let coordinator = PrefixKVSlotCoordinator(
+            bosSlot: bos,
+            activeSlot: MockKVSlot(name: "slotA"),
+            stagingSlot: MockKVSlot(name: "slotB")
+        )
+
+        let prefixes: [[Int32]] = [
+            [1, 10, 11],
+            [1, 20, 21, 22],
+            [1, 30, 31],
+            [1, 40, 41, 42, 43],
+        ]
+
+        let group = DispatchGroup()
+        // 2 background prewarm threads + 4 foreground reader threads.
+        for worker in 0..<2 {
+            group.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                defer { group.leave() }
+                for iter in 0..<40 {
+                    let p = prefixes[(iter + worker) % prefixes.count]
+                    _ = coordinator.prewarm(prefixIDs: p) { slot in
+                        // Simulate non-trivial prefill work without holding slotStateLock.
+                        slot.writtenPrefix = p
+                        return true
+                    }
+                }
+            }
+        }
+
+        for reader in 0..<4 {
+            group.enter()
+            DispatchQueue.global(qos: .userInteractive).async {
+                defer { group.leave() }
+                for iter in 0..<60 {
+                    if iter % 5 == 0 {
+                        // Empty-context bosSlot fast path.
+                        XCTAssertTrue(coordinator.bosSlot.isValid)
+                        XCTAssertEqual(coordinator.bosSlot.writtenPrefix, [1])
+                        continue
+                    }
+                    let p = prefixes[(iter + reader) % prefixes.count]
+                    guard let slot = coordinator.acquirePinnedSlot(covering: p, runPrefill: { target in
+                        target.writtenPrefix = p
+                        return true
+                    }) else {
+                        XCTFail("acquirePinnedSlot returned nil")
+                        return
+                    }
+                    defer { coordinator.unpinSlot(slot) }
+                    // Verify slot contents remain intact and cover `p` throughout Zero-ANE and kv_score reads.
+                    XCTAssertTrue(PrefixKVSlotCoordinator<MockKVSlot>.prefix(slot.writtenPrefix, covers: p))
+                    if iter % 2 == 0 {
+                        coordinator.scoreLock.withLock {
+                            XCTAssertTrue(PrefixKVSlotCoordinator<MockKVSlot>.prefix(slot.writtenPrefix, covers: p))
+                        }
+                    }
+                }
+            }
+        }
+
+        XCTAssertEqual(group.wait(timeout: .now() + 10.0), .success)
+    }
+
+    #if canImport(CoreML)
+    func testLiveNeuralRescorerConcurrentPrewarmAndScoringNumericalEquivalence() throws {
+        guard let rescorer = LiveNeuralTestFixtures.shared.rescorer else {
+            throw XCTSkip("Live production neural rescorer not installed")
+        }
+
+        let ctxA = "我刚才在测试系统"
+        let ctxB = "请把明天的会议纪要整理发给大家"
+        let cands = ["的", "了"]
+        let multiCands = ["memory cache 没释放", "memory cache 美食坊"]
+
+        // 1. Capture deterministic baseline scores for empty context and ctxA.
+        let baselineEmpty = try XCTUnwrap(rescorer.scoreCandidates(context: "", candidates: cands))
+        let baselineCtxA = try XCTUnwrap(rescorer.scoreCandidates(context: ctxA, candidates: multiCands))
+
+        // 2. Inject a 120ms prefill delay while background prewarms ctxB into stagingSlot.
+        let prefillEntered = DispatchSemaphore(value: 0)
+        let prefillDone = DispatchSemaphore(value: 0)
+        rescorer.testPrefillDelayHook = {
+            prefillEntered.signal()
+            Thread.sleep(forTimeInterval: 0.12)
+        }
+        defer { rescorer.testPrefillDelayHook = nil }
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            rescorer.prewarmContext(ctxB)
+            prefillDone.signal()
+        }
+
+        XCTAssertEqual(prefillEntered.wait(timeout: .now() + 2.0), .success)
+
+        // Foreground bosSlot (empty context) and cached ctxA must NOT block for 120ms and must match baseline scores.
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        let concurrentEmpty = try XCTUnwrap(rescorer.scoreCandidates(context: "", candidates: cands))
+        let concurrentCtxA = try XCTUnwrap(rescorer.scoreCandidates(context: ctxA, candidates: multiCands))
+        let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds &- t0) / 1_000_000.0
+
+        XCTAssertLessThan(elapsedMs, 80.0, "Foreground bosSlot and cached-prefix scoring must not block on 120ms background prewarm")
+        for (lhs, rhs) in zip(baselineEmpty, concurrentEmpty) {
+            XCTAssertEqual(lhs, rhs, accuracy: 1e-6)
+        }
+        for (lhs, rhs) in zip(baselineCtxA, concurrentCtxA) {
+            XCTAssertEqual(lhs, rhs, accuracy: 1e-6)
+        }
+
+        XCTAssertEqual(prefillDone.wait(timeout: .now() + 3.0), .success)
+    }
+    #endif
 }
