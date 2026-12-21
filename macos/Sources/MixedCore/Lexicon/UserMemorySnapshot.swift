@@ -102,7 +102,6 @@ public final class UserMemorySnapshot: @unchecked Sendable {
 
     public let version: UInt64
     public let config: UserMemory.Config
-    public let marginRawCodes: Set<String>
     public let hasUserMargins: Bool
     public let hasActiveTopics: Bool
     public let activeTopicCount: Int
@@ -110,6 +109,18 @@ public final class UserMemorySnapshot: @unchecked Sendable {
     public let hasUserFreqOrPhrases: Bool
     public let userCodeLengthMask: UInt32
     public let marginCodeLengthMask: UInt32
+
+    public var marginRawCodes: Set<String> {
+        guard hasUserMargins else { return [] }
+        var out = Set<String>(minimumCapacity: base.marginsByCode.count + delta.marginsByCode.count)
+        for code in base.marginsByCode.keys where delta.marginsByCode[code] == nil {
+            out.insert(code)
+        }
+        for (code, entry) in delta.marginsByCode {
+            if case .value = entry { out.insert(code) }
+        }
+        return out
+    }
 
     public var isEmpty: Bool {
         !hasUserFreqOrPhrases && !hasUserMargins && !hasForgotten && !hasActiveTopics
@@ -120,22 +131,45 @@ public final class UserMemorySnapshot: @unchecked Sendable {
         hasUserMargins && (marginCodeLengthMask & (1 &<< UInt32(min(max(length, 0), 31)))) != 0
     }
 
-    private let userFreqByCode: [String: [String: UserFreqRecord]]
-    private let userPhrasesByCode: [String: [LexiconEntry]]
-    private let margins: [MarginKey: MarginRecord]
-    private let forgottenTimestamps: [ForgottenKey: Int64]
+    /// O(1) lock-free membership check for whether any margin record exists for `rawCode`.
+    @inline(__always)
+    public func hasMargin(forRawCode rawCode: String) -> Bool {
+        guard hasUserMargins else { return false }
+        let key = rawCode.lowercased()
+        switch delta.marginsByCode[key] {
+        case .value: return true
+        case .tombstone: return false
+        case nil: return base.marginsByCode[key] != nil
+        }
+    }
+
+    internal let base: UserMemoryBaseLayer
+    internal let delta: UserMemoryDeltaLayer
     private let topicIndex: [String: [TopicHit]]
     private let phoneticValidator: UserMemory.PhoneticValidator
     private let nowProvider: @Sendable () -> Date
 
+    internal static func buildUserPhraseCodesByPrefix(from userPhrasesByCode: [String: [LexiconEntry]]) -> [String: [String]] {
+        guard !userPhrasesByCode.isEmpty else { return [:] }
+        var index: [String: [String]] = [:]
+        index.reserveCapacity(userPhrasesByCode.count)
+        for (code, entries) in userPhrasesByCode where !entries.isEmpty && code.count >= 2 {
+            let prefix = String(code.dropLast())
+            index[prefix, default: []].append(code)
+        }
+        return index
+    }
+
     internal init(
         version: UInt64,
         config: UserMemory.Config,
-        userFreqByCode: [String: [String: UserFreqRecord]],
-        userPhrasesByCode: [String: [LexiconEntry]],
-        margins: [MarginKey: MarginRecord],
-        marginRawCodes: Set<String>,
-        forgottenTimestamps: [ForgottenKey: Int64],
+        base: UserMemoryBaseLayer,
+        delta: UserMemoryDeltaLayer,
+        hasUserMargins: Bool,
+        hasForgotten: Bool,
+        hasUserFreqOrPhrases: Bool,
+        userCodeLengthMask: UInt32,
+        marginCodeLengthMask: UInt32,
         topicIndex: [String: [TopicHit]],
         activeTopicCount: Int,
         phoneticValidator: UserMemory.PhoneticValidator,
@@ -143,22 +177,13 @@ public final class UserMemorySnapshot: @unchecked Sendable {
     ) {
         self.version = version
         self.config = config
-        self.userFreqByCode = userFreqByCode
-        self.userPhrasesByCode = userPhrasesByCode
-        self.margins = margins
-        self.marginRawCodes = marginRawCodes
-        self.hasUserMargins = !margins.isEmpty
-        self.forgottenTimestamps = forgottenTimestamps
-        self.hasForgotten = !forgottenTimestamps.isEmpty
-        self.hasUserFreqOrPhrases = !userFreqByCode.isEmpty || !userPhrasesByCode.isEmpty
-        var uMask: UInt32 = 0
-        for code in userFreqByCode.keys { uMask |= (1 &<< UInt32(min(code.utf8.count, 31))) }
-        for code in userPhrasesByCode.keys { uMask |= (1 &<< UInt32(min(code.utf8.count, 31))) }
-        for k in forgottenTimestamps.keys { uMask |= (1 &<< UInt32(min(k.rawCode.utf8.count, 31))) }
-        self.userCodeLengthMask = uMask
-        var mMask: UInt32 = 0
-        for code in marginRawCodes { mMask |= (1 &<< UInt32(min(code.utf8.count, 31))) }
-        self.marginCodeLengthMask = mMask
+        self.base = base
+        self.delta = delta
+        self.hasUserMargins = hasUserMargins
+        self.hasForgotten = hasForgotten
+        self.hasUserFreqOrPhrases = hasUserFreqOrPhrases
+        self.userCodeLengthMask = userCodeLengthMask
+        self.marginCodeLengthMask = marginCodeLengthMask
         self.topicIndex = topicIndex
         self.activeTopicCount = activeTopicCount
         self.hasActiveTopics = activeTopicCount > 0 && !topicIndex.isEmpty
@@ -168,31 +193,82 @@ public final class UserMemorySnapshot: @unchecked Sendable {
 
     // MARK: Fast O(1) Lookup APIs (Zero Locks)
 
+    @inline(__always)
+    private func resolvedFreqMap(forNormalizedCode key: String) -> [String: UserFreqRecord]? {
+        switch delta.freqByCode[key] {
+        case .value(let map): return map
+        case .tombstone: return nil
+        case nil: return base.userFreqByCode[key]
+        }
+    }
+
+    @inline(__always)
+    private func resolvedPhrases(forNormalizedCode key: String) -> [LexiconEntry]? {
+        switch delta.phrasesByCode[key] {
+        case .value(let list): return list
+        case .tombstone: return nil
+        case nil: return base.userPhrasesByCode[key]
+        }
+    }
+
+    @inline(__always)
+    private func resolvedMargins(forNormalizedCode key: String) -> [MarginKey: MarginRecord]? {
+        switch delta.marginsByCode[key] {
+        case .value(let map): return map
+        case .tombstone: return nil
+        case nil: return base.marginsByCode[key]
+        }
+    }
+
     public func userFreqBoost(rawCode: String, text: String) -> UserFreqRecord? {
-        userFreqByCode[rawCode.lowercased()]?[text]
+        resolvedFreqMap(forNormalizedCode: rawCode.lowercased())?[text]
     }
 
     public func userFreqBoosts(for rawCode: String) -> [String: UserFreqRecord] {
-        userFreqByCode[rawCode.lowercased()] ?? [:]
+        resolvedFreqMap(forNormalizedCode: rawCode.lowercased()) ?? [:]
     }
 
     public func userPhrases(for rawCode: String) -> [LexiconEntry] {
         let key = rawCode.lowercased()
-        guard let phrases = userPhrasesByCode[key], !phrases.isEmpty else { return [] }
-        return forgottenTimestamps.isEmpty ? phrases : phrases.filter { !isForgottenNormalized(rawCode: key, text: $0.text) }
+        guard let phrases = resolvedPhrases(forNormalizedCode: key), !phrases.isEmpty else { return [] }
+        return hasForgotten ? phrases.filter { !isForgottenNormalized(rawCode: key, text: $0.text) } : phrases
     }
 
     public func userPhrases(matchingPrefix spPrefix: String, exactCodeLength: Int) -> [LexiconEntry] {
+        guard hasUserFreqOrPhrases else { return [] }
         let lower = spPrefix.lowercased()
         guard lower.count >= 2, exactCodeLength == lower.count + 1,
               let lastScalar = lower.unicodeScalars.last,
               lastScalar.value >= 97 && lastScalar.value <= 122,
-              let nextScalar = UnicodeScalar(lastScalar.value + 1) else { return [] }
-        let upper = String(lower.dropLast()) + String(nextScalar)
+              (userCodeLengthMask & (1 &<< UInt32(min(exactCodeLength, 31)))) != 0 else { return [] }
+        let baseCodes = base.userPhraseCodesByPrefix[lower]
+        let deltaCodes = delta.phraseCodesByPrefix[lower]
+        guard (baseCodes?.isEmpty == false) || (deltaCodes?.isEmpty == false) else { return [] }
+
         var out: [LexiconEntry] = []
-        for (code, entries) in userPhrasesByCode where code.count == exactCodeLength && code >= lower && code < upper {
-            for entry in entries where !isForgottenNormalized(rawCode: code, text: entry.text) {
-                out.append(entry)
+        out.reserveCapacity((baseCodes?.count ?? 0) + (deltaCodes?.count ?? 0))
+        if let baseCodes {
+            for code in baseCodes where delta.phrasesByCode[code] == nil && code.count == exactCodeLength {
+                guard let entries = base.userPhrasesByCode[code], !entries.isEmpty else { continue }
+                if !hasForgotten {
+                    out.append(contentsOf: entries)
+                } else {
+                    for entry in entries where !isForgottenNormalized(rawCode: code, text: entry.text) {
+                        out.append(entry)
+                    }
+                }
+            }
+        }
+        if let deltaCodes {
+            for code in deltaCodes where code.count == exactCodeLength {
+                guard case .value(let entries) = delta.phrasesByCode[code], !entries.isEmpty else { continue }
+                if !hasForgotten {
+                    out.append(contentsOf: entries)
+                } else {
+                    for entry in entries where !isForgottenNormalized(rawCode: code, text: entry.text) {
+                        out.append(entry)
+                    }
+                }
             }
         }
         return out
@@ -202,7 +278,7 @@ public final class UserMemorySnapshot: @unchecked Sendable {
     /// actively chosen it over any competing English reading (e.g. `key` -> `可以`).
     public func preferredChineseUserSelection(for rawCode: String) -> (text: String, count: Int, lastUsedTs: Int64)? {
         let key = rawCode.lowercased()
-        guard let boosts = userFreqByCode[key], !boosts.isEmpty else { return nil }
+        guard let boosts = resolvedFreqMap(forNormalizedCode: key), !boosts.isEmpty else { return nil }
         var bestCN: (text: String, count: Int, lastUsedTs: Int64)?
         var bestNonCNTs: Int64 = -1
         for (text, rec) in boosts where rec.count > 0 && !isForgottenNormalized(rawCode: key, text: text) {
@@ -241,16 +317,17 @@ public final class UserMemorySnapshot: @unchecked Sendable {
         guard hasUserMargins else { return 0.0 }
         let key = rawCode.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         let target = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty, !target.isEmpty, marginRawCodes.contains(key),
+        guard !key.isEmpty, !target.isEmpty,
+              let codeMargins = resolvedMargins(forNormalizedCode: key),
               !isForgottenNormalized(rawCode: key, text: target) else { return 0.0 }
 
         let appScope = UserMemory.scopeKey(for: appPrior)
         let prevToken = UserMemory.extractPrevToken(from: precedingText)
         let nowTs = (now ?? nowProvider()).timeIntervalSince1970
 
-        let appRec = bigramOnly ? nil : margins[MarginKey(appScope: appScope, prevToken: "", rawCode: key, text: target)]
-        let bigramRec = prevToken.isEmpty ? nil : margins[MarginKey(appScope: appScope, prevToken: prevToken, rawCode: key, text: target)]
-        let globalRec = bigramOnly ? nil : margins[MarginKey(appScope: UserMemory.globalScope, prevToken: "", rawCode: key, text: target)]
+        let appRec = bigramOnly ? nil : codeMargins[MarginKey(appScope: appScope, prevToken: "", rawCode: key, text: target)]
+        let bigramRec = prevToken.isEmpty ? nil : codeMargins[MarginKey(appScope: appScope, prevToken: prevToken, rawCode: key, text: target)]
+        let globalRec = bigramOnly ? nil : codeMargins[MarginKey(appScope: UserMemory.globalScope, prevToken: "", rawCode: key, text: target)]
         if appRec == nil && bigramRec == nil && globalRec == nil { return 0.0 }
 
         var unconditionedBonus = 0.0
@@ -307,11 +384,11 @@ public final class UserMemorySnapshot: @unchecked Sendable {
         if !includeUserChinesePhrases && !isSingleInitialKey && baseEntries.isEmpty { return [] }
 
         let key = rawCode.lowercased()
-        let boosts = userFreqByCode[key] ?? [:]
+        let boosts = resolvedFreqMap(forNormalizedCode: key) ?? [:]
         var results = baseEntries
 
         if includeUserChinesePhrases || isSingleInitialKey {
-            if includeUserChinesePhrases, let phrases = userPhrasesByCode[key], !phrases.isEmpty {
+            if includeUserChinesePhrases, let phrases = resolvedPhrases(forNormalizedCode: key), !phrases.isEmpty {
                 results.append(contentsOf: phrases)
             }
             if !boosts.isEmpty {
@@ -421,7 +498,13 @@ public final class UserMemorySnapshot: @unchecked Sendable {
 
     public func allUserFrequencyEntries() -> [UserMemoryFrequencyEntry] {
         var out: [UserMemoryFrequencyEntry] = []
-        for (code, map) in userFreqByCode {
+        for (code, map) in base.userFreqByCode where delta.freqByCode[code] == nil {
+            for (text, rec) in map {
+                out.append(UserMemoryFrequencyEntry(rawCode: code, text: text, count: rec.count, lastUsedTs: rec.lastUsedTs, category: rec.category))
+            }
+        }
+        for (code, entry) in delta.freqByCode {
+            guard case .value(let map) = entry else { continue }
             for (text, rec) in map {
                 out.append(UserMemoryFrequencyEntry(rawCode: code, text: text, count: rec.count, lastUsedTs: rec.lastUsedTs, category: rec.category))
             }
@@ -429,34 +512,94 @@ public final class UserMemorySnapshot: @unchecked Sendable {
         return out.sorted {
             if $0.lastUsedTs != $1.lastUsedTs { return $0.lastUsedTs > $1.lastUsedTs }
             if $0.count != $1.count { return $0.count > $1.count }
-            return $0.rawCode < $1.rawCode
-        }
-    }
-
-    public func allUserWordRecords() -> [UserWordRecord] {
-        userFreqByCode.flatMap { code, map in
-            map.map { text, rec in
-                UserWordRecord(rawCode: code, text: text, count: rec.count, lastUsedTs: rec.lastUsedTs, category: rec.category.languageCategory)
-            }
-        }
-    }
-
-    public func allMarginEntries() -> [UserMemoryMarginEntry] {
-        margins.map { key, rec in
-            UserMemoryMarginEntry(appScope: key.appScope, prevToken: key.prevToken, rawCode: key.rawCode, text: key.text, margin: rec.margin, count: rec.count, lastUsedTs: rec.lastUsedTs)
-        }.sorted {
-            if $0.lastUsedTs != $1.lastUsedTs { return $0.lastUsedTs > $1.lastUsedTs }
-            if abs($0.margin) != abs($1.margin) { return abs($0.margin) > abs($1.margin) }
             if $0.rawCode != $1.rawCode { return $0.rawCode < $1.rawCode }
-            if $0.appScope != $1.appScope { return $0.appScope < $1.appScope }
             return $0.text < $1.text
         }
     }
 
+    public func allUserWordRecords() -> [UserWordRecord] {
+        var out: [UserWordRecord] = []
+        for (code, map) in base.userFreqByCode where delta.freqByCode[code] == nil {
+            for (text, rec) in map {
+                out.append(UserWordRecord(rawCode: code, text: text, count: rec.count, lastUsedTs: rec.lastUsedTs, category: rec.category.languageCategory))
+            }
+        }
+        for (code, entry) in delta.freqByCode {
+            guard case .value(let map) = entry else { continue }
+            for (text, rec) in map {
+                out.append(UserWordRecord(rawCode: code, text: text, count: rec.count, lastUsedTs: rec.lastUsedTs, category: rec.category.languageCategory))
+            }
+        }
+        return out
+    }
+
+    public func allMarginEntries() -> [UserMemoryMarginEntry] {
+        var out: [UserMemoryMarginEntry] = []
+        for (code, map) in base.marginsByCode where delta.marginsByCode[code] == nil {
+            for (key, rec) in map {
+                out.append(UserMemoryMarginEntry(appScope: key.appScope, prevToken: key.prevToken, rawCode: key.rawCode, text: key.text, margin: rec.margin, count: rec.count, lastUsedTs: rec.lastUsedTs))
+            }
+        }
+        for (_, entry) in delta.marginsByCode {
+            guard case .value(let map) = entry else { continue }
+            for (key, rec) in map {
+                out.append(UserMemoryMarginEntry(appScope: key.appScope, prevToken: key.prevToken, rawCode: key.rawCode, text: key.text, margin: rec.margin, count: rec.count, lastUsedTs: rec.lastUsedTs))
+            }
+        }
+        return out.sorted {
+            if $0.lastUsedTs != $1.lastUsedTs { return $0.lastUsedTs > $1.lastUsedTs }
+            if abs($0.margin) != abs($1.margin) { return abs($0.margin) > abs($1.margin) }
+            if $0.rawCode != $1.rawCode { return $0.rawCode < $1.rawCode }
+            if $0.appScope != $1.appScope { return $0.appScope < $1.appScope }
+            if $0.text != $1.text { return $0.text < $1.text }
+            return $0.prevToken < $1.prevToken
+        }
+    }
+
+    /// Recompute length masks from scratch across the effective merged tables (used by tests to verify incremental mask parity).
+    internal func recomputeLengthMasksFromTables() -> (userMask: UInt32, marginMask: UInt32) {
+        var uMask: UInt32 = 0
+        for code in base.userFreqByCode.keys where delta.freqByCode[code] == nil {
+            uMask |= (1 &<< UInt32(min(code.utf8.count, 31)))
+        }
+        for (code, entry) in delta.freqByCode {
+            if case .value = entry { uMask |= (1 &<< UInt32(min(code.utf8.count, 31))) }
+        }
+        for code in base.userPhrasesByCode.keys where delta.phrasesByCode[code] == nil {
+            uMask |= (1 &<< UInt32(min(code.utf8.count, 31)))
+        }
+        for (code, entry) in delta.phrasesByCode {
+            if case .value = entry { uMask |= (1 &<< UInt32(min(code.utf8.count, 31))) }
+        }
+        for k in base.forgottenTimestamps.keys where delta.forgotten[k] == nil {
+            uMask |= (1 &<< UInt32(min(k.rawCode.utf8.count, 31)))
+        }
+        for (k, entry) in delta.forgotten {
+            if case .value = entry { uMask |= (1 &<< UInt32(min(k.rawCode.utf8.count, 31))) }
+        }
+
+        var mMask: UInt32 = 0
+        for code in base.marginsByCode.keys where delta.marginsByCode[code] == nil {
+            mMask |= (1 &<< UInt32(min(code.utf8.count, 31)))
+        }
+        for (code, entry) in delta.marginsByCode {
+            if case .value = entry { mMask |= (1 &<< UInt32(min(code.utf8.count, 31))) }
+        }
+        return (uMask, mMask)
+    }
+
     @inline(__always)
     private func isForgottenNormalized(rawCode: String, text: String) -> Bool {
-        if forgottenTimestamps[ForgottenKey(rawCode: rawCode, text: text)] != nil { return true }
-        return (userFreqByCode[rawCode]?[text]?.count ?? 0) < 0
+        if hasForgotten {
+            let fKey = ForgottenKey(rawCode: rawCode, text: text)
+            switch delta.forgotten[fKey] {
+            case .value: return true
+            case .tombstone: break
+            case nil:
+                if base.forgottenTimestamps[fKey] != nil { return true }
+            }
+        }
+        return (resolvedFreqMap(forNormalizedCode: rawCode)?[text]?.count ?? 0) < 0
     }
 
     @inline(__always)

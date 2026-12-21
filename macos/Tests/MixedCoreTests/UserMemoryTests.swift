@@ -612,4 +612,358 @@ final class UserMemoryTests: XCTestCase {
         let marginEntries: [UserMemoryMarginEntry] = mem.snapshotMarginEntries()
         XCTAssertFalse(marginEntries.isEmpty)
     }
+
+    // MARK: - 11. Batched Feedback Commits & Reverts (Single Lock & Single Snapshot)
+
+    func testBatchedSelectionsCommitAndRevertPublishSingleSnapshot() {
+        let now = Date(timeIntervalSince1970: 1_700_000_500)
+        let items: [SelectionFeedbackItem] = [
+            SelectionFeedbackItem(rawCode: "wo", chosenText: "我", skippedTopTexts: ["握"], precedingText: "", appPrior: .balanced),
+            SelectionFeedbackItem(rawCode: "mf", chosenText: "们", skippedTopTexts: ["门"], precedingText: "我", appPrior: .balanced),
+            SelectionFeedbackItem(rawCode: "uixm", chosenText: "实现", skippedTopTexts: ["时限"], precedingText: "我们", appPrior: .balanced),
+            SelectionFeedbackItem(rawCode: "swift", chosenText: "Swift", skippedTopTexts: [], precedingText: "实现", appPrior: .balanced),
+            SelectionFeedbackItem(rawCode: "yh", chosenText: "优化", skippedTopTexts: ["油画"], precedingText: "Swift", appPrior: .balanced),
+        ]
+
+        let batchedMem = UserMemory(sqliteURL: nil)
+        let seqMem = UserMemory(sqliteURL: nil)
+
+        let vBefore = batchedMem.snapshot().version
+        batchedMem.recordSelectionsWithFeedback(items, now: now)
+        let vAfterBatch = batchedMem.snapshot().version
+        XCTAssertEqual(vAfterBatch, vBefore + 1, "5-segment batched commit must publish exactly 1 snapshot")
+
+        for item in items {
+            seqMem.recordSelectionWithFeedback(
+                rawCode: item.rawCode,
+                chosenText: item.chosenText,
+                skippedTopTexts: item.skippedTopTexts,
+                precedingText: item.precedingText,
+                appPrior: item.appPrior,
+                now: now
+            )
+        }
+
+        let bSnap = batchedMem.snapshot()
+        let sSnap = seqMem.snapshot()
+        XCTAssertEqual(bSnap.allUserFrequencyEntries(), sSnap.allUserFrequencyEntries())
+        XCTAssertEqual(bSnap.allMarginEntries(), sSnap.allMarginEntries())
+        XCTAssertEqual(bSnap.userCodeLengthMask, sSnap.userCodeLengthMask)
+        XCTAssertEqual(bSnap.marginCodeLengthMask, sSnap.marginCodeLengthMask)
+        XCTAssertEqual(bSnap.activeTopicCount, sSnap.activeTopicCount)
+
+        // Batched revert must also publish exactly 1 snapshot and roll back all segments cleanly.
+        batchedMem.revertSelectionsWithFeedback(items)
+        let vAfterRevert = batchedMem.snapshot().version
+        XCTAssertEqual(vAfterRevert, vAfterBatch + 1, "5-segment batched revert must publish exactly 1 snapshot")
+
+        let revertedSnap = batchedMem.snapshot()
+        XCTAssertTrue(revertedSnap.allUserFrequencyEntries().isEmpty)
+        XCTAssertTrue(revertedSnap.allMarginEntries().isEmpty)
+        XCTAssertFalse(revertedSnap.hasUserMargins)
+        XCTAssertFalse(revertedSnap.hasUserFreqOrPhrases)
+        XCTAssertEqual(revertedSnap.userCodeLengthMask, 0)
+        XCTAssertEqual(revertedSnap.marginCodeLengthMask, 0)
+    }
+
+    // MARK: - 12. Incremental Length Bitmasks & `observeTopicText` Base-Layer Isolation
+
+    func testLengthBitmasksParityAndObserveTopicTextPreservesBaseLayer() {
+        let mem = UserMemory(sqliteURL: nil)
+        let now = Date(timeIntervalSince1970: 1_700_001_000)
+
+        func assertMasksMatch(_ label: String) {
+            let snap = mem.snapshot()
+            let recomputed = snap.recomputeLengthMasksFromTables()
+            XCTAssertEqual(snap.userCodeLengthMask, recomputed.userMask, "userCodeLengthMask mismatch after \(label)")
+            XCTAssertEqual(snap.marginCodeLengthMask, recomputed.marginMask, "marginCodeLengthMask mismatch after \(label)")
+            let expectedMarginCodes = snap.marginRawCodes
+            XCTAssertEqual(snap.hasUserMargins, !expectedMarginCodes.isEmpty, "hasUserMargins mismatch after \(label)")
+            for code in expectedMarginCodes {
+                XCTAssertTrue(snap.hasMargin(forRawCode: code), "hasMargin missing \(code) after \(label)")
+            }
+            XCTAssertFalse(snap.hasMargin(forRawCode: "nonexistent_code_xyz"), "unexpected hasMargin after \(label)")
+        }
+
+        assertMasksMatch("empty init")
+
+        // Insert codes of lengths 1, 2, 4, 6, 8, 12, and >31 (clamped to bit 31).
+        mem.recordSelectionWithFeedback(rawCode: "l", chosenText: "来", skippedTopTexts: ["了"], precedingText: "", now: now)
+        assertMasksMatch("1-char insert")
+        mem.recordSelectionWithFeedback(rawCode: "ba", chosenText: "吧", skippedTopTexts: ["把"], precedingText: "走", now: now)
+        assertMasksMatch("2-char insert")
+        mem.recordSelectionWithFeedback(rawCode: "uixm", chosenText: "实现", skippedTopTexts: ["时限"], precedingText: "可以", now: now)
+        assertMasksMatch("4-char insert")
+        mem.recordSelectionWithFeedback(rawCode: "zduuruihcizu", chosenText: "在输入长词组", skippedTopTexts: ["在数入场词组"], precedingText: "", now: now)
+        assertMasksMatch("12-char insert")
+        let longCode = String(repeating: "a", count: 40)
+        mem.recordSelection(rawCode: longCode, selectedText: "LongIdentifierToken", timestamp: 1_700_001_010)
+        assertMasksMatch("40-char insert")
+
+        // Compact into base layer and verify masks match.
+        mem.compactDeltaNow()
+        assertMasksMatch("compaction")
+
+        // Revert, forget, delete across base-layer keys (creating tombstones) and verify masks at every step.
+        mem.revertSelectionWithFeedback(rawCode: "ba", chosenText: "吧", skippedTopTexts: ["把"], precedingText: "走")
+        assertMasksMatch("revert 2-char")
+        mem.forgetSelection(rawCode: "zduuruihcizu", selectedText: "在输入长词组", timestamp: 1_700_001_020)
+        assertMasksMatch("forget 12-char")
+        mem.forgetSelection(rawCode: "l", selectedText: "来", isBuiltIn: true, timestamp: 1_700_001_021)
+        assertMasksMatch("forget built-in 1-char")
+        mem.deleteEntry(rawCode: "uixm", text: "实现")
+        assertMasksMatch("delete 4-char")
+        mem.deleteEntry(rawCode: longCode, text: "LongIdentifierToken")
+        assertMasksMatch("delete 40-char")
+
+        // Compact tombstones away and verify masks still match.
+        mem.compactDeltaNow()
+        assertMasksMatch("post-tombstone compaction")
+
+        // Verify observeTopicText preserves base layer identity, keeps delta untouched, and does not alter bitmasks.
+        for i in 0..<400 {
+            mem.recordSelection(rawCode: "k\(i)", selectedText: "词组\(i)", timestamp: Int64(1_700_002_000 + i))
+        }
+        mem.compactDeltaNow()
+        let snapBeforeTopic = mem.snapshot()
+        let baseIdBefore = ObjectIdentifier(snapBeforeTopic.base)
+        XCTAssertTrue(snapBeforeTopic.delta.isEmpty)
+
+        mem.observeTopicText("优化 SwiftUI 候选窗 渲染性能", now: now)
+        let snapAfterTopic = mem.snapshot()
+        XCTAssertEqual(ObjectIdentifier(snapAfterTopic.base), baseIdBefore, "observeTopicText must reuse immutable base layer")
+        XCTAssertTrue(snapAfterTopic.delta.isEmpty, "observeTopicText must not dirty delta tables")
+        XCTAssertEqual(snapAfterTopic.userCodeLengthMask, snapBeforeTopic.userCodeLengthMask)
+        XCTAssertEqual(snapAfterTopic.marginCodeLengthMask, snapBeforeTopic.marginCodeLengthMask)
+        XCTAssertTrue(snapAfterTopic.hasActiveTopics)
+        assertMasksMatch("observeTopicText")
+
+        mem.clearAll()
+        assertMasksMatch("clearAll")
+    }
+
+    // MARK: - 13. Pre-Compaction & Post-Compaction Concurrent Snapshot Isolation
+
+    func testPreAndPostCompactionSnapshotIsolationUnderConcurrency() {
+        let mem = UserMemory(sqliteURL: nil)
+        let now = Date(timeIntervalSince1970: 1_700_010_000)
+
+        for i in 0..<150 {
+            mem.recordSelectionWithFeedback(
+                rawCode: "pre\(i)",
+                chosenText: "前词\(i)",
+                skippedTopTexts: ["旧词\(i)"],
+                precedingText: "测试",
+                appPrior: .balanced,
+                now: now
+            )
+        }
+        let preCompactionSnap = mem.snapshot()
+        let preBaseId = ObjectIdentifier(preCompactionSnap.base)
+
+        // Push well past defaultCompactionThreshold (256) and mutate/delete pre-compaction entries.
+        for i in 0..<350 {
+            mem.recordSelectionWithFeedback(
+                rawCode: "post\(i)",
+                chosenText: "后词\(i)",
+                skippedTopTexts: ["备选\(i)"],
+                precedingText: "测试",
+                appPrior: .balanced,
+                now: now.addingTimeInterval(Double(i + 1))
+            )
+        }
+        mem.forgetSelection(rawCode: "pre0", selectedText: "前词0", timestamp: 1_700_010_999)
+        mem.deleteEntry(rawCode: "pre1", text: "前词1")
+
+        let postCompactionSnap = mem.snapshot()
+        XCTAssertNotEqual(ObjectIdentifier(postCompactionSnap.base), preBaseId, "Expected automatic delta compaction to produce a new base layer")
+
+        // Pre-compaction snapshot must remain completely unaffected.
+        XCTAssertEqual(preCompactionSnap.userFreqBoost(rawCode: "pre0", text: "前词0")?.count, 1)
+        XCTAssertFalse(preCompactionSnap.isForgotten(rawCode: "pre0", text: "前词0"))
+        XCTAssertTrue(preCompactionSnap.hasMargin(forRawCode: "pre0"))
+        XCTAssertEqual(preCompactionSnap.userFreqBoost(rawCode: "pre1", text: "前词1")?.count, 1)
+        XCTAssertNil(preCompactionSnap.userFreqBoost(rawCode: "post300", text: "后词300"))
+
+        // Post-compaction snapshot reflects all updates and tombstones.
+        XCTAssertTrue(postCompactionSnap.isForgotten(rawCode: "pre0", text: "前词0"))
+        XCTAssertFalse(postCompactionSnap.hasMargin(forRawCode: "pre0"))
+        XCTAssertNil(postCompactionSnap.userFreqBoost(rawCode: "pre1", text: "前词1"))
+        XCTAssertEqual(postCompactionSnap.userFreqBoost(rawCode: "post300", text: "后词300")?.count, 1)
+
+        // Concurrent readers (holding pre-compaction, post-compaction, and live snapshots) alongside compacting writers.
+        let group = DispatchGroup()
+        let queue = DispatchQueue(label: "test.userMemory.compactionConcurrency", attributes: .concurrent)
+        for worker in 0..<6 {
+            group.enter()
+            queue.async {
+                for step in 0..<120 {
+                    if worker < 2 {
+                        let code = "cw\(worker)_\(step)"
+                        mem.recordSelectionWithFeedback(
+                            rawCode: code,
+                            chosenText: "并发词\(step)",
+                            skippedTopTexts: ["跳过\(step)"],
+                            precedingText: "并发",
+                            appPrior: .balanced,
+                            now: now.addingTimeInterval(Double(step))
+                        )
+                        if step % 15 == 0 {
+                            mem.forgetSelection(rawCode: code, selectedText: "并发词\(step)")
+                        }
+                    } else {
+                        let live = mem.snapshot()
+                        XCTAssertEqual(preCompactionSnap.userFreqBoost(rawCode: "pre0", text: "前词0")?.count, 1)
+                        XCTAssertFalse(preCompactionSnap.isForgotten(rawCode: "pre0", text: "前词0"))
+                        XCTAssertTrue(postCompactionSnap.isForgotten(rawCode: "pre0", text: "前词0"))
+                        _ = live.hasMargin(forRawCode: "cw0_\(step)")
+                        _ = live.contextMarginBonus(rawCode: "cw0_\(step)", text: "并发词\(step)", precedingText: "并发", now: now)
+                        _ = live.userPhrases(for: "cw0_\(step)")
+                        _ = live.applyUserFreqBoosts([LexiconEntry(text: "并发词\(step)", weight: 100_000, isEnglish: false)], rawCode: "cw0_\(step)", limit: 4)
+                    }
+                }
+                group.leave()
+            }
+        }
+        group.wait()
+    }
+
+    // MARK: - 14. Scaling Benchmark (1,000 vs 10,000 vs 50,000 Seeded Entries)
+
+    func testLayeredDeltaSnapshotScalingBenchmark() throws {
+        func median(_ values: [Double]) -> Double {
+            let sorted = values.sorted()
+            guard !sorted.isEmpty else { return 0.0 }
+            let mid = sorted.count / 2
+            return sorted.count % 2 == 0 ? (sorted[mid - 1] + sorted[mid]) * 0.5 : sorted[mid]
+        }
+
+        func seedMemory(entryCount: Int) throws -> UserMemory {
+            let dir = try makeTempDir("bench-\(entryCount)")
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let dbURL = dir.appendingPathComponent("user.sqlite")
+            do {
+                let initMem = UserMemory(sqliteURL: dbURL)
+                initMem.flushSync()
+            }
+            var db: OpaquePointer?
+            XCTAssertEqual(sqlite3_open(dbURL.path, &db), SQLITE_OK)
+            defer { if let db { sqlite3_close(db) } }
+
+            XCTAssertEqual(sqlite3_exec(db, "BEGIN TRANSACTION;", nil, nil, nil), SQLITE_OK)
+            var freqStmt: OpaquePointer?
+            var marginStmt: OpaquePointer?
+            XCTAssertEqual(sqlite3_prepare_v2(db, "INSERT INTO user_freq (raw_code, selected_text, count, last_used_ts, category) VALUES (?, ?, ?, ?, ?);", -1, &freqStmt, nil), SQLITE_OK)
+            XCTAssertEqual(sqlite3_prepare_v2(db, "INSERT INTO user_context_margin (app_scope, prev_token, raw_code, text, margin, count, last_used_ts) VALUES (?, ?, ?, ?, ?, ?, ?);", -1, &marginStmt, nil), SQLITE_OK)
+            let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+            for i in 0..<entryCount {
+                let code = "cd\(i)"
+                let text = "词条\(i)"
+                sqlite3_reset(freqStmt)
+                _ = code.withCString { sqlite3_bind_text(freqStmt, 1, $0, -1, transient) }
+                _ = text.withCString { sqlite3_bind_text(freqStmt, 2, $0, -1, transient) }
+                sqlite3_bind_int64(freqStmt, 3, Int64((i % 10) + 1))
+                sqlite3_bind_int64(freqStmt, 4, Int64(1_700_000_000 + i))
+                sqlite3_bind_int(freqStmt, 5, UserMemoryCategory.chinesePhrase.rawValue)
+                sqlite3_step(freqStmt)
+
+                sqlite3_reset(marginStmt)
+                _ = "balanced".withCString { sqlite3_bind_text(marginStmt, 1, $0, -1, transient) }
+                _ = "".withCString { sqlite3_bind_text(marginStmt, 2, $0, -1, transient) }
+                _ = code.withCString { sqlite3_bind_text(marginStmt, 3, $0, -1, transient) }
+                _ = text.withCString { sqlite3_bind_text(marginStmt, 4, $0, -1, transient) }
+                sqlite3_bind_double(marginStmt, 5, 1.5)
+                sqlite3_bind_int64(marginStmt, 6, 2)
+                sqlite3_bind_int64(marginStmt, 7, Int64(1_700_000_000 + i))
+                sqlite3_step(marginStmt)
+            }
+            sqlite3_finalize(freqStmt)
+            sqlite3_finalize(marginStmt)
+            XCTAssertEqual(sqlite3_exec(db, "COMMIT;", nil, nil, nil), SQLITE_OK)
+
+            // Reload into an in-memory-only view after loading from SQLite to isolate in-memory commit latency.
+            let loaded = UserMemory(sqliteURL: dbURL)
+            loaded.flushSync()
+            return loaded
+        }
+
+        struct BenchRow {
+            let count: Int
+            let singleUs: Double
+            let batch5Us: Double
+            let topicUs: Double
+            let forgetUs: Double
+        }
+
+        let sizes = [1_000, 10_000, 50_000]
+        var rows: [BenchRow] = []
+        let now = Date(timeIntervalSince1970: 1_700_500_000)
+
+        for n in sizes {
+            let mem = try seedMemory(entryCount: n)
+            var singleSamples: [Double] = []
+            var batch5Samples: [Double] = []
+            var topicSamples: [Double] = []
+            var forgetSamples: [Double] = []
+
+            let iterations = 40
+            for i in 0..<iterations {
+                let t0 = DispatchTime.now().uptimeNanoseconds
+                mem.recordSelectionWithFeedback(
+                    rawCode: "bench_s\(i)",
+                    chosenText: "单段词\(i)",
+                    skippedTopTexts: ["备选\(i)"],
+                    precedingText: "上下文",
+                    appPrior: .balanced,
+                    now: now.addingTimeInterval(Double(i))
+                )
+                let t1 = DispatchTime.now().uptimeNanoseconds
+                singleSamples.append(Double(t1 &- t0) / 1_000.0)
+
+                let batchItems = (0..<5).map { seg in
+                    SelectionFeedbackItem(
+                        rawCode: "bench_b\(i)_\(seg)",
+                        chosenText: "多段词\(seg)",
+                        skippedTopTexts: ["跳过\(seg)"],
+                        precedingText: "上下文",
+                        appPrior: .balanced
+                    )
+                }
+                let t2 = DispatchTime.now().uptimeNanoseconds
+                mem.recordSelectionsWithFeedback(batchItems, now: now.addingTimeInterval(Double(i)))
+                let t3 = DispatchTime.now().uptimeNanoseconds
+                batch5Samples.append(Double(t3 &- t2) / 1_000.0)
+
+                let t4 = DispatchTime.now().uptimeNanoseconds
+                mem.observeTopicText("优化 SwiftUI 候选窗 渲染性能 第\(i)轮", now: now.addingTimeInterval(Double(i)))
+                let t5 = DispatchTime.now().uptimeNanoseconds
+                topicSamples.append(Double(t5 &- t4) / 1_000.0)
+
+                let t6 = DispatchTime.now().uptimeNanoseconds
+                mem.forgetSelection(rawCode: "cd\(i)", selectedText: "词条\(i)", timestamp: Int64(1_700_500_000 + i))
+                let t7 = DispatchTime.now().uptimeNanoseconds
+                forgetSamples.append(Double(t7 &- t6) / 1_000.0)
+            }
+
+            rows.append(BenchRow(
+                count: n,
+                singleUs: median(singleSamples),
+                batch5Us: median(batch5Samples),
+                topicUs: median(topicSamples),
+                forgetUs: median(forgetSamples)
+            ))
+        }
+
+        for r in rows {
+            print(String(format: "[UserMemoryBench] N=%6d | single=%.1f us | batch5=%.1f us | topic=%.1f us | forget=%.1f us",
+                         r.count, r.singleUs, r.batch5Us, r.topicUs, r.forgetUs))
+        }
+
+        // Verify 50k median latency stays sub-millisecond / near-constant (does not scale linearly 50x from 1k).
+        guard let row1k = rows.first, let row50k = rows.last else { return XCTFail("Missing benchmark rows") }
+        XCTAssertLessThan(row50k.singleUs, max(row1k.singleUs * 5.0, 2_000.0), "50k single commit median regressed: \(row50k.singleUs) us vs 1k \(row1k.singleUs) us")
+        XCTAssertLessThan(row50k.batch5Us, max(row1k.batch5Us * 5.0, 5_000.0), "50k batch5 commit median regressed: \(row50k.batch5Us) us vs 1k \(row1k.batch5Us) us")
+        XCTAssertLessThan(row50k.topicUs, max(row1k.topicUs * 5.0, 2_000.0), "50k observeTopicText median regressed: \(row50k.topicUs) us vs 1k \(row1k.topicUs) us")
+        XCTAssertLessThan(row50k.forgetUs, max(row1k.forgetUs * 5.0, 2_000.0), "50k forgetSelection median regressed: \(row50k.forgetUs) us vs 1k \(row1k.forgetUs) us")
+    }
 }
