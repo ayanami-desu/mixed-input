@@ -222,6 +222,170 @@ class UsageSummarizeAndRenderTests(unittest.TestCase):
             self.assertEqual(data["overall"]["commits"], 100)
             self.assertEqual(data["friction"]["counts_by_type"]["punctuation_flip"], 1)
 
+    def test_aggregates_new_and_legacy_rows_seamlessly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "usage_daily.jsonl"
+            legacy = _usage_row(commits=10, committed_chars=30, rank_1_commits=8, rank_2_to_7_commits=2, rank_paged_commits=0, prefix_commits=1, post_commit_backspace_5s=1, page_flips=0, forgets=0)
+            modern = _usage_row(
+                commits=10,
+                committed_chars=30,
+                rank_1_commits=9,
+                rank_2_to_7_commits=1,
+                rank_paged_commits=0,
+                prefix_commits=2,
+                prefix_rank_1_commits=1,
+                prefix_rank_2_to_7_commits=1,
+                prefix_rank_paged_commits=0,
+                post_commit_backspace_5s=1,
+                post_commit_deleted_chars_5s=3,
+                post_commit_deleted_commits_5s=1,
+                page_flips=0,
+                forgets=0,
+            )
+            path.write_text(json.dumps(legacy) + "\n" + json.dumps(modern) + "\n", encoding="utf-8")
+
+            res = load_usage_daily(path)
+            self.assertEqual(res.skipped_lines, 0)
+            self.assertEqual(res.raw_rows, 2)
+            self.assertEqual(len(res.rows), 1)
+            row = res.rows[0]
+            self.assertEqual(row["commits"], 20)
+            self.assertEqual(row["committed_chars"], 60)
+            self.assertEqual(row["prefix_rank_1_commits"], 1)
+            self.assertEqual(row["prefix_rank_2_to_7_commits"], 1)
+            self.assertEqual(row["prefix_rank_paged_commits"], 0)
+            self.assertEqual(row["post_commit_deleted_chars_5s"], 3)
+            self.assertEqual(row["post_commit_deleted_commits_5s"], 1)
+
+    def test_full_delete_and_retype_does_not_inflate_denominators(self):
+        # 1 wrong 3-char commit fully deleted + 1 correct 3-char retyped commit
+        rows = [
+            _usage_row(
+                commits=2,
+                committed_chars=6,
+                rank_1_commits=2,
+                rank_2_to_7_commits=0,
+                rank_paged_commits=0,
+                prefix_commits=0,
+                post_commit_backspace_5s=1,
+                post_commit_deleted_chars_5s=3,
+                post_commit_deleted_commits_5s=1,
+                page_flips=0,
+                forgets=0,
+            )
+        ]
+        summary = summarize_usage(rows)
+        g = summary["groups"][0]
+        # effective_chars = 6 - 3 = 3, backspace_actions = 3 -> real_ea = 100 * 3 / 3 = 100.0
+        self.assertAlmostEqual(g["real_ea_per_100c_approx"], 100.0, places=4)
+        # effective_commits = 2 - 1 = 1, post_edit_denom = max(1, 1) = 1 -> rate = 1.0
+        self.assertAlmostEqual(g["post_commit_edit_rate"], 1.0, places=6)
+        self.assertIsNotNone(g["post_commit_edit_ci95"])
+        self.assertGreaterEqual(g["post_commit_edit_ci95"]["low"], 0.0)
+        self.assertLessEqual(g["post_commit_edit_ci95"]["high"], 1.0)
+
+        # When backspace_5s > effective_commits (e.g. 2 edits, 1 full delete out of 2 commits),
+        # denominator clamps to max(backspace_5s, effective_commits) so rate stays <= 1.0
+        clamped_rows = [
+            _usage_row(
+                commits=2,
+                committed_chars=6,
+                rank_1_commits=2,
+                rank_2_to_7_commits=0,
+                rank_paged_commits=0,
+                prefix_commits=0,
+                post_commit_backspace_5s=2,
+                post_commit_deleted_chars_5s=4,
+                post_commit_deleted_commits_5s=1,
+                page_flips=0,
+                forgets=0,
+            )
+        ]
+        g_clamped = summarize_usage(clamped_rows)["groups"][0]
+        self.assertAlmostEqual(g_clamped["post_commit_edit_rate"], 1.0, places=6)
+        self.assertLessEqual(g_clamped["post_commit_edit_ci95"]["high"], 1.0)
+
+    def test_prefix_non_top1_included_in_non_top1_rate_and_ea(self):
+        rows = [
+            _usage_row(
+                commits=10,
+                committed_chars=40,
+                rank_1_commits=9,
+                rank_2_to_7_commits=1,
+                rank_paged_commits=0,
+                prefix_commits=4,
+                prefix_rank_1_commits=1,
+                prefix_rank_2_to_7_commits=2,
+                prefix_rank_paged_commits=1,
+                post_commit_backspace_5s=0,
+                post_commit_deleted_chars_5s=0,
+                post_commit_deleted_commits_5s=0,
+                page_flips=1,
+                forgets=0,
+            )
+        ]
+        g = summarize_usage(rows)["groups"][0]
+        # non_top1 = (1 + 0 + 2 + 1) / (10 + 4) = 4 / 14
+        self.assertAlmostEqual(g["non_top1_rate"], 4 / 14, places=6)
+        self.assertGreaterEqual(g["non_top1_rate"], 0.0)
+        self.assertLessEqual(g["non_top1_rate"], 1.0)
+        # extra_actions_approx = r2_7(1) + r_paged(0) + prefix_non_top1(3) + page_flips(1) + prefix(4) + backspace(0) = 9
+        self.assertAlmostEqual(g["real_ea_per_100c_approx"], 100.0 * 9 / 40, places=4)
+
+    def test_all_commits_fully_deleted_returns_none_ea_and_renders_na(self):
+        rows = [
+            _usage_row(
+                commits=1,
+                committed_chars=3,
+                rank_1_commits=1,
+                rank_2_to_7_commits=0,
+                rank_paged_commits=0,
+                prefix_commits=0,
+                post_commit_backspace_5s=1,
+                post_commit_deleted_chars_5s=3,
+                post_commit_deleted_commits_5s=1,
+                page_flips=0,
+                forgets=0,
+            )
+        ]
+        summary = summarize_usage(rows)
+        g = summary["groups"][0]
+        self.assertIsNone(g["real_ea_per_100c_approx"])
+        self.assertAlmostEqual(g["post_commit_edit_rate"], 1.0, places=6)
+        md = render_usage_markdown(summary)
+        self.assertIn("N/A", md)
+
+    def test_mixed_legacy_and_modern_rows_preserve_legacy_backspace_actions(self):
+        legacy = _usage_row(
+            engine="0.2.0+1",
+            commits=10,
+            committed_chars=50,
+            rank_1_commits=10,
+            rank_2_to_7_commits=0,
+            rank_paged_commits=0,
+            prefix_commits=0,
+            post_commit_backspace_5s=5,
+            page_flips=0,
+            forgets=0,
+        )
+        modern = _usage_row(
+            engine="0.2.0+1-a1b2c3d",
+            commits=10,
+            committed_chars=52,
+            rank_1_commits=10,
+            rank_2_to_7_commits=0,
+            rank_paged_commits=0,
+            prefix_commits=0,
+            post_commit_backspace_5s=1,
+            post_commit_deleted_chars_5s=2,
+            post_commit_deleted_commits_5s=0,
+            page_flips=0,
+            forgets=0,
+        )
+        summary = summarize_usage([legacy, modern])
+        # Overall: effective_chars = (50 + 52) - 2 = 100; backspace_actions = 5 (legacy) + 2 (modern) = 7.
+        self.assertAlmostEqual(summary["overall"]["real_ea_per_100c_approx"], 7.0, places=4)
+
 
 if __name__ == "__main__":
     unittest.main()

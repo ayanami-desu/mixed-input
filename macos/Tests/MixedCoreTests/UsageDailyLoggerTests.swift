@@ -213,7 +213,12 @@ final class UsageDailyLoggerTests: XCTestCase {
             "rank_2_to_7_commits",
             "rank_paged_commits",
             "prefix_commits",
+            "prefix_rank_1_commits",
+            "prefix_rank_2_to_7_commits",
+            "prefix_rank_paged_commits",
             "post_commit_backspace_5s",
+            "post_commit_deleted_chars_5s",
+            "post_commit_deleted_commits_5s",
             "page_flips",
             "forgets",
         ]
@@ -246,7 +251,12 @@ final class UsageDailyLoggerTests: XCTestCase {
         XCTAssertEqual(day1Code.rank2To7Commits, 2)
         XCTAssertEqual(day1Code.rankPagedCommits, 1)
         XCTAssertEqual(day1Code.prefixCommits, 1)
+        XCTAssertEqual(day1Code.prefixRank1Commits, 1)
+        XCTAssertEqual(day1Code.prefixRank2To7Commits, 0)
+        XCTAssertEqual(day1Code.prefixRankPagedCommits, 0)
         XCTAssertEqual(day1Code.postCommitBackspace5s, 1)
+        XCTAssertEqual(day1Code.postCommitDeletedChars5s, 0)
+        XCTAssertEqual(day1Code.postCommitDeletedCommits5s, 0)
         XCTAssertEqual(day1Code.pageFlips, 1)
         XCTAssertEqual(day1Code.forgets, 1)
 
@@ -273,6 +283,7 @@ final class UsageDailyLoggerTests: XCTestCase {
         logger.recordCommit(context: secureCtx, committedChars: 4, selectedRank1Based: 1)
         logger.recordPrefixCommit(context: secureCtx)
         logger.recordPostCommitBackspace(context: secureCtx)
+        logger.recordPostCommitDeletedChar(context: secureCtx, commitFullyDeleted: true)
         logger.recordPageFlip(context: secureCtx)
         logger.recordForget(context: secureCtx)
 
@@ -405,7 +416,12 @@ final class UsageDailyLoggerTests: XCTestCase {
         XCTAssertEqual(r.rank2To7Commits, 1)
         XCTAssertEqual(r.rankPagedCommits, 1)
         XCTAssertEqual(r.prefixCommits, 1)
+        XCTAssertEqual(r.prefixRank1Commits, 1)
+        XCTAssertEqual(r.prefixRank2To7Commits, 0)
+        XCTAssertEqual(r.prefixRankPagedCommits, 0)
         XCTAssertEqual(r.postCommitBackspace5s, 1)
+        XCTAssertEqual(r.postCommitDeletedChars5s, 2)
+        XCTAssertEqual(r.postCommitDeletedCommits5s, 0)
         XCTAssertEqual(r.pageFlips, 1)
         XCTAssertEqual(r.forgets, 1)
         XCTAssertEqual(r.committedChars, 3 + 3 + 3 + 2) // Pangu-spaced "字 1" + "字 2" + "字 8" + "你好"
@@ -439,5 +455,176 @@ final class UsageDailyLoggerTests: XCTestCase {
 
         logger.flush()
         XCTAssertFalse(FileManager.default.fileExists(atPath: logURL.path))
+    }
+
+    // MARK: - Build Hash, Prefix Rank & Deleted Char Telemetry
+
+    private func makeTestBundle(name: String, info: [String: Any]) throws -> Bundle {
+        let bundleURL = tempDir.appendingPathComponent("\(name).bundle", isDirectory: true)
+        let contentsURL = bundleURL.appendingPathComponent("Contents", isDirectory: true)
+        try FileManager.default.createDirectory(at: contentsURL, withIntermediateDirectories: true)
+        let plistData = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+        try plistData.write(to: contentsURL.appendingPathComponent("Info.plist"))
+        return try XCTUnwrap(Bundle(url: bundleURL))
+    }
+
+    func testDefaultEngineBuildHashFormatsGitCommitAndFallbacks() throws {
+        let withCommit = try makeTestBundle(name: "WithCommit", info: [
+            "CFBundleShortVersionString": "0.2.0",
+            "CFBundleVersion": "1",
+            "MixedInputGitCommit": "a1b2c3d",
+        ])
+        XCTAssertEqual(UsageDailyLogger.defaultEngineBuildHash(bundle: withCommit), "0.2.0+1-a1b2c3d")
+
+        let withDirtyCommit = try makeTestBundle(name: "WithDirtyCommit", info: [
+            "CFBundleShortVersionString": "0.2.0",
+            "CFBundleVersion": "1",
+            "MixedInputGitCommit": "a1b2c3d-dirty",
+        ])
+        XCTAssertEqual(UsageDailyLogger.defaultEngineBuildHash(bundle: withDirtyCommit), "0.2.0+1-a1b2c3d-dirty")
+
+        let commitOnly = try makeTestBundle(name: "CommitOnly", info: [
+            "MixedInputGitCommit": "202612201830",
+        ])
+        XCTAssertEqual(UsageDailyLogger.defaultEngineBuildHash(bundle: commitOnly), "202612201830")
+
+        let versionOnly = try makeTestBundle(name: "VersionOnly", info: [
+            "CFBundleShortVersionString": "0.2.0",
+            "CFBundleVersion": "1",
+            "MixedInputGitCommit": "   ",
+        ])
+        XCTAssertEqual(UsageDailyLogger.defaultEngineBuildHash(bundle: versionOnly), "0.2.0+1")
+
+        let emptyBundle = try makeTestBundle(name: "EmptyInfo", info: [:])
+        XCTAssertEqual(UsageDailyLogger.defaultEngineBuildHash(bundle: emptyBundle), "unknown")
+    }
+
+    func testLegacyUsageDailyRecordDecodesMissingNewFieldsAsZero() throws {
+        let legacyJSON = """
+        {"schema_version":1,"date":"2026-12-20","engine_build_hash":"0.2.0+1","model_manifest_hash":"abc123def456","app_prior":"balanced","commits":10,"committed_chars":30,"rank_1_commits":8,"rank_2_to_7_commits":2,"rank_paged_commits":0,"prefix_commits":1,"post_commit_backspace_5s":1,"page_flips":0,"forgets":0}
+        """
+        let record = try JSONDecoder().decode(UsageDailyRecord.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(record.commits, 10)
+        XCTAssertEqual(record.prefixRank1Commits, 0)
+        XCTAssertEqual(record.prefixRank2To7Commits, 0)
+        XCTAssertEqual(record.prefixRankPagedCommits, 0)
+        XCTAssertEqual(record.postCommitDeletedChars5s, 0)
+        XCTAssertEqual(record.postCommitDeletedCommits5s, 0)
+    }
+
+    func testCoordinatorRecordsPrefixCommitRanksForNonTop1AndPagedSelections() throws {
+        let logURL = tempDir.appendingPathComponent("prefix_ranks.jsonl")
+        let clock = FakeClock(makeDate(year: 2026, month: 12, day: 20))
+        let logger = UsageDailyLogger(
+            logURL: logURL,
+            engineBuildHash: "0.2.0+1-deadbee",
+            modelManifestHash: "112233445566",
+            flushEventThreshold: 100,
+            flushIntervalSeconds: 0,
+            clock: { clock.now() },
+            timeZone: TimeZone(secondsFromGMT: 0)!
+        )
+
+        let step1Candidates = [
+            makeCandidate("你好世界", rawCode: "nihcujjp"),
+            makeCandidate("你", rawCode: "nihcujjp", consumedLength: 2),
+        ]
+        var step2Candidates = (1...7).map { i in makeCandidate("项\(i)", rawCode: "hcujjp") }
+        step2Candidates.append(makeCandidate("好", rawCode: "hcujjp", consumedLength: 2))
+        let engine = StubEngine(candidatesByCode: [
+            "nihcujjp": step1Candidates,
+            "hcujjp": step2Candidates,
+            "ujjp": [makeCandidate("世界", rawCode: "ujjp")],
+        ])
+
+        let host = InputSessionHost(
+            settings: AppSettingsSnapshot(enableFrictionLogging: false),
+            engineProvider: { engine },
+            usageDailyLogger: logger,
+            nowProvider: { clock.nowInterval() }
+        )
+        let ctx = TypingContext(frontmostBundleID: "com.apple.TextEdit", appPrior: .balanced)
+        let sid = "prefix-rank-session"
+        var seq: UInt64 = 0
+
+        typeLetters("nihcujjp", sessionID: sid, seq: &seq, host: host, context: ctx)
+        // Pick rank 2 prefix ('你')
+        seq += 1
+        _ = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, generation: 1, sequence: seq, kind: .keyDown, keyCode: 19, characters: "2", charactersIgnoringModifiers: "2", pageSize: 7, firstRowSize: 7, context: ctx))
+        // Page flip ('=') then pick rank 8 prefix ('好')
+        seq += 1
+        _ = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, generation: 1, sequence: seq, kind: .keyDown, keyCode: 24, characters: "=", charactersIgnoringModifiers: "=", pageSize: 7, firstRowSize: 7, context: ctx))
+        seq += 1
+        _ = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, generation: 1, sequence: seq, kind: .keyDown, keyCode: 18, characters: "1", charactersIgnoringModifiers: "1", pageSize: 7, firstRowSize: 7, context: ctx))
+        // Commit remaining ('世界') at rank 1 via Space
+        seq += 1
+        _ = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, generation: 1, sequence: seq, kind: .keyDown, keyCode: 49, characters: " ", charactersIgnoringModifiers: " ", pageSize: 7, firstRowSize: 7, context: ctx))
+
+        logger.flush()
+        let records = try readRecords(at: logURL)
+        XCTAssertEqual(records.count, 1)
+        let r = records[0]
+        XCTAssertEqual(r.commits, 1)
+        XCTAssertEqual(r.rank1Commits, 1)
+        XCTAssertEqual(r.prefixCommits, 2)
+        XCTAssertEqual(r.prefixRank1Commits, 0)
+        XCTAssertEqual(r.prefixRank2To7Commits, 1)
+        XCTAssertEqual(r.prefixRankPagedCommits, 1)
+        XCTAssertEqual(r.pageFlips, 1)
+    }
+
+    func testCoordinatorTracksPartialFullAndClampedExcessPostCommitBackspaces() throws {
+        let logURL = tempDir.appendingPathComponent("backspace_chars.jsonl")
+        let clock = FakeClock(makeDate(year: 2026, month: 12, day: 20))
+        let logger = UsageDailyLogger(
+            logURL: logURL,
+            engineBuildHash: "0.2.0+1-deadbee",
+            modelManifestHash: "112233445566",
+            flushEventThreshold: 100,
+            flushIntervalSeconds: 0,
+            clock: { clock.now() },
+            timeZone: TimeZone(secondsFromGMT: 0)!
+        )
+        let engine = StubEngine(candidatesByCode: [
+            "nihc": [makeCandidate("你好", rawCode: "nihc")],
+            "ujjp": [makeCandidate("世界", rawCode: "ujjp")],
+        ])
+        let host = InputSessionHost(
+            settings: AppSettingsSnapshot(enableFrictionLogging: false),
+            engineProvider: { engine },
+            usageDailyLogger: logger,
+            nowProvider: { clock.nowInterval() }
+        )
+        let ctx = TypingContext(frontmostBundleID: "com.apple.TextEdit", appPrior: .balanced)
+        let sid = "backspace-chars-session"
+        var seq: UInt64 = 0
+
+        // 1) Commit 2-char "你好" and delete only 1 char within 5s (partial delete)
+        typeLetters("nihc", sessionID: sid, seq: &seq, host: host, context: ctx)
+        seq += 1
+        _ = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, generation: 1, sequence: seq, kind: .keyDown, keyCode: 49, characters: " ", charactersIgnoringModifiers: " ", pageSize: 7, firstRowSize: 7, context: ctx))
+        clock.advance(by: 1.0)
+        seq += 1
+        _ = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, generation: 1, sequence: seq, kind: .keyDown, keyCode: 51, characters: "\u{7F}", charactersIgnoringModifiers: "\u{7F}", context: ctx))
+
+        // 2) Commit 2-char "世界" and press Backspace 4 times within 5s (full delete + 2 excess backspaces clamped)
+        typeLetters("ujjp", sessionID: sid, seq: &seq, host: host, context: ctx)
+        seq += 1
+        _ = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, generation: 1, sequence: seq, kind: .keyDown, keyCode: 49, characters: " ", charactersIgnoringModifiers: " ", pageSize: 7, firstRowSize: 7, context: ctx))
+        clock.advance(by: 1.0)
+        for _ in 0..<4 {
+            seq += 1
+            _ = host.handleKeyEvent(ShellKeyEvent(sessionID: sid, generation: 1, sequence: seq, kind: .keyDown, keyCode: 51, characters: "\u{7F}", charactersIgnoringModifiers: "\u{7F}", context: ctx))
+        }
+
+        logger.flush()
+        let records = try readRecords(at: logURL)
+        XCTAssertEqual(records.count, 1)
+        let r = records[0]
+        XCTAssertEqual(r.commits, 2)
+        XCTAssertEqual(r.committedChars, 4)
+        XCTAssertEqual(r.postCommitBackspace5s, 2)
+        XCTAssertEqual(r.postCommitDeletedChars5s, 3)
+        XCTAssertEqual(r.postCommitDeletedCommits5s, 1)
     }
 }

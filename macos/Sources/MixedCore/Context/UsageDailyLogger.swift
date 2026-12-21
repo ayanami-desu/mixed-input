@@ -16,7 +16,12 @@ public struct UsageDailyRecord: Sendable, Codable, Equatable {
     public var rank2To7Commits: Int
     public var rankPagedCommits: Int
     public var prefixCommits: Int
+    public var prefixRank1Commits: Int
+    public var prefixRank2To7Commits: Int
+    public var prefixRankPagedCommits: Int
     public var postCommitBackspace5s: Int
+    public var postCommitDeletedChars5s: Int
+    public var postCommitDeletedCommits5s: Int
     public var pageFlips: Int
     public var forgets: Int
 
@@ -32,7 +37,12 @@ public struct UsageDailyRecord: Sendable, Codable, Equatable {
         rank2To7Commits: Int = 0,
         rankPagedCommits: Int = 0,
         prefixCommits: Int = 0,
+        prefixRank1Commits: Int = 0,
+        prefixRank2To7Commits: Int = 0,
+        prefixRankPagedCommits: Int = 0,
         postCommitBackspace5s: Int = 0,
+        postCommitDeletedChars5s: Int = 0,
+        postCommitDeletedCommits5s: Int = 0,
         pageFlips: Int = 0,
         forgets: Int = 0
     ) {
@@ -47,9 +57,37 @@ public struct UsageDailyRecord: Sendable, Codable, Equatable {
         self.rank2To7Commits = rank2To7Commits
         self.rankPagedCommits = rankPagedCommits
         self.prefixCommits = prefixCommits
+        self.prefixRank1Commits = prefixRank1Commits
+        self.prefixRank2To7Commits = prefixRank2To7Commits
+        self.prefixRankPagedCommits = prefixRankPagedCommits
         self.postCommitBackspace5s = postCommitBackspace5s
+        self.postCommitDeletedChars5s = postCommitDeletedChars5s
+        self.postCommitDeletedCommits5s = postCommitDeletedCommits5s
         self.pageFlips = pageFlips
         self.forgets = forgets
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
+        self.date = try container.decode(String.self, forKey: .date)
+        self.engineBuildHash = try container.decode(String.self, forKey: .engineBuildHash)
+        self.modelManifestHash = try container.decode(String.self, forKey: .modelManifestHash)
+        self.appPrior = try container.decode(String.self, forKey: .appPrior)
+        self.commits = try container.decode(Int.self, forKey: .commits)
+        self.committedChars = try container.decode(Int.self, forKey: .committedChars)
+        self.rank1Commits = try container.decode(Int.self, forKey: .rank1Commits)
+        self.rank2To7Commits = try container.decode(Int.self, forKey: .rank2To7Commits)
+        self.rankPagedCommits = try container.decode(Int.self, forKey: .rankPagedCommits)
+        self.prefixCommits = try container.decode(Int.self, forKey: .prefixCommits)
+        self.prefixRank1Commits = try container.decodeIfPresent(Int.self, forKey: .prefixRank1Commits) ?? 0
+        self.prefixRank2To7Commits = try container.decodeIfPresent(Int.self, forKey: .prefixRank2To7Commits) ?? 0
+        self.prefixRankPagedCommits = try container.decodeIfPresent(Int.self, forKey: .prefixRankPagedCommits) ?? 0
+        self.postCommitBackspace5s = try container.decode(Int.self, forKey: .postCommitBackspace5s)
+        self.postCommitDeletedChars5s = try container.decodeIfPresent(Int.self, forKey: .postCommitDeletedChars5s) ?? 0
+        self.postCommitDeletedCommits5s = try container.decodeIfPresent(Int.self, forKey: .postCommitDeletedCommits5s) ?? 0
+        self.pageFlips = try container.decode(Int.self, forKey: .pageFlips)
+        self.forgets = try container.decode(Int.self, forKey: .forgets)
     }
 
     enum CodingKeys: String, CodingKey {
@@ -64,7 +102,12 @@ public struct UsageDailyRecord: Sendable, Codable, Equatable {
         case rank2To7Commits = "rank_2_to_7_commits"
         case rankPagedCommits = "rank_paged_commits"
         case prefixCommits = "prefix_commits"
+        case prefixRank1Commits = "prefix_rank_1_commits"
+        case prefixRank2To7Commits = "prefix_rank_2_to_7_commits"
+        case prefixRankPagedCommits = "prefix_rank_paged_commits"
         case postCommitBackspace5s = "post_commit_backspace_5s"
+        case postCommitDeletedChars5s = "post_commit_deleted_chars_5s"
+        case postCommitDeletedCommits5s = "post_commit_deleted_commits_5s"
         case pageFlips = "page_flips"
         case forgets
     }
@@ -99,7 +142,12 @@ public final class UsageDailyLogger: @unchecked Sendable {
         var rank2To7Commits: Int = 0
         var rankPagedCommits: Int = 0
         var prefixCommits: Int = 0
+        var prefixRank1Commits: Int = 0
+        var prefixRank2To7Commits: Int = 0
+        var prefixRankPagedCommits: Int = 0
         var postCommitBackspace5s: Int = 0
+        var postCommitDeletedChars5s: Int = 0
+        var postCommitDeletedCommits5s: Int = 0
         var pageFlips: Int = 0
         var forgets: Int = 0
     }
@@ -196,10 +244,18 @@ public final class UsageDailyLogger: @unchecked Sendable {
         }
     }
 
-    public func recordPrefixCommit(context: TypingContext) {
+    public func recordPrefixCommit(context: TypingContext, selectedRank1Based: Int = 1) {
         guard !FrictionLogger.isContextBlocked(context) else { return }
+        let safeRank = max(1, selectedRank1Based)
         increment(context: context) { counters in
             counters.prefixCommits += 1
+            if safeRank == 1 {
+                counters.prefixRank1Commits += 1
+            } else if safeRank <= 7 {
+                counters.prefixRank2To7Commits += 1
+            } else {
+                counters.prefixRankPagedCommits += 1
+            }
         }
     }
 
@@ -207,6 +263,16 @@ public final class UsageDailyLogger: @unchecked Sendable {
         guard !FrictionLogger.isContextBlocked(context) else { return }
         increment(context: context) { counters in
             counters.postCommitBackspace5s += 1
+        }
+    }
+
+    public func recordPostCommitDeletedChar(context: TypingContext, commitFullyDeleted: Bool = false) {
+        guard !FrictionLogger.isContextBlocked(context) else { return }
+        increment(context: context) { counters in
+            counters.postCommitDeletedChars5s += 1
+            if commitFullyDeleted {
+                counters.postCommitDeletedCommits5s += 1
+            }
         }
     }
 
@@ -241,22 +307,38 @@ public final class UsageDailyLogger: @unchecked Sendable {
         }
     }
 
-    /// Canonical engine build identifier derived from bundle version metadata, falling back to `"unknown"`.
+    /// Canonical engine build identifier derived from bundle version metadata and injected git commit, falling back to `"unknown"`.
     public static func defaultEngineBuildHash(bundle: Bundle = .main) -> String {
         let info = bundle.infoDictionary
         let shortVersion = (info?["CFBundleShortVersionString"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let buildVersion = (info?["CFBundleVersion"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        let gitCommit = (info?["MixedInputGitCommit"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedShort = shortVersion.flatMap { $0.isEmpty ? nil : $0 }
         let normalizedBuild = buildVersion.flatMap { $0.isEmpty ? nil : $0 }
+        let normalizedCommit = gitCommit.flatMap { $0.isEmpty ? nil : $0 }
+
+        let baseVersion: String?
         switch (normalizedShort, normalizedBuild) {
         case let (v?, b?):
-            return "\(v)+\(b)"
+            baseVersion = "\(v)+\(b)"
         case let (v?, nil):
-            return v
+            baseVersion = v
         case let (nil, b?):
-            return b
+            baseVersion = b
+        default:
+            baseVersion = nil
+        }
+
+        switch (baseVersion, normalizedCommit) {
+        case let (version?, commit?):
+            return "\(version)-\(commit)"
+        case let (nil, commit?):
+            return commit
+        case let (version?, nil):
+            return version
         default:
             return "unknown"
         }
@@ -338,7 +420,12 @@ public final class UsageDailyLogger: @unchecked Sendable {
                 rank2To7Commits: c.rank2To7Commits,
                 rankPagedCommits: c.rankPagedCommits,
                 prefixCommits: c.prefixCommits,
+                prefixRank1Commits: c.prefixRank1Commits,
+                prefixRank2To7Commits: c.prefixRank2To7Commits,
+                prefixRankPagedCommits: c.prefixRankPagedCommits,
                 postCommitBackspace5s: c.postCommitBackspace5s,
+                postCommitDeletedChars5s: c.postCommitDeletedChars5s,
+                postCommitDeletedCommits5s: c.postCommitDeletedCommits5s,
                 pageFlips: c.pageFlips,
                 forgets: c.forgets
             ))
