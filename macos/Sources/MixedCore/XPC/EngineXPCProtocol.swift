@@ -2,10 +2,6 @@ import Foundation
 
 public enum MixedInputEngineXPC {
     public static let serviceName = "io.mixedinput.inputmethod.MixedInputEngine"
-    public static let reloadNotificationName = "io.mixedinput.reloadEngine"
-    public static let reloadResultNotificationName = "io.mixedinput.reloadEngineResult"
-    public static let statusNotificationName = "io.mixedinput.engineStatus"
-    public static let statusResultNotificationName = "io.mixedinput.engineStatusResult"
     public static let protocolVersion = 6
 }
 
@@ -309,46 +305,6 @@ public final class EngineXPCClient: @unchecked Sendable {
             self?.handleConnectionError()
         } as? MixedInputEngineXPCProtocol
         proxy?.updateSettings(settingsData: data)
-    }
-
-    /// Synchronous request-reply helper over `DistributedNotificationCenter` shared by CLI control and model installer.
-    public static func requestStatusViaNotification(
-        requestNotificationName: String,
-        resultNotificationName: String,
-        requestID: String = UUID().uuidString,
-        outgoingObject: String? = nil,
-        timeoutSeconds: TimeInterval
-    ) -> EngineStatusResponse? {
-        let received = ReplyBox<EngineStatusResponse>()
-        let center = DistributedNotificationCenter.default()
-        let observer = center.addObserver(
-            forName: Notification.Name(resultNotificationName),
-            object: nil,
-            queue: nil
-        ) { note in
-            guard let payload = note.object as? String,
-                  let data = payload.data(using: .utf8),
-                  let reply = try? JSONDecoder().decode(EngineReloadNotificationReply.self, from: data),
-                  reply.requestID == requestID else {
-                return
-            }
-            received.complete(reply.status)
-        }
-        defer { center.removeObserver(observer) }
-
-        center.postNotificationName(
-            Notification.Name(requestNotificationName),
-            object: outgoingObject ?? requestID,
-            userInfo: nil,
-            deliverImmediately: true
-        )
-
-        let deadline = Date().addingTimeInterval(timeoutSeconds)
-        while !received.isCompleted {
-            if Date() >= deadline { break }
-            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
-        }
-        return received.currentValue
     }
 }
 

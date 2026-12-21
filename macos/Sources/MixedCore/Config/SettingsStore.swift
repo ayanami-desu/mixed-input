@@ -223,4 +223,14 @@ public final class SettingsStore: @unchecked Sendable {
     public static var emojiMapURL: URL {
         appSupportDirectory.appendingPathComponent("emoji_map.tsv")
     }
+
+    /// Private `0700` runtime directory for authenticated local control-plane IPC sockets.
+    public static var controlSocketDirectoryURL: URL {
+        appSupportDirectory.appendingPathComponent("run", isDirectory: true)
+    }
+
+    /// Authenticated UNIX domain socket path served by `MixedInputEngine.xpc`.
+    public static var controlSocketURL: URL {
+        controlSocketDirectoryURL.appendingPathComponent("control.sock")
+    }
 }

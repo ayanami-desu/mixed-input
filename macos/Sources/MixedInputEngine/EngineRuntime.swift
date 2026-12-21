@@ -31,9 +31,8 @@ final class EngineRuntime: @unchecked Sendable {
     private var workspaceService: WorkspaceHotwordService?
     private var hotwordsWatcher: HotwordsFileWatcher?
 
-    private var userMemoryObserver: NSObjectProtocol?
-    private var reloadObserver: NSObjectProtocol?
-    private var statusObserver: NSObjectProtocol?
+    private var controlServer: EngineControlServer?
+    private let reloadCoordinator = EngineReloadCoordinator(minimumCooldownInterval: 2.0)
     private var lastObservedWorkspaceTokens: Set<String> = []
     private var workspaceSnapshotApplier = WorkspaceSnapshotApplier()
     private let bootstrapGroup = DispatchGroup()
@@ -110,53 +109,7 @@ final class EngineRuntime: @unchecked Sendable {
             }
         }
 
-        userMemoryObserver = DistributedNotificationCenter.default().addObserver(
-            forName: Notification.Name("io.mixedinput.userMemoryDidChange"),
-            object: nil,
-            queue: nil
-        ) { [weak self] _ in
-            guard let self else { return }
-            self.lifecycleQueue.async { [weak self] in
-                self?.userMemory?.reloadFromDB()
-                self?.invalidateFallbackCache()
-            }
-        }
-
-        reloadObserver = DistributedNotificationCenter.default().addObserver(
-            forName: Notification.Name(MixedInputEngineXPC.reloadNotificationName),
-            object: nil,
-            queue: nil
-        ) { [weak self] note in
-            guard let self else { return }
-            let requestID = (note.object as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                guard let self else { return }
-                let status = self.reloadEngineSync()
-                guard let requestID, !requestID.isEmpty else { return }
-                Self.postStatusReply(name: MixedInputEngineXPC.reloadResultNotificationName, requestID: requestID, status: status)
-            }
-        }
-
-        statusObserver = DistributedNotificationCenter.default().addObserver(
-            forName: Notification.Name(MixedInputEngineXPC.statusNotificationName),
-            object: nil,
-            queue: nil
-        ) { [weak self] note in
-            guard let self else { return }
-            let rawObject = (note.object as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard !rawObject.isEmpty else { return }
-            let runProbe = rawObject.hasSuffix(":probe")
-            let requestID = runProbe ? String(rawObject.dropLast(":probe".count)) : rawObject
-            guard !requestID.isEmpty else { return }
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                guard let self else { return }
-                Self.postStatusReply(
-                    name: MixedInputEngineXPC.statusResultNotificationName,
-                    requestID: requestID,
-                    status: self.status(runProbe: runProbe)
-                )
-            }
-        }
+        startControlServer()
 
         // Progressive non-blocking bootstrap:
         // 1) Mount lightweight LexiconEngine immediately (<1 ms) so typing is never blocked even on a cold E5 compile.
@@ -178,16 +131,46 @@ final class EngineRuntime: @unchecked Sendable {
         }
     }
 
-    private static func postStatusReply(name: String, requestID: String, status: EngineStatusResponse) {
-        let reply = EngineReloadNotificationReply(requestID: requestID, status: status)
-        guard let data = try? JSONEncoder().encode(reply),
-              let payload = String(data: data, encoding: .utf8) else { return }
-        DistributedNotificationCenter.default().postNotificationName(
-            Notification.Name(name),
-            object: payload,
-            userInfo: nil,
-            deliverImmediately: true
-        )
+    private func startControlServer() {
+        let server = EngineControlServer(socketURL: SettingsStore.controlSocketURL) { [weak self] request in
+            guard let self else {
+                return EngineControlResponse(requestID: request.requestID, ok: false, error: "runtime_unavailable")
+            }
+            switch request.operation {
+            case .status:
+                return EngineControlResponse(
+                    requestID: request.requestID,
+                    ok: true,
+                    status: self.status(runProbe: request.runProbe)
+                )
+            case .reloadEngine:
+                return EngineControlResponse(
+                    requestID: request.requestID,
+                    ok: true,
+                    status: self.reloadEngineSync()
+                )
+            case .userMemoryDidChange:
+                self.reloadUserMemorySync()
+                return EngineControlResponse(
+                    requestID: request.requestID,
+                    ok: true,
+                    status: nil
+                )
+            }
+        }
+        if server.start() {
+            controlServer = server
+        } else {
+            logger.error("Failed to start authenticated control-plane socket at \(SettingsStore.controlSocketURL.path, privacy: .public)")
+        }
+    }
+
+    private func reloadUserMemorySync() {
+        _ = bootstrapGroup.wait(timeout: .now() + 4.0)
+        lifecycleQueue.sync {
+            userMemory?.reloadFromDB()
+            invalidateFallbackCache()
+        }
     }
 
     private static func isNeuralAvailable(at neuralDir: URL) -> Bool {
@@ -525,19 +508,30 @@ final class EngineRuntime: @unchecked Sendable {
 
     func reloadEngineSync() -> EngineStatusResponse {
         _ = bootstrapGroup.wait(timeout: .now() + 10.0)
-        return lifecycleQueue.sync {
-            let t0 = DispatchTime.now().uptimeNanoseconds
-            userMemory?.reloadFromDB()
-            loadExternalModelsLocked()
-            reloadHotwordsLocked()
-            reloadEmojiLexiconLocked()
-            rebuildEngineLocked()
-            sessionHost.invalidateCache()
-            let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds &- t0) / 1_000_000.0
-            let kind = stateLock.withLock { engineKind }
-            logger.notice("Hot-reloaded engine in-place (pid=\(getpid()), engine=\(kind, privacy: .public), ms=\(elapsedMs, format: .fixed(precision: 1)))")
-            return buildStatusResponse(runProbe: true)
+        let (status, didExecute) = reloadCoordinator.performCoalescedReload(
+            execute: {
+                lifecycleQueue.sync {
+                    let t0 = DispatchTime.now().uptimeNanoseconds
+                    userMemory?.reloadFromDB()
+                    loadExternalModelsLocked()
+                    reloadHotwordsLocked()
+                    reloadEmojiLexiconLocked()
+                    rebuildEngineLocked()
+                    sessionHost.invalidateCache()
+                    let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds &- t0) / 1_000_000.0
+                    let kind = stateLock.withLock { engineKind }
+                    logger.notice("Hot-reloaded engine in-place (pid=\(getpid()), engine=\(kind, privacy: .public), ms=\(elapsedMs, format: .fixed(precision: 1)))")
+                    return buildStatusResponse(runProbe: true)
+                }
+            },
+            currentStatus: {
+                buildStatusResponse(runProbe: false)
+            }
+        )
+        if !didExecute {
+            logger.debug("Coalesced or rate-limited reload request within cooldown window (pid=\(getpid()))")
         }
+        return status
     }
 
     private func refreshWorkspaceAsync() {

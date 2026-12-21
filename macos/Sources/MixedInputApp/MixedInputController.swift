@@ -579,7 +579,7 @@ final class MixedInputController: IMKInputController {
     }
 
     @objc private func openNeuralModels(_ sender: Any?) {
-        SharedRuntime.shared.openManagerApp(tab: "models", autoDownload: !hasNeuralModel)
+        SharedRuntime.shared.openManagerApp(tab: "models")
     }
 
     @objc private func reloadEngine(_ sender: Any?) {

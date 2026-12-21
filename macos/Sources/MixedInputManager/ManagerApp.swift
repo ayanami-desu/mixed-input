@@ -38,9 +38,6 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
         store.ensureTabLoaded(store.selectedTab)
         if store.selectedTab == .models {
             modelStore.refreshStatus()
-            if CommandLine.arguments.contains("--auto-download") {
-                modelStore.startDownload()
-            }
         }
 
         let rootView = ManagerRootView(store: store, modelStore: modelStore)
@@ -72,7 +69,6 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
             queue: .main
         ) { [weak self] note in
             let rawTab = note.userInfo?["tab"] as? String
-            let autoDownload = (note.userInfo?["autoDownload"] as? Bool) ?? false
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if let rawTab,
@@ -81,9 +77,6 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
                 }
                 if self.store.selectedTab == .models {
                     self.modelStore.refreshStatus()
-                    if autoDownload {
-                        self.modelStore.startDownload()
-                    }
                 } else {
                     self.store.reloadAll()
                 }

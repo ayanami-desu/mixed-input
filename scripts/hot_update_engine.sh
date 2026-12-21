@@ -178,26 +178,32 @@ resolve_control_bin() {
   local release_bin="${REPO_ROOT}/macos/.build/release/mixed-engine-control"
   local src_main="${REPO_ROOT}/macos/Sources/MixedEngineControl/main.swift"
   local src_xpc="${REPO_ROOT}/macos/Sources/MixedCore/XPC/EngineXPCProtocol.swift"
+  local src_ctrl="${REPO_ROOT}/macos/Sources/MixedCore/XPC/EngineControlIPC.swift"
   local src_neural="${REPO_ROOT}/macos/Sources/MixedCore/Engine/NeuralEngine.swift"
   local src_beam="${REPO_ROOT}/macos/Sources/MixedCore/Engine/NeuralEngine+BeamDecoder.swift"
   local src_rescorer="${REPO_ROOT}/macos/Sources/MixedCore/Decoder/NeuralRescorer.swift"
+  local sign_identity
+  sign_identity="$(mixedinput_resolve_dev_sign_identity)"
 
-  if [ -x "${release_bin}" ] && [ "${release_bin}" -nt "${src_main}" ] && [ "${release_bin}" -nt "${src_xpc}" ] && [ "${release_bin}" -nt "${src_neural}" ] && [ "${release_bin}" -nt "${src_beam}" ] && [ "${release_bin}" -nt "${src_rescorer}" ]; then
-    echo "${release_bin}"
-    return 0
-  fi
-  if [ -x "${debug_bin}" ] && [ "${debug_bin}" -nt "${src_main}" ] && [ "${debug_bin}" -nt "${src_xpc}" ] && [ "${debug_bin}" -nt "${src_neural}" ] && [ "${debug_bin}" -nt "${src_beam}" ] && [ "${debug_bin}" -nt "${src_rescorer}" ]; then
-    echo "${debug_bin}"
-    return 0
+  local selected_bin=""
+  if [ -x "${release_bin}" ] && [ "${release_bin}" -nt "${src_main}" ] && [ "${release_bin}" -nt "${src_xpc}" ] && [ "${release_bin}" -nt "${src_ctrl}" ] && [ "${release_bin}" -nt "${src_neural}" ] && [ "${release_bin}" -nt "${src_beam}" ] && [ "${release_bin}" -nt "${src_rescorer}" ]; then
+    selected_bin="${release_bin}"
+  elif [ -x "${debug_bin}" ] && [ "${debug_bin}" -nt "${src_main}" ] && [ "${debug_bin}" -nt "${src_xpc}" ] && [ "${debug_bin}" -nt "${src_ctrl}" ] && [ "${debug_bin}" -nt "${src_neural}" ] && [ "${debug_bin}" -nt "${src_beam}" ] && [ "${debug_bin}" -nt "${src_rescorer}" ]; then
+    selected_bin="${debug_bin}"
+  else
+    echo "=== [Control CLI] 编译同步热重载校验工具 mixed-engine-control ===" >&2
+    (cd "${REPO_ROOT}/macos" && swift build --product mixed-engine-control >&2)
+    if [ ! -x "${debug_bin}" ]; then
+      echo "ERROR: 编译后未找到 ${debug_bin}" >&2
+      return 1
+    fi
+    selected_bin="${debug_bin}"
   fi
 
-  echo "=== [Control CLI] 编译同步热重载校验工具 mixed-engine-control ===" >&2
-  (cd "${REPO_ROOT}/macos" && swift build --product mixed-engine-control >&2)
-  if [ ! -x "${debug_bin}" ]; then
-    echo "ERROR: 编译后未找到 ${debug_bin}" >&2
-    return 1
+  if command -v codesign >/dev/null 2>&1; then
+    codesign --force --sign "${sign_identity}" --identifier "io.mixedinput.mixed-engine-control" "${selected_bin}" >&2
   fi
-  echo "${debug_bin}"
+  echo "${selected_bin}"
 }
 
 resolve_realpath() {
