@@ -19,6 +19,12 @@ from typing import Any
 from .holdout_builder import append_access_log, record_holdout_access
 from .perf_bench import compare_perf_runs, render_perf_markdown, run_perf_bench
 from .report import build_report_payload, compare_reports
+from .rime_anchor import (
+    DEFAULT_RIME_BIN,
+    DEFAULT_RIME_SCHEMA,
+    load_rime_anchor_json,
+    run_rime_anchor_eval,
+)
 from .runner import (
     DEFAULT_ARCHIVE_DIR,
     DEFAULT_BENCH_BIN,
@@ -117,22 +123,27 @@ def retire_holdout_to_archive(
     return result
 
 
+def _norm_asset_path(path: Path | None) -> Path | None:
+    return Path(path).resolve() if path is not None else None
+
+
 def run_rime_anchor(
     *,
     rime_results_path: Path | None = None,
     rime_summary: dict[str, Any] | None = None,
     rime_cmd: Sequence[str] | None = None,
     run_cmd: Callable[[Sequence[str]], tuple[int, str, str]] | None = None,
+    candidate_ea_per_100c: float | None = None,
 ) -> dict[str, Any] | None:
     """Load or execute an external Rime anchor summary slot for Milestone comparison."""
     if rime_summary is not None:
         return {"available": True, "source": "inline", **rime_summary}
 
     if rime_results_path is not None:
-        if not rime_results_path.is_file():
-            return {"available": False, "source": str(rime_results_path), "error": "file not found"}
-        data = json.loads(rime_results_path.read_text(encoding="utf-8"))
-        return {"available": True, "source": str(rime_results_path), **data}
+        return load_rime_anchor_json(
+            rime_results_path,
+            candidate_ea_per_100c=candidate_ea_per_100c,
+        )
 
     if rime_cmd:
         runner = run_cmd or run_subprocess_cmd
@@ -207,6 +218,12 @@ def run_milestone(
     rime_results_path: Path | None = None,
     rime_summary: dict[str, Any] | None = None,
     rime_cmd: Sequence[str] | None = None,
+    run_rime: bool = False,
+    rime_bin: Path = DEFAULT_RIME_BIN,
+    rime_schema: str = DEFAULT_RIME_SCHEMA,
+    rime_shared_dir: Path | None = None,
+    rime_user_dir: Path | None = None,
+    self_baseline: bool = False,
     retire: bool = False,
     archive_path: Path | None = None,
     sealed: bool = True,
@@ -214,6 +231,7 @@ def run_milestone(
     fingerprint_fn: Callable[..., dict[str, Any]] | None = None,
     perf_bench_fn: Callable[..., dict[str, Any]] | None = None,
     rime_run_cmd: Callable[[Sequence[str]], tuple[int, str, str]] | None = None,
+    rime_eval_fn: Callable[..., dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Orchestrate a complete Milestone evaluation on a single fresh holdout JSONL."""
     if not holdout_path.is_file():
@@ -355,12 +373,28 @@ def run_milestone(
     )
 
     # 6. Optional Rime external anchor.
-    rime_section = run_rime_anchor(
-        rime_results_path=rime_results_path,
-        rime_summary=rime_summary,
-        rime_cmd=rime_cmd,
-        run_cmd=rime_run_cmd,
-    )
+    if rime_summary is not None or rime_results_path is not None or rime_cmd:
+        rime_section = run_rime_anchor(
+            rime_results_path=rime_results_path,
+            rime_summary=rime_summary,
+            rime_cmd=rime_cmd,
+            run_cmd=rime_run_cmd,
+            candidate_ea_per_100c=cand_sum["ea_per_100c"],
+        )
+    elif run_rime:
+        exec_rime = rime_eval_fn or run_rime_anchor_eval
+        rime_kwargs: dict[str, Any] = {
+            "rime_bin": rime_bin,
+            "schema": rime_schema,
+            "shared_dir": rime_shared_dir,
+            "user_dir": rime_user_dir,
+            "candidate_ea_per_100c": cand_sum["ea_per_100c"],
+        }
+        if rime_run_cmd is not None:
+            rime_kwargs["run_cmd"] = rime_run_cmd
+        rime_section = exec_rime(holdout_path, **rime_kwargs)
+    else:
+        rime_section = None
 
     # 7. Optional retirement into archive.
     retirement: dict[str, Any] | None = None
@@ -392,6 +426,7 @@ def run_milestone(
         },
         "replay": {
             "baseline_source": baseline_source,
+            "self_baseline": bool(self_baseline),
             "baseline_wall_seconds": round(baseline_wall, 2),
             "candidate_wall_seconds": round(cand_run.wall_seconds, 2),
             "baseline_fingerprint": baseline_payload.get("fingerprint"),
@@ -423,6 +458,13 @@ def render_milestone_markdown(payload: dict[str, Any]) -> str:
     lines = [
         f"# MixedInput Evaluation (`milestone`) — **{status}**",
         "",
+    ]
+    if rep.get("self_baseline"):
+        lines.extend([
+            "> **WARNING (`self_baseline`)**: Baseline configuration is identical to candidate (`--allow-self-baseline`). This run is a dry-run / pipeline rehearsal only and MUST NOT be used as a release decision.",
+            "",
+        ])
+    lines.extend([
         f"- Generated: `{payload.get('generated_at', '')}` | Sealed: `{bool(payload.get('sealed', True))}`",
         f"- Holdout: `{ho.get('sha256', 'unknown')[:12]}` ({ho.get('documents', 0)} docs, {ho.get('clauses', 0)} clauses)",
         f"- Baseline: `{base_commit}` ({rep.get('baseline_source', 'unknown')}, `{rep.get('baseline_wall_seconds', 0)}s`) → Candidate: `{cand_commit}` (`{rep.get('candidate_wall_seconds', 0)}s`)",
@@ -431,7 +473,7 @@ def render_milestone_markdown(payload: dict[str, Any]) -> str:
         "",
         "| Metric | Baseline | Candidate | Δ (95% CI) | Verdict |",
         "|---|---:|---:|---|---|",
-    ]
+    ])
     ea = cmp_d.get("ea_per_100c")
     if ea:
         lines.append(
@@ -545,6 +587,11 @@ def add_milestone_arguments(parser: argparse.ArgumentParser) -> argparse.Argumen
     parser.add_argument("--baseline-lexicon-bin", type=Path, default=None)
     parser.add_argument("--baseline-models-dir", type=Path, default=None)
     parser.add_argument("--baseline-report", type=Path, default=None, help="Precomputed baseline JSON on same holdout SHA-256")
+    parser.add_argument(
+        "--allow-self-baseline",
+        action="store_true",
+        help="Allow comparing candidate against itself (local pipeline rehearsal only; marks report as self_baseline)",
+    )
     parser.add_argument("--access-log", type=Path, default=None, help="Sealed holdout_access.jsonl path")
     parser.add_argument("--bootstrap-resamples", type=int, default=2000)
 
@@ -558,6 +605,15 @@ def add_milestone_arguments(parser: argparse.ArgumentParser) -> argparse.Argumen
     parser.add_argument("--usage-since", type=str, default=None)
     parser.add_argument("--usage-until", type=str, default=None)
     parser.add_argument("--rime-results", type=Path, default=None)
+    parser.add_argument(
+        "--run-rime",
+        action="store_true",
+        help="Run external Rime Xiaohe double-pinyin anchor on holdout",
+    )
+    parser.add_argument("--rime-bin", type=Path, default=DEFAULT_RIME_BIN, help="Path to rime_eval binary")
+    parser.add_argument("--rime-schema", type=str, default=DEFAULT_RIME_SCHEMA, help="Rime schema ID")
+    parser.add_argument("--rime-shared-dir", type=Path, default=None, help="Optional Rime shared data directory")
+    parser.add_argument("--rime-user-dir", type=Path, default=None, help="Optional Rime user data directory")
 
     parser.add_argument("--retire", action="store_true")
     parser.add_argument("--archive-path", type=Path, default=None)
@@ -588,15 +644,22 @@ def run_milestone_cli(args: argparse.Namespace) -> int:
 
     baseline_report = None
     baseline_cfg = None
+    is_self_baseline = False
     base_rep_path = getattr(args, "baseline_report", None)
     if base_rep_path is not None:
         baseline_report = json.loads(Path(base_rep_path).read_text(encoding="utf-8"))
     else:
+        base_bench_arg = getattr(args, "baseline_bench_bin", None)
+        base_lex_arg = getattr(args, "baseline_lexicon_bin", None)
+        base_models_arg = getattr(args, "baseline_models_dir", None)
+        has_explicit_baseline_asset = any(
+            x is not None for x in (base_bench_arg, base_lex_arg, base_models_arg)
+        )
         baseline_cfg = RunnerConfig(
-            bench_bin=getattr(args, "baseline_bench_bin", None) or args.bench_bin,
-            lexicon_bin=getattr(args, "baseline_lexicon_bin", None) or args.lexicon_bin,
+            bench_bin=base_bench_arg or args.bench_bin,
+            lexicon_bin=base_lex_arg or args.lexicon_bin,
             scheme=args.scheme,
-            models_dir=getattr(args, "baseline_models_dir", None) or cand_cfg.models_dir,
+            models_dir=base_models_arg or cand_cfg.models_dir,
             hotwords=args.hotwords,
             workspace_noise=args.workspace_noise,
             noise_mode=cand_cfg.noise_mode,
@@ -604,6 +667,35 @@ def run_milestone_cli(args: argparse.Namespace) -> int:
             workers=cand_cfg.workers,
             sealed=cand_cfg.sealed,
         )
+        cand_assets = (
+            _norm_asset_path(cand_cfg.bench_bin),
+            _norm_asset_path(cand_cfg.lexicon_bin),
+            _norm_asset_path(cand_cfg.models_dir),
+        )
+        base_assets = (
+            _norm_asset_path(baseline_cfg.bench_bin),
+            _norm_asset_path(baseline_cfg.lexicon_bin),
+            _norm_asset_path(baseline_cfg.models_dir),
+        )
+        is_self_baseline = (not has_explicit_baseline_asset) or (cand_assets == base_assets)
+        allow_self_baseline = bool(getattr(args, "allow_self_baseline", False))
+        if is_self_baseline and not allow_self_baseline:
+            if not has_explicit_baseline_asset:
+                reason = (
+                    "no baseline source was provided (specify --baseline-report <path> or at least one of "
+                    "--baseline-bench-bin / --baseline-lexicon-bin / --baseline-models-dir)"
+                )
+            else:
+                reason = (
+                    "baseline asset paths (--baseline-bench-bin, --baseline-lexicon-bin, --baseline-models-dir) "
+                    "resolve identically to the candidate configuration"
+                )
+            print(
+                f"Error: refusing to run Milestone self-comparison before touching holdout: {reason}. "
+                "Pass --allow-self-baseline only for local pipeline rehearsal.",
+                file=sys.stderr,
+            )
+            return 2
 
     perf_baseline = None
     pb_path = getattr(args, "perf_baseline", None)
@@ -626,6 +718,12 @@ def run_milestone_cli(args: argparse.Namespace) -> int:
         usage_since_date=getattr(args, "usage_since", None),
         usage_until_date=getattr(args, "usage_until", None),
         rime_results_path=getattr(args, "rime_results", None),
+        run_rime=bool(getattr(args, "run_rime", False)),
+        rime_bin=getattr(args, "rime_bin", DEFAULT_RIME_BIN),
+        rime_schema=getattr(args, "rime_schema", DEFAULT_RIME_SCHEMA),
+        rime_shared_dir=getattr(args, "rime_shared_dir", None),
+        rime_user_dir=getattr(args, "rime_user_dir", None),
+        self_baseline=is_self_baseline,
         retire=bool(getattr(args, "retire", False)),
         archive_path=getattr(args, "archive_path", None),
         sealed=not getattr(args, "unsealed", False),

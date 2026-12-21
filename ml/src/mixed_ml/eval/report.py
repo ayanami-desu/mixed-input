@@ -239,9 +239,12 @@ def evaluate_gates(
     aa_check: dict[str, Any] | None = None,
     comparison: dict[str, Any] | None = None,
     smoke_baseline_ea: float | None = None,
+    require_baseline: bool = False,
+    baseline_hint: str | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Evaluate hard gates / guardrails and return `(checks, all_passed)`."""
     checks: list[dict[str, Any]] = []
+    hint = baseline_hint or "ml/artifacts/eval/dev_baseline.json"
     if profile == "test":
         if aa_check is not None:
             checks.append({
@@ -257,6 +260,17 @@ def evaluate_gates(
                 "rule": f"EA/100c <= {limit:.2f} (1.5x baseline {smoke_baseline_ea:.2f})",
                 "actual": f"{summary['ea_per_100c']:.2f}",
                 "passed": summary["ea_per_100c"] <= limit,
+            })
+        elif require_baseline:
+            checks.append({
+                "name": "Baseline Required",
+                "rule": "valid smoke baseline required in --strict mode",
+                "actual": (
+                    f"missing or unmatched smoke baseline ({hint}); "
+                    "run `python3 scripts/eval.py --profile dev --pin-baseline --no-compare` "
+                    "or pass `--compare <baseline.json>`"
+                ),
+                "passed": False,
             })
     elif profile == "dev":
         ucb = summary.get("cn_hijack_ucb95")
@@ -293,6 +307,17 @@ def evaluate_gates(
                 "actual": f"{ea['delta']:+.3f} [{ea['ci_low']:+.3f}, {ea['ci_high']:+.3f}] ({ea['verdict']})",
                 "passed": ea["verdict"] != "regressed",
             })
+        elif require_baseline:
+            checks.append({
+                "name": "Baseline Required",
+                "rule": "baseline comparison required in --strict mode",
+                "actual": (
+                    f"missing baseline ({hint}); "
+                    "run `python3 scripts/eval.py --profile dev --pin-baseline --no-compare` "
+                    "or pass `--compare <baseline.json>`"
+                ),
+                "passed": False,
+            })
     return checks, all(c["passed"] for c in checks)
 
 
@@ -307,6 +332,8 @@ def build_report_payload(
     comparison: dict[str, Any] | None = None,
     smoke_baseline_ea: float | None = None,
     diagnostic_slices: dict[str, Any] | None = None,
+    require_baseline: bool = False,
+    baseline_hint: str | None = None,
 ) -> dict[str, Any]:
     summary = summarize_rows(rows)
     checks, passed = evaluate_gates(
@@ -315,6 +342,8 @@ def build_report_payload(
         aa_check=aa_check,
         comparison=comparison,
         smoke_baseline_ea=smoke_baseline_ea,
+        require_baseline=require_baseline,
+        baseline_hint=baseline_hint,
     )
     return {
         "schema_version": 2,

@@ -70,14 +70,14 @@
 
 | 层级 | 命令 | 时长预算 | 内容 | 判定 |
 |---|---|---|---|---|
-| Test | `python3 scripts/eval.py --profile test --strict` | ≤ 1 min | 契约测试（`swift test`）+ 300 句冒烟 + A/A 确定性 | 任一契约失败或冒烟崩溃即红 |
-| Dev | `python3 scripts/eval.py --profile dev --strict` | ≈ 1–1.5 min | 2,000 句开发集主指标 + 诊断切片（可选 `--with-diagnostics`） | 主指标置信区间三态判定 |
-| Milestone | `python3 scripts/eval.py --profile milestone --holdout <path> --strict` | ≈ 20–30 min | 新鲜测试集（新旧版本配对）+ 性能台 + 真实使用报告 + Rime 对照 | 发版决策 |
+| Test | `python3 scripts/eval.py --profile test --strict` | ≤ 1 min | 契约测试（`swift test`）+ 300 句冒烟 + A/A 确定性（需已存在基线） | 任一契约失败、缺少基线或冒烟崩溃即红 |
+| Dev | `python3 scripts/eval.py --profile dev --strict` | ≈ 1–1.5 min | 2,000 句开发集主指标 + 诊断切片（可选 `--with-diagnostics`，需已存在基线） | 缺少基线报错；主指标置信区间三态判定 |
+| Milestone | `python3 scripts/eval.py --profile milestone --holdout <path> --baseline-report <base.json> --run-rime --strict` | ≈ 20–30 min | 新鲜测试集（新旧版本配对）+ 性能台 + 真实使用报告 + Rime 对照 | 发版决策（必须提供独立基线，禁止静默自比） |
 
 ### 4.1 Test 层
 
 - **契约测试（XCTest，进 `swift test`）**：预编辑串保真、候选单调、格式化与标点（迁移现 `benchmark_formatting.jsonl` 为参数化用例）、记忆语义（迁移现 `benchmark_sessions.jsonl` 中遗忘/撤销/App 隔离/单次纠正场景）、XPC 协议往返。全部为确定性断言。
-- **冒烟**：从开发集分层抽取固定 300 句跑保守用户，只检查"能跑完 + 主指标未崩坏（> 基线 +50%）"。
+- **冒烟**：从开发集分层抽取固定 300 句跑保守用户，只检查"能跑完 + 主指标未崩坏（> 基线 +50%）"。在 `--strict` 模式下，若 `ml/artifacts/eval/dev_baseline.json` 不存在且未传 `--compare` / `--no-compare`，会在回放前快速报错退出（退出码 `2`）；若传入的 `--compare` 无法匹配冒烟子集，则 `Baseline Required` 门禁记为 `FAIL`（退出码 `1`）。
 - **A/A 确定性**：同一构建对冒烟集跑两次，首屏 `K` 个候选必须逐字一致；不一致说明引擎存在非确定性，后续所有配对比较失去前提（现状与修复见 §8.1）。
 
 ### 4.2 Dev 层
@@ -85,16 +85,18 @@
 - **规模**：约 2,000 子句 / 约 250 篇文档。依据见 §6。
 - **耗时（基于 2026-12-18 实测）**：旧 static 模式 2,000 句单进程 67.5s，其中正式解码仅 28.8s（均值 14.4ms/句），其余主要花在 `simulateKSPCAndActionCost` 对每句的重复解码上。保守用户复用首次整码解码结果，仅首屏未命中的子句（约 25%）追加解码，平均约 1.3 次解码/子句 ≈ 19ms，2,000 句约 40s；流式子集 200 句约 40s；加载约 10s。
 - **并行**：同一数据 2 进程 52.6s（1.28×）、4 进程 48.0s（1.41×），ANE 是共享瓶颈（Stage-2 重打分约 7.6ms/次）。Dev 质量评测默认 2 进程分片；**延迟测量一律单进程**，避免测到资源争用。不采用 CPU 跑重打分模型：数值路径与线上 ANE 不同，且单次更慢。
-- **基线**：固定一份已接受版本的逐句结果 JSONL（`ml/artifacts/eval/dev_baseline.json`），对比时不重跑基线。开发集版本（内容哈希）变化时必须重建基线。
+- **基线**：固定一份已接受版本的逐句结果 JSON（`ml/artifacts/eval/dev_baseline.json`，位于 `.gitignore` 忽略目录），对比时不重跑基线。开发集版本（内容哈希）变化时必须重建基线。
+  - **新环境首次建立基线**：`python3 scripts/eval.py --profile dev --pin-baseline --no-compare`（亦可在基线尚不存在时执行 `--profile dev --strict --pin-baseline`）。
+  - **严格回归门禁**：`--strict` 模式下未传 `--no-compare` 时强制要求基线存在（默认 `ml/artifacts/eval/dev_baseline.json` 或 `--compare <baseline.json>`），缺失时在回放前直接报错退出（退出码 `2`），防止静默跳过配对门禁。日常探索性无基线调试可不加 `--strict` 或显式传 `--no-compare`。
 - **报告**：主指标 Δ 及 95% CI、护栏、变化最大的若干条（变好/变坏）、诊断切片表（不门控）。
 - **流式子集**：200 句逐键输入，报告 rank-1 抖动率与逐键延迟分布，仅诊断。保守用户只看整码后的首屏，抖动不进入主指标。
 
 ### 4.3 Milestone 层
 
-1. **新鲜测试集**（§5）：约 3,000 子句。**新旧两个版本在同一份新数据上配对运行**，因此需要保留可复现的上一版本（Git tag + 模型 `manifest.json` 归档）。
+1. **新鲜测试集与强制基线校验**（§5）：约 3,000 子句。**新旧两个版本在同一份新数据上配对运行**，因此必须提供 `--baseline-report <precomputed.json>`，或至少指定 `--baseline-bench-bin`、`--baseline-lexicon-bin`、`--baseline-models-dir` 中与候选规范化路径不同的资产（保留可复现的上一版本 Git tag + 模型 `manifest.json` 归档）。若未提供基线或基线资产路径与候选完全一致，CLI 会在记录封箱访问日志与运行回放前直接拒绝并退出（退出码 `2`），防止无效自比消耗一次性封箱集；仅在本地流水线演练时可通过 `--allow-self-baseline` 显式豁免（报告 JSON 与 Markdown 顶栏将显著标出 `self_baseline` 警示）。
 2. **性能台**：真实 XPC 路径（`--mode interaction`），指标为候选绘制延迟 P50/P95、超一帧（16.7ms）比例、冷启动首键、引擎 RSS。前置条件自动检查：接电源（`pmset -g batt`）、无热降频（`pmset -g therm`）、低负载；不满足则拒绝运行。重复 5 次取中位数，并与基线的 5 次分布比较。预算按实测分解制定（Stage-2 重打分 P50 ≈ 7.6ms 已占主要部分），不设不可达目标。
 3. **真实使用报告**（§7）：两次发版之间的真实使用率指标，按引擎/模型版本分组。
-4. **外部对照**：同一保守用户在同一测试集上跑 Rime 小鹤双拼（`ml/tools/rime_eval.c`），给出相对成本。
+4. **外部对照**：通过 `--run-rime` 直接驱动 `rime_anchor.py` 与 `ml/tools/rime_eval.c`（可选 `--rime-bin`、`--rime-schema`、`--rime-shared-dir`、`--rime-user-dir`，或传入预生成的 `--rime-results <json>`），在同一保守用户与同一测试集上跑 Rime 小鹤双拼并输出 `MixedInput − Rime` 相对成本。当本机未编译 `ml/build/rime_eval` 或缺少 librime 词库时优雅降级为 `available: false` 并记录原因，不阻断发版门禁。
 5. 运行结束后，测试集并入开发池归档，下次里程碑重新生成。
 
 ## 5. 数据

@@ -7,6 +7,7 @@ from pathlib import Path
 from mixed_ml.eval.report import (
     build_report_payload,
     compare_reports,
+    evaluate_gates,
     render_markdown,
     summarize_rows,
 )
@@ -386,6 +387,46 @@ class ReportAndCompareTests(unittest.TestCase):
         md_skip = render_markdown(rep_skip)
         self.assertIn("skipped (no clauses)", md_skip)
         self.assertIn("skipped (missing file)", md_skip)
+
+    def test_evaluate_gates_require_baseline_for_dev_and_test(self):
+        dev_rows = [_row(f"d{i}") for i in range(400)]
+        dev_summary = summarize_rows(dev_rows)
+        checks_dev, passed_dev = evaluate_gates(
+            "dev",
+            dev_summary,
+            comparison=None,
+            require_baseline=True,
+            baseline_hint="ml/artifacts/eval/dev_baseline.json",
+        )
+        self.assertFalse(passed_dev)
+        failed_dev = [c for c in checks_dev if not c["passed"]]
+        self.assertEqual([c["name"] for c in failed_dev], ["Baseline Required"])
+        self.assertIn("--pin-baseline --no-compare", failed_dev[0]["actual"])
+
+        test_rows = [_row(f"d{i}", extra_actions=2) for i in range(50)]
+        test_summary = summarize_rows(test_rows)
+        aa_ok = {"identical": True, "total_clauses": 50, "mismatched_clauses": 0, "examples": []}
+        checks_test, passed_test = evaluate_gates(
+            "test",
+            test_summary,
+            aa_check=aa_ok,
+            smoke_baseline_ea=None,
+            require_baseline=True,
+        )
+        self.assertFalse(passed_test)
+        failed_test = [c for c in checks_test if not c["passed"]]
+        self.assertEqual([c["name"] for c in failed_test], ["Baseline Required"])
+
+        # When valid baseline is provided, require_baseline=True passes normally.
+        checks_test_ok, passed_test_ok = evaluate_gates(
+            "test",
+            test_summary,
+            aa_check=aa_ok,
+            smoke_baseline_ea=50.0,
+            require_baseline=True,
+        )
+        self.assertTrue(passed_test_ok)
+        self.assertNotIn("Baseline Required", [c["name"] for c in checks_test_ok])
 
 
 if __name__ == "__main__":
