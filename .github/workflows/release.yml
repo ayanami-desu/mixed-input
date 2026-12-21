@@ -37,6 +37,9 @@ jobs:
       - name: Resolve version & release flags
         id: meta
         shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PUBLISH_RELEASE: ${{ inputs.publish_release }}
         run: |
           set -euo pipefail
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
@@ -44,13 +47,19 @@ jobs:
             VERSION="${TAG#v}"
             PUBLISH="true"
           else
-            RAW_VER="${{ inputs.version }}"
+            RAW_VER="${INPUT_VERSION}"
             if [[ -z "${RAW_VER}" ]]; then
               RAW_VER="0.0.0-dev.${GITHUB_RUN_NUMBER}"
             fi
             VERSION="${RAW_VER#v}"
             TAG="v${VERSION}"
-            PUBLISH="${{ inputs.publish_release }}"
+            PUBLISH="${INPUT_PUBLISH_RELEASE}"
+          fi
+
+          SEMVER_REGEX='^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'
+          if [[ ! "${VERSION}" =~ ${SEMVER_REGEX} ]]; then
+            echo "::error::Invalid semantic version: ${VERSION}"
+            exit 1
           fi
 
           IS_PRERELEASE="false"
@@ -137,16 +146,21 @@ jobs:
 
       - name: Build .pkg, .zip, and SHA256SUMS.txt
         shell: bash
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
+          SIGN_IDENTITY: ${{ steps.signing.outputs.sign_identity }}
+          INSTALLER_IDENTITY: ${{ steps.signing.outputs.installer_identity }}
         run: |
           set -euo pipefail
           ARGS=(
-            --version "${{ steps.meta.outputs.version }}"
-            --build-number "${{ steps.meta.outputs.build_number }}"
+            --version "${RELEASE_VERSION}"
+            --build-number "${BUILD_NUMBER}"
             --out-dir "${GITHUB_WORKSPACE}/dist"
-            --sign-identity "${{ steps.signing.outputs.sign_identity }}"
+            --sign-identity "${SIGN_IDENTITY}"
           )
-          if [[ -n "${{ steps.signing.outputs.installer_identity }}" ]]; then
-            ARGS+=(--installer-identity "${{ steps.signing.outputs.installer_identity }}")
+          if [[ -n "${INSTALLER_IDENTITY}" ]]; then
+            ARGS+=(--installer-identity "${INSTALLER_IDENTITY}")
           fi
           bash scripts/build_release_artifacts.sh "${ARGS[@]}"
 
@@ -157,14 +171,16 @@ jobs:
           NOTARY_KEY_P8: ${{ secrets.APPLE_NOTARY_API_KEY_P8 }}
           NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          SIGN_IDENTITY: ${{ steps.signing.outputs.sign_identity }}
         run: |
           set -euo pipefail
           NOTARIZED="false"
-          VER="${{ steps.meta.outputs.version }}"
+          VER="${RELEASE_VERSION}"
           PKG_FILE="${GITHUB_WORKSPACE}/dist/MixedInput-${VER}-macos26-arm64.pkg"
           ZIP_FILE="${GITHUB_WORKSPACE}/dist/MixedInput-${VER}-macos26-arm64.zip"
 
-          if [[ "${{ steps.signing.outputs.sign_identity }}" != "-" && -n "${NOTARY_KEY_P8}" && -n "${NOTARY_KEY_ID}" && -n "${NOTARY_ISSUER_ID}" ]]; then
+          if [[ "${SIGN_IDENTITY}" != "-" && -n "${NOTARY_KEY_P8}" && -n "${NOTARY_KEY_ID}" && -n "${NOTARY_ISSUER_ID}" ]]; then
             KEY_PATH="${RUNNER_TEMP}/AuthKey_${NOTARY_KEY_ID}.p8"
             echo "${NOTARY_KEY_P8}" | base64 --decode > "${KEY_PATH}"
             xcrun notarytool submit "${PKG_FILE}" \
@@ -188,10 +204,12 @@ jobs:
       - name: Cleanup temporary keychain
         if: always()
         shell: bash
+        env:
+          KEYCHAIN_PATH: ${{ steps.signing.outputs.keychain_path }}
         run: |
           rm -f "${RUNNER_TEMP}/app_cert.p12" "${RUNNER_TEMP}/installer_cert.p12"
-          if [[ -f "${{ steps.signing.outputs.keychain_path }}" ]]; then
-            security delete-keychain "${{ steps.signing.outputs.keychain_path }}" || true
+          if [[ -f "${KEYCHAIN_PATH}" ]]; then
+            security delete-keychain "${KEYCHAIN_PATH}" || true
           fi
 
       - name: Upload workflow artifacts
@@ -206,10 +224,14 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          NOTARIZED: ${{ steps.notary.outputs.notarized }}
         run: |
           set -euo pipefail
-          TAG="${{ steps.meta.outputs.tag }}"
-          VER="${{ steps.meta.outputs.version }}"
+          TAG="${RELEASE_TAG}"
+          VER="${RELEASE_VERSION}"
           PKG_NAME="MixedInput-${VER}-macos26-arm64.pkg"
           ZIP_NAME="MixedInput-${VER}-macos26-arm64.zip"
           NOTES_FILE="${RUNNER_TEMP}/release_notes.md"
@@ -226,7 +248,7 @@ jobs:
             echo "2. 在 **系统设置 → 键盘 → 输入法** 中添加 **MixedInput**（如列表未刷新，重新打开系统设置或注销重新登录）。"
             echo "3. 切换到 MixedInput 后，点击顶部菜单栏图标 → **「下载神经模型…」**，自动从 [\`models-latest\`](https://github.com/${GITHUB_REPOSITORY}/releases/tag/models-latest) 下载并校验端侧神经模型。"
             echo ""
-            if [[ "${{ steps.notary.outputs.notarized }}" != "true" ]]; then
+            if [[ "${NOTARIZED}" != "true" ]]; then
               echo "> **未公证说明（Ad-hoc 签名）**：当前安装包尚未通过 Apple 公证。如双击 \`.pkg\` 被系统拦截，请在终端执行以下命令清除隔离属性后再打开，或在「系统设置 → 隐私与安全性」点击「仍要打开」："
               echo "> \`\`\`bash"
               echo "> xattr -dr com.apple.quarantine ~/Downloads/${PKG_NAME}"
@@ -245,7 +267,7 @@ jobs:
             --notes-file "${NOTES_FILE}"
             --generate-notes
           )
-          if [[ "${{ steps.meta.outputs.prerelease }}" == "true" ]]; then
+          if [[ "${IS_PRERELEASE}" == "true" ]]; then
             RELEASE_ARGS+=(--prerelease)
           fi
 
