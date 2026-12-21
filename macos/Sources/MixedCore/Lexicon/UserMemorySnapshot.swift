@@ -234,6 +234,54 @@ public final class UserMemorySnapshot: @unchecked Sendable {
         return hasForgotten ? phrases.filter { !isForgottenNormalized(rawCode: key, text: $0.text) } : phrases
     }
 
+    /// Collects user-learned Chinese phrase and positive-frequency texts for a normalized (lowercased) `rawCode`
+    /// matching `applyUserFreqBoosts(..., isSingleInitialKey: false, includeUserChinesePhrases: true)` without
+    /// constructing `LexiconEntry` weights or sorting.
+    ///
+    /// Inserts discovered texts into `texts`, increments `totalEntryCount` by the raw entry count that
+    /// `applyUserFreqBoosts` would append, and returns `false` if any phrase has `isEnglish == true`
+    /// (requiring fallback to `applyUserFreqBoosts` for case-insensitive English deduplication).
+    @discardableResult
+    public func collectChineseCandidateTexts(
+        forNormalizedCode key: String,
+        into texts: inout Set<String>,
+        totalEntryCount: inout Int
+    ) -> Bool {
+        guard hasUserFreqOrPhrases else { return true }
+        if let phrases = resolvedPhrases(forNormalizedCode: key), !phrases.isEmpty {
+            for entry in phrases {
+                if entry.isEnglish { return false }
+                totalEntryCount += 1
+                texts.insert(entry.text)
+            }
+        }
+        if let boosts = resolvedFreqMap(forNormalizedCode: key), !boosts.isEmpty {
+            for (text, rec) in boosts where rec.count > 0 && !texts.contains(text) {
+                if UserMemory.isLearnableChineseEntry(rawCode: key, text: text),
+                   phoneticValidator.passesGuard(rawCode: key, text: text) {
+                    totalEntryCount += 1
+                    texts.insert(text)
+                }
+            }
+        }
+        return true
+    }
+
+    /// Returns the number of positive-frequency user records (`count > 0`) for a normalized (lowercased) `rawCode`,
+    /// along with whether any frequency/forgotten record exists that could affect base-entry ranking or recency bounds.
+    @inline(__always)
+    internal func userFreqBoundaryInfo(forNormalizedCode key: String) -> (positiveCount: Int, hasAnyRecord: Bool) {
+        let map = hasUserFreqOrPhrases ? resolvedFreqMap(forNormalizedCode: key) : nil
+        guard let map, !map.isEmpty else {
+            return (0, hasForgotten)
+        }
+        var positive = 0
+        for rec in map.values where rec.count > 0 {
+            positive += 1
+        }
+        return (positive, true)
+    }
+
     public func userPhrases(matchingPrefix spPrefix: String, exactCodeLength: Int) -> [LexiconEntry] {
         guard hasUserFreqOrPhrases else { return [] }
         let lower = spPrefix.lowercased()

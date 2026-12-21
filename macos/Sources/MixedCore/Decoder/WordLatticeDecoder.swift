@@ -286,14 +286,79 @@ public final class WordLatticeDecoder: @unchecked Sendable {
     }
 
     func lookupChineseMerged(code: String, memSnap: UserMemorySnapshot, limit: Int) -> [LexiconEntry] {
+        lookupChineseMerged(code: code, memSnap: memSnap, baseLimit: limit, limit: limit)
+    }
+
+    func lookupChineseMerged(code: String, memSnap: UserMemorySnapshot, baseLimit: Int, limit: Int) -> [LexiconEntry] {
         var combined: [LexiconEntry] = []
         if let mmap = mmapLexicon {
-            combined.append(contentsOf: mmap.lookupChinese(spCode: code, limit: limit))
+            combined.append(contentsOf: mmap.lookupChinese(spCode: code, limit: baseLimit))
         }
         if let lex = lexicon {
-            combined.append(contentsOf: lex.lookupChinese(spCode: code, limit: limit))
+            combined.append(contentsOf: lex.lookupChinese(spCode: code, limit: baseLimit))
         }
         return memSnap.applyUserFreqBoosts(combined, rawCode: code, limit: limit, isSingleInitialKey: false, includeUserChinesePhrases: true)
+    }
+
+    /// Lightweight existence-set lookup equivalent to `Set(lookupChineseMerged(code: code, memSnap: memSnap, limit: limit).map(\.text))`.
+    /// Skips `LexiconEntry` construction, weight recalibration, `bestByKey` hashing, and full sorting whenever the
+    /// pre-dedup entry count does not exceed `limit` (and no English-flagged entry requires case-insensitive dedup);
+    /// otherwise falls back to `lookupChineseMerged` for 100% truncation-boundary parity.
+    func lookupVerifiedChineseTexts(
+        code: String,
+        lowerBytes: [UInt8],
+        memSnap: UserMemorySnapshot,
+        limit: Int
+    ) -> Set<String> {
+        guard limit > 0 else { return [] }
+        let key = code.utf8.contains(where: { $0 >= 65 && $0 <= 90 }) ? code.lowercased() : code
+        var texts = Set<String>()
+        var rawCount = 0
+        var needsFallback = false
+
+        if let mmap = mmapLexicon {
+            lowerBytes.withUnsafeBufferPointer { buf in
+                mmap.forEachChinese(lowerBytes: buf, start: 0, end: lowerBytes.count, limit: limit) { hit in
+                    rawCount += 1
+                    if hit.flags.contains(.isEnglish) {
+                        needsFallback = true
+                        return
+                    }
+                    if !needsFallback && rawCount <= limit {
+                        texts.insert(mmap.decodeString(offset: hit.textOffset, length: hit.textLen))
+                    }
+                }
+            }
+        }
+        if !needsFallback, let lex = lexicon {
+            let lexEntries = lex.lookupChinese(spCode: key, limit: limit)
+            rawCount += lexEntries.count
+            if rawCount > limit {
+                needsFallback = true
+            } else {
+                for entry in lexEntries {
+                    if entry.isEnglish {
+                        needsFallback = true
+                        break
+                    }
+                    texts.insert(entry.text)
+                }
+            }
+        }
+        if !needsFallback {
+            let pureChinese = memSnap.collectChineseCandidateTexts(
+                forNormalizedCode: key,
+                into: &texts,
+                totalEntryCount: &rawCount
+            )
+            if !pureChinese || rawCount > limit {
+                needsFallback = true
+            }
+        }
+        if needsFallback {
+            return Set(lookupChineseMerged(code: key, memSnap: memSnap, limit: limit).map(\.text))
+        }
+        return texts
     }
 
     func lookupChineseMergedWithBaseHit(
