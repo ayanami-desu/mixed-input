@@ -152,10 +152,47 @@ public final class UsageDailyLogger: @unchecked Sendable {
         var forgets: Int = 0
     }
 
-    private let logURL: URL
+    private final class IOFileWriter: @unchecked Sendable {
+        let logURL: URL
+        private let jsonEncoder: JSONEncoder
+
+        init(logURL: URL) {
+            self.logURL = logURL
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.withoutEscapingSlashes, .sortedKeys]
+            self.jsonEncoder = encoder
+        }
+
+        func appendOnIOQueue(records: [UsageDailyRecord]) {
+            guard !records.isEmpty else { return }
+
+            var payload = Data()
+            for record in records {
+                guard let line = try? jsonEncoder.encode(record) else { continue }
+                payload.append(line)
+                payload.append(0x0A)
+            }
+            guard !payload.isEmpty else { return }
+
+            if let handle = try? FileHandle(forWritingTo: logURL) {
+                defer { try? handle.close() }
+                _ = try? handle.seekToEnd()
+                try? handle.write(contentsOf: payload)
+            } else {
+                let dir = logURL.deletingLastPathComponent()
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                try? payload.write(to: logURL, options: .atomic)
+            }
+        }
+    }
+
+    private static let ioQueueKey = DispatchSpecificKey<Void>()
+
+    private let writer: IOFileWriter
     private let lock = NSLock()
     private let ioQueue = DispatchQueue(label: "io.mixedinput.usage-daily-logger", qos: .background)
     private let flushEventThreshold: Int
+    private let flushInterval: TimeInterval?
     private let clock: @Sendable () -> Date
     private let calendar: Calendar
 
@@ -164,6 +201,11 @@ public final class UsageDailyLogger: @unchecked Sendable {
     private var buckets: [BucketKey: BucketCounters] = [:]
     private var pendingEventCount: Int = 0
     private var flushTimer: DispatchSourceTimer?
+    private var flushTimerGeneration: UInt64 = 0
+
+    internal var isFlushTimerArmed: Bool {
+        lock.withLock { flushTimer != nil }
+    }
 
     public init(
         logURL: URL = SettingsStore.usageDailyLogURL,
@@ -174,35 +216,31 @@ public final class UsageDailyLogger: @unchecked Sendable {
         clock: @escaping @Sendable () -> Date = { Date() },
         timeZone: TimeZone = .current
     ) {
-        self.logURL = logURL
+        self.writer = IOFileWriter(logURL: logURL)
         let trimmedEngine = engineBuildHash.trimmingCharacters(in: .whitespacesAndNewlines)
         self.engineBuildHash = trimmedEngine.isEmpty ? "unknown" : trimmedEngine
         let trimmedManifest = modelManifestHash.trimmingCharacters(in: .whitespacesAndNewlines)
         self.modelManifestHash = trimmedManifest.isEmpty ? "none" : trimmedManifest
         self.flushEventThreshold = max(1, flushEventThreshold)
+        self.flushInterval = (flushIntervalSeconds.isFinite && flushIntervalSeconds > 0)
+            ? max(0.1, flushIntervalSeconds)
+            : nil
         self.clock = clock
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = timeZone
         self.calendar = cal
-
-        if flushIntervalSeconds > 0 {
-            let timer = DispatchSource.makeTimerSource(queue: ioQueue)
-            let interval = max(0.1, flushIntervalSeconds)
-            timer.schedule(deadline: .now() + interval, repeating: interval)
-            timer.setEventHandler { [weak self] in
-                self?.flush(sync: false)
-            }
-            timer.resume()
-            self.flushTimer = timer
-        }
+        self.ioQueue.setSpecific(key: Self.ioQueueKey, value: ())
     }
 
     deinit {
-        flushTimer?.cancel()
-        flushTimer = nil
         let records = drainBuckets()
-        ioQueue.sync {
-            Self.append(records: records, to: logURL)
+        let writer = self.writer
+        if DispatchQueue.getSpecific(key: Self.ioQueueKey) != nil {
+            writer.appendOnIOQueue(records: records)
+        } else {
+            ioQueue.sync {
+                writer.appendOnIOQueue(records: records)
+            }
         }
     }
 
@@ -294,15 +332,18 @@ public final class UsageDailyLogger: @unchecked Sendable {
     /// When `sync` is true, waits until the append completes on `ioQueue`.
     public func flush(sync: Bool = true) {
         let records = drainBuckets()
-        guard !records.isEmpty else { return }
-        let url = logURL
+        let writer = self.writer
         if sync {
-            ioQueue.sync {
-                Self.append(records: records, to: url)
+            if DispatchQueue.getSpecific(key: Self.ioQueueKey) != nil {
+                writer.appendOnIOQueue(records: records)
+            } else {
+                ioQueue.sync {
+                    writer.appendOnIOQueue(records: records)
+                }
             }
-        } else {
+        } else if !records.isEmpty {
             ioQueue.async {
-                Self.append(records: records, to: url)
+                writer.appendOnIOQueue(records: records)
             }
         }
     }
@@ -375,16 +416,47 @@ public final class UsageDailyLogger: @unchecked Sendable {
         pendingEventCount += 1
         if pendingEventCount >= flushEventThreshold {
             recordsToFlush = drainBucketsLocked()
+        } else if let interval = flushInterval, flushTimer == nil {
+            armFlushTimerLocked(interval: interval)
         }
         lock.unlock()
 
         if !recordsToFlush.isEmpty {
-            let url = logURL
             let batch = recordsToFlush
+            let writer = self.writer
             ioQueue.async {
-                Self.append(records: batch, to: url)
+                writer.appendOnIOQueue(records: batch)
             }
         }
+    }
+
+    private func armFlushTimerLocked(interval: TimeInterval) {
+        flushTimerGeneration &+= 1
+        let generation = flushTimerGeneration
+        let timer = DispatchSource.makeTimerSource(queue: ioQueue)
+        let leewayMs = max(1, Int((min(10.0, interval * 0.25) * 1000.0).rounded()))
+        timer.schedule(deadline: .now() + interval, repeating: .never, leeway: .milliseconds(leewayMs))
+        timer.setEventHandler { [weak self] in
+            self?.flushFromTimerOnIOQueue(generation: generation)
+        }
+        timer.resume()
+        flushTimer = timer
+    }
+
+    private func cancelFlushTimerLocked() {
+        if let timer = flushTimer {
+            timer.cancel()
+            flushTimer = nil
+        }
+        flushTimerGeneration &+= 1
+    }
+
+    private func flushFromTimerOnIOQueue(generation: UInt64) {
+        let records: [UsageDailyRecord] = lock.withLock {
+            guard flushTimerGeneration == generation else { return [] }
+            return drainBucketsLocked()
+        }
+        writer.appendOnIOQueue(records: records)
     }
 
     private func formatDateLocked(_ date: Date) -> String {
@@ -399,6 +471,7 @@ public final class UsageDailyLogger: @unchecked Sendable {
     }
 
     private func drainBucketsLocked() -> [UsageDailyRecord] {
+        cancelFlushTimerLocked()
         guard !buckets.isEmpty else {
             pendingEventCount = 0
             return []
@@ -433,30 +506,5 @@ public final class UsageDailyLogger: @unchecked Sendable {
         buckets.removeAll(keepingCapacity: true)
         pendingEventCount = 0
         return out
-    }
-
-    private static func append(records: [UsageDailyRecord], to url: URL) {
-        guard !records.isEmpty else { return }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.withoutEscapingSlashes, .sortedKeys]
-
-        var payload = Data()
-        for record in records {
-            guard let line = try? encoder.encode(record) else { continue }
-            payload.append(line)
-            payload.append(0x0A)
-        }
-        guard !payload.isEmpty else { return }
-
-        let dir = url.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        if FileManager.default.fileExists(atPath: url.path),
-           let handle = try? FileHandle(forWritingTo: url) {
-            defer { try? handle.close() }
-            _ = try? handle.seekToEnd()
-            try? handle.write(contentsOf: payload)
-        } else {
-            try? payload.write(to: url, options: .atomic)
-        }
     }
 }
