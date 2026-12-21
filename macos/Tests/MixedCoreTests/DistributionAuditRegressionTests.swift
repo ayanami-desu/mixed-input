@@ -297,11 +297,19 @@ final class DistributionAuditRegressionTests: XCTestCase {
         )
         XCTAssertNil(NeuralModelInstaller.parseSHA256Sidecar("not-a-valid-sha"))
 
-        // Safe relative listing passes
-        try NeuralModelInstaller.validateTarListing("""
+        // Safe relative listing passes (single-argument and paired verbose + paths)
+        let validVerbose = """
         drwxr-xr-x  0 user staff       0 Dec 16 20:00 neural/
         -rw-r--r--  0 user staff     123 Dec 16 20:00 neural/manifest.json
-        """)
+        -rw-r--r--  0 build user dev group 456 Dec 16 20:00 neural/decoder_vocab.json
+        """
+        let validPaths = """
+        neural/
+        neural/manifest.json
+        neural/decoder_vocab.json
+        """
+        try NeuralModelInstaller.validateTarListing(validVerbose)
+        try NeuralModelInstaller.validateTarListing(verboseListing: validVerbose, pathsListing: validPaths)
 
         // Traversal, absolute path, and symlinks are rejected
         XCTAssertThrowsError(try NeuralModelInstaller.validateTarListing(
@@ -312,6 +320,63 @@ final class DistributionAuditRegressionTests: XCTestCase {
         ))
         XCTAssertThrowsError(try NeuralModelInstaller.validateTarListing(
             "lrwxr-xr-x  0 user staff       0 Dec 16 20:00 neural/link -> /tmp/x\n"
+        ))
+
+        // Spaces in uname/gname must not shift columns to bypass traversal or absolute-path checks
+        let spacedUnameTraversalVerbose = "-rw-r--r--  0 evil user staff   123 Dec 16 11:00 ../canary\n"
+        let spacedGnameAbsoluteVerbose = "-rw-r--r--  0 user evil group   123 Dec 16 11:00 /tmp/canary\n"
+        for (verbose, path) in [
+            (spacedUnameTraversalVerbose, "../canary\n"),
+            (spacedGnameAbsoluteVerbose, "/tmp/canary\n"),
+        ] {
+            XCTAssertThrowsError(try NeuralModelInstaller.validateTarListing(verbose)) { error in
+                guard case NeuralModelInstallerError.unsafeArchiveEntry = error else {
+                    return XCTFail("Expected unsafeArchiveEntry, got \(error)")
+                }
+            }
+            XCTAssertThrowsError(try NeuralModelInstaller.validateTarListing(verboseListing: verbose, pathsListing: path)) { error in
+                guard case NeuralModelInstallerError.unsafeArchiveEntry = error else {
+                    return XCTFail("Expected unsafeArchiveEntry, got \(error)")
+                }
+            }
+        }
+
+        // Strict entry-type allowlist rejects FIFOs (p), sockets (s), hardlinks (h), devices (b/c), and unknown (?)
+        for modeLine in [
+            "prw-r--r--  0 user staff       0 Dec 16 20:00 neural/pipe\n",
+            "srwxr-xr-x  0 user staff       0 Dec 16 20:00 neural/sock\n",
+            "hrw-r--r--  0 user staff       0 Dec 16 20:00 neural/hardlink link to neural/manifest.json\n",
+            "brw-r--r--  0 user staff  3,   1 Dec 16 20:00 neural/blk\n",
+            "crw-r--r--  0 user staff  3,   1 Dec 16 20:00 neural/chr\n",
+            "?rw-r--r--  0 user staff       0 Dec 16 20:00 neural/unknown\n",
+        ] {
+            XCTAssertThrowsError(try NeuralModelInstaller.validateTarListing(modeLine)) { error in
+                guard case NeuralModelInstallerError.unsafeArchiveEntry = error else {
+                    return XCTFail("Expected unsafeArchiveEntry, got \(error)")
+                }
+            }
+            XCTAssertThrowsError(try NeuralModelInstaller.validateTarListing(
+                verboseListing: modeLine,
+                pathsListing: "neural/entry\n"
+            )) { error in
+                guard case NeuralModelInstallerError.unsafeArchiveEntry = error else {
+                    return XCTFail("Expected unsafeArchiveEntry, got \(error)")
+                }
+            }
+        }
+
+        // Control characters, empty paths, and mismatched verbose/paths line counts are rejected
+        XCTAssertThrowsError(try NeuralModelInstaller.validateTarListing(
+            verboseListing: "-rw-r--r--  0 user staff     123 Dec 16 20:00 neural/ok.json\n",
+            pathsListing: "neural/bad\rname.json\n"
+        ))
+        XCTAssertThrowsError(try NeuralModelInstaller.validateTarListing(
+            verboseListing: "-rw-r--r--  0 user staff     123 Dec 16 20:00 neural/ok.json\n",
+            pathsListing: "\n"
+        ))
+        XCTAssertThrowsError(try NeuralModelInstaller.validateTarListing(
+            verboseListing: "-rw-r--r--  0 user staff     123 Dec 16 20:00 neural/a\n",
+            pathsListing: "neural/a\nneural/b\n"
         ))
     }
 
