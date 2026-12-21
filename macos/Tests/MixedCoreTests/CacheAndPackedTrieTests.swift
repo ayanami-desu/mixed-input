@@ -75,6 +75,14 @@ final class CacheAndPackedTrieTests: XCTestCase {
             )
         }
 
+        func recordSelectionsWithFeedback(_ selections: [SelectionFeedbackItem]) {
+            wrapped.recordSelectionsWithFeedback(selections)
+        }
+
+        func revertSelectionsWithFeedback(_ selections: [SelectionFeedbackItem]) {
+            wrapped.revertSelectionsWithFeedback(selections)
+        }
+
         func observeTopicText(_ text: String) {
             wrapped.observeTopicText(text)
         }

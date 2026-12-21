@@ -296,7 +296,7 @@ enum RescorerBatchSelector {
         enableTypoRescue: Bool
     ) -> Bool {
         guard selectedIndices.count >= 2, !enableTypoRescue else { return false }
-        if memSnap.hasUserMargins && memSnap.marginRawCodes.contains(rawLower) { return false }
+        if memSnap.hasMargin(forRawCode: rawLower) { return false }
         if memSnap.hasActiveTopics && rawCode.count <= 6 { return false }
 
         let top0 = proposals[selectedIndices[0]]
