@@ -63,6 +63,8 @@ internal final class SQLitePersistenceEngine: @unchecked Sendable {
             PRIMARY KEY (raw_code, selected_text)
         );
         CREATE INDEX IF NOT EXISTS idx_user_freq_category_recent ON user_freq (category, last_used_ts DESC);
+        CREATE INDEX IF NOT EXISTS idx_user_freq_count_recent ON user_freq (count DESC, last_used_ts DESC, selected_text ASC, LOWER(raw_code) ASC);
+        CREATE INDEX IF NOT EXISTS idx_user_freq_recent_count ON user_freq (last_used_ts DESC, count DESC, selected_text ASC, LOWER(raw_code) ASC);
         CREATE TABLE IF NOT EXISTS user_context_margin (
             app_scope TEXT NOT NULL, prev_token TEXT NOT NULL, raw_code TEXT NOT NULL, text TEXT NOT NULL,
             margin REAL NOT NULL, count INTEGER NOT NULL, last_used_ts INTEGER NOT NULL,
