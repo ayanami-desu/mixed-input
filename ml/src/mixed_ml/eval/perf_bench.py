@@ -21,6 +21,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from .runner import append_asset_args, run_subprocess_cmd
+
 FRAME_BUDGET_MS = 16.667
 DEFAULT_PERF_RUNS = 5
 DEFAULT_MAX_LOAD_RATIO = 0.5
@@ -66,18 +68,6 @@ class PreconditionResult:
             "checks": [asdict(c) for c in self.checks],
             "reasons": list(self.reasons),
         }
-
-
-def _default_run_cmd(cmd: Sequence[str], timeout: float = 10.0) -> Tuple[int, str, str]:
-    proc = subprocess.run(
-        list(cmd),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        timeout=timeout,
-        check=False,
-    )
-    return proc.returncode, proc.stdout, proc.stderr
 
 
 def _parse_batt_output(stdout: str) -> Tuple[bool, str]:
@@ -132,7 +122,7 @@ def check_perf_preconditions(
     min_load_threshold: float = DEFAULT_MIN_LOAD_THRESHOLD,
 ) -> PreconditionResult:
     """Verify AC power, absence of thermal throttling, and low system load."""
-    runner = run_cmd or _default_run_cmd
+    runner = run_cmd or (lambda cmd: run_subprocess_cmd(cmd, timeout=10.0))
     loadavg_fn = get_loadavg or os.getloadavg
     cpu_fn = cpu_count or os.cpu_count
 
@@ -303,15 +293,14 @@ def build_interaction_command(
         "--gap-ms", str(max(0, gap_ms)),
         "--summary-json", str(summary_json),
     ]
-    if models_dir is not None:
-        cmd.extend(["--models-dir", str(models_dir)])
-    if hotwords is not None and hotwords.is_file():
-        cmd.extend(["--hotwords", str(hotwords)])
-    if workspace_noise is not None and workspace_noise.is_file():
-        cmd.extend(["--workspace-noise", str(workspace_noise), "--noise-mode", noise_mode])
-    if strict_assets and models_dir is not None:
-        cmd.append("--strict-assets")
-    return cmd
+    return append_asset_args(
+        cmd,
+        models_dir=models_dir,
+        hotwords=hotwords,
+        workspace_noise=workspace_noise,
+        noise_mode=noise_mode,
+        strict_assets=strict_assets,
+    )
 
 
 def _extract_run_metrics(

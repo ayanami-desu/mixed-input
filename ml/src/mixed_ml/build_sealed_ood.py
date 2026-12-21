@@ -40,28 +40,16 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from mixed_ml.build_wild_blind import (
     extract_clauses_with_limit,
-    CLAUSE_SPLIT_RE,
-    CJK_RE,
-    EDGE_STRIP_RE,
-    EN_WORD_RE,
-    EXTRA_BOILERPLATE_SUBSTRINGS,
-    REPEAT_CHAR_RE,
-    STRICT_CLAUSE_RE,
     STRICT_RAW_CODE_RE,
-    TRAILING_DANGLING_CHARS,
     build_encoder,
-    canonicalize_english_tokens,
     classify_blind_clause,
     load_canonical_english_map,
     normalize_expected_for_dedup,
     normalize_raw_for_dedup,
-    strip_markdown_noise,
 )
 from mixed_ml.collect_github_corpus import (
     DEFAULT_LEXICON_BIN,
     REPO_ROOT,
-    TEMPLATE_BOILERPLATE_SUBSTRINGS,
-    normalize_pangu,
 )
 
 USER_AGENT = "MixedInputSealedOODBuilder/1.0 (+https://github.com/ayanami-desu/mixed-input)"
@@ -541,7 +529,6 @@ def extract_ood_clauses(
 # Stratified selection across domains, sub-sources, and mixed/CN balance
 # ---------------------------------------------------------------------------
 def select_for_domain(
-    domain: str,
     by_source: Dict[str, List[Dict[str, Any]]],
     target_n: int,
     mixed_ratio: float,
@@ -770,7 +757,6 @@ def main() -> int:
     selected: List[Dict[str, Any]] = []
     for domain, target_n in DOMAIN_TARGETS.items():
         dom_sel = select_for_domain(
-            domain=domain,
             by_source=candidates_by_domain.get(domain, {}),
             target_n=target_n,
             mixed_ratio=DOMAIN_MIXED_RATIO[domain],

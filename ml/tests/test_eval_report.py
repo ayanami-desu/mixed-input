@@ -1,4 +1,5 @@
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,11 +12,14 @@ from mixed_ml.eval.report import (
 )
 from mixed_ml.eval.runner import (
     RunnerConfig,
+    _validate_runner_paths,
+    append_asset_args,
     build_bench_command,
     build_streaming_bench_command,
     check_aa_determinism,
     prepare_fluency_slice_jsonl,
     prepare_streaming_slice_jsonl,
+    run_subprocess_cmd,
     split_jsonl_shards,
 )
 
@@ -118,6 +122,57 @@ class RunnerHelpersTests(unittest.TestCase):
         self.assertIn("--sealed", cmd)
         self.assertNotIn("--models-dir", cmd)
         self.assertNotIn("--strict-assets", cmd)
+
+    def test_append_asset_args_and_validate_runner_paths_and_subprocess_cmd(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            hw = root / "hotwords.yaml"
+            noise = root / "noise.txt"
+            models = root / "models"
+            hw.write_text("foo\n", encoding="utf-8")
+            noise.write_text("bar\n", encoding="utf-8")
+            models.mkdir()
+
+            cmd = append_asset_args(
+                ["bench"],
+                models_dir=models,
+                hotwords=hw,
+                workspace_noise=noise,
+                noise_mode="naive",
+                strict_assets=True,
+                sealed=False,
+            )
+            self.assertEqual(
+                cmd,
+                [
+                    "bench",
+                    "--models-dir", str(models),
+                    "--hotwords", str(hw),
+                    "--workspace-noise", str(noise),
+                    "--noise-mode", "naive",
+                    "--strict-assets",
+                ],
+            )
+
+            bench = root / "mixed-bench"
+            lex = root / "lexicon.bin"
+            scheme = root / "xiaohe.json"
+            ds = root / "ds.jsonl"
+            for p in (bench, lex, scheme, ds):
+                p.write_text("x", encoding="utf-8")
+
+            cfg = RunnerConfig(bench_bin=bench, lexicon_bin=lex, scheme=scheme, models_dir=models)
+            _validate_runner_paths(ds, cfg)
+
+            bad_cfg = RunnerConfig(bench_bin=bench, lexicon_bin=lex, scheme=scheme, models_dir=root / "missing_models")
+            with self.assertRaises(FileNotFoundError) as ctx:
+                _validate_runner_paths(ds, bad_cfg)
+            self.assertIn("models_dir not found", str(ctx.exception))
+
+        rc, out, err = run_subprocess_cmd([sys.executable, "-c", "import sys; print('ok'); print('warn', file=sys.stderr)"], timeout=5.0)
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.strip(), "ok")
+        self.assertEqual(err.strip(), "warn")
 
     def test_build_streaming_bench_command_and_slice_prep(self):
         cfg = RunnerConfig(

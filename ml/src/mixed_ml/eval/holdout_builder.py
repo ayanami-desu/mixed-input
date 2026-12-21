@@ -24,7 +24,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
 
-from .dataset import load_jsonl, normalize_text
+from .dataset import largest_remainder_alloc, load_jsonl, normalize_text
 
 DEFAULT_DOMAIN_QUOTAS: Dict[str, int] = {
     "tech": 900,
@@ -316,28 +316,6 @@ def filter_by_date_window(
     }
 
 
-def _largest_remainder_alloc(budget: int, sizes: Dict[str, int]) -> Dict[str, int]:
-    total = sum(sizes.values())
-    if total == 0 or budget <= 0:
-        return {k: 0 for k in sizes}
-    if budget >= total:
-        return dict(sizes)
-    alloc: Dict[str, int] = {}
-    rems: List[Tuple[float, str]] = []
-    for k in sorted(sizes):
-        exact = budget * sizes[k] / float(total)
-        alloc[k] = min(int(exact), sizes[k])
-        rems.append((exact - int(exact), k))
-    left = budget - sum(alloc.values())
-    for _, k in sorted(rems, key=lambda x: (-x[0], x[1])):
-        if left <= 0:
-            break
-        if alloc[k] < sizes[k]:
-            alloc[k] += 1
-            left -= 1
-    return alloc
-
-
 def stratified_sample_by_domain(
     docs: Sequence[Dict[str, Any]],
     domain_quotas: Dict[str, int],
@@ -357,7 +335,7 @@ def stratified_sample_by_domain(
             report[domain] = {"quota": quota, "available_clauses": 0, "selected_clauses": 0}
             continue
         sizes = {src: sum(len(d["clauses"]) for d in items) for src, items in sources.items()}
-        alloc = _largest_remainder_alloc(quota, sizes)
+        alloc = largest_remainder_alloc(quota, sizes)
         dom_picked: List[Dict[str, Any]] = []
         used_dom = 0
         for src in sorted(sources):

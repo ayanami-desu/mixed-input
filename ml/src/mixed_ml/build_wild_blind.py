@@ -23,13 +23,11 @@ import html
 import json
 import random
 import re
-import subprocess
 import sys
-import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from mixed_ml.collect_github_corpus import (
     DEFAULT_LEXICON_BIN,
@@ -37,7 +35,6 @@ from mixed_ml.collect_github_corpus import (
     PhraseFirstXiaoheEncoder,
     SHORT_TECH_ACRONYMS,
     TEMPLATE_BOILERPLATE_SUBSTRINGS,
-    is_cjk,
     normalize_pangu,
 )
 from mixed_ml.lexicon_binary import FLAG_IS_ENGLISH, LexiconBinaryReader

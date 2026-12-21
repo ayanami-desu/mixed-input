@@ -16,14 +16,12 @@ from __future__ import annotations
 
 import argparse
 import collections
-import hashlib
 import json
 import random
 import re
-import subprocess
 import sys
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from mixed_ml.lexicon_binary import FLAG_IS_ENGLISH, FLAG_IS_MIXED_CN_EN, LexiconBinaryReader
 
@@ -306,7 +304,7 @@ def clean_markdown_to_clauses(body: str) -> List[Tuple[str, str]]:
     return results
 
 
-def classify_clause(clause: str, raw_code: str, en_known: Set[str]) -> str:
+def classify_clause(clause: str, raw_code: str) -> str:
     en_tokens = EN_TOKEN_RE.findall(clause)
     if not en_tokens:
         # Check if raw_code contains high-conflict 2-letter Xiaohe syllables like `ui`/`ts`/`go`/`ai`/`ci`
@@ -378,7 +376,7 @@ def main() -> int:
                     continue
                 if len(raw_code) < 6 or len(raw_code) > 36:
                     continue
-                cat = classify_clause(clause, raw_code, encoder.en_known)
+                cat = classify_clause(clause, raw_code)
                 seen_expected.add(clause)
                 seen_raw.add(raw_code)
                 by_category[cat].append(
