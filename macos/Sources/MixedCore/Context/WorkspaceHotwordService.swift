@@ -126,6 +126,11 @@ public final class WorkspaceHotwordService: @unchecked Sendable {
     /// Extract and ingest identifiers from text (committed output, clipboard, or window title).
     @discardableResult
     public func ingestText(_ text: String, now: Date = Date()) -> WorkspaceSnapshot {
+        #if canImport(Carbon)
+        if IsSecureEventInputEnabled() {
+            return currentSnapshot(now: now)
+        }
+        #endif
         let tokens = Self.extractIdentifiers(from: text)
         return ingestIdentifiers(tokens, now: now)
     }
