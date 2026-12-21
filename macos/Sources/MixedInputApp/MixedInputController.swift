@@ -219,7 +219,7 @@ final class MixedInputController: IMKInputController {
                     controller.pendingCandidateSequence = 0
                     if let panelUpdate = asyncResp.candidatePanel {
                         let uiSp = InteractionSignposts.begin("RenderCandidateWindow", generation: asyncResp.generation, sequence: asyncResp.sequence)
-                        if panelUpdate.visible && !panelUpdate.candidates.isEmpty {
+                        if panelUpdate.visible && panelUpdate.totalCandidateCount > 0 {
                             if let activeClient: any IMKTextInput = controller.client() ?? (controller.activeClientObject as? IMKTextInput) {
                                 controller.renderCandidateWindow(
                                     panelUpdate,
@@ -235,7 +235,7 @@ final class MixedInputController: IMKInputController {
                         InteractionSignposts.end(
                             InteractionSignposts.Name.candidatePaintLatency,
                             paintSp,
-                            detail: "async=1 cands=\(panelUpdate.candidates.count)"
+                            detail: "async=1 cands=\(panelUpdate.candidates?.count ?? 0) total=\(panelUpdate.totalCandidateCount)"
                         )
                     } else {
                         InteractionSignposts.end(InteractionSignposts.Name.candidatePaintLatency, paintSp, detail: "no_panel")
@@ -347,7 +347,7 @@ final class MixedInputController: IMKInputController {
             runOnMainActor {
                 guard let controller = controllerBox.value else { return }
                 let uiSp = InteractionSignposts.begin("RenderCandidateWindow", generation: generation, sequence: sequence)
-                if panelUpdate.visible && !panelUpdate.candidates.isEmpty {
+                if panelUpdate.visible && panelUpdate.totalCandidateCount > 0 {
                     controller.renderCandidateWindow(
                         panelUpdate,
                         panelVersion: panelVersion,
@@ -414,6 +414,9 @@ final class MixedInputController: IMKInputController {
             candidates: update.candidates,
             selectedIndex: update.selectedIndex,
             isExpanded: update.isExpanded,
+            candidateRevision: update.candidateRevision,
+            totalCandidateCount: update.totalCandidateCount,
+            windowStartIndex: update.windowStartIndex,
             panelVersion: panelVersion,
             near: lineRect,
             onSelect: { [weak self] clickedIndex in

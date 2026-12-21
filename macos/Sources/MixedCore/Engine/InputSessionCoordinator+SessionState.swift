@@ -114,17 +114,128 @@ extension InputSessionHost {
         )
     }
 
+    func makePanelUpdateLocked(
+        state: inout SessionState,
+        pageSize: Int,
+        firstRowSize: Int?
+    ) -> CandidatePanelUpdate {
+        let totalCount = state.normalPanel.candidates.count
+        let revision = state.normalPanel.candidateRevision
+        let selectedIndex = state.normalPanel.selectedIndex
+        let isExpanded = state.normalPanel.isExpanded
+
+        guard totalCount > 0 else {
+            state.lastDeliveredCandidateRevision = revision
+            state.lastDeliveredCoverage = .none
+            return CandidatePanelUpdate(
+                visible: false,
+                candidates: [],
+                selectedIndex: 0,
+                isExpanded: false,
+                candidateRevision: revision,
+                totalCandidateCount: 0,
+                windowStartIndex: 0
+            )
+        }
+
+        let safePageSize = max(1, pageSize)
+        let sameRevision = (state.lastDeliveredCandidateRevision == revision)
+
+        if isExpanded {
+            if sameRevision && state.lastDeliveredCoverage == .full {
+                return CandidatePanelUpdate(
+                    visible: true,
+                    candidates: nil,
+                    selectedIndex: selectedIndex,
+                    isExpanded: true,
+                    candidateRevision: revision,
+                    totalCandidateCount: totalCount,
+                    windowStartIndex: 0
+                )
+            }
+            let texts = state.normalPanel.candidates.map(\.text)
+            state.lastDeliveredCandidateRevision = revision
+            state.lastDeliveredCoverage = .full
+            return CandidatePanelUpdate(
+                visible: true,
+                candidates: texts,
+                selectedIndex: selectedIndex,
+                isExpanded: true,
+                candidateRevision: revision,
+                totalCandidateCount: totalCount,
+                windowStartIndex: 0
+            )
+        }
+
+        let pagination = CandidateRowPagination(
+            totalCount: totalCount,
+            firstRowSize: firstRowSize,
+            pageSize: safePageSize
+        )
+        let currentRow = pagination.rowIndex(for: selectedIndex)
+        let targetRange: Range<Int>
+        if currentRow == 0 {
+            // Deliver up to `safePageSize` items for Row 0 so CandidateWindowController can
+            // measure natural candidate widths and compute the dynamic first-row fit.
+            targetRange = 0..<min(totalCount, safePageSize)
+        } else {
+            targetRange = pagination.rowRange(forRow: currentRow)
+        }
+
+        if sameRevision {
+            switch state.lastDeliveredCoverage {
+            case .full:
+                return CandidatePanelUpdate(
+                    visible: true,
+                    candidates: nil,
+                    selectedIndex: selectedIndex,
+                    isExpanded: false,
+                    candidateRevision: revision,
+                    totalCandidateCount: totalCount,
+                    windowStartIndex: 0
+                )
+            case .slice(let deliveredRange)
+                where deliveredRange.lowerBound <= targetRange.lowerBound
+                    && deliveredRange.upperBound >= targetRange.upperBound:
+                return CandidatePanelUpdate(
+                    visible: true,
+                    candidates: nil,
+                    selectedIndex: selectedIndex,
+                    isExpanded: false,
+                    candidateRevision: revision,
+                    totalCandidateCount: totalCount,
+                    windowStartIndex: deliveredRange.lowerBound
+                )
+            default:
+                break
+            }
+        }
+
+        let texts = state.normalPanel.candidates[targetRange].map(\.text)
+        state.lastDeliveredCandidateRevision = revision
+        state.lastDeliveredCoverage = (targetRange.lowerBound == 0 && targetRange.upperBound == totalCount)
+            ? .full
+            : .slice(targetRange)
+        return CandidatePanelUpdate(
+            visible: true,
+            candidates: texts,
+            selectedIndex: selectedIndex,
+            isExpanded: false,
+            candidateRevision: revision,
+            totalCandidateCount: totalCount,
+            windowStartIndex: targetRange.lowerBound
+        )
+    }
+
     func presentActivePanelLocked(
-        state: SessionState,
+        state: inout SessionState,
         builder: inout ResponseBuilder
     ) {
         builder.markedText = makeMarkedTextUpdateLocked(state: state)
-        let texts = state.normalPanel.candidates.map(\.text)
-        builder.candidatePanel = CandidatePanelUpdate(
-            visible: !texts.isEmpty,
-            candidates: texts,
-            selectedIndex: state.normalPanel.selectedIndex,
-            isExpanded: state.normalPanel.isExpanded
+        builder.candidatePanel = makePanelUpdateLocked(
+            state: &state,
+            pageSize: state.lastPageSize,
+            firstRowSize: state.lastFirstRowSize
         )
     }
 
@@ -479,6 +590,8 @@ extension InputSessionHost {
         state.session.clear()
         state.sessionBaseContext = nil
         state.normalPanel.reset()
+        state.lastDeliveredCandidateRevision = 0
+        state.lastDeliveredCoverage = .none
         state.pendingPartialSkippedFeedback.removeAll()
         state.prefixDecodeCache.removeAll(keepingCapacity: true)
         builder.markedText = .empty

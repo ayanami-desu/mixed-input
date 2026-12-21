@@ -7,7 +7,7 @@ import Darwin
 
 final class EchoFirstTests: XCTestCase {
     func testProtocolVersionAndWireRoundTrips() throws {
-        XCTAssertEqual(MixedInputEngineXPC.protocolVersion, 5)
+        XCTAssertEqual(MixedInputEngineXPC.protocolVersion, 6)
 
         let awaitReq = AwaitCandidatesRequest(sessionID: "s1", generation: 3, sequence: 7, collectTimings: true)
         let awaitData = try JSONEncoder().encode(awaitReq)
@@ -364,7 +364,7 @@ final class EchoFirstTests: XCTestCase {
         defer { _ = delegate; listener.invalidate() }
 
         let client = EngineXPCClient(endpoint: listener.endpoint, requestTimeoutSeconds: 0.5, coldStartTimeoutSeconds: 1.0)
-        XCTAssertEqual(client.fetchStatus(timeout: 1.0)?.protocolVersion, 5)
+        XCTAssertEqual(client.fetchStatus(timeout: 1.0)?.protocolVersion, 6)
 
         let sid = "mach-echo-first"
         let r1 = client.handleKeyEvent(ShellKeyEvent(
@@ -544,9 +544,11 @@ final class EchoFirstTests: XCTestCase {
         let driver = SessionDriver(host: host, sessionID: "stale-equal-len-timeout")
 
         // 1. Type `nihc` and await its decoded panel ("你好", consumedCodeLength=4).
-        for ch in ["n", "i", "h", "c"] { _ = driver.sendKey(chars: ch) }
+        var lastTyped: ShellActionResponse?
+        for ch in ["n", "i", "h", "c"] { lastTyped = driver.sendKey(chars: ch) }
         let ready = host.awaitCandidates(AwaitCandidatesRequest(sessionID: driver.sessionID, generation: 1, sequence: driver.sequence))
-        XCTAssertEqual(ready.candidatePanel?.candidates.first, "你好")
+        let delivered = ready.candidatePanel?.candidates ?? lastTyped?.candidatePanel?.candidates
+        XCTAssertEqual(delivered?.first, "你好")
 
         // 2. Backspace twice (`ni`) and overwrite with equal-length `mf` (`nimf`, length 4) whose decode stalls.
         _ = driver.sendKey(keyCode: 51)
@@ -598,5 +600,71 @@ final class EchoFirstTests: XCTestCase {
         XCTAssertTrue(controllerSrc.contains("expectedPanelVersion"), "Invariant I5: mouse clicks must carry expectedPanelVersion")
         XCTAssertTrue(controllerSrc.contains("echoLatency"), "Telemetry: EchoLatency signpost required")
         XCTAssertTrue(controllerSrc.contains("candidatePaintLatency"), "Telemetry: CandidatePaintLatency signpost required")
+    }
+
+    func testAsyncAwaitCandidatesEmitsCollapsedSliceAndSubsequentSelectionOmitsCandidates() {
+        let twenty = (0..<20).map { idx in
+            makeCandidate("候\(idx)", rawCode: "ni", score: Double(100 - idx))
+        }
+        let mock = StubInputEngine(
+            delayMs: 25,
+            map: [
+                "n": [makeCandidate("你", rawCode: "n")],
+                "ni": twenty,
+            ]
+        )
+        let host = InputSessionHost(settings: AppSettingsSnapshot(), engineProvider: { mock })
+        let sid = "echo-slice-delta"
+
+        _ = host.handleKeyEvent(ShellKeyEvent(
+            sessionID: sid, generation: 1, sequence: 1, kind: .keyDown, keyCode: 0,
+            characters: "n", charactersIgnoringModifiers: "n", pageSize: 7
+        ))
+        let r2 = host.handleKeyEvent(ShellKeyEvent(
+            sessionID: sid, generation: 1, sequence: 2, kind: .keyDown, keyCode: 0,
+            characters: "i", charactersIgnoringModifiers: "i", pageSize: 7
+        ))
+        XCTAssertTrue(r2.candidatesPending)
+
+        let awaited = host.awaitCandidates(AwaitCandidatesRequest(sessionID: sid, generation: 1, sequence: 2))
+        guard let panel = awaited.candidatePanel else {
+            return XCTFail("Expected awaitCandidates panel update")
+        }
+        XCTAssertTrue(panel.visible)
+        XCTAssertFalse(panel.isExpanded)
+        XCTAssertEqual(panel.candidates?.count, 7, "Async awaitCandidates must emit at most pageSize (7) candidates in collapsed mode")
+        XCTAssertEqual(panel.candidates, (0..<7).map { "候\($0)" })
+        XCTAssertEqual(panel.totalCandidateCount, 20)
+        XCTAssertEqual(panel.windowStartIndex, 0)
+        XCTAssertGreaterThan(panel.candidateRevision, 0)
+        let rev = panel.candidateRevision
+
+        // Moving selection within collapsed page after async delivery must omit candidates
+        let right1 = host.handleKeyEvent(ShellKeyEvent(
+            sessionID: sid, generation: 1, sequence: 3, kind: .keyDown, keyCode: 124, pageSize: 7
+        ))
+        XCTAssertEqual(right1.candidatePanel?.selectedIndex, 1)
+        XCTAssertNil(right1.candidatePanel?.candidates, "Selection move after awaitCandidates must omit unchanged candidates")
+        XCTAssertEqual(right1.candidatePanel?.candidateRevision, rev)
+        XCTAssertEqual(right1.candidatePanel?.totalCandidateCount, 20)
+
+        // Paginating to page 2 expands and sends full list once
+        let page2 = host.handleKeyEvent(ShellKeyEvent(
+            sessionID: sid, generation: 1, sequence: 4, kind: .keyDown, keyCode: 24,
+            characters: "=", charactersIgnoringModifiers: "=", pageSize: 7
+        ))
+        XCTAssertEqual(page2.candidatePanel?.isExpanded, true)
+        XCTAssertEqual(page2.candidatePanel?.selectedIndex, 7)
+        XCTAssertEqual(page2.candidatePanel?.candidates?.count, 20)
+        XCTAssertEqual(page2.candidatePanel?.candidateRevision, rev)
+
+        // Subsequent navigation in expanded grid omits candidates
+        let right2 = host.handleKeyEvent(ShellKeyEvent(
+            sessionID: sid, generation: 1, sequence: 5, kind: .keyDown, keyCode: 124, pageSize: 7
+        ))
+        XCTAssertEqual(right2.candidatePanel?.isExpanded, true)
+        XCTAssertEqual(right2.candidatePanel?.selectedIndex, 8)
+        XCTAssertNil(right2.candidatePanel?.candidates)
+        XCTAssertEqual(right2.candidatePanel?.candidateRevision, rev)
     }
 }

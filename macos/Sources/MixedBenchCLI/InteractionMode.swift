@@ -481,6 +481,7 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
             let e2eMs = e2eUs / 1_000.0
 
             var timingSource = resp.engineTimings
+            var panelSource = resp.candidatePanel
             var paintMs = e2eMs
             if resp.candidatesPending {
                 pendingCount += 1
@@ -499,6 +500,9 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
                 if let asyncTimings = awaitResp.engineTimings {
                     timingSource = asyncTimings
                 }
+                if let asyncPanel = awaitResp.candidatePanel {
+                    panelSource = asyncPanel
+                }
             }
 
             if totalKeystrokes == 0 {
@@ -508,6 +512,7 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
             e2eMsSamples.append(e2eMs)
             paintMsSamples.append(paintMs)
             bucketSamples[lengthBucketLabel(for: idx + 1), default: []].append(e2eMs)
+            candCounts.append(panelSource?.candidates?.count ?? 0)
 
             if let echoEt = resp.engineTimings {
                 ipcCodecUsSamples.append(max(0.0, e2eUs - echoEt.totalUs))
@@ -538,7 +543,6 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
                 }
                 postRankUsSamples.append(et.postRankUs)
                 prefixUsSamples.append(et.prefixUs)
-                candCounts.append(et.candidateCount)
             }
         }
 

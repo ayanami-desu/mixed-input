@@ -115,7 +115,7 @@ final class CacheAndPackedTrieTests: XCTestCase {
         XCTAssertEqual(counting.decodeCalls, 4)
         XCTAssertEqual(r1.engineTimings?.cacheHit, false)
         XCTAssertEqual(r4.engineTimings?.cacheHit, false)
-        XCTAssertEqual(r4.candidatePanel?.candidates.first, "你好")
+        XCTAssertEqual(r4.candidatePanel?.candidates?.first, "你好")
 
         // Backspace 3 times: c -> nih, h -> ni, i -> n. All 3 must hit cache with zero engine decode calls.
         let b1 = driver.sendKey(keyCode: 51)
@@ -177,13 +177,13 @@ final class CacheAndPackedTrieTests: XCTestCase {
         // Retype `h`, `c` -> then Shift+Backspace (forget highlighted `你好`) must invalidate and re-decode.
         _ = driver.sendKey(chars: "h")
         let beforeForget = driver.sendKey(chars: "c")
-        XCTAssertEqual(beforeForget.candidatePanel?.candidates.first, "你好")
+        XCTAssertEqual(beforeForget.candidatePanel?.candidates?.first, "你好")
         let callsBeforeForget = counting.decodeCalls
 
         let afterForget = driver.sendKey(keyCode: 51, modifiers: [.shift])
         XCTAssertEqual(counting.decodeCalls, callsBeforeForget + 1)
         XCTAssertEqual(afterForget.engineTimings?.cacheHit, false)
-        XCTAssertNotEqual(afterForget.candidatePanel?.candidates.first, "你好")
+        XCTAssertNotEqual(afterForget.candidatePanel?.candidates?.first, "你好")
     }
 
     // MARK: - Single-Pass Packed-Trie Equivalence & Edge-Case Tests
