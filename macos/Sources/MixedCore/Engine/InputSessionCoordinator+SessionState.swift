@@ -399,6 +399,7 @@ extension InputSessionHost {
         builder: inout ResponseBuilder
     ) -> String {
         let ctx = state.sessionBaseContext ?? fallbackContext ?? TypingContext()
+        let isSecureField = ctx.isSecureField || (fallbackContext?.isSecureField ?? false)
         let finalOutput = currentFormatterLocked().formatForCommit(
             candidateText: result.text,
             precedingText: ctx.precedingText,
@@ -406,16 +407,18 @@ extension InputSessionHost {
         )
 
         builder.commits.append(CommitTextAction(text: finalOutput))
-        builder.contextBufferCommands.append(.append(finalOutput))
-        onCommittedWorkspaceText(finalOutput)
-        if shouldPrewarm {
-            builder.deferredLearningActions.append(
-                .prewarmContext(precedingText: ctx.appendingPrecedingText(finalOutput).precedingText)
-            )
+        if !isSecureField {
+            builder.contextBufferCommands.append(.append(finalOutput))
+            onCommittedWorkspaceText(finalOutput)
+            if shouldPrewarm {
+                builder.deferredLearningActions.append(
+                    .prewarmContext(precedingText: ctx.appendingPrecedingText(finalOutput).precedingText)
+                )
+            }
         }
 
         let nowTs = nowProvider()
-        if let selectedRank1Based, !result.text.isEmpty {
+        if !isSecureField, let selectedRank1Based, !result.text.isEmpty {
             usageDailyLogger?.recordCommit(
                 context: ctx,
                 committedChars: result.text.count,
@@ -433,9 +436,11 @@ extension InputSessionHost {
             } else {
                 state.lastCommittedForTelemetry = nil
             }
+        } else if isSecureField {
+            state.lastCommittedForTelemetry = nil
         }
 
-        if recordLearning && !result.learnedSelections.isEmpty {
+        if !isSecureField && recordLearning && !result.learnedSelections.isEmpty {
             var feedbackRecords: [FeedbackRecord] = []
             feedbackRecords.reserveCapacity(result.learnedSelections.count)
 
@@ -582,6 +587,7 @@ extension InputSessionHost {
         let rawSlice = String(state.session.remainingRawCode.prefix(consumedLen))
         let lockedPrefix = state.session.lockedText(formatter: currentFormatterLocked())
         let ctx = (state.sessionBaseContext ?? fallbackContext ?? TypingContext()).appendingPrecedingText(lockedPrefix)
+        guard !ctx.isSecureField, !(fallbackContext?.isSecureField ?? false) else { return false }
         usageDailyLogger?.recordForget(context: ctx)
         if settings.enableFrictionLogging {
             frictionLogger?.log(

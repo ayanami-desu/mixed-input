@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import InputMethodKit
 import MixedCore
 
@@ -106,6 +107,22 @@ final class MixedInputController: IMKInputController {
 
     override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
         guard let event, event.type == .keyDown, let textClient = sender as? IMKTextInput else {
+            return false
+        }
+
+        if IsSecureEventInputEnabled() {
+            let wasComposing = resetLocalSessionState()
+            if wasComposing {
+                let resetGen = nextGeneration()
+                clearMarkedText(on: textClient)
+                SharedRuntime.shared.engineClient.notifySessionLifecycle(
+                    SessionLifecycleNotification(sessionID: sessionID, kind: .reset, generation: resetGen)
+                )
+            }
+            SharedRuntime.shared.contextProvider.clearSessionBuffer()
+            runOnMainActor {
+                CandidateWindowController.shared.hide()
+            }
             return false
         }
 
