@@ -86,19 +86,6 @@ class ShuangpinScheme:
             out.append(code)
         return "".join(out)
 
-    def decode_full_stream(self, raw_code: str) -> Optional[List[str]]:
-        """Decode an even-length pure Shuangpin string into Full Pinyin syllables."""
-        s = raw_code.lower()
-        if len(s) == 0 or len(s) % 2 != 0:
-            return None
-        syllables: List[str] = []
-        for idx in range(0, len(s), 2):
-            syl = self.decode_code(s[idx : idx + 2])
-            if syl is None:
-                return None
-            syllables.append(syl)
-        return syllables
-
     def possible_initial_prefix(self, single_key: str) -> Optional[str]:
         """Return Mandarin initial if a single trailing key can start a syllable."""
         k = single_key.lower()

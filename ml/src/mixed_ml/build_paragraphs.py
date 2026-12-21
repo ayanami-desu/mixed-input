@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import argparse
 import collections
-import html
 import json
 import random
 import re
@@ -32,15 +31,10 @@ import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from mixed_ml.build_wild_blind import (
-    ENGLISH_STOPWORDS,
-    EXTRA_BOILERPLATE_SUBSTRINGS,
-    STRICT_CLAUSE_RE,
     STRICT_RAW_CODE_RE,
-    TRAILING_DANGLING_CHARS,
-    canonicalize_english_tokens,
     load_canonical_english_map,
     normalize_expected_for_dedup,
     validate_and_canonicalize_clause,
@@ -49,10 +43,7 @@ from mixed_ml.build_wild_blind import (
 from mixed_ml.collect_github_corpus import (
     DEFAULT_LEXICON_BIN,
     REPO_ROOT,
-    TEMPLATE_BOILERPLATE_SUBSTRINGS,
     PhraseFirstXiaoheEncoder,
-    is_cjk,
-    normalize_pangu,
 )
 
 USER_AGENT = "MixedInputParagraphBuilder/1.0 (+https://github.com/ayanami-desu/mixed-input)"

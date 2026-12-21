@@ -22,7 +22,6 @@ from __future__ import annotations
 import collections
 import csv
 import json
-import os
 import re
 import subprocess
 import sys
@@ -40,7 +39,6 @@ from mixed_ml.build_wild_blind import (
     load_canonical_english_map,
 )
 from mixed_ml.collect_github_corpus import (
-    DEFAULT_LEXICON_BIN,
     REPO_ROOT,
     normalize_pangu,
 )

@@ -13,16 +13,11 @@ import collections
 import json
 import random
 import sys
-import time
-import urllib.error
-import urllib.parse
-import urllib.request
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from mixed_ml.collect_github_corpus import (
     DEFAULT_LEXICON_BIN,
-    REPO_ROOT,
     PhraseFirstXiaoheEncoder,
     classify_clause,
     clean_markdown_to_clauses,
@@ -102,7 +97,7 @@ def extract_rows_from_blobs(
                 continue
             if len(raw_code) < 6 or len(raw_code) > 36:
                 continue
-            cat = classify_clause(clause, raw_code, encoder.en_known)
+            cat = classify_clause(clause, raw_code)
             seen_expected.add(clause)
             seen_raw.add(raw_code)
             out.append(
