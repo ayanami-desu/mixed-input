@@ -171,28 +171,162 @@ public enum NeuralModelInstaller {
         )
     }
 
-    /// Validate tar member list to block absolute paths, `..` traversal, symlinks, and hardlinks.
+    private static let tarMonthAbbreviations: Set<String> = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ]
+
+    /// Validate tar archive entries using both `tar -tvzf` (strict `-`/`d` entry-type allowlist)
+    /// and `tar -tzf` (raw member paths without metadata columns).
+    public static func validateTarListing(verboseListing: String, pathsListing: String) throws {
+        let verboseLines = splitTarOutputLines(verboseListing)
+        let pathLines = splitTarOutputLines(pathsListing)
+        guard verboseLines.count == pathLines.count else {
+            throw NeuralModelInstallerError.unsafeArchiveEntry(
+                "archive listing count mismatch: verbose=\(verboseLines.count), paths=\(pathLines.count)"
+            )
+        }
+        for (verboseLine, memberPath) in zip(verboseLines, pathLines) {
+            guard isAllowedTarModeLine(verboseLine) else {
+                throw NeuralModelInstallerError.unsafeArchiveEntry(verboseLine)
+            }
+            try validateTarMemberPath(memberPath)
+        }
+    }
+
+    /// Validate a `tar -tvzf` listing with a strict `-`/`d` entry-type allowlist and timestamp-anchored
+    /// path extraction so whitespace in owner/group metadata cannot shift columns.
     public static func validateTarListing(_ listingOutput: String) throws {
-        for rawLine in listingOutput.split(whereSeparator: \.isNewline) {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            guard !line.isEmpty else { continue }
-            guard let modeChar = line.first else { continue }
-            if modeChar == "l" || modeChar == "h" || modeChar == "b" || modeChar == "c" {
-                throw NeuralModelInstallerError.unsafeArchiveEntry(String(line))
+        let lines = splitTarOutputLines(listingOutput)
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
+            guard !trimmed.isEmpty else { continue }
+            guard isAllowedTarModeLine(trimmed) else {
+                throw NeuralModelInstallerError.unsafeArchiveEntry(trimmed)
             }
-            // `tar -tvzf` has 8 whitespace-separated metadata columns before the entry path.
-            let parts = line.split(maxSplits: 8, omittingEmptySubsequences: true, whereSeparator: \.isWhitespace)
-            guard let entryPath = parts.last.map(String.init), !entryPath.isEmpty else {
-                continue
+            guard let entryPath = extractPathFromVerboseTarLine(trimmed) else {
+                throw NeuralModelInstallerError.unsafeArchiveEntry(trimmed)
             }
-            if entryPath.hasPrefix("/") {
-                throw NeuralModelInstallerError.unsafeArchiveEntry(entryPath)
-            }
-            let components = entryPath.split(separator: "/")
-            if components.contains("..") {
-                throw NeuralModelInstallerError.unsafeArchiveEntry(entryPath)
+            try validateTarMemberPath(entryPath)
+        }
+    }
+
+    private static func splitTarOutputLines(_ output: String) -> [String] {
+        guard !output.isEmpty else { return [] }
+        var scalars = output.unicodeScalars[...]
+        if scalars.last == "\n" {
+            scalars = scalars.dropLast()
+        }
+        return scalars
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map { String(String.UnicodeScalarView($0)) }
+    }
+
+    private static func isAllowedTarModeLine(_ line: String) -> Bool {
+        guard let modeToken = line.split(
+            maxSplits: 1,
+            omittingEmptySubsequences: false,
+            whereSeparator: { $0 == " " || $0 == "\t" }
+        ).first,
+              modeToken.count >= 10 else {
+            return false
+        }
+        let chars = Array(modeToken)
+        guard chars[0] == "-" || chars[0] == "d" else {
+            return false
+        }
+        let permAllowed: Set<Character> = ["r", "w", "x", "s", "S", "t", "T", "-"]
+        for idx in 1..<10 where !permAllowed.contains(chars[idx]) {
+            return false
+        }
+        if chars.count > 10 {
+            guard chars.count == 11, chars[10] == "@" || chars[10] == "+" || chars[10] == "." else {
+                return false
             }
         }
+        return true
+    }
+
+    private static func validateTarMemberPath(_ path: String) throws {
+        guard !path.isEmpty else {
+            throw NeuralModelInstallerError.unsafeArchiveEntry(path)
+        }
+        if path.hasPrefix("/") {
+            throw NeuralModelInstallerError.unsafeArchiveEntry(path)
+        }
+        if path.unicodeScalars.contains(where: { scalar in
+            scalar.value < 0x20 || (scalar.value >= 0x7F && scalar.value <= 0x9F)
+                || scalar.value == 0x2028 || scalar.value == 0x2029
+        }) {
+            throw NeuralModelInstallerError.unsafeArchiveEntry(path)
+        }
+        let components = path.split(separator: "/", omittingEmptySubsequences: false)
+        if components.contains("..") {
+            throw NeuralModelInstallerError.unsafeArchiveEntry(path)
+        }
+    }
+
+    private static func isAllASCIIDigits(_ s: Substring) -> Bool {
+        !s.isEmpty && s.unicodeScalars.allSatisfy { $0.value >= 0x30 && $0.value <= 0x39 }
+    }
+
+    private static func isBSDTimeOrYear(_ s: Substring) -> Bool {
+        if s.count == 4 && isAllASCIIDigits(s) {
+            return true
+        }
+        let parts = s.split(separator: ":", omittingEmptySubsequences: false)
+        return parts.count == 2 && parts[0].count == 2 && parts[1].count == 2
+            && isAllASCIIDigits(parts[0]) && isAllASCIIDigits(parts[1])
+    }
+
+    private static func isISODate(_ s: Substring) -> Bool {
+        let parts = s.split(separator: "-", omittingEmptySubsequences: false)
+        return parts.count == 3 && parts[0].count == 4 && parts[1].count == 2 && parts[2].count == 2
+            && isAllASCIIDigits(parts[0]) && isAllASCIIDigits(parts[1]) && isAllASCIIDigits(parts[2])
+    }
+
+    private static func isISOTime(_ s: Substring) -> Bool {
+        let parts = s.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 2 || parts.count == 3 else { return false }
+        return parts.allSatisfy { $0.count == 2 && isAllASCIIDigits($0) }
+    }
+
+    private static func extractPathFromVerboseTarLine(_ line: String) -> String? {
+        let tokens = line.split(omittingEmptySubsequences: true, whereSeparator: { $0 == " " || $0 == "\t" })
+        guard tokens.count >= 5 else { return nil }
+
+        for i in 2..<tokens.count {
+            guard isAllASCIIDigits(tokens[i]) else { continue }
+
+            // BSD tar: <size> <Mon> <DD> <HH:MM|YYYY> <path>
+            if i + 3 < tokens.count,
+               tarMonthAbbreviations.contains(String(tokens[i + 1])),
+               (1...2).contains(tokens[i + 2].count),
+               isAllASCIIDigits(tokens[i + 2]),
+               isBSDTimeOrYear(tokens[i + 3]) {
+                let afterTimestamp = tokens[i + 3].endIndex
+                guard afterTimestamp < line.endIndex, line[afterTimestamp] == " " else {
+                    continue
+                }
+                let pathStart = line.index(after: afterTimestamp)
+                guard pathStart < line.endIndex else { return nil }
+                return String(line[pathStart...])
+            }
+
+            // GNU tar: <size> <YYYY-MM-DD> <HH:MM[:SS]> <path>
+            if i + 2 < tokens.count,
+               isISODate(tokens[i + 1]),
+               isISOTime(tokens[i + 2]) {
+                let afterTimestamp = tokens[i + 2].endIndex
+                guard afterTimestamp < line.endIndex, line[afterTimestamp] == " " else {
+                    continue
+                }
+                let pathStart = line.index(after: afterTimestamp)
+                guard pathStart < line.endIndex else { return nil }
+                return String(line[pathStart...])
+            }
+        }
+        return nil
     }
 
     /// Parse the first 64-hex SHA-256 digest from a `.sha256` sidecar file (e.g. `shasum -a 256` output).
@@ -268,15 +402,19 @@ public enum NeuralModelInstaller {
         defer { try? fm.removeItem(at: workDir) }
 
         #if os(macOS)
-        let listOut = try runProcess(
+        let verboseListing = try runProcess(
             executable: "/usr/bin/tar",
             arguments: ["-tvzf", archiveURL.path]
         )
-        try validateTarListing(listOut)
+        let pathsListing = try runProcess(
+            executable: "/usr/bin/tar",
+            arguments: ["-tzf", archiveURL.path]
+        )
+        try validateTarListing(verboseListing: verboseListing, pathsListing: pathsListing)
 
         _ = try runProcess(
             executable: "/usr/bin/tar",
-            arguments: ["-xzf", archiveURL.path, "-C", workDir.path]
+            arguments: ["--no-same-owner", "--no-same-permissions", "-xzf", archiveURL.path, "-C", workDir.path]
         )
         #else
         throw NeuralModelInstallerError.archiveExtractionFailed("仅支持 macOS 平台解压安装")
