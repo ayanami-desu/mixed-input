@@ -276,8 +276,11 @@ final class InputRoutingPropertyTests: XCTestCase {
             accuracy: 0.001
         )
 
-        let candCtrlURL = PropertyTestHelpers.repoRootURL().appendingPathComponent("macos/Sources/MixedInputApp/CandidateWindowController.swift")
-        if let src = try? String(contentsOf: candCtrlURL, encoding: .utf8) {
+        let appDir = PropertyTestHelpers.repoRootURL().appendingPathComponent("macos/Sources/MixedInputApp")
+        if let src = try? [
+            "CandidateWindowController.swift",
+            "CandidateWindowController+ExpandedGrid.swift",
+        ].map({ try String(contentsOf: appDir.appendingPathComponent($0), encoding: .utf8) }).joined(separator: "\n") {
             XCTAssertTrue(src.contains("static let pageSize = 7"), "CandidateWindowController must show 7 candidates per row")
             XCTAssertTrue(src.contains("makePageIndicatorLabel"), "CandidateWindowController must display row/page indicator")
             XCTAssertTrue(src.contains("effectView.material = .popover"), "CandidateWindowController must use .popover material for crisp contrast over dark windows")

@@ -306,6 +306,74 @@ public struct CandidateGridMetrics: Sendable, Equatable {
     }
 }
 
+/// Pure visible-row window and pool-capacity calculator for virtualizing the expanded candidate grid.
+/// Keeps materialized grid rows bounded to `maxVisibleGridRows + 2 * overscanRows` regardless of total candidate count.
+public struct CandidateGridVirtualization: Sendable, Equatable {
+    /// Maximum number of grid rows materialized simultaneously for a viewport of `maxVisibleGridRows`
+    /// with `overscanRows` above and below.
+    public static func poolCapacity(maxVisibleGridRows: Int, overscanRows: Int = 1) -> Int {
+        max(1, maxVisibleGridRows) + max(0, overscanRows) * 2
+    }
+
+    /// Computes the half-open range of 0-based scrollable grid rows (`0..<gridRowCount`) that intersect
+    /// `[visibleMinY, visibleMinY + visibleHeight]` plus `overscanRows` above and below, clamped to
+    /// `0..<gridRowCount`. When `maxMaterializedRows` is provided, caps the range length to that bound
+    /// while guaranteeing all viewport-intersecting rows remain covered.
+    public static func visibleRowRange(
+        visibleMinY: Double,
+        visibleHeight: Double,
+        rowHeight: Double,
+        gridRowCount: Int,
+        overscanRows: Int = 1,
+        maxMaterializedRows: Int? = nil
+    ) -> Range<Int> {
+        guard gridRowCount > 0, rowHeight > 0 else { return 0..<0 }
+        let safeOverscan = max(0, overscanRows)
+        let effectiveHeight = max(0.0, visibleHeight)
+        let documentHeight = Double(gridRowCount) * rowHeight
+        let maxOriginY = max(0.0, documentHeight - effectiveHeight)
+        let clampedMinY = min(max(0.0, visibleMinY), maxOriginY)
+
+        let firstVisible = min(gridRowCount - 1, max(0, Int(floor(clampedMinY / rowHeight))))
+        let lastVisible: Int
+        if effectiveHeight > 0 {
+            let rawLast = Int(ceil((clampedMinY + effectiveHeight) / rowHeight)) - 1
+            lastVisible = min(gridRowCount - 1, max(firstVisible, rawLast))
+        } else {
+            lastVisible = firstVisible
+        }
+
+        var start = max(0, firstVisible - safeOverscan)
+        var endInclusive = min(gridRowCount - 1, lastVisible + safeOverscan)
+
+        if let maxRows = maxMaterializedRows {
+            let safeMax = max(1, maxRows)
+            while (endInclusive - start + 1) > safeMax {
+                let topOverscan = firstVisible - start
+                let bottomOverscan = endInclusive - lastVisible
+                if topOverscan > 0 && bottomOverscan > 0 {
+                    let frac = (clampedMinY / rowHeight) - Double(firstVisible)
+                    if frac >= 0.5 {
+                        start += 1
+                    } else {
+                        endInclusive -= 1
+                    }
+                } else if bottomOverscan > 0 {
+                    endInclusive -= 1
+                } else if topOverscan > 0 {
+                    start += 1
+                } else {
+                    endInclusive = start + safeMax - 1
+                    break
+                }
+            }
+        }
+
+        guard start <= endInclusive else { return 0..<0 }
+        return start..<(endInclusive + 1)
+    }
+}
+
 /// Pure row-pagination geometry supporting a compact Row 0 (`1...pageSize` candidates fitted at full
 /// width without truncation) followed by uniform `pageSize`-column Rows 1..N.
 /// Reduces identically to uniform `pageSize` pagination when `firstRowSize == pageSize`.

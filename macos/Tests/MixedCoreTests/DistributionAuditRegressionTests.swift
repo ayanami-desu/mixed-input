@@ -183,7 +183,7 @@ final class DistributionAuditRegressionTests: XCTestCase {
 
     func testEngineStatusResponseLegacyDecodeAndBundleDigest12() throws {
         let legacyJSON = """
-        {"pid": 123, "protocolVersion": 5, "engineKind": "neural", "isReady": true}
+        {"pid": 123, "protocolVersion": 6, "engineKind": "neural", "isReady": true}
         """.data(using: .utf8)!
         let legacy = try JSONDecoder().decode(EngineStatusResponse.self, from: legacyJSON)
         XCTAssertEqual(legacy.pid, 123)
@@ -192,7 +192,7 @@ final class DistributionAuditRegressionTests: XCTestCase {
 
         let full = EngineStatusResponse(
             pid: 456,
-            protocolVersion: 5,
+            protocolVersion: 6,
             engineKind: "neural",
             isReady: true,
             hasRescorer: true,

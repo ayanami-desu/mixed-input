@@ -6,7 +6,7 @@ public enum MixedInputEngineXPC {
     public static let reloadResultNotificationName = "io.mixedinput.reloadEngineResult"
     public static let statusNotificationName = "io.mixedinput.engineStatus"
     public static let statusResultNotificationName = "io.mixedinput.engineStatusResult"
-    public static let protocolVersion = 5
+    public static let protocolVersion = 6
 }
 
 public struct EngineReloadNotificationReply: Sendable, Codable, Equatable {

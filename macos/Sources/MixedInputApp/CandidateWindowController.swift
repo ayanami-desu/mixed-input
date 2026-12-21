@@ -7,14 +7,14 @@ import MixedCore
 /// Disabling vibrancy keeps the frosted `NSVisualEffectView` backdrop intact while ensuring all
 /// child layers (floating selection pill + candidate text cells) composite in a single deterministic
 /// CoreAnimation z-order pass rather than letting vibrancy reorder the pill above the text.
-private final class FlippedDocumentView: NSView {
+final class FlippedDocumentView: NSView {
     override var isFlipped: Bool { true }
     override var allowsVibrancy: Bool { false }
 }
 
 /// Real NSView backing the floating blue selection pill so AppKit always guarantees it stays strictly
 /// behind candidate text cells while its `CALayer` drives 120Hz `CASpringAnimation` motion.
-private final class SelectionPillView: NSView {
+final class SelectionPillView: NSView {
     override var allowsVibrancy: Bool { false }
 
     init(cornerRadius: CGFloat, accentCGColor: CGColor) {
@@ -51,7 +51,7 @@ private func addSyncFade(to layer: CALayer?, duration: TimeInterval) {
 /// Candidate item with a fixed-width leading number slot and crisp high-contrast labels.
 /// Selection background is rendered by a dedicated floating spring-animated pill layer behind the cells,
 /// while each cell updates its text, tag, and contrast in-place with zero AutoLayout or view rebuilds.
-private final class CandidateCellView: NSView {
+final class CandidateCellView: NSView {
     private static let numberFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
     private static let textFont = NSFont.systemFont(ofSize: 15, weight: .regular)
 
@@ -182,16 +182,19 @@ final class CandidateWindowController {
         NSColor.labelColor.withAlphaComponent(0.58)
     }
 
-    private let panel: NSPanel
-    private let effectView: NSVisualEffectView
+    let panel: NSPanel
+    let effectView: NSVisualEffectView
     private var onCandidateClicked: ((Int) -> Void)?
     private var onToggleExpand: (() -> Void)?
 
     // Cached layout state for zero-rebuild in-place spring pill sliding
-    private var renderedCandidates: [String] = []
-    private var renderedExpanded: Bool = false
+    var renderedCandidates: [String] = []
+    private var renderedCandidateRevision: UInt64 = 0
+    private var renderedTotalCandidateCount: Int = 0
+    private var renderedWindowStartIndex: Int = 0
+    var renderedExpanded: Bool = false
     private var renderedCollapsedPage: Int = -1
-    private var renderedSelectedIndex: Int = 0
+    var renderedSelectedIndex: Int = 0
     private var renderedFirstRowSize: Int = CandidateWindowController.pageSize
     nonisolated private static let firstRowSizeStorage = OSAllocatedUnfairLock(initialState: CandidateWindowController.pageSize)
     nonisolated static var currentFirstRowSize: Int {
@@ -212,40 +215,73 @@ final class CandidateWindowController {
     private static let cellMeasureAttrs: [NSAttributedString.Key: Any] = [
         .font: NSFont.systemFont(ofSize: 15, weight: .regular),
     ]
-    private static let indicatorMeasureAttrs: [NSAttributedString.Key: Any] = [
+    static let indicatorMeasureAttrs: [NSAttributedString.Key: Any] = [
         .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular),
     ]
     private var regularTextWidthCache: [String: CGFloat] = [:]
 
-    // Expanded grid live references
-    private var expandedTopBar: FlippedDocumentView?
-    private var expandedTopDivider: NSView?
-    private var expandedTopCells: [Int: CandidateCellView] = [:]
-    private var expandedTopPillView: SelectionPillView?
-    private var expandedScrollView: NSScrollView?
-    private var expandedDocView: FlippedDocumentView?
-    private var expandedGridCells: [Int: CandidateCellView] = [:]
-    private var expandedGridRowRects: [Int: NSRect] = [:]
-    private var expandedGridPillView: SelectionPillView?
-    private var expandedPageLabel: NSTextField?
+    // Reusable persistent expanded-grid view hierarchy & bounded virtualized row pool
+    final class ExpandedGridRowSlot {
+        let cells: [CandidateCellView]
+        let hairline: NSView
+        var assignedGridRow: Int?
 
-    private static let horizontalPadding: CGFloat = 6
-    private static let topRowHeight: CGFloat = 32
-    private static let gridRowHeight: CGFloat = 28
-    private static let cellPillHeight: CGFloat = 24
-    fileprivate static let cellHorizontalInset: CGFloat = 5
-    fileprivate static let numberSlotWidth: CGFloat = 8
-    fileprivate static let numberTextGap: CGFloat = 2
+        init(cells: [CandidateCellView], hairline: NSView) {
+            self.cells = cells
+            self.hairline = hairline
+        }
+
+        func hideAll() {
+            assignedGridRow = nil
+            if !hairline.isHidden { hairline.isHidden = true }
+            for cell in cells where !cell.isHidden {
+                cell.isHidden = true
+            }
+        }
+    }
+
+    struct ExpandedLayoutState {
+        let metrics: CandidateGridMetrics
+        let pagination: CandidateRowPagination
+        let topCount: Int
+        let rowHeight: CGFloat
+        let gridCellYOffset: CGFloat
+        let panelWidth: CGFloat
+    }
+
+    var expandedTopBar: FlippedDocumentView?
+    var expandedTopCellPool: [CandidateCellView] = []
+    var expandedTopDivider: NSView?
+    var expandedTopCells: [Int: CandidateCellView] = [:]
+    var expandedTopPillView: SelectionPillView?
+    var expandedScrollView: NSScrollView?
+    var expandedDocView: FlippedDocumentView?
+    var expandedGridRowPool: [ExpandedGridRowSlot] = []
+    var expandedGridRowSlotsByRow: [Int: ExpandedGridRowSlot] = [:]
+    var expandedGridCells: [Int: CandidateCellView] = [:]
+    var expandedGridPillView: SelectionPillView?
+    var expandedPageLabel: NSTextField?
+    var expandedChevronButton: NSButton?
+    var expandedLayoutState: ExpandedLayoutState?
+    var isUpdatingExpandedLayout: Bool = false
+
+    static let horizontalPadding: CGFloat = 6
+    static let topRowHeight: CGFloat = 32
+    static let gridRowHeight: CGFloat = 28
+    static let cellPillHeight: CGFloat = 24
+    static let cellHorizontalInset: CGFloat = 5
+    static let numberSlotWidth: CGFloat = 8
+    static let numberTextGap: CGFloat = 2
     /// `NSTextFieldCell` reserves 2pt of internal line-fragment padding on both left and right edges (4pt total).
-    private static let labelHorizontalPadding: CGFloat = 4
-    private static let labelSafetyMargin: CGFloat = 2
-    private static let interColumnGap: CGFloat = 2
-    private static let minExpandedColumnWidth: CGFloat = 40
-    private static let maxExpandedColumnWidth: CGFloat = 168
-    private static let cellChromeWidth: CGFloat =
+    static let labelHorizontalPadding: CGFloat = 4
+    static let labelSafetyMargin: CGFloat = 2
+    static let interColumnGap: CGFloat = 2
+    static let minExpandedColumnWidth: CGFloat = 40
+    static let maxExpandedColumnWidth: CGFloat = 168
+    static let cellChromeWidth: CGFloat =
         cellHorizontalInset * 2 + numberSlotWidth + numberTextGap + labelHorizontalPadding + labelSafetyMargin
 
-    private var reduceMotion: Bool {
+    var reduceMotion: Bool {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
 
@@ -276,6 +312,10 @@ final class CandidateWindowController {
         panel.contentView = effectView
     }
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
     /// Pre-build the persistent 7-slot collapsed view pool and SF Symbol chevron on launch so the
     /// very first keystroke popup never suffers a ~40 ms cold UI initialization spike.
     func prewarm() {
@@ -284,17 +324,52 @@ final class CandidateWindowController {
     }
 
     func show(
-        candidates: [String],
+        candidates: [String]?,
         selectedIndex: Int,
         isExpanded: Bool = false,
+        candidateRevision: UInt64 = 0,
+        totalCandidateCount: Int? = nil,
+        windowStartIndex: Int = 0,
         panelVersion: UInt64 = 0,
         near cursorRect: NSRect,
         onSelect: @escaping (Int) -> Void,
         onToggleExpand: @escaping () -> Void = {}
     ) {
-        guard !candidates.isEmpty else {
+        let effectiveTotalCount: Int
+        if let totalCandidateCount {
+            effectiveTotalCount = max(0, totalCandidateCount)
+        } else if let candidates {
+            effectiveTotalCount = candidates.count
+        } else {
+            effectiveTotalCount = renderedTotalCandidateCount
+        }
+
+        guard effectiveTotalCount > 0 else {
             hide()
             return
+        }
+
+        let activeCandidates: [String]
+        let activeWindowStartIndex: Int
+        let isDeltaReuse: Bool
+        if let incoming = candidates {
+            guard !incoming.isEmpty else {
+                hide()
+                return
+            }
+            activeCandidates = incoming
+            activeWindowStartIndex = max(0, windowStartIndex)
+            isDeltaReuse = false
+        } else {
+            // Defensive guard: never index into an empty or revision-mismatched cache on delta updates.
+            guard !renderedCandidates.isEmpty,
+                  (candidateRevision == 0 || candidateRevision == renderedCandidateRevision) else {
+                hide()
+                return
+            }
+            activeCandidates = renderedCandidates
+            activeWindowStartIndex = renderedWindowStartIndex
+            isDeltaReuse = true
         }
 
         self.currentPanelVersion = panelVersion
@@ -302,20 +377,50 @@ final class CandidateWindowController {
         self.onToggleExpand = onToggleExpand
 
         let cols = Self.pageSize
-        let safeSelected = min(max(0, selectedIndex), candidates.count - 1)
-        let firstRowFit = computeFirstRowLayout(candidates: candidates, near: cursorRect)
+        let safeSelected = min(max(0, selectedIndex), effectiveTotalCount - 1)
+        let firstRowFit: CollapsedBarLayout?
+        let effectiveFirstRowSize: Int
+        if activeWindowStartIndex == 0 {
+            let computed = computeFirstRowLayout(
+                candidates: activeCandidates,
+                totalCandidateCount: effectiveTotalCount,
+                near: cursorRect
+            )
+            firstRowFit = computed
+            effectiveFirstRowSize = computed.visibleCount
+        } else {
+            firstRowFit = nil
+            effectiveFirstRowSize = (candidateRevision > 0 && candidateRevision == renderedCandidateRevision)
+                ? renderedFirstRowSize
+                : cols
+        }
         let pagination = CandidateRowPagination(
-            totalCount: candidates.count,
-            firstRowSize: firstRowFit.visibleCount,
+            totalCount: effectiveTotalCount,
+            firstRowSize: effectiveFirstRowSize,
             pageSize: cols
         )
         Self.firstRowSizeStorage.withLock { $0 = pagination.firstRowSize }
-        let effectiveExpanded = isExpanded && pagination.hasMultipleRows
+        let canRenderExpanded = isExpanded
+            && pagination.hasMultipleRows
+            && activeWindowStartIndex == 0
+            && activeCandidates.count >= effectiveTotalCount
+            && firstRowFit != nil
+        let effectiveExpanded = canRenderExpanded
         let currentPage = pagination.rowIndex(for: safeSelected)
 
         let wasVisible = panel.isVisible
         let wasExpanded = renderedExpanded
-        let sameCandidates = (candidates == renderedCandidates) && (renderedFirstRowSize == pagination.firstRowSize)
+        let sameRevision: Bool
+        if isDeltaReuse {
+            sameRevision = true
+        } else if candidateRevision > 0 && candidateRevision == renderedCandidateRevision {
+            sameRevision = (activeWindowStartIndex == renderedWindowStartIndex)
+                && (activeCandidates.count == renderedCandidates.count)
+                && (effectiveTotalCount == renderedTotalCandidateCount)
+        } else {
+            sameRevision = false
+        }
+        let sameCandidates = sameRevision && (renderedFirstRowSize == pagination.firstRowSize)
 
         // Fast path 1: same collapsed bar page, only selection moved -> slide highlight pill with spring damping.
         if wasVisible && sameCandidates && !effectiveExpanded && !wasExpanded && currentPage == renderedCollapsedPage {
@@ -335,26 +440,25 @@ final class CandidateWindowController {
         let currentAppearance = effectView.effectiveAppearance.name
         if lastAppliedAppearanceName != currentAppearance {
             lastAppliedAppearanceName = currentAppearance
-            effectView.layer?.borderColor = resolvedCGColor(NSColor.separatorColor.withAlphaComponent(0.35))
-            let accent = resolvedCGColor(.controlAccentColor)
-            collapsedPillView?.layer?.backgroundColor = accent
-            for cell in collapsedCellPool {
-                cell.applySelectionAppearance()
-            }
-            collapsedPageLabel?.textColor = Self.secondaryTextColor
-            collapsedChevronButton?.contentTintColor = Self.secondaryTextColor
+            applyAppearanceColors()
         }
 
-        renderedCandidates = candidates
+        if !isDeltaReuse {
+            renderedCandidates = activeCandidates
+            renderedWindowStartIndex = activeWindowStartIndex
+        }
+        renderedCandidateRevision = candidateRevision
+        renderedTotalCandidateCount = effectiveTotalCount
         renderedExpanded = effectiveExpanded
         renderedCollapsedPage = currentPage
         renderedSelectedIndex = safeSelected
         renderedFirstRowSize = pagination.firstRowSize
 
         if !effectiveExpanded {
-            clearExpandedHierarchy()
+            detachExpandedHierarchy()
             renderCollapsedBar(
-                candidates: candidates,
+                candidates: activeCandidates,
+                windowStartIndex: activeWindowStartIndex,
                 selectedIndex: safeSelected,
                 pagination: pagination,
                 firstRowLayout: firstRowFit,
@@ -363,11 +467,10 @@ final class CandidateWindowController {
                 animateFromCollapse: isExpandCollapseTransition,
                 previousPillRect: previousSelectedRectInPanel
             )
-        } else {
+        } else if let firstRowFit {
             collapsedContainer?.removeFromSuperview()
-            clearExpandedHierarchy()
             renderExpandedScrollableGrid(
-                candidates: candidates,
+                candidates: activeCandidates,
                 selectedIndex: safeSelected,
                 pagination: pagination,
                 firstRowLayout: firstRowFit,
@@ -385,8 +488,11 @@ final class CandidateWindowController {
         renderedFirstRowSize = Self.pageSize
         onCandidateClicked = nil
         onToggleExpand = nil
-        clearExpandedHierarchy()
+        detachExpandedHierarchy()
         renderedCandidates = []
+        renderedCandidateRevision = 0
+        renderedTotalCandidateCount = 0
+        renderedWindowStartIndex = 0
         renderedExpanded = false
         renderedCollapsedPage = -1
         renderedSelectedIndex = 0
@@ -396,20 +502,34 @@ final class CandidateWindowController {
         panel.orderOut(nil)
     }
 
-    private func clearExpandedHierarchy() {
-        expandedTopBar?.removeFromSuperview()
-        expandedTopDivider?.removeFromSuperview()
-        expandedScrollView?.removeFromSuperview()
-        expandedTopBar = nil
-        expandedTopDivider = nil
-        expandedTopCells.removeAll(keepingCapacity: true)
-        expandedTopPillView = nil
-        expandedScrollView = nil
-        expandedDocView = nil
-        expandedGridCells.removeAll(keepingCapacity: true)
-        expandedGridRowRects.removeAll(keepingCapacity: true)
-        expandedGridPillView = nil
-        expandedPageLabel = nil
+    private func applyAppearanceColors() {
+        let separatorCGColor = resolvedCGColor(NSColor.separatorColor.withAlphaComponent(0.35))
+        let topDividerCGColor = resolvedCGColor(NSColor.separatorColor.withAlphaComponent(0.45))
+        let accentCGColor = resolvedCGColor(.controlAccentColor)
+
+        effectView.layer?.borderColor = separatorCGColor
+
+        collapsedPillView?.layer?.backgroundColor = accentCGColor
+        for cell in collapsedCellPool {
+            cell.applySelectionAppearance()
+        }
+        collapsedPageLabel?.textColor = Self.secondaryTextColor
+        collapsedChevronButton?.contentTintColor = Self.secondaryTextColor
+
+        expandedTopPillView?.layer?.backgroundColor = accentCGColor
+        expandedGridPillView?.layer?.backgroundColor = accentCGColor
+        expandedTopDivider?.layer?.backgroundColor = topDividerCGColor
+        for cell in expandedTopCellPool {
+            cell.applySelectionAppearance()
+        }
+        for slot in expandedGridRowPool {
+            slot.hairline.layer?.backgroundColor = separatorCGColor
+            for cell in slot.cells {
+                cell.applySelectionAppearance()
+            }
+        }
+        expandedPageLabel?.textColor = Self.secondaryTextColor
+        expandedChevronButton?.contentTintColor = Self.secondaryTextColor
     }
 
     private func measuredRegularTextWidth(_ text: String) -> CGFloat {
@@ -462,7 +582,7 @@ final class CandidateWindowController {
         }
     }
 
-    private func resolvedCGColor(_ color: NSColor) -> CGColor {
+    func resolvedCGColor(_ color: NSColor) -> CGColor {
         var result = color.cgColor
         effectView.effectiveAppearance.performAsCurrentDrawingAppearance {
             result = color.cgColor
@@ -495,7 +615,7 @@ final class CandidateWindowController {
 
     // MARK: - In-Place Spring Selection Updates
 
-    private func updatePageLabel(_ label: NSTextField?, row: Int, totalRows: Int, animated: Bool) {
+    func updatePageLabel(_ label: NSTextField?, row: Int, totalRows: Int, animated: Bool) {
         guard let label else { return }
         let nextText = "\(row + 1)/\(totalRows)"
         guard label.stringValue != nextText else { return }
@@ -503,7 +623,7 @@ final class CandidateWindowController {
         label.stringValue = nextText
     }
 
-    private func expandedCell(at index: Int, firstRowSize: Int) -> CandidateCellView? {
+    func expandedCell(at index: Int, firstRowSize: Int) -> CandidateCellView? {
         index < firstRowSize ? expandedTopCells[index] : expandedGridCells[index]
     }
 
@@ -527,83 +647,7 @@ final class CandidateWindowController {
         CATransaction.commit()
     }
 
-    private func updateExpandedSelectionInPlace(to newSelected: Int, pagination: CandidateRowPagination) {
-        let oldSelected = renderedSelectedIndex
-        guard oldSelected != newSelected else { return }
-
-        let firstRowSize = pagination.firstRowSize
-        let oldRow = pagination.rowIndex(for: oldSelected)
-        let newRow = pagination.rowIndex(for: newSelected)
-        let shouldAnimate = !reduceMotion
-
-        CATransaction.begin()
-
-        // Update cell selection appearance in sync with the sliding pill
-        expandedCell(at: oldSelected, firstRowSize: firstRowSize)?.setSelected(false, animated: shouldAnimate)
-        expandedCell(at: newSelected, firstRowSize: firstRowSize)?.setSelected(true, animated: shouldAnimate)
-
-        // Update displayed leading numbers in sync when active row changes
-        if oldRow != newRow {
-            for row in [oldRow, newRow] {
-                for idx in pagination.rowRange(forRow: row) {
-                    let num = pagination.displayNumber(forCandidateIndex: idx, selectedIndex: newSelected)
-                    expandedCell(at: idx, firstRowSize: firstRowSize)?.setNumber(num, animated: shouldAnimate)
-                }
-            }
-        }
-
-        renderedSelectedIndex = newSelected
-        updatePageLabel(expandedPageLabel, row: newRow, totalRows: pagination.totalRows, animated: shouldAnimate)
-
-        let wasInTop = oldSelected < firstRowSize
-        let nowInTop = newSelected < firstRowSize
-
-        if nowInTop {
-            expandedGridPillView?.isHidden = true
-            if let pillView = expandedTopPillView, let cell = expandedTopCells[newSelected] {
-                if !wasInTop && shouldAnimate {
-                    // Entering Row 0 from Row 1: start just below the target cell for a continuous rise
-                    var entryFrame = cell.frame
-                    entryFrame.origin.y += 12
-                    setPillFrameImmediately(pillView, to: entryFrame)
-                }
-                pillView.isHidden = false
-                animatePill(pillView, to: cell.frame, animated: shouldAnimate)
-            }
-        } else {
-            expandedTopPillView?.isHidden = true
-            if let pillView = expandedGridPillView, let cell = expandedGridCells[newSelected] {
-                if wasInTop && shouldAnimate {
-                    // Entering Row 1 from Row 0: start slightly above the target cell for a continuous drop
-                    var entryFrame = cell.frame
-                    entryFrame.origin.y -= 12
-                    setPillFrameImmediately(pillView, to: entryFrame)
-                }
-                pillView.isHidden = false
-                animatePill(pillView, to: cell.frame, animated: shouldAnimate)
-            }
-            if let targetRowRect = expandedGridRowRects[newRow - 1] {
-                smoothScrollGridToVisible(targetRowRect, animated: shouldAnimate)
-            }
-        }
-
-        CATransaction.commit()
-    }
-
-    private static func visibleScreenFrame(near cursorRect: NSRect) -> NSRect {
-        let anchorPoint = (cursorRect != .zero) ? cursorRect.origin : NSEvent.mouseLocation
-        let screen = NSScreen.screens.first(where: { $0.frame.contains(anchorPoint) })
-            ?? NSScreen.main
-            ?? NSScreen.screens.first
-        return screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-    }
-
-    private static func maxBarWidth(near cursorRect: NSRect) -> CGFloat {
-        let visibleWidth = visibleScreenFrame(near: cursorRect).width
-        return min(max(440, floor(visibleWidth * 0.48)), 580)
-    }
-
-    private func requiredGridColumnWidth(for text: String) -> Double {
+    func requiredGridColumnWidth(for text: String) -> Double {
         CandidateGridMetrics.requiredColumnWidth(
             textWidth: Double(measuredRegularTextWidth(text)),
             cellHorizontalInset: Double(Self.cellHorizontalInset),
@@ -615,14 +659,18 @@ final class CandidateWindowController {
         )
     }
 
-    private func computeFirstRowLayout(candidates: [String], near cursorRect: NSRect) -> CollapsedBarLayout {
+    private func computeFirstRowLayout(
+        candidates: [String],
+        totalCandidateCount: Int,
+        near cursorRect: NSRect
+    ) -> CollapsedBarLayout {
         let cols = Self.pageSize
         let maxCount = min(cols, candidates.count)
         let naturalWidths = (0..<maxCount).map {
             Double(max(measuredRegularTextWidth(candidates[$0]) + Self.cellChromeWidth, 30))
         }
         let maxBar = Double(Self.maxBarWidth(near: cursorRect))
-        let estRows = max(1, (candidates.count + cols - 1) / cols)
+        let estRows = max(1, (totalCandidateCount + cols - 1) / cols)
         let pageText = "\(estRows)/\(estRows)"
         let estAccessoryWidth = Double(
             ceil((pageText as NSString).size(withAttributes: Self.indicatorMeasureAttrs).width)
@@ -642,9 +690,9 @@ final class CandidateWindowController {
                 minPanelWidth: 96
             )
         }
-        if candidates.count <= cols {
+        if totalCandidateCount <= cols {
             let singleRow = computeLayout(0)
-            if singleRow.visibleCount == candidates.count {
+            if singleRow.visibleCount == totalCandidateCount {
                 return singleRow
             }
         }
@@ -655,9 +703,10 @@ final class CandidateWindowController {
 
     private func renderCollapsedBar(
         candidates: [String],
+        windowStartIndex: Int,
         selectedIndex: Int,
         pagination: CandidateRowPagination,
-        firstRowLayout: CollapsedBarLayout,
+        firstRowLayout: CollapsedBarLayout?,
         near cursorRect: NSRect,
         wasVisible: Bool,
         animateFromCollapse: Bool,
@@ -688,11 +737,19 @@ final class CandidateWindowController {
             let cell = collapsedCellPool[slot]
             if slot < visibleCount {
                 let globalIdx = pageStart + slot
-                let text = candidates[globalIdx]
+                let localIdx = globalIdx - windowStartIndex
+                guard localIdx >= 0 && localIdx < candidates.count else {
+                    if !cell.isHidden { cell.isHidden = true }
+                    continue
+                }
+                let text = candidates[localIdx]
                 let isSelected = (globalIdx == selectedIndex)
-                let cellWidth: CGFloat = (currentPage == 0 && slot < firstRowLayout.cellWidths.count)
-                    ? CGFloat(firstRowLayout.cellWidths[slot])
-                    : max(measuredRegularTextWidth(text) + Self.cellChromeWidth, 30)
+                let cellWidth: CGFloat
+                if currentPage == 0, let firstRowLayout, slot < firstRowLayout.cellWidths.count {
+                    cellWidth = CGFloat(firstRowLayout.cellWidths[slot])
+                } else {
+                    cellWidth = max(measuredRegularTextWidth(text) + Self.cellChromeWidth, 30)
+                }
                 let cellFrame = NSRect(x: cursorX, y: cellY, width: cellWidth, height: Self.cellPillHeight)
 
                 cell.configure(text: text, number: slot + 1, globalIndex: globalIdx, isSelected: isSelected)
@@ -785,272 +842,9 @@ final class CandidateWindowController {
         }
     }
 
-    // MARK: - Expanded Uniform-Column Vertically Scrollable Grid
-
-    private func renderExpandedScrollableGrid(
-        candidates: [String],
-        selectedIndex: Int,
-        pagination: CandidateRowPagination,
-        firstRowLayout: CollapsedBarLayout,
-        near cursorRect: NSRect,
-        wasVisible: Bool,
-        animateFromExpand: Bool,
-        previousPillRect: NSRect?
-    ) {
-        let cols = Self.pageSize
-        let topCount = pagination.rowRange(forRow: 0).count
-        let totalRows = pagination.totalRows
-        let currentRow = pagination.rowIndex(for: selectedIndex)
-        let accentCGColor = resolvedCGColor(.controlAccentColor)
-        let hairlineCGColor = resolvedCGColor(NSColor.separatorColor.withAlphaComponent(0.35))
-        let topDividerCGColor = resolvedCGColor(NSColor.separatorColor.withAlphaComponent(0.45))
-
-        // 1. Reserve a dedicated right-side accessory gutter for `currentRow/totalRows` + collapse chevron.
-        let maxIndicatorWidth = ("\(totalRows)/\(totalRows)" as NSString)
-            .size(withAttributes: Self.indicatorMeasureAttrs).width
-        let rightAccessoryWidth = Double(max(ceil(maxIndicatorWidth) + Self.labelHorizontalPadding + 20, 44))
-
-        // 2. Decide between aligned short-word grid vs Apple-style free-flow Row 0 (for long sentences
-        //    when Row 0 has fewer than `cols` items or any Row-0 item exceeds `maxExpandedColumnWidth`).
-        let row0HasWideCandidate = (topCount < cols)
-            || (0..<topCount).contains { requiredGridColumnWidth(for: candidates[$0]) > Double(Self.maxExpandedColumnWidth) }
-
-        var columnNaturalWidths = Array(repeating: 0.0, count: cols)
-        let measureStartIdx = row0HasWideCandidate ? topCount : 0
-        for idx in measureStartIdx..<candidates.count {
-            let col = row0HasWideCandidate ? ((idx - topCount) % cols) : (idx % cols)
-            let desired = min(requiredGridColumnWidth(for: candidates[idx]), Double(Self.maxExpandedColumnWidth))
-            columnNaturalWidths[col] = max(columnNaturalWidths[col], desired)
-        }
-
-        let metrics = CandidateGridMetrics.computeAdaptiveColumns(
-            totalCandidates: candidates.count,
-            columns: cols,
-            firstRowCount: topCount,
-            columnNaturalWidths: columnNaturalWidths,
-            horizontalPadding: Double(Self.horizontalPadding),
-            rightAccessoryWidth: rightAccessoryWidth,
-            minColumnWidth: Double(Self.minExpandedColumnWidth),
-            rowHeight: Double(Self.gridRowHeight),
-            maxVisibleGridRows: Self.maxVisibleGridRows,
-            cellHorizontalInset: Double(Self.cellHorizontalInset),
-            numberSlotWidth: Double(Self.numberSlotWidth),
-            numberTextGap: Double(Self.numberTextGap),
-            minPanelWidth: row0HasWideCandidate ? firstRowLayout.panelWidth : 0
-        )
-
-        let panelWidth = CGFloat(metrics.panelWidth)
-        let rowHeight = CGFloat(metrics.rowHeight)
-        let viewportHeight = CGFloat(metrics.viewportHeight)
-        let documentHeight = CGFloat(metrics.documentHeight)
-
-        // 3. Build Row 0 (free-flow at full natural widths for long sentences; column-aligned for short words).
-        let topBar = FlippedDocumentView()
-        topBar.wantsLayer = true
-        topBar.translatesAutoresizingMaskIntoConstraints = false
-        let topPillView = SelectionPillView(cornerRadius: Self.cellPillHeight / 2, accentCGColor: accentCGColor)
-        topBar.addSubview(topPillView)
-
-        let topCellY = floor((Self.topRowHeight - Self.cellPillHeight) / 2)
-        var topCellsByIndex: [Int: CandidateCellView] = [:]
-        var freeFlowCursorX = Self.horizontalPadding
-
-        for col in 0..<topCount {
-            let cellFrame: NSRect
-            if row0HasWideCandidate {
-                let cellW = CGFloat(firstRowLayout.cellWidths[col])
-                cellFrame = NSRect(x: freeFlowCursorX, y: topCellY, width: cellW, height: Self.cellPillHeight)
-                freeFlowCursorX += cellW + Self.interColumnGap
-            } else {
-                let cellX = CGFloat(metrics.columnX(forColumn: col))
-                let cellW = CGFloat(metrics.cellWidth(forColumn: col, interColumnGap: Double(Self.interColumnGap)))
-                cellFrame = NSRect(x: cellX, y: topCellY, width: cellW, height: Self.cellPillHeight)
-            }
-            let cellNumber = pagination.displayNumber(forCandidateIndex: col, selectedIndex: selectedIndex)
-            let cellView = makeUniformGridCell(
-                text: candidates[col],
-                number: cellNumber,
-                globalIndex: col,
-                frame: cellFrame,
-                isSelected: col == selectedIndex
-            )
-            topCellsByIndex[col] = cellView
-            topBar.addSubview(cellView)
-        }
-
-        let pageLabel = makePageIndicatorLabel(currentRow: currentRow, totalRows: totalRows)
-        let chevronButton = makeExpandToggleButton(isExpanded: true)
-        let accessoryStack = NSStackView()
-        accessoryStack.orientation = .horizontal
-        accessoryStack.alignment = .centerY
-        accessoryStack.spacing = 2
-        accessoryStack.translatesAutoresizingMaskIntoConstraints = false
-        accessoryStack.addArrangedSubview(pageLabel)
-        accessoryStack.addArrangedSubview(chevronButton)
-        topBar.addSubview(accessoryStack)
-
-        NSLayoutConstraint.activate([
-            accessoryStack.trailingAnchor.constraint(equalTo: topBar.trailingAnchor, constant: -Self.horizontalPadding),
-            accessoryStack.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
-        ])
-
-        // 4. Build vertically scrollable uniform grid document view (candidates 7..<count)
-        let scrollView = NSScrollView()
-        scrollView.hasVerticalScroller = metrics.gridRowCount > metrics.visibleGridRows
-        scrollView.hasHorizontalScroller = false
-        scrollView.autohidesScrollers = true
-        scrollView.scrollerStyle = .overlay
-        scrollView.drawsBackground = false
-        scrollView.borderType = .noBorder
-        scrollView.wantsLayer = true
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
-
-        let docView = FlippedDocumentView(frame: NSRect(x: 0, y: 0, width: panelWidth, height: documentHeight))
-        docView.wantsLayer = true
-        let gridPillView = SelectionPillView(cornerRadius: Self.cellPillHeight / 2, accentCGColor: accentCGColor)
-
-        let gridCellYOffset = floor((rowHeight - Self.cellPillHeight) / 2)
-        var selectedRowRect: NSRect?
-        var gridCellsByIndex: [Int: CandidateCellView] = [:]
-        var gridRowRects: [Int: NSRect] = [:]
-
-        // Add hairlines first, then pill view above hairlines, then cells above pill view
-        for gridRow in 1..<metrics.gridRowCount {
-            let rowY = CGFloat(gridRow) * rowHeight
-            let hairline = NSView(frame: NSRect(x: Self.horizontalPadding, y: rowY, width: panelWidth - Self.horizontalPadding * 2, height: 0.5))
-            hairline.wantsLayer = true
-            hairline.layer?.backgroundColor = hairlineCGColor
-            docView.addSubview(hairline)
-        }
-        docView.addSubview(gridPillView)
-
-        for gridRow in 0..<metrics.gridRowCount {
-            let rowY = CGFloat(gridRow) * rowHeight
-            let rowFrame = NSRect(x: 0, y: rowY, width: panelWidth, height: rowHeight)
-            gridRowRects[gridRow] = rowFrame
-
-            for col in 0..<cols {
-                let globalIdx = topCount + gridRow * cols + col
-                guard globalIdx < candidates.count else { break }
-                let isSelected = (globalIdx == selectedIndex)
-                if isSelected {
-                    selectedRowRect = rowFrame
-                }
-                let cellX = CGFloat(metrics.columnX(forColumn: col))
-                let cellW = CGFloat(metrics.cellWidth(forColumn: col, interColumnGap: Double(Self.interColumnGap)))
-                let cellFrame = NSRect(x: cellX, y: rowY + gridCellYOffset, width: cellW, height: Self.cellPillHeight)
-                let cellNumber = pagination.displayNumber(forCandidateIndex: globalIdx, selectedIndex: selectedIndex)
-                let cellView = makeUniformGridCell(
-                    text: candidates[globalIdx],
-                    number: cellNumber,
-                    globalIndex: globalIdx,
-                    frame: cellFrame,
-                    isSelected: isSelected
-                )
-                gridCellsByIndex[globalIdx] = cellView
-                docView.addSubview(cellView)
-            }
-        }
-
-        scrollView.documentView = docView
-
-        // 5. Divider between Row 0 and scrollable grid
-        let topDivider = NSView()
-        topDivider.wantsLayer = true
-        topDivider.layer?.backgroundColor = topDividerCGColor
-        topDivider.translatesAutoresizingMaskIntoConstraints = false
-
-        effectView.addSubview(topBar)
-        effectView.addSubview(topDivider)
-        effectView.addSubview(scrollView)
-
-        NSLayoutConstraint.activate([
-            topBar.leadingAnchor.constraint(equalTo: effectView.leadingAnchor),
-            topBar.trailingAnchor.constraint(equalTo: effectView.trailingAnchor),
-            topBar.topAnchor.constraint(equalTo: effectView.topAnchor),
-            topBar.heightAnchor.constraint(equalToConstant: Self.topRowHeight),
-
-            topDivider.leadingAnchor.constraint(equalTo: effectView.leadingAnchor),
-            topDivider.trailingAnchor.constraint(equalTo: effectView.trailingAnchor),
-            topDivider.topAnchor.constraint(equalTo: topBar.bottomAnchor),
-            topDivider.heightAnchor.constraint(equalToConstant: 0.5),
-
-            scrollView.leadingAnchor.constraint(equalTo: effectView.leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: effectView.trailingAnchor),
-            scrollView.topAnchor.constraint(equalTo: topDivider.bottomAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: effectView.bottomAnchor, constant: -4),
-        ])
-
-        expandedTopBar = topBar
-        expandedTopDivider = topDivider
-        expandedTopCells = topCellsByIndex
-        expandedTopPillView = topPillView
-        expandedScrollView = scrollView
-        expandedDocView = docView
-        expandedGridCells = gridCellsByIndex
-        expandedGridRowRects = gridRowRects
-        expandedGridPillView = gridPillView
-        expandedPageLabel = pageLabel
-
-        let totalHeight = Self.topRowHeight + 0.5 + viewportHeight + 4
-        let targetFrame = Self.clampedFrame(size: NSSize(width: panelWidth, height: totalHeight), near: cursorRect)
-        let shouldAnimate = !reduceMotion
-
-        if animateFromExpand && shouldAnimate {
-            animatePanelFrame(to: targetFrame, duration: 0.36)
-            animateGridReveal(divider: topDivider, scrollView: scrollView)
-            animateChevronPop(chevronButton)
-        } else if panel.frame != targetFrame {
-            panel.setFrame(targetFrame, display: false)
-        }
-
-        // Position selection pill cleanly (with smooth spring drop when expanding via ↓ / →)
-        if selectedIndex < topCount, let cell = topCellsByIndex[selectedIndex] {
-            gridPillView.isHidden = true
-            topPillView.isHidden = false
-            if animateFromExpand && shouldAnimate, let prev = previousPillRect {
-                let startFrame = NSRect(x: prev.minX, y: cell.frame.minY, width: prev.width, height: Self.cellPillHeight)
-                setPillFrameImmediately(topPillView, to: startFrame)
-                animatePill(topPillView, to: cell.frame, animated: true)
-            } else {
-                setPillFrameImmediately(topPillView, to: cell.frame)
-            }
-        } else if let cell = gridCellsByIndex[selectedIndex] {
-            topPillView.isHidden = true
-            gridPillView.isHidden = false
-            if animateFromExpand && shouldAnimate {
-                var entryFrame = cell.frame
-                entryFrame.origin.y -= 10
-                if let prev = previousPillRect {
-                    entryFrame.origin.x = prev.minX
-                    entryFrame.size.width = max(prev.width, 28)
-                }
-                setPillFrameImmediately(gridPillView, to: entryFrame)
-                animatePill(gridPillView, to: cell.frame, animated: true)
-            } else {
-                setPillFrameImmediately(gridPillView, to: cell.frame)
-            }
-        } else {
-            topPillView.isHidden = true
-            gridPillView.isHidden = true
-        }
-
-        if let targetRect = selectedRowRect {
-            docView.scrollToVisible(targetRect)
-        } else {
-            docView.scroll(NSPoint(x: 0, y: 0))
-        }
-
-        if !wasVisible {
-            presentPanelWithPopIn(animated: shouldAnimate)
-        } else if !panel.isVisible {
-            panel.orderFront(nil)
-        }
-    }
-
     // MARK: - Damped Spring Animations
 
-    private func setPillFrameImmediately(_ pillView: SelectionPillView, to frame: NSRect) {
+    func setPillFrameImmediately(_ pillView: SelectionPillView, to frame: NSRect) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         pillView.layer?.removeAllAnimations()
@@ -1060,7 +854,7 @@ final class CandidateWindowController {
 
     /// Retargetable critically-damped spring slide for the blue selection highlight pill.
     /// Reads `presentation()` so rapid key repeats glide continuously without jumping.
-    private func animatePill(_ pillView: SelectionPillView, to targetFrame: NSRect, animated: Bool) {
+    func animatePill(_ pillView: SelectionPillView, to targetFrame: NSRect, animated: Bool) {
         guard animated, let layer = pillView.layer else {
             setPillFrameImmediately(pillView, to: targetFrame)
             return
@@ -1110,7 +904,7 @@ final class CandidateWindowController {
         return fade
     }
 
-    private func animatePanelFrame(to targetFrame: NSRect, duration: TimeInterval) {
+    func animatePanelFrame(to targetFrame: NSRect, duration: TimeInterval) {
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = duration
             ctx.allowsImplicitAnimation = true
@@ -1120,7 +914,7 @@ final class CandidateWindowController {
         }
     }
 
-    private func animateGridReveal(divider: NSView, scrollView: NSScrollView) {
+    func animateGridReveal(divider: NSView, scrollView: NSScrollView) {
         divider.layer?.add(makeOpacityFade(from: 0.0, duration: 0.24), forKey: "dividerFade")
         // `scrollView` uses non-flipped AppKit coordinates (+y is up), so +10 -> 0 drops smoothly down from the divider.
         if let gridLayer = scrollView.layer {
@@ -1129,12 +923,12 @@ final class CandidateWindowController {
         }
     }
 
-    private func animateChevronPop(_ button: NSButton) {
+    func animateChevronPop(_ button: NSButton) {
         button.wantsLayer = true
         button.layer?.add(makeOpacityFade(from: 0.35, duration: 0.20), forKey: "chevronFade")
     }
 
-    private func presentPanelWithPopIn(animated: Bool) {
+    func presentPanelWithPopIn(animated: Bool) {
         panel.orderFront(nil)
         guard animated, let layer = effectView.layer else { return }
         layer.add(makeOpacityFade(from: 0.0, duration: 0.16, easeOut: true), forKey: "panelFadeIn")
@@ -1142,7 +936,7 @@ final class CandidateWindowController {
         layer.add(makeSpring("transform.translation.y", from: 6.0, to: 0.0, stiffness: 320, damping: 27), forKey: "panelPopSlide")
     }
 
-    private func smoothScrollGridToVisible(_ targetRect: NSRect, animated: Bool) {
+    func smoothScrollGridToVisible(_ targetRect: NSRect, animated: Bool) {
         guard let scrollView = expandedScrollView,
               let docView = expandedDocView else {
             return
@@ -1163,6 +957,7 @@ final class CandidateWindowController {
         guard animated else {
             clipView.setBoundsOrigin(clampedOrigin)
             scrollView.reflectScrolledClipView(clipView)
+            syncVisibleExpandedGridRows()
             return
         }
 
@@ -1170,16 +965,17 @@ final class CandidateWindowController {
             ctx.duration = 0.26
             ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.20, 1.0, 0.32, 1.0)
             clipView.animator().setBoundsOrigin(clampedOrigin)
-        } completionHandler: {
+        } completionHandler: { [weak self] in
             Task { @MainActor in
                 scrollView.reflectScrolledClipView(clipView)
+                self?.syncVisibleExpandedGridRows()
             }
         }
     }
 
     // MARK: - Item Views
 
-    private func makeUniformGridCell(
+    func makeUniformGridCell(
         text: String,
         number: Int?,
         globalIndex: Int,
@@ -1198,7 +994,7 @@ final class CandidateWindowController {
         return cell
     }
 
-    private func makePageIndicatorLabel(currentRow: Int, totalRows: Int) -> NSTextField {
+    func makePageIndicatorLabel(currentRow: Int, totalRows: Int) -> NSTextField {
         let label = NSTextField(labelWithString: "\(currentRow + 1)/\(totalRows)")
         label.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         label.textColor = Self.secondaryTextColor
@@ -1209,7 +1005,7 @@ final class CandidateWindowController {
         return label
     }
 
-    private func makeExpandToggleButton(isExpanded: Bool, useAutoLayout: Bool = true) -> NSButton {
+    func makeExpandToggleButton(isExpanded: Bool, useAutoLayout: Bool = true) -> NSButton {
         let button = NSButton(title: "", target: self, action: #selector(handleExpandToggleButton(_:)))
         button.isBordered = false
         button.toolTip = isExpanded ? "收起候选框" : "展开更多候选"

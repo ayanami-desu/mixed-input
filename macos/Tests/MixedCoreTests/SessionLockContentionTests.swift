@@ -567,12 +567,12 @@ final class SessionLockContentionTests: XCTestCase {
         // Immediately type "nihc" and press Shift+Delete to forget Top-1 "你好"
         var lastResp: ShellActionResponse!
         for ch in "nihc" { lastResp = driver.sendKey(chars: String(ch)) }
-        XCTAssertEqual(lastResp.candidatePanel?.candidates.first, "你好")
+        XCTAssertEqual(lastResp.candidatePanel?.candidates?.first, "你好")
 
         let forgetResp = driver.sendKey(keyCode: 51, chars: "\u{7F}", modifiers: [.shift])
         XCTAssertTrue(forgetResp.consumed)
         XCTAssertEqual(
-            forgetResp.candidatePanel?.candidates.first,
+            forgetResp.candidatePanel?.candidates?.first,
             "拟好",
             "Refreshed panel returned by the same handleKeyEvent must immediately demote forgotten candidate"
         )

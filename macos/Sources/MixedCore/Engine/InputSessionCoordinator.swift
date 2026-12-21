@@ -14,6 +14,8 @@ public struct CandidatePresentationState: Sendable, Equatable {
     public var decodedRawCode: String = ""
     /// True when `candidates` came from a barrier-timeout CPU fallback and must never pollute `UserMemory`.
     public var isFallbackOnly: Bool = false
+    /// Monotonic revision incremented whenever `candidates` is replaced (`set` or `reset`).
+    public var candidateRevision: UInt64 = 0
 
     public init() {}
 
@@ -27,6 +29,7 @@ public struct CandidatePresentationState: Sendable, Equatable {
         isExpanded = false
         decodedRawCode = ""
         isFallbackOnly = false
+        candidateRevision &+= 1
     }
 
     public mutating func set(
@@ -40,6 +43,7 @@ public struct CandidatePresentationState: Sendable, Equatable {
         self.selectedIndex = newCandidates.isEmpty ? 0 : min(max(0, selectedIndex), newCandidates.count - 1)
         self.isExpanded = false
         self.isFallbackOnly = isFallbackOnly
+        self.candidateRevision &+= 1
     }
 
     public mutating func applyMove(to newIndex: Int, pageSize: Int, firstRowSize: Int? = nil) -> Bool {
@@ -278,6 +282,12 @@ public final class InputSessionHost: @unchecked Sendable {
         )
     }
 
+    enum DeliveredPanelCoverage: Equatable {
+        case none
+        case slice(Range<Int>)
+        case full
+    }
+
     struct SessionState {
         var session = CompositionSession()
         var normalPanel = CandidatePresentationState()
@@ -300,6 +310,10 @@ public final class InputSessionHost: @unchecked Sendable {
         var pendingDecodeJob: DecodeJob?
         var lastCompletedDecodeSequence: UInt64 = 0
         var lastCompletedDecodeTimings: EngineHandleTimings?
+        var lastDeliveredCandidateRevision: UInt64 = 0
+        var lastDeliveredCoverage: DeliveredPanelCoverage = .none
+        var lastPageSize: Int = 7
+        var lastFirstRowSize: Int? = nil
     }
 
     struct ResponseBuilder {
@@ -470,6 +484,9 @@ public final class InputSessionHost: @unchecked Sendable {
             InteractionSignposts.end("EngineHandleKeyEvent", spState, detail: "ignored")
             return .passThrough(isComposing: state.session.isComposing)
         }
+
+        state.lastPageSize = max(1, event.pageSize)
+        state.lastFirstRowSize = event.firstRowSize
 
         // Fast allowlist path (append letter/raw char, plain Backspace, Esc, pass-through with blocked mods)
         if let fastAction = classifyFastAllowlist(event: event, state: state) {
@@ -802,7 +819,7 @@ public final class InputSessionHost: @unchecked Sendable {
     ) {
         guard changed || barrierWaited || state.hasUnpresentedPanelUpdate else { return }
         markPanelRenderedLocked(state: &state, builder: &builder, sequence: sequence)
-        presentActivePanelLocked(state: state, builder: &builder)
+        presentActivePanelLocked(state: &state, builder: &builder)
         state.hasUnpresentedPanelUpdate = false
     }
 
@@ -812,7 +829,7 @@ public final class InputSessionHost: @unchecked Sendable {
     ) {
         lock.lock()
         let currentGen = activeGenerationBySession[request.sessionID] ?? 0
-        guard let state = sessions[request.sessionID],
+        guard var state = sessions[request.sessionID],
               (request.generation == 0 || (request.generation == currentGen && state.generation == request.generation)),
               state.session.isComposing,
               state.latestDecodeSequence == request.sequence else {
@@ -838,7 +855,8 @@ public final class InputSessionHost: @unchecked Sendable {
             completion(.staleDropped(generation: request.generation, sequence: request.sequence))
             return
         }
-        let response = buildAwaitCandidatesResponseLocked(state: state, request: request)
+        let response = buildAwaitCandidatesResponseLocked(state: &state, request: request)
+        saveSessionLocked(state, id: request.sessionID)
         lock.unlock()
         completion(response)
     }
@@ -876,6 +894,13 @@ public final class InputSessionHost: @unchecked Sendable {
             lock.unlock()
             InteractionSignposts.end("EngineHandleCommand", spState, detail: "stale_dropped")
             return .staleDropped(generation: request.generation, sequence: request.sequence)
+        }
+
+        if case .toggleExpanded(let pageSize) = request.command {
+            state.lastPageSize = max(1, pageSize)
+        }
+        if let firstRowSize = request.firstRowSize {
+            state.lastFirstRowSize = firstRowSize
         }
 
         // Invariant I5: verify expectedPanelVersion on mouse clicks before waiting/committing.
@@ -1070,6 +1095,8 @@ public final class InputSessionHost: @unchecked Sendable {
                 state.latestDecodeSequence = 0
                 state.latestRenderedSequence = 0
                 state.sessionBaseContext = nil
+                state.lastDeliveredCandidateRevision = 0
+                state.lastDeliveredCoverage = .none
                 saveSessionLocked(state, id: notification.sessionID)
                 return true
 
