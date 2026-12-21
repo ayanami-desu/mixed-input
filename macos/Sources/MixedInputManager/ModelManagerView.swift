@@ -5,13 +5,21 @@ import SwiftUI
 
 @MainActor
 final class ModelManagerStore: ObservableObject {
-    @Published var installedInfo: InstalledModelInfo = NeuralModelInstaller.inspectInstalled()
+    @Published var installedInfo: InstalledModelInfo = InstalledModelInfo(
+        isInstalled: false,
+        hasRescorer: false,
+        modelsPath: NeuralModelInstaller.defaultModelsRootURL
+            .appendingPathComponent("neural", isDirectory: true).path
+    )
+    @Published private(set) var hasLoadedStatus: Bool = false
     @Published var stage: ModelInstallStage = .idle
     @Published var downloadURLText: String = NeuralModelInstaller.defaultLatestReleaseURLString
     @Published var expectedSHA256Text: String = ""
     @Published var showAdvancedOptions: Bool = false
 
     private let downloader = NeuralModelDownloadController()
+    private var refreshTask: Task<Void, Never>?
+    private var refreshGeneration: UInt64 = 0
 
     var isBusy: Bool {
         switch stage {
@@ -22,12 +30,24 @@ final class ModelManagerStore: ObservableObject {
         }
     }
 
-    func refreshStatus() {
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let info = NeuralModelInstaller.inspectInstalled(verifyChecksums: false)
-            Task { @MainActor [weak self] in
-                self?.installedInfo = info
+    func refreshStatus(force: Bool = false) {
+        if !force, refreshTask != nil {
+            return
+        }
+        refreshTask?.cancel()
+        refreshGeneration &+= 1
+        let generation = refreshGeneration
+
+        refreshTask = Task { [weak self] in
+            let info = await Task.detached(priority: .userInitiated) {
+                NeuralModelInstaller.inspectInstalled(verifyChecksums: false)
+            }.value
+            guard !Task.isCancelled, let self, self.refreshGeneration == generation else {
+                return
             }
+            self.installedInfo = info
+            self.hasLoadedStatus = true
+            self.refreshTask = nil
         }
     }
 
@@ -48,7 +68,11 @@ final class ModelManagerStore: ObservableObject {
                 guard let self else { return }
                 self.stage = newStage
                 if case .completed(let info, _) = newStage {
+                    self.refreshTask?.cancel()
+                    self.refreshTask = nil
+                    self.refreshGeneration &+= 1
                     self.installedInfo = info
+                    self.hasLoadedStatus = true
                 }
             }
         }
@@ -93,41 +117,56 @@ struct ModelManagerView: View {
     private var statusCard: some View {
         let info = modelStore.installedInfo
         return VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 12) {
-                Image(systemName: info.isInstalled ? "checkmark.circle.fill" : "arrow.down.circle")
-                    .font(.title)
-                    .foregroundStyle(info.isInstalled ? Color.green : .accentColor)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(info.isInstalled ? "神经模型已安装" : "尚未安装神经模型")
-                        .font(.headline)
-                    Text(info.isInstalled
-                         ? (info.hasRescorer ? "已安装流式解码和语境重排模型。" : "仅安装了流式解码模型，缺少语境重排模型。")
-                         : "当前使用词典模式。安装模型后可在本机解码并按语境调整候选顺序。")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                if info.isInstalled {
-                    Button {
-                        modelStore.revealModelsFolderInFinder()
-                    } label: {
-                        Label("在访达中显示", systemImage: "folder")
+            if !modelStore.hasLoadedStatus {
+                HStack(spacing: 12) {
+                    ProgressView()
+                        .controlSize(.regular)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("正在检查神经模型状态…")
+                            .font(.headline)
+                        Text("正在后台读取本地模型目录信息，请稍候。")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    Spacer()
                 }
-            }
+            } else {
+                HStack(spacing: 12) {
+                    Image(systemName: info.isInstalled ? "checkmark.circle.fill" : "arrow.down.circle")
+                        .font(.title)
+                        .foregroundStyle(info.isInstalled ? Color.green : .accentColor)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(info.isInstalled ? "神经模型已安装" : "尚未安装神经模型")
+                            .font(.headline)
+                        Text(info.isInstalled
+                             ? (info.hasRescorer ? "已安装流式解码和语境重排模型。" : "仅安装了流式解码模型，缺少语境重排模型。")
+                             : "当前使用词典模式。安装模型后可在本机解码并按语境调整候选顺序。")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if info.isInstalled {
+                        Button {
+                            modelStore.revealModelsFolderInFinder()
+                        } label: {
+                            Label("在访达中显示", systemImage: "folder")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
 
-            if info.isInstalled {
-                Divider()
-                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
-                    if let dec = info.decoderVersion { infoRow("流式解码", dec) }
-                    if let resc = info.rescorerVersion { infoRow("语境重排", resc) }
-                    if let digest = info.bundleDigest { infoRow("模型包摘要", digest) }
-                    infoRow("磁盘占用", formatBytes(Int64(info.totalSizeBytes)), monospaced: false)
+                if info.isInstalled {
+                    Divider()
+                    Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
+                        if let dec = info.decoderVersion { infoRow("流式解码", dec) }
+                        if let resc = info.rescorerVersion { infoRow("语境重排", resc) }
+                        if let digest = info.bundleDigest { infoRow("模型包摘要", digest) }
+                        infoRow("磁盘占用", formatBytes(Int64(info.totalSizeBytes)), monospaced: false)
+                    }
+                    .font(.callout)
+                    .textSelection(.enabled)
                 }
-                .font(.callout)
-                .textSelection(.enabled)
             }
         }
         .padding(20)
@@ -148,6 +187,11 @@ struct ModelManagerView: View {
                 if modelStore.isBusy {
                     Button("取消下载", systemImage: "xmark", action: modelStore.cancelDownload)
                         .buttonStyle(.glass)
+                } else if !modelStore.hasLoadedStatus {
+                    Button("正在检查…", systemImage: "arrow.down.circle", action: {})
+                        .buttonStyle(.glass)
+                        .controlSize(.large)
+                        .disabled(true)
                 } else {
                     Button(modelStore.installedInfo.isInstalled ? "重新下载并安装" : "下载并安装",
                            systemImage: "arrow.down.circle", action: modelStore.startDownload)
