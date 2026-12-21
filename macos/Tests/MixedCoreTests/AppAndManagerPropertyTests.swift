@@ -326,4 +326,92 @@ final class AppAndManagerPropertyTests: XCTestCase {
             "NSHostingController must bound window sizing so vertical ScrollView scrolls instead of expanding the window"
         )
     }
+
+    // MARK: - Prop 19: ModelManagerStore Async On-Demand Scan & Refresh Deduplication Invariants
+    // Guards against: synchronous main-thread directory scanning during ModelManagerStore initialization or --prewarm launch,
+    // duplicate concurrent refreshes when switching to .models, and stale background scans overwriting newer install states.
+
+    func testProp19_ModelManagerAsyncScanAndRefreshDeduplicationInvariants() throws {
+        let managerDir = PropertyTestHelpers.repoRootURL().appendingPathComponent("macos/Sources/MixedInputManager")
+        let modelViewSrc = try String(contentsOf: managerDir.appendingPathComponent("ModelManagerView.swift"), encoding: .utf8)
+        let managerAppSrc = try String(contentsOf: managerDir.appendingPathComponent("ManagerApp.swift"), encoding: .utf8)
+        let rootViewSrc = try String(contentsOf: managerDir.appendingPathComponent("ManagerRootView.swift"), encoding: .utf8)
+
+        // 1. ModelManagerStore must not call NeuralModelInstaller.inspectInstalled() synchronously in stored property init.
+        XCTAssertFalse(
+            modelViewSrc.contains("= NeuralModelInstaller.inspectInstalled("),
+            "ModelManagerStore.installedInfo must use an in-memory placeholder instead of synchronously scanning disk on @MainActor"
+        )
+        XCTAssertTrue(
+            modelViewSrc.contains("var hasLoadedStatus: Bool = false"),
+            "ModelManagerStore must track initial async status load state via hasLoadedStatus"
+        )
+        XCTAssertTrue(
+            modelViewSrc.contains("!modelStore.hasLoadedStatus"),
+            "ModelManagerView must render a loading state before the first async status scan completes"
+        )
+
+        // 2. refreshStatus must use structured concurrency with deduplication and generation guard (no raw DispatchQueue.global).
+        XCTAssertFalse(
+            modelViewSrc.contains("DispatchQueue.global("),
+            "ModelManagerStore.refreshStatus must use structured concurrency (Task.detached) instead of raw DispatchQueue.global"
+        )
+        XCTAssertTrue(
+            modelViewSrc.contains("func refreshStatus(force: Bool = false)"),
+            "ModelManagerStore.refreshStatus must support force parameter for manual refreshes vs deduplicated automatic refreshes"
+        )
+        XCTAssertTrue(
+            modelViewSrc.contains("refreshTask != nil"),
+            "ModelManagerStore.refreshStatus must deduplicate when an in-flight refreshTask exists and force is false"
+        )
+        XCTAssertTrue(
+            modelViewSrc.contains("Task.detached(priority: .userInitiated)"),
+            "ModelManagerStore.refreshStatus must execute NeuralModelInstaller.inspectInstalled off the main actor"
+        )
+        XCTAssertTrue(
+            modelViewSrc.contains("refreshGeneration"),
+            "ModelManagerStore.refreshStatus must guard against stale out-of-order refresh writes with a monotonic generation counter"
+        )
+        if let completedRange = modelViewSrc.range(of: "case .completed(let info, _) = newStage") {
+            let tail = String(modelViewSrc[completedRange.upperBound...].prefix(320))
+            XCTAssertTrue(
+                tail.contains("refreshTask?.cancel()") && tail.contains("refreshGeneration") && tail.contains("hasLoadedStatus = true"),
+                "Download completion must cancel in-flight refreshTask, advance refreshGeneration, and mark hasLoadedStatus = true"
+            )
+        } else {
+            XCTFail("ModelManagerStore.startDownload must handle .completed stage")
+        }
+
+        // 3. ManagerAppDelegate must lazily initialize modelStore after --prewarm early return.
+        XCTAssertTrue(
+            managerAppSrc.contains("private lazy var modelStore = ModelManagerStore()"),
+            "ManagerAppDelegate must lazily initialize modelStore so --prewarm does not construct it"
+        )
+        XCTAssertFalse(
+            managerAppSrc.contains("private let modelStore = ModelManagerStore()"),
+            "ManagerAppDelegate must not eagerly construct ModelManagerStore"
+        )
+        if let launchRange = managerAppSrc.range(of: "func applicationDidFinishLaunching(") {
+            let launchBody = managerAppSrc[launchRange.lowerBound...]
+            let prewarmRange = launchBody.range(of: "if Self.isPrewarmLaunch")
+            let firstModelStoreAccess = launchBody.range(of: "modelStore")
+            XCTAssertNotNil(prewarmRange, "applicationDidFinishLaunching must check Self.isPrewarmLaunch")
+            XCTAssertNotNil(firstModelStoreAccess, "applicationDidFinishLaunching must access modelStore on normal launch")
+            if let prewarmRange, let firstModelStoreAccess {
+                XCTAssertLessThan(
+                    prewarmRange.lowerBound,
+                    firstModelStoreAccess.lowerBound,
+                    "--prewarm early return must execute before the first access to lazy modelStore"
+                )
+            }
+        } else {
+            XCTFail("ManagerAppDelegate must implement applicationDidFinishLaunching")
+        }
+
+        // 4. Manual refresh button in ManagerRootView must force a new scan.
+        XCTAssertTrue(
+            rootViewSrc.contains("modelStore.refreshStatus(force: true)"),
+            "Toolbar refresh button (Cmd+R) must call modelStore.refreshStatus(force: true)"
+        )
+    }
 }

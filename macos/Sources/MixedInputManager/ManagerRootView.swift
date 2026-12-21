@@ -71,7 +71,7 @@ struct ManagerRootView: View {
         .frame(maxWidth: .infinity)
         .overlay(alignment: .trailing) {
             Button("刷新", systemImage: "arrow.clockwise") {
-                if store.selectedTab == .models { modelStore.refreshStatus() }
+                if store.selectedTab == .models { modelStore.refreshStatus(force: true) }
                 else { store.reloadAll() }
             }
             .buttonStyle(.glass)

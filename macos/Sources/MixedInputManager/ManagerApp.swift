@@ -7,7 +7,7 @@ import SwiftUI
 final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
     private var window: NSWindow?
     private let store = PersonalLexiconStore()
-    private let modelStore = ModelManagerStore()
+    private lazy var modelStore = ModelManagerStore()
     private var tabObserver: NSObjectProtocol?
     private static let isPrewarmLaunch = CommandLine.arguments.contains("--prewarm")
 
