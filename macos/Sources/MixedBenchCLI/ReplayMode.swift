@@ -7,6 +7,7 @@ private struct ReplayClauseDoc: Codable {
     let expected: String
     let raw_code: String
     let category: String?
+    let segments: [String]?
     let accept: [String]?
 }
 
@@ -42,6 +43,7 @@ private struct ReplayClauseOutputRow: Codable {
     let max_page: Int
     let unreachable_code_length: Int
     let normalization_fixes: Int
+    let word_fallback_count: Int
     let initial_top1_exact: Bool
     let cn_target: Bool
     let cn_hijack_fp: Bool
@@ -59,6 +61,7 @@ private struct ReplayModeSummary: Codable {
     let extra_actions: Int
     let ea_per_100c: Double
     let outcome_counts: [String: Int]
+    let word_fallback_clauses: Int
     let cn_targets: Int
     let cn_hijack_fp: Int
     let decodes: Int
@@ -97,7 +100,21 @@ func runReplayMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
     let built = config.makeInputEngine(lexicon: lexicon, mmapLexicon: mmapLexicon, userMemory: userMemory)
     let engine = built.engine
     let policy = ConservativeUserPolicy(pageSize: 7, maxPages: 3, decodeLimit: 210)
-    let simulator = ConservativeUserSimulator(engine: engine, policy: policy)
+    let replaySettings = AppSettingsSnapshot(
+        enableFrictionLogging: false,
+        enableEmojiSuggestions: false
+    )
+    let sessionHost = InputSessionHost(
+        settings: replaySettings,
+        engineProvider: { engine },
+        workspaceCollidingProvider: { config.workspaceCollidingTokens },
+        onCommittedWorkspaceText: { text in engine.observeTopicText(text) },
+        frictionLogger: nil,
+        usageDailyLogger: nil,
+        nowProvider: { clock.now().timeIntervalSinceReferenceDate },
+        synchronousReplayMode: true
+    )
+    let simulator = ConservativeUserSimulator(sessionHost: sessionHost, policy: policy)
     simulator.afterClause = { clock.advance(3.0) }
 
     let rawText = try String(contentsOfFile: opts.datasetPath, encoding: .utf8)
@@ -111,6 +128,7 @@ func runReplayMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
     var targetChars = 0
     var extraActions = 0
     var outcomeCounts: [String: Int] = [:]
+    var wordFallbackClauses = 0
     var cnTargets = 0
     var cnHijack = 0
     var decodes = 0
@@ -146,7 +164,14 @@ func runReplayMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
             appPrior: appPrior,
             workspaceCollidingTokens: config.workspaceCollidingTokens
         )
-        let inputs = doc.clauses.map { ReplayClauseInput(expected: $0.expected, rawCode: $0.raw_code, accept: $0.accept ?? []) }
+        let inputs = doc.clauses.map {
+            ReplayClauseInput(
+                expected: $0.expected,
+                rawCode: $0.raw_code,
+                segments: $0.segments,
+                accept: $0.accept ?? []
+            )
+        }
         let results = simulator.replayDocument(inputs, baseContext: baseContext)
 
         documents += 1
@@ -155,10 +180,16 @@ func runReplayMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
             let isCnTarget = !containsASCIILetter(r.expected)
             let top1 = r.initialFirstPage.first ?? ""
             let isHijack = isCnTarget && containsASCIILetter(top1)
+            var acceptedSet: Set<String> = [r.expected]
+            if let extraAccept = clauseDoc.accept {
+                acceptedSet.formUnion(extraAccept)
+            }
+            let isTop1Exact = acceptedSet.contains(top1)
             clauses += 1
             targetChars += r.targetChars
             extraActions += r.extraActions
             outcomeCounts[r.outcome.rawValue, default: 0] += 1
+            if r.wordFallbackCount > 0 { wordFallbackClauses += 1 }
             if isCnTarget { cnTargets += 1 }
             if isHijack { cnHijack += 1 }
             decodes += r.decodes
@@ -181,7 +212,8 @@ func runReplayMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
                     max_page: r.steps.map(\.page).max() ?? 0,
                     unreachable_code_length: r.unreachableCodeLength,
                     normalization_fixes: r.normalizationFixes,
-                    initial_top1_exact: top1 == r.expected,
+                    word_fallback_count: r.wordFallbackCount,
+                    initial_top1_exact: isTop1Exact,
                     cn_target: isCnTarget,
                     cn_hijack_fp: isHijack,
                     decodes: r.decodes,
@@ -223,6 +255,7 @@ func runReplayMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
             extra_actions: extraActions,
             ea_per_100c: roundTo(eaPer100, decimals: 6),
             outcome_counts: outcomeCounts,
+            word_fallback_clauses: wordFallbackClauses,
             cn_targets: cnTargets,
             cn_hijack_fp: cnHijack,
             decodes: decodes,

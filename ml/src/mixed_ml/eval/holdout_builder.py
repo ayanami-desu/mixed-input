@@ -25,6 +25,7 @@ from pathlib import Path
 from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
+from .annotations import annotate_clause
 from .dataset import largest_remainder_alloc, load_jsonl, normalize_text
 
 DEFAULT_DOMAIN_QUOTAS: dict[str, int] = {
@@ -255,17 +256,22 @@ def normalize_candidate_doc(raw: dict[str, Any], index: int) -> dict[str, Any] |
         clauses_in = [raw]
 
     clauses: list[dict[str, Any]] = []
+    running_ctx = preceding
     for c in clauses_in:
         expected = str(c.get("expected") or "").strip()
         raw_code = str(c.get("raw_code") or "").strip()
         if not expected or not raw_code:
             return None
         segs = c.get("segments")
-        if isinstance(segs, list):
-            segments: list[str] | None = [str(s) for s in segs]
-        else:
-            segments = None
-        accept = [str(a) for a in (c.get("accept") or [])]
+        existing_segs = [str(s) for s in segs] if isinstance(segs, list) else None
+        existing_acc = [str(a) for a in (c.get("accept") or [])]
+        segments, accept = annotate_clause(
+            expected,
+            raw_code,
+            preceding_context=running_ctx,
+            existing_segments=existing_segs,
+            existing_accept=existing_acc,
+        )
         clauses.append(
             {
                 "expected": expected,
@@ -275,6 +281,7 @@ def normalize_candidate_doc(raw: dict[str, Any], index: int) -> dict[str, Any] |
                 "category": str(c.get("category") or domain),
             }
         )
+        running_ctx += expected
     if not clauses:
         return None
 
@@ -635,6 +642,7 @@ def collect_github_fresh_candidates(
                 if not raw_code or len(raw_code) < 6 or len(raw_code) > 36:
                     continue
                 idx += 1
+                segments, accept = annotate_clause(clause, raw_code, preceding_context=ctx)
                 candidates.append(
                     {
                         "doc_id": f"fresh_{source}_{idx:05d}",
@@ -645,8 +653,8 @@ def collect_github_fresh_candidates(
                         "preceding_context": ctx,
                         "expected": clause,
                         "raw_code": raw_code,
-                        "segments": None,
-                        "accept": [],
+                        "segments": segments,
+                        "accept": accept,
                     }
                 )
     return candidates

@@ -408,7 +408,7 @@ extension InputSessionHost {
         builder.commits.append(CommitTextAction(text: finalOutput))
         builder.contextBufferCommands.append(.append(finalOutput))
         onCommittedWorkspaceText(finalOutput)
-        if shouldPrewarm {
+        if shouldPrewarm && !synchronousReplayMode {
             builder.deferredLearningActions.append(
                 .prewarmContext(precedingText: ctx.appendingPrecedingText(finalOutput).precedingText)
             )
@@ -639,5 +639,249 @@ extension InputSessionHost {
                 consumedCodeLength: rawCode.count
             )
         ]
+    }
+
+    // MARK: - Deterministic Synchronous Replay Entrypoints (Offline Evaluation & Tests)
+
+    /// Start (or replace) a composition with the full `rawCode` and decode synchronously through
+    /// `buildDecodeInputsLocked` + `performDecodeOutsideLock`, bypassing wall-clock wait budgets.
+    public func replayBeginComposition(
+        sessionID: String,
+        rawCode: String,
+        context: TypingContext,
+        decodeLimit: Int = 210
+    ) -> ReplayDecodeSnapshot {
+        lock.lock()
+        var state = fetchSessionLocked(id: sessionID)
+        var clearBuilder = ResponseBuilder()
+        if state.session.isComposing {
+            clearCompositionLocked(state: &state, builder: &clearBuilder)
+        }
+        state.lastLearnedCommit = nil
+        state.sessionBaseContext = context
+        for ch in rawCode {
+            state.session.append(ch)
+        }
+        guard state.session.isComposing else {
+            saveSessionLocked(state, id: sessionID)
+            lock.unlock()
+            return ReplayDecodeSnapshot(
+                candidates: [],
+                lockedText: "",
+                remainingRawCode: "",
+                decodeNs: 0,
+                isComposing: false
+            )
+        }
+        let (decodeCode, ctx) = buildDecodeInputsLocked(state: &state, fallbackContext: context)
+        let capturedEpoch = engineEpoch
+        saveSessionLocked(state, id: sessionID)
+        lock.unlock()
+
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        let engine = engineProvider()
+        let decodedResult = performDecodeOutsideLock(
+            engine: engine,
+            decodeCode: decodeCode,
+            context: ctx,
+            limit: decodeLimit,
+            includePrefixes: true,
+            includeEmoji: false
+        )
+        let decodeNs = DispatchTime.now().uptimeNanoseconds &- t0
+
+        lock.lock()
+        if engineEpoch == capturedEpoch, let engine {
+            lastKnownEngine = engine
+        }
+        var freshState = fetchSessionLocked(id: sessionID)
+        freshState.normalPanel.set(decodedResult.candidates, decodedRawCode: decodeCode)
+        let lockedText = freshState.session.lockedText(formatter: currentFormatterLocked())
+        let remaining = freshState.session.remainingRawCode
+        let isComposing = freshState.session.isComposing
+        saveSessionLocked(freshState, id: sessionID)
+        lock.unlock()
+
+        return ReplayDecodeSnapshot(
+            candidates: decodedResult.candidates,
+            lockedText: lockedText,
+            remainingRawCode: remaining,
+            decodeNs: decodeNs,
+            isComposing: isComposing
+        )
+    }
+
+    /// Preview what selecting candidate `index` in the active replay session would produce,
+    /// using the host's real `CompositionSession` and `MixedTextFormatter` without mutating state.
+    public func replayPreviewCandidate(sessionID: String, at index: Int) -> ReplayCandidatePreview? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let state = sessions[sessionID],
+              state.session.isComposing,
+              index >= 0,
+              index < state.normalPanel.candidates.count else {
+            return nil
+        }
+        let cand = state.normalPanel.candidates[index]
+        guard !cand.isEmoji else { return nil }
+        var trial = state.session
+        let formatter = currentFormatterLocked()
+        switch trial.select(candidate: cand, formatter: formatter) {
+        case .committed(let result):
+            return ReplayCandidatePreview(
+                isCommit: true,
+                assembledText: result.text,
+                consumedCodeLength: cand.consumedCodeLength
+            )
+        case .partialLocked(let lockedText, _):
+            return ReplayCandidatePreview(
+                isCommit: false,
+                assembledText: lockedText,
+                consumedCodeLength: cand.consumedCodeLength
+            )
+        }
+    }
+
+    /// Select candidate `index` via `selectCandidateLocked` / `finalizeCommitResultLocked`,
+    /// synchronously decoding the remaining raw code on partial lock or synchronously flushing
+    /// deferred learning actions on commit.
+    public func replaySelectCandidate(
+        sessionID: String,
+        at index: Int,
+        context: TypingContext,
+        decodeLimit: Int = 210
+    ) -> ReplaySelectionSnapshot {
+        lock.lock()
+        var state = fetchSessionLocked(id: sessionID)
+        var builder = ResponseBuilder()
+        let syncKind = selectCandidateLocked(
+            at: index,
+            state: &state,
+            fallbackContext: context,
+            builder: &builder,
+            sequence: 0
+        )
+
+        guard let syncKind else {
+            let committedOutput = builder.commits.map(\.text).joined()
+            let pendingAutoSpace = state.pendingEnglishAutoSpace
+            let deferredLearning = builder.deferredLearningActions
+            saveSessionLocked(state, id: sessionID)
+            lock.unlock()
+            dispatchDeferredLearningActions(deferredLearning)
+            return ReplaySelectionSnapshot(
+                committed: true,
+                committedOutput: committedOutput,
+                nextCandidates: [],
+                lockedText: "",
+                remainingRawCode: "",
+                decodeNs: 0,
+                didDecode: false,
+                pendingEnglishAutoSpace: pendingAutoSpace
+            )
+        }
+
+        // Partial lock: synchronously decode the remaining raw code using `buildDecodeInputsLocked`.
+        let fallbackCtx: TypingContext?
+        switch syncKind {
+        case .refreshCandidates(let ctx):
+            fallbackCtx = ctx ?? context
+        case .commitAll(let ctx, _, _):
+            fallbackCtx = ctx ?? context
+        }
+        let (decodeCode, ctx) = buildDecodeInputsLocked(state: &state, fallbackContext: fallbackCtx)
+        let capturedEpoch = engineEpoch
+        let deferredLearning = builder.deferredLearningActions
+        saveSessionLocked(state, id: sessionID)
+        lock.unlock()
+
+        dispatchDeferredLearningActions(deferredLearning)
+
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        let engine = engineProvider()
+        let decodedResult = performDecodeOutsideLock(
+            engine: engine,
+            decodeCode: decodeCode,
+            context: ctx,
+            limit: decodeLimit,
+            includePrefixes: true,
+            includeEmoji: false
+        )
+        let decodeNs = DispatchTime.now().uptimeNanoseconds &- t0
+
+        lock.lock()
+        if engineEpoch == capturedEpoch, let engine {
+            lastKnownEngine = engine
+        }
+        var freshState = fetchSessionLocked(id: sessionID)
+        freshState.normalPanel.set(decodedResult.candidates, decodedRawCode: decodeCode)
+        let lockedText = freshState.session.lockedText(formatter: currentFormatterLocked())
+        let remaining = freshState.session.remainingRawCode
+        let pendingAutoSpace = freshState.pendingEnglishAutoSpace
+        saveSessionLocked(freshState, id: sessionID)
+        lock.unlock()
+
+        return ReplaySelectionSnapshot(
+            committed: false,
+            committedOutput: nil,
+            nextCandidates: decodedResult.candidates,
+            lockedText: lockedText,
+            remainingRawCode: remaining,
+            decodeNs: decodeNs,
+            didDecode: true,
+            pendingEnglishAutoSpace: pendingAutoSpace
+        )
+    }
+
+    /// Clear any active replay composition (e.g. after backspacing remaining code for word fallback
+    /// or skipping an unreachable word) without recording learning feedback.
+    public func replayCancelComposition(sessionID: String) {
+        lock.lock()
+        if var state = sessions[sessionID] {
+            var builder = ResponseBuilder()
+            clearCompositionLocked(state: &state, builder: &builder)
+            saveSessionLocked(state, id: sessionID)
+        }
+        lock.unlock()
+    }
+
+    /// Format text using the host's configured `MixedTextFormatter`, update `pendingEnglishAutoSpace`,
+    /// and optionally notify `onCommittedWorkspaceText` (for unreachable / normalization-fixed output).
+    public func replayCommitExternalText(
+        sessionID: String,
+        text: String,
+        context: TypingContext,
+        pendingEnglishAutoSpaceOverride: Bool? = nil,
+        notifyWorkspace: Bool = true
+    ) -> String {
+        lock.lock()
+        var state = fetchSessionLocked(id: sessionID)
+        let effectiveAutoSpace = pendingEnglishAutoSpaceOverride ?? state.pendingEnglishAutoSpace
+        let formatted = currentFormatterLocked().formatForCommit(
+            candidateText: text,
+            precedingText: context.precedingText,
+            pendingEnglishAutoSpace: effectiveAutoSpace
+        )
+        state.pendingEnglishAutoSpace = MixedTextFormatter.isStandaloneEnglishToken(text)
+        saveSessionLocked(state, id: sessionID)
+        lock.unlock()
+        if notifyWorkspace {
+            onCommittedWorkspaceText(formatted)
+        }
+        return formatted
+    }
+
+    public func replayPendingEnglishAutoSpace(sessionID: String) -> Bool {
+        lock.withLock {
+            sessions[sessionID]?.pendingEnglishAutoSpace ?? false
+        }
+    }
+
+    public func replaySetPendingEnglishAutoSpace(sessionID: String, value: Bool) {
+        lock.lock()
+        var state = fetchSessionLocked(id: sessionID)
+        state.pendingEnglishAutoSpace = value
+        saveSessionLocked(state, id: sessionID)
+        lock.unlock()
     }
 }

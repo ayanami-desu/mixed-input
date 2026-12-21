@@ -19,12 +19,15 @@ public struct ConservativeUserPolicy: Sendable, Equatable {
 public struct ReplayClauseInput: Sendable, Equatable {
     public let expected: String
     public let rawCode: String
+    /// Gold word/token segmentation aligned with `rawCode` for word-by-word fallback (`docs/EVALUATION_DESIGN.md` §3.1).
+    public let segments: [String]?
     /// Additional acceptable committed texts (the user accepts any of them as correct).
     public let accept: [String]
 
-    public init(expected: String, rawCode: String, accept: [String] = []) {
+    public init(expected: String, rawCode: String, segments: [String]? = nil, accept: [String] = []) {
         self.expected = expected
         self.rawCode = rawCode
+        self.segments = segments
         self.accept = accept
     }
 }
@@ -36,9 +39,11 @@ public enum ReplayClauseOutcome: String, Sendable, Codable, Equatable {
     case oneShotFirstPage = "one_shot_first_page"
     /// Assembled from several correct-prefix selections, all on page 1.
     case prefixSteps = "prefix_steps"
-    /// At least one selection required flipping pages.
+    /// At least one selection required flipping pages (single-word or legacy unsegmented clauses).
     case paged
-    /// No acceptable full or prefix candidate within `maxPages`; the remainder is retyped elsewhere.
+    /// Whole-clause and prefix scans failed on page 1; completed via segment-by-segment fallback.
+    case wordFallback = "word_fallback"
+    /// No acceptable candidate found (whole remainder if unsegmented, or >= 1 unreachable word in fallback).
     case unreachable
 }
 
@@ -67,48 +72,131 @@ public struct ReplayClauseResult: Sendable, Codable, Equatable {
     public let decodeMs: Double
     /// Text inserted into the document (formatted for commit); equals the target modulo spacing.
     public let committedOutput: String
-    /// Code keys left when the clause became unreachable (`0` otherwise).
+    /// Code keys left when the clause or fallback word(s) became unreachable (`0` otherwise).
     public let unreachableCodeLength: Int
-    /// Selections that matched only after case-folding / whitespace removal (each costs one extra action).
+    /// Total casing-run and whitespace fix-up actions applied on loose matches.
     public let normalizationFixes: Int
+    /// Number of times word-by-word fallback was triggered on this clause (`0` or `1`).
+    public let wordFallbackCount: Int
+
+    public init(
+        expected: String,
+        codeLength: Int,
+        targetChars: Int,
+        actions: Int,
+        idealActions: Int,
+        extraActions: Int,
+        outcome: ReplayClauseOutcome,
+        steps: [ReplayStep],
+        initialFirstPage: [String],
+        decodes: Int,
+        decodeMs: Double,
+        committedOutput: String,
+        unreachableCodeLength: Int,
+        normalizationFixes: Int,
+        wordFallbackCount: Int = 0
+    ) {
+        self.expected = expected
+        self.codeLength = codeLength
+        self.targetChars = targetChars
+        self.actions = actions
+        self.idealActions = idealActions
+        self.extraActions = extraActions
+        self.outcome = outcome
+        self.steps = steps
+        self.initialFirstPage = initialFirstPage
+        self.decodes = decodes
+        self.decodeMs = decodeMs
+        self.committedOutput = committedOutput
+        self.unreachableCodeLength = unreachableCodeLength
+        self.normalizationFixes = normalizationFixes
+        self.wordFallbackCount = wordFallbackCount
+    }
 }
 
 /// Offline replay of a conservative user that never commits wrong text.
 ///
-/// Per clause: type the full code; scan page 1 for an acceptable whole-clause candidate (Space for rank 1,
-/// otherwise digit), else take the longest acceptable prefix candidate on page 1 and continue with the
-/// remainder; only when page 1 has neither, flip up to `maxPages - 1` pages; otherwise the remainder is
-/// unreachable. Decode inputs, partial locking, commit formatting and `UserMemory` feedback mirror
-/// `InputSessionHost` (`buildDecodeInputsLocked`, `selectCandidateLocked`, `finalizeCommitResultLocked`),
-/// but decodes run synchronously so results never depend on wall-clock budgets.
+/// Drives the real `InputSessionHost` state machine in deterministic synchronous replay mode
+/// (`replayBeginComposition`, `replayPreviewCandidate`, `replaySelectCandidate`, `replayCancelComposition`,
+/// `replayCommitExternalText`) so decode inputs, partial locking, commit formatting, and `UserMemory`
+/// learning feedback share a single source of truth with online `MixedInputEngine.xpc`.
 ///
-/// Action cost model: each code key = 1; Space on rank 1 = 1; any other selection = 2 (scan + digit);
-/// each page flip = 1; a casing / spacing-only match costs 1 extra (fix-up); an unreachable remainder costs
-/// `2 * remainingKeys + 1` (delete + retype + commit). `idealActions = codeLength + 1`.
+/// Per clause (`docs/EVALUATION_DESIGN.md` §3.1):
+/// 1. Type the full code; scan page 1 for an acceptable whole-clause candidate (Space for rank 1,
+///    otherwise digit).
+/// 2. Else take the longest acceptable prefix candidate on page 1 and continue with the remainder.
+/// 3. If page 1 has neither and gold `segments` (>= 2) are provided, delete the remaining code and
+///    retype each remaining segment word-by-word (scanning up to `policy.maxPages`, i.e., page 1 + 2 flips).
+///    If a word still misses, charge a fixed penalty equal to that word's code length and continue.
+/// 4. If `segments` is omitted/empty (legacy fixture), safely fall back to scanning up to `policy.maxPages`
+///    and charging `2 * remainingKeys + 1` if still unreachable.
 public final class ConservativeUserSimulator {
-    public let engine: any InputEngine
-    public let formatter: MixedTextFormatter
+    public let sessionHost: InputSessionHost
     public let policy: ConservativeUserPolicy
     /// Invoked after every clause (e.g. to advance a virtual `UserMemory` clock deterministically).
     public var afterClause: (() -> Void)?
+    private var nextSessionSequence: UInt64 = 0
 
-    public init(engine: any InputEngine, formatter: MixedTextFormatter = MixedTextFormatter(), policy: ConservativeUserPolicy = ConservativeUserPolicy()) {
-        self.engine = engine
-        self.formatter = formatter
+    public init(sessionHost: InputSessionHost, policy: ConservativeUserPolicy = ConservativeUserPolicy()) {
+        self.sessionHost = sessionHost
         self.policy = policy
     }
 
-    /// Replay a document clause by clause; the preceding context grows with each committed output.
+    /// Convenience initializer wrapping `engine` in a deterministic synchronous-replay `InputSessionHost`.
+    public convenience init(
+        engine: any InputEngine,
+        formatter: MixedTextFormatter = MixedTextFormatter(),
+        policy: ConservativeUserPolicy = ConservativeUserPolicy(),
+        nowProvider: @escaping @Sendable () -> TimeInterval = { 0 }
+    ) {
+        let settings = AppSettingsSnapshot(
+            enablePanguSpacing: formatter.settings.enablePanguSpacing,
+            enableSmartAutoSpace: formatter.settings.enableSmartAutoSpace,
+            enableContextPunctuation: formatter.settings.enableContextPunctuation,
+            enableFuzzyTyping: true,
+            enableFrictionLogging: false,
+            enableEmojiSuggestions: false
+        )
+        let host = InputSessionHost(
+            settings: settings,
+            engineProvider: { engine },
+            onCommittedWorkspaceText: { text in engine.observeTopicText(text) },
+            frictionLogger: nil,
+            usageDailyLogger: nil,
+            nowProvider: nowProvider,
+            synchronousReplayMode: true
+        )
+        self.init(sessionHost: host, policy: policy)
+    }
+
+    private func makeSessionID() -> String {
+        nextSessionSequence &+= 1
+        return "replay-session-\(nextSessionSequence)"
+    }
+
+    /// Replay a document clause by clause inside an isolated `InputSessionHost` session;
+    /// the preceding context grows with each committed output.
     public func replayDocument(_ clauses: [ReplayClauseInput], baseContext: TypingContext) -> [ReplayClauseResult] {
+        let sessionID = makeSessionID()
+        sessionHost.notifyLifecycle(SessionLifecycleNotification(sessionID: sessionID, kind: .activate, generation: 1))
+        defer {
+            sessionHost.notifyLifecycle(SessionLifecycleNotification(sessionID: sessionID, kind: .reset, generation: 1))
+        }
+
         var context = baseContext
-        var pendingEnglishAutoSpace = false
         var results: [ReplayClauseResult] = []
         results.reserveCapacity(clauses.count)
         for clause in clauses {
-            let (result, nextAutoSpace) = replayClause(clause, context: context, pendingEnglishAutoSpace: pendingEnglishAutoSpace)
+            let pendingAutoSpace = sessionHost.replayPendingEnglishAutoSpace(sessionID: sessionID)
+            let (result, nextAutoSpace) = replayClauseInternal(
+                clause,
+                sessionID: sessionID,
+                context: context,
+                pendingEnglishAutoSpace: pendingAutoSpace
+            )
             results.append(result)
             context = context.appendingPrecedingText(result.committedOutput)
-            pendingEnglishAutoSpace = nextAutoSpace
+            sessionHost.replaySetPendingEnglishAutoSpace(sessionID: sessionID, value: nextAutoSpace)
             afterClause?()
         }
         return results
@@ -117,13 +205,29 @@ public final class ConservativeUserSimulator {
     private struct Choice {
         let index: Int
         let page: Int
-        let needsNormalizationFix: Bool
+        let totalFixCost: Int
     }
 
-    enum MatchKind { case exact, loose, none }
+    enum MatchKind: Equatable {
+        case exact
+        case loose(cost: Int)
+        case none
 
-    /// Exact matching plus a loose form (case-folded, whitespace-free) for casing / spacing-only differences,
-    /// which the user fixes with one extra action instead of treating the clause as unreachable.
+        var isLoose: Bool {
+            if case .loose = self { return true }
+            return false
+        }
+
+        var fixCost: Int {
+            switch self {
+            case .exact: return 0
+            case .loose(let cost): return cost
+            case .none: return Int.max
+            }
+        }
+    }
+
+    /// Exact matching plus proportional loose-match cost (actual case-difference runs + whitespace edits).
     struct MatchTargets {
         let exact: [String]
         let exactSet: Set<String>
@@ -143,14 +247,169 @@ public final class ConservativeUserSimulator {
 
         func matchWhole(_ text: String) -> MatchKind {
             if exactSet.contains(text) { return .exact }
-            return looseSet.contains(Self.looseForm(text)) ? .loose : .none
+            let l = Self.looseForm(text)
+            guard looseSet.contains(l) else { return .none }
+            var bestCost = Int.max
+            for (idx, target) in exact.enumerated() where loose[idx] == l {
+                bestCost = min(bestCost, ConservativeUserSimulator.normalizationFixCost(candidate: text, target: target))
+            }
+            return .loose(cost: max(1, bestCost == Int.max ? 1 : bestCost))
         }
 
         func matchPrefix(_ locked: String) -> MatchKind {
             if exact.contains(where: { $0.hasPrefix(locked) }) { return .exact }
             let l = Self.looseForm(locked)
-            return loose.contains(where: { $0.hasPrefix(l) }) ? .loose : .none
+            guard !l.isEmpty else { return .none }
+            var bestCost = Int.max
+            for (idx, target) in exact.enumerated() where loose[idx].hasPrefix(l) {
+                let targetPrefix = Self.prefixMatchingNonWhitespaceCount(of: target, count: l.count)
+                bestCost = min(bestCost, ConservativeUserSimulator.normalizationFixCost(candidate: locked, target: targetPrefix))
+            }
+            return bestCost == Int.max ? .none : .loose(cost: max(1, bestCost))
         }
+
+        private static func prefixMatchingNonWhitespaceCount(of target: String, count: Int) -> String {
+            guard count > 0 else { return "" }
+            var seen = 0
+            var endIdx = target.startIndex
+            while endIdx < target.endIndex {
+                let ch = target[endIdx]
+                if !ch.isWhitespace {
+                    seen += 1
+                }
+                endIdx = target.index(after: endIdx)
+                if seen >= count {
+                    break
+                }
+            }
+            return String(target[..<endIdx])
+        }
+    }
+
+    /// Count actual case-difference runs plus whitespace insertions/deletions between `candidate`
+    /// and `target` (when both share the same case-folded, whitespace-stripped form).
+    public static func normalizationFixCost(candidate: String, target: String) -> Int {
+        if candidate == target { return 0 }
+        let candChars = Array(candidate)
+        let targChars = Array(target)
+
+        func splitNonWSAndGaps(_ chars: [Character]) -> (nonWS: [Character], gaps: [Bool]) {
+            var nonWS: [Character] = []
+            nonWS.reserveCapacity(chars.count)
+            var gaps: [Bool] = []
+            gaps.reserveCapacity(chars.count + 1)
+            var sawWS = false
+            for ch in chars {
+                if ch.isWhitespace {
+                    sawWS = true
+                } else {
+                    gaps.append(sawWS)
+                    nonWS.append(ch)
+                    sawWS = false
+                }
+            }
+            gaps.append(sawWS)
+            return (nonWS, gaps)
+        }
+
+        let (cNonWS, cGaps) = splitNonWSAndGaps(candChars)
+        let (tNonWS, tGaps) = splitNonWSAndGaps(targChars)
+        guard cNonWS.count == tNonWS.count else {
+            return max(1, abs(candChars.count - targChars.count))
+        }
+
+        var caseDiffRuns = 0
+        var inCaseDiff = false
+        for i in 0..<cNonWS.count {
+            if cNonWS[i] != tNonWS[i] {
+                if !inCaseDiff {
+                    caseDiffRuns += 1
+                    inCaseDiff = true
+                }
+            } else {
+                inCaseDiff = false
+            }
+        }
+
+        var spaceDiffs = 0
+        for i in 0..<cGaps.count {
+            if cGaps[i] != tGaps[i] {
+                spaceDiffs += 1
+            }
+        }
+
+        return max(1, caseDiffRuns + spaceDiffs)
+    }
+
+    /// Deterministically align `segments` to contiguous slices of `rawCode`.
+    static func alignSegmentsToRawCode(segments: [String], rawCode: String) -> [(segment: String, rawCode: String)] {
+        guard !segments.isEmpty else { return [] }
+        let codeChars = Array(rawCode)
+        var pos = 0
+        var aligned: [(segment: String, rawCode: String)] = []
+        aligned.reserveCapacity(segments.count)
+
+        for (segIdx, seg) in segments.enumerated() {
+            let startPos = pos
+            if segIdx == segments.count - 1 {
+                pos = codeChars.count
+            } else {
+                for ch in seg {
+                    if ch.isWhitespace { continue }
+                    if MixedTextFormatter.isCJK(ch) {
+                        pos += min(2, codeChars.count - pos)
+                    } else if ch.isASCII {
+                        if pos < codeChars.count,
+                           String(codeChars[pos]).lowercased() == String(ch).lowercased() {
+                            pos += 1
+                        }
+                    }
+                }
+            }
+            let slice = startPos < pos ? String(codeChars[startPos..<pos]) : ""
+            aligned.append((segment: seg, rawCode: slice))
+        }
+        return aligned
+    }
+
+    private static func dropLeadingText(_ segment: String, consumedCodeKeys: Int) -> String {
+        var remainingKeys = consumedCodeKeys
+        var idx = segment.startIndex
+        while idx < segment.endIndex && remainingKeys > 0 {
+            let ch = segment[idx]
+            if !ch.isWhitespace {
+                remainingKeys -= MixedTextFormatter.isCJK(ch) ? 2 : 1
+            }
+            idx = segment.index(after: idx)
+        }
+        return String(segment[idx...])
+    }
+
+    private static func remainingAlignedSegments(
+        from aligned: [(segment: String, rawCode: String)],
+        afterConsuming consumedCodeLen: Int
+    ) -> [(segment: String, rawCode: String)] {
+        var skipped = 0
+        var result: [(segment: String, rawCode: String)] = []
+        for item in aligned {
+            let len = item.rawCode.count
+            if skipped + len <= consumedCodeLen {
+                skipped += len
+                continue
+            }
+            if skipped < consumedCodeLen {
+                let dropKeys = consumedCodeLen - skipped
+                let remCode = String(item.rawCode.dropFirst(dropKeys))
+                let remText = dropLeadingText(item.segment, consumedCodeKeys: dropKeys)
+                if !remCode.isEmpty {
+                    result.append((segment: remText.isEmpty ? item.segment : remText, rawCode: remCode))
+                }
+                skipped = consumedCodeLen
+            } else if !item.rawCode.isEmpty {
+                result.append(item)
+            }
+        }
+        return result
     }
 
     public func replayClause(
@@ -158,110 +417,300 @@ public final class ConservativeUserSimulator {
         context: TypingContext,
         pendingEnglishAutoSpace: Bool
     ) -> (result: ReplayClauseResult, pendingEnglishAutoSpace: Bool) {
+        let sessionID = makeSessionID()
+        sessionHost.notifyLifecycle(SessionLifecycleNotification(sessionID: sessionID, kind: .activate, generation: 1))
+        defer {
+            sessionHost.notifyLifecycle(SessionLifecycleNotification(sessionID: sessionID, kind: .reset, generation: 1))
+        }
+        return replayClauseInternal(
+            clause,
+            sessionID: sessionID,
+            context: context,
+            pendingEnglishAutoSpace: pendingEnglishAutoSpace
+        )
+    }
+
+    private func replayClauseInternal(
+        _ clause: ReplayClauseInput,
+        sessionID: String,
+        context: TypingContext,
+        pendingEnglishAutoSpace: Bool
+    ) -> (result: ReplayClauseResult, pendingEnglishAutoSpace: Bool) {
+        sessionHost.replaySetPendingEnglishAutoSpace(sessionID: sessionID, value: pendingEnglishAutoSpace)
+
         let accepted = [clause.expected] + clause.accept.filter { $0 != clause.expected }
         let targets = MatchTargets(accepted: accepted)
         let code = clause.rawCode
-
-        var session = CompositionSession()
-        for ch in code { session.append(ch) }
+        let validSegments = (clause.segments ?? []).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let canWordFallback = validSegments.count >= 2
+        let wholePassMaxPages = canWordFallback ? 1 : policy.maxPages
 
         var actions = code.count
         var steps: [ReplayStep] = []
         var initialFirstPage: [String] = []
         var decodes = 0
         var decodeNs: UInt64 = 0
-        var pendingPartialSkipped: [String: [String]] = [:]
-        var finalStepSkipped: [String] = []
-        var finalStepRawCode = ""
-        var finalStepText = ""
-        var commitResult: CompositionCommitResult?
+        var committedOutputFromHost: String?
+        var nextAutoSpace = pendingEnglishAutoSpace
         var unreachableKeys = 0
         var normalizationFixes = 0
+        var accumulatedNormFixes = 0
+        var wordFallbackCount = 0
+
+        let initialSnap = sessionHost.replayBeginComposition(
+            sessionID: sessionID,
+            rawCode: code,
+            context: context,
+            decodeLimit: policy.decodeLimit
+        )
+        decodeNs &+= initialSnap.decodeNs
+        decodes += 1
+        initialFirstPage = initialSnap.candidates.prefix(policy.pageSize).map(\.text)
+
+        var currentCandidates = initialSnap.candidates
+        var currentLockedText = initialSnap.lockedText
+        var currentRemaining = initialSnap.remainingRawCode
+        var isComposing = initialSnap.isComposing
+        var needsWordFallback = false
 
         let maxSteps = code.count + 2
-        while session.isComposing, steps.count < maxSteps {
-            let remaining = session.remainingRawCode
-            let stepContext = context.appendingPrecedingText(session.lockedText(formatter: formatter))
-            let t0 = DispatchTime.now().uptimeNanoseconds
-            let candidates = engine.decode(rawCode: remaining, context: stepContext, limit: policy.decodeLimit, includePrefixes: true)
-            decodeNs &+= DispatchTime.now().uptimeNanoseconds &- t0
-            decodes += 1
-            if steps.isEmpty {
-                initialFirstPage = candidates.prefix(policy.pageSize).map(\.text)
-            }
-
-            guard let choice = findChoice(in: candidates, session: session, targets: targets) else {
-                unreachableKeys = remaining.count
-                actions += 2 * remaining.count + 1
+        while isComposing, steps.count < maxSteps {
+            guard let choice = findChoice(
+                in: currentCandidates,
+                sessionID: sessionID,
+                targets: targets,
+                maxPages: wholePassMaxPages
+            ) else {
+                if canWordFallback {
+                    needsWordFallback = true
+                } else {
+                    unreachableKeys = currentRemaining.count
+                    actions += 2 * currentRemaining.count + 1
+                    sessionHost.replayCancelComposition(sessionID: sessionID)
+                }
                 break
             }
 
             actions += choice.page + ((choice.page == 0 && choice.index == 0) ? 1 : 2)
-            if choice.needsNormalizationFix {
-                normalizationFixes += 1
-                actions += 1
+            let incrementalFix = max(0, choice.totalFixCost - accumulatedNormFixes)
+            if incrementalFix > 0 {
+                normalizationFixes += incrementalFix
+                actions += incrementalFix
+                accumulatedNormFixes = max(accumulatedNormFixes, choice.totalFixCost)
             }
-            let chosen = candidates[choice.index]
-            let skipped = chosen.isEmoji
-                ? []
-                : InputSessionHost.skippedSameSpanTexts(in: candidates, before: choice.index, consumedCodeLength: chosen.consumedCodeLength)
-            let consumedLen = max(1, min(chosen.consumedCodeLength, remaining.count))
-            let stepRawCode = String(remaining.prefix(consumedLen)).lowercased()
-            let isUnmodifiedTop1SpinePrefix = chosen.isPartial && (
-                candidates.first.map { !$0.isPartial && !$0.isEmoji && $0.text.hasPrefix(chosen.text) } ?? false
-            )
 
-            switch session.select(candidate: chosen, isExplicitChoice: !isUnmodifiedTop1SpinePrefix, formatter: formatter) {
-            case .partialLocked:
-                if !chosen.isEmoji, !skipped.isEmpty {
-                    pendingPartialSkipped[Self.feedbackKey(stepRawCode, chosen.text)] = skipped
-                }
-                steps.append(ReplayStep(rank: choice.index, page: choice.page, consumedCodeLength: consumedLen, text: chosen.text, committedClause: false))
-            case .committed(let result):
-                commitResult = result
-                finalStepSkipped = skipped
-                finalStepRawCode = stepRawCode
-                finalStepText = chosen.text
-                steps.append(ReplayStep(rank: choice.index, page: choice.page, consumedCodeLength: consumedLen, text: chosen.text, committedClause: true))
-            }
-        }
-
-        // A clause that neither committed nor hit the unreachable branch (step cap) is unreachable too.
-        if commitResult == nil, unreachableKeys == 0 {
-            unreachableKeys = max(1, session.remainingRawCode.count)
-            actions += 2 * unreachableKeys + 1
-        }
-
-        let committedText: String
-        let nextAutoSpace: Bool
-        if let result = commitResult {
-            // A casing / spacing fix leaves the target text in the document.
-            committedText = normalizationFixes > 0 ? clause.expected : result.text
-            recordLearning(
-                result,
+            let chosen = currentCandidates[choice.index]
+            let consumedLen = max(1, min(chosen.consumedCodeLength, currentRemaining.count))
+            let selSnap = sessionHost.replaySelectCandidate(
+                sessionID: sessionID,
+                at: choice.index,
                 context: context,
-                pendingPartialSkipped: pendingPartialSkipped,
-                finalStepSkipped: finalStepSkipped,
-                finalStepRawCode: finalStepRawCode,
-                finalStepText: finalStepText
+                decodeLimit: policy.decodeLimit
             )
-            nextAutoSpace = MixedTextFormatter.isStandaloneEnglishToken(result.text)
-        } else {
-            // The conservative user finishes the clause some other way; the document still contains the target.
-            committedText = clause.expected
-            nextAutoSpace = MixedTextFormatter.isStandaloneEnglishToken(clause.expected)
+            if selSnap.didDecode {
+                decodeNs &+= selSnap.decodeNs
+                decodes += 1
+            }
+            steps.append(
+                ReplayStep(
+                    rank: choice.index,
+                    page: choice.page,
+                    consumedCodeLength: consumedLen,
+                    text: chosen.text,
+                    committedClause: selSnap.committed
+                )
+            )
+            nextAutoSpace = selSnap.pendingEnglishAutoSpace
+            if selSnap.committed {
+                committedOutputFromHost = selSnap.committedOutput ?? ""
+                isComposing = false
+                currentRemaining = ""
+            } else {
+                currentCandidates = selSnap.nextCandidates
+                currentLockedText = selSnap.lockedText
+                currentRemaining = selSnap.remainingRawCode
+                isComposing = !currentRemaining.isEmpty
+            }
         }
-        let committedOutput = formatter.formatForCommit(
-            candidateText: committedText,
-            precedingText: context.precedingText,
-            pendingEnglishAutoSpace: pendingEnglishAutoSpace
-        )
-        engine.observeTopicText(committedOutput)
+
+        // Step 4 & 5: Word-by-word fallback when whole-clause & prefix scans fail on page 1.
+        var fallbackCommittedOutput: String?
+        if needsWordFallback {
+            wordFallbackCount = 1
+            // Delete remaining raw code before retyping word-by-word.
+            actions += currentRemaining.count
+            sessionHost.replayCancelComposition(sessionID: sessionID)
+
+            let consumedSoFar = max(0, code.count - currentRemaining.count)
+            let aligned = Self.alignSegmentsToRawCode(segments: validSegments, rawCode: code)
+            let remSegments = Self.remainingAlignedSegments(from: aligned, afterConsuming: consumedSoFar)
+
+            var runningOutput = ""
+            var runningContext = context
+            if !currentLockedText.isEmpty {
+                let lockedFormatted = sessionHost.replayCommitExternalText(
+                    sessionID: sessionID,
+                    text: currentLockedText,
+                    context: runningContext,
+                    pendingEnglishAutoSpaceOverride: pendingEnglishAutoSpace,
+                    notifyWorkspace: true
+                )
+                runningOutput += lockedFormatted
+                runningContext = runningContext.appendingPrecedingText(lockedFormatted)
+                nextAutoSpace = sessionHost.replayPendingEnglishAutoSpace(sessionID: sessionID)
+            }
+
+            for (segIdx, item) in remSegments.enumerated() {
+                let wordText = item.segment
+                let wordCode = item.rawCode
+                let isLastWord = (segIdx == remSegments.count - 1)
+                let wordTargets = MatchTargets(accepted: [wordText])
+
+                actions += wordCode.count
+                let wordSnap = sessionHost.replayBeginComposition(
+                    sessionID: sessionID,
+                    rawCode: wordCode,
+                    context: runningContext,
+                    decodeLimit: policy.decodeLimit
+                )
+                decodeNs &+= wordSnap.decodeNs
+                decodes += 1
+
+                var wordCandidates = wordSnap.candidates
+                var wordRemaining = wordSnap.remainingRawCode
+                var wordComposing = wordSnap.isComposing
+                var wordCommitted = false
+                var wordCommittedText = ""
+                var wordNormFixes = 0
+                var wordAccumFix = 0
+                var wordSteps = 0
+                let wordMaxSteps = wordCode.count + 2
+
+                while wordComposing, wordSteps < wordMaxSteps {
+                    guard let choice = findChoice(
+                        in: wordCandidates,
+                        sessionID: sessionID,
+                        targets: wordTargets,
+                        maxPages: policy.maxPages
+                    ) else {
+                        break
+                    }
+                    actions += choice.page + ((choice.page == 0 && choice.index == 0) ? 1 : 2)
+                    let incFix = max(0, choice.totalFixCost - wordAccumFix)
+                    if incFix > 0 {
+                        normalizationFixes += incFix
+                        wordNormFixes += incFix
+                        actions += incFix
+                        wordAccumFix = max(wordAccumFix, choice.totalFixCost)
+                    }
+
+                    let chosen = wordCandidates[choice.index]
+                    let consumedLen = max(1, min(chosen.consumedCodeLength, wordRemaining.count))
+                    let selSnap = sessionHost.replaySelectCandidate(
+                        sessionID: sessionID,
+                        at: choice.index,
+                        context: runningContext,
+                        decodeLimit: policy.decodeLimit
+                    )
+                    if selSnap.didDecode {
+                        decodeNs &+= selSnap.decodeNs
+                        decodes += 1
+                    }
+                    wordSteps += 1
+                    steps.append(
+                        ReplayStep(
+                            rank: choice.index,
+                            page: choice.page,
+                            consumedCodeLength: consumedLen,
+                            text: chosen.text,
+                            committedClause: selSnap.committed && isLastWord
+                        )
+                    )
+                    nextAutoSpace = selSnap.pendingEnglishAutoSpace
+                    if selSnap.committed {
+                        wordCommitted = true
+                        if wordNormFixes > 0 {
+                            wordCommittedText = sessionHost.replayCommitExternalText(
+                                sessionID: sessionID,
+                                text: wordText,
+                                context: runningContext,
+                                notifyWorkspace: false
+                            )
+                            nextAutoSpace = sessionHost.replayPendingEnglishAutoSpace(sessionID: sessionID)
+                        } else {
+                            wordCommittedText = selSnap.committedOutput ?? ""
+                        }
+                        wordComposing = false
+                    } else {
+                        wordCandidates = selSnap.nextCandidates
+                        wordRemaining = selSnap.remainingRawCode
+                        wordComposing = !wordRemaining.isEmpty
+                    }
+                }
+
+                if wordCommitted {
+                    runningOutput += wordCommittedText
+                    runningContext = runningContext.appendingPrecedingText(wordCommittedText)
+                } else {
+                    // Step 5: Word unreachable after up to 2 page flips -> charge word code length and skip.
+                    let failKeys = max(1, wordCode.count)
+                    unreachableKeys += failKeys
+                    actions += failKeys
+                    sessionHost.replayCancelComposition(sessionID: sessionID)
+                    let fallbackWordOut = sessionHost.replayCommitExternalText(
+                        sessionID: sessionID,
+                        text: wordText,
+                        context: runningContext,
+                        notifyWorkspace: true
+                    )
+                    nextAutoSpace = sessionHost.replayPendingEnglishAutoSpace(sessionID: sessionID)
+                    runningOutput += fallbackWordOut
+                    runningContext = runningContext.appendingPrecedingText(fallbackWordOut)
+                }
+            }
+            fallbackCommittedOutput = runningOutput
+        } else if committedOutputFromHost == nil, unreachableKeys == 0 {
+            // Step cap hit without committing or entering word fallback.
+            unreachableKeys = max(1, currentRemaining.count)
+            actions += 2 * unreachableKeys + 1
+            sessionHost.replayCancelComposition(sessionID: sessionID)
+        }
+
+        let committedOutput: String
+        if let fbOut = fallbackCommittedOutput {
+            committedOutput = fbOut
+        } else if let hostOut = committedOutputFromHost {
+            if normalizationFixes > 0 {
+                // Fixed casing/spacing leaves the target text in the document (formatted by InputSessionHost).
+                committedOutput = sessionHost.replayCommitExternalText(
+                    sessionID: sessionID,
+                    text: clause.expected,
+                    context: context,
+                    pendingEnglishAutoSpaceOverride: pendingEnglishAutoSpace,
+                    notifyWorkspace: false
+                )
+                nextAutoSpace = sessionHost.replayPendingEnglishAutoSpace(sessionID: sessionID)
+            } else {
+                committedOutput = hostOut
+            }
+        } else {
+            // Unreachable legacy clause: conservative user finishes it elsewhere; document contains target.
+            committedOutput = sessionHost.replayCommitExternalText(
+                sessionID: sessionID,
+                text: clause.expected,
+                context: context,
+                pendingEnglishAutoSpaceOverride: pendingEnglishAutoSpace,
+                notifyWorkspace: true
+            )
+            nextAutoSpace = sessionHost.replayPendingEnglishAutoSpace(sessionID: sessionID)
+        }
 
         let ideal = code.count + 1
         let outcome: ReplayClauseOutcome
-        if commitResult == nil {
+        if unreachableKeys > 0 {
             outcome = .unreachable
+        } else if wordFallbackCount > 0 {
+            outcome = .wordFallback
         } else if steps.contains(where: { $0.page > 0 }) {
             outcome = .paged
         } else if steps.count == 1 {
@@ -283,87 +732,63 @@ public final class ConservativeUserSimulator {
             decodes: decodes,
             decodeMs: Double(decodeNs) / 1_000_000.0,
             committedOutput: committedOutput,
-            unreachableCodeLength: commitResult == nil ? unreachableKeys : 0,
-            normalizationFixes: normalizationFixes
+            unreachableCodeLength: unreachableKeys,
+            normalizationFixes: normalizationFixes,
+            wordFallbackCount: wordFallbackCount
         )
         return (result, nextAutoSpace)
     }
 
-    /// Scan pages in order; on the first page holding any acceptable option, prefer an exact whole-clause
-    /// match, then a casing/spacing-only whole-clause match, then the longest acceptable prefix (exact
-    /// prefixes win ties); lowest rank breaks remaining ties.
+    /// Scan pages in order up to `maxPages`; on the first page holding any acceptable option, prefer
+    /// an exact whole-clause match, then a lowest-cost casing/spacing-only whole-clause match, then the
+    /// longest acceptable prefix (exact prefixes and lower fix-cost win ties); lowest rank breaks ties.
     private func findChoice(
         in candidates: [Candidate],
-        session: CompositionSession,
-        targets: MatchTargets
+        sessionID: String,
+        targets: MatchTargets,
+        maxPages: Int
     ) -> Choice? {
-        for page in 0..<policy.maxPages {
+        let effectivePages = max(1, maxPages)
+        for page in 0..<effectivePages {
             let start = page * policy.pageSize
             guard start < candidates.count else { return nil }
             let end = min(start + policy.pageSize, candidates.count)
-            var looseWhole: Int?
-            var bestPartial: (index: Int, consumed: Int, loose: Bool)?
+            var bestLooseWhole: (index: Int, cost: Int)?
+            var bestPartial: (index: Int, consumed: Int, cost: Int)?
             for i in start..<end {
-                let cand = candidates[i]
-                if cand.isEmoji { continue }
-                var trial = session
-                switch trial.select(candidate: cand, formatter: formatter) {
-                case .committed(let result):
-                    switch targets.matchWhole(result.text) {
-                    case .exact: return Choice(index: i, page: page, needsNormalizationFix: false)
-                    case .loose: if looseWhole == nil { looseWhole = i }
-                    case .none: break
+                guard let preview = sessionHost.replayPreviewCandidate(sessionID: sessionID, at: i) else { continue }
+                if preview.isCommit {
+                    switch targets.matchWhole(preview.assembledText) {
+                    case .exact:
+                        return Choice(index: i, page: page, totalFixCost: 0)
+                    case .loose(let cost):
+                        if bestLooseWhole == nil || cost < bestLooseWhole!.cost {
+                            bestLooseWhole = (i, cost)
+                        }
+                    case .none:
+                        break
                     }
-                case .partialLocked(let lockedText, _):
-                    guard !lockedText.isEmpty else { continue }
-                    let kind = targets.matchPrefix(lockedText)
+                } else {
+                    guard !preview.assembledText.isEmpty else { continue }
+                    let kind = targets.matchPrefix(preview.assembledText)
                     guard kind != .none else { continue }
-                    let isLoose = (kind == .loose)
+                    let cost = kind.fixCost
                     if let cur = bestPartial {
-                        let better = cand.consumedCodeLength > cur.consumed
-                            || (cand.consumedCodeLength == cur.consumed && cur.loose && !isLoose)
-                        if better { bestPartial = (i, cand.consumedCodeLength, isLoose) }
+                        let better = preview.consumedCodeLength > cur.consumed
+                            || (preview.consumedCodeLength == cur.consumed && cost < cur.cost)
+                        if better { bestPartial = (i, preview.consumedCodeLength, cost) }
                     } else {
-                        bestPartial = (i, cand.consumedCodeLength, isLoose)
+                        bestPartial = (i, preview.consumedCodeLength, cost)
                     }
                 }
             }
-            if let i = looseWhole {
-                return Choice(index: i, page: page, needsNormalizationFix: true)
+            if let loose = bestLooseWhole {
+                return Choice(index: loose.index, page: page, totalFixCost: loose.cost)
             }
             if let partial = bestPartial {
-                return Choice(index: partial.index, page: page, needsNormalizationFix: partial.loose)
+                return Choice(index: partial.index, page: page, totalFixCost: partial.cost)
             }
         }
         return nil
-    }
-
-    private func recordLearning(
-        _ result: CompositionCommitResult,
-        context: TypingContext,
-        pendingPartialSkipped: [String: [String]],
-        finalStepSkipped: [String],
-        finalStepRawCode: String,
-        finalStepText: String
-    ) {
-        for (idx, learned) in result.learnedSelections.enumerated() {
-            var skipped = pendingPartialSkipped[Self.feedbackKey(learned.rawCode, learned.text)] ?? []
-            let canApplyFinalStepSkipped = (!result.wasIncremental && idx == 0)
-                || (learned.rawCode == finalStepRawCode && learned.text == finalStepText)
-            if skipped.isEmpty, !finalStepSkipped.isEmpty, canApplyFinalStepSkipped {
-                skipped = finalStepSkipped
-            }
-            engine.recordSelectionWithFeedback(
-                rawCode: learned.rawCode,
-                chosenText: learned.text,
-                skippedTopTexts: skipped,
-                precedingText: context.precedingText,
-                appPrior: context.appPrior
-            )
-        }
-    }
-
-    private static func feedbackKey(_ rawCode: String, _ text: String) -> String {
-        "\(rawCode)\u{0}\(text)"
     }
 }

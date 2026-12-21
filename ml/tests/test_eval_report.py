@@ -239,16 +239,22 @@ class RunnerHelpersTests(unittest.TestCase):
 class ReportAndCompareTests(unittest.TestCase):
     def test_summarize_and_dev_guardrail_pass(self):
         rows = [_row(f"d{i}", slice_name="cn_guard" if i < 200 else "wild") for i in range(400)]
+        rows[0]["outcome"] = "word_fallback"
+        rows[0]["word_fallback_count"] = 1
         summary = summarize_rows(rows)
         self.assertEqual(summary["documents"], 400)
         self.assertEqual(summary["ea_per_100c"], 0.0)
         self.assertEqual(summary["cn_hijack_fp"], 0)
+        self.assertEqual(summary["word_fallback_clauses"], 1)
+        self.assertEqual(summary["outcome_counts"]["word_fallback"], 1)
         self.assertLess(summary["cn_hijack_ucb95"], 0.01)
         self.assertEqual(set(summary["slices"].keys()), {"cn_guard", "wild"})
 
         report = build_report_payload(profile="dev", rows=rows, wall_seconds=12.3, fingerprint=_fp("sha_a"), policy={"page_size": 7})
         self.assertTrue(report["passed"])
         md = render_markdown(report)
+        self.assertIn("Diag: Word Fallback", md)
+        self.assertIn("`word_fallback`=1", md)
         self.assertIn("MixedInput Evaluation (`dev`) — **PASS**", md)
         self.assertIn("Diagnostic Slices (not gated)", md)
 

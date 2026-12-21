@@ -108,6 +108,12 @@ extension InputSessionHost {
 
     func dispatchDeferredLearningActions(_ actions: [DeferredLearningAction]) {
         guard !actions.isEmpty else { return }
+        if synchronousReplayMode {
+            for action in actions {
+                executeDeferredLearningAction(action)
+            }
+            return
+        }
         learningQueue.async { [weak self] in
             guard let self else { return }
             for action in actions {

@@ -20,7 +20,7 @@
   },
   "sets": {
     "dev": {
-      "sha256": "b97ff577a8bbb7ce7d334e5f8392f861703f32baa87017c898dac15e5548cd45",
+      "sha256": "2e11c72e6e4048c522c693c849bff54f8e1585b215835749b69af9f215cb1580",
       "documents": 1742,
       "clauses": 2008,
       "clauses_by_slice": {
@@ -65,7 +65,7 @@
       }
     },
     "smoke": {
-      "sha256": "5bcaa07f15ec55849077d47acc45a652ee895ace7794fa5c35726aa35b897ca4",
+      "sha256": "dced83373b91fd17fb68311b3b6264612d8e7b60d032dadbf1726e888a8109fc",
       "documents": 262,
       "clauses": 306,
       "clauses_by_slice": {
@@ -108,7 +108,7 @@
       }
     },
     "archive": {
-      "sha256": "d31345747234de8862c3b421fe7202674a1838391a31da6516d69f1610fddeaa",
+      "sha256": "ccf8a647455f129ad7ef997b54c4a3fa615501ae2995cecc1fbe63a3e763fd4f",
       "documents": 5105,
       "clauses": 5772,
       "clauses_by_slice": {

@@ -91,6 +91,73 @@ public struct CandidatePresentationState: Sendable, Equatable {
     }
 }
 
+// MARK: - Deterministic Synchronous Replay Snapshots
+
+public struct ReplayDecodeSnapshot: Sendable {
+    public let candidates: [Candidate]
+    public let lockedText: String
+    public let remainingRawCode: String
+    public let decodeNs: UInt64
+    public let isComposing: Bool
+
+    public init(
+        candidates: [Candidate],
+        lockedText: String,
+        remainingRawCode: String,
+        decodeNs: UInt64,
+        isComposing: Bool
+    ) {
+        self.candidates = candidates
+        self.lockedText = lockedText
+        self.remainingRawCode = remainingRawCode
+        self.decodeNs = decodeNs
+        self.isComposing = isComposing
+    }
+}
+
+public struct ReplayCandidatePreview: Sendable, Equatable {
+    public let isCommit: Bool
+    public let assembledText: String
+    public let consumedCodeLength: Int
+
+    public init(isCommit: Bool, assembledText: String, consumedCodeLength: Int) {
+        self.isCommit = isCommit
+        self.assembledText = assembledText
+        self.consumedCodeLength = consumedCodeLength
+    }
+}
+
+public struct ReplaySelectionSnapshot: Sendable {
+    public let committed: Bool
+    public let committedOutput: String?
+    public let nextCandidates: [Candidate]
+    public let lockedText: String
+    public let remainingRawCode: String
+    public let decodeNs: UInt64
+    public let didDecode: Bool
+    public let pendingEnglishAutoSpace: Bool
+
+    public init(
+        committed: Bool,
+        committedOutput: String?,
+        nextCandidates: [Candidate],
+        lockedText: String,
+        remainingRawCode: String,
+        decodeNs: UInt64,
+        didDecode: Bool,
+        pendingEnglishAutoSpace: Bool
+    ) {
+        self.committed = committed
+        self.committedOutput = committedOutput
+        self.nextCandidates = nextCandidates
+        self.lockedText = lockedText
+        self.remainingRawCode = remainingRawCode
+        self.decodeNs = decodeNs
+        self.didDecode = didDecode
+        self.pendingEnglishAutoSpace = pendingEnglishAutoSpace
+    }
+}
+
 // MARK: - Out-of-Process Input Session Host
 
 /// Pure, UI-independent state machine host for all IMK sessions.
@@ -451,6 +518,7 @@ public final class InputSessionHost: @unchecked Sendable {
     let nowProvider: @Sendable () -> TimeInterval
     let maxSessions: Int
     let barrierTimeoutSeconds: TimeInterval
+    let synchronousReplayMode: Bool
 
     public init(
         settings: AppSettingsSnapshot = AppSettingsSnapshot(),
@@ -463,7 +531,8 @@ public final class InputSessionHost: @unchecked Sendable {
         usageDailyLogger: UsageDailyLogger? = nil,
         nowProvider: @escaping @Sendable () -> TimeInterval = { Date().timeIntervalSinceReferenceDate },
         maxSessions: Int = 64,
-        panelBarrierTimeoutSeconds: TimeInterval? = nil
+        panelBarrierTimeoutSeconds: TimeInterval? = nil,
+        synchronousReplayMode: Bool = false
     ) {
         self.settings = settings
         self.engineProvider = engineProvider
@@ -476,6 +545,7 @@ public final class InputSessionHost: @unchecked Sendable {
         self.nowProvider = nowProvider
         self.maxSessions = max(4, maxSessions)
         self.barrierTimeoutSeconds = max(0.001, panelBarrierTimeoutSeconds ?? Self.panelBarrierTimeoutSeconds)
+        self.synchronousReplayMode = synchronousReplayMode
     }
 
     public func updateSettings(_ newSettings: AppSettingsSnapshot) {

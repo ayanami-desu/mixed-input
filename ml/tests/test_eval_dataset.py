@@ -178,5 +178,56 @@ class ReplayDocAndJsonlHelpersTests(unittest.TestCase):
             self.assertEqual(docs[1]["setup"], {})
 
 
+class EvalAnnotationTests(unittest.TestCase):
+    def test_segment_clause_and_raw_code_alignment(self):
+        from mixed_ml.eval.annotations import align_segments_to_raw_code, segment_clause
+
+        segs = segment_clause("用 SwiftUI 写一个悬浮候选窗", "ysswiftuixpyigexrfuhzxril")
+        self.assertIn("SwiftUI", segs)
+        self.assertIn("一个", segs)
+        self.assertIn("悬浮", segs)
+        self.assertIn("候选窗", segs)
+        aligned = align_segments_to_raw_code(segs, "ysswiftuixpyigexrfuhzxril")
+        self.assertEqual("".join(code for _, code in aligned), "ysswiftuixpyigexrfuhzxril")
+        self.assertTrue(all(code for _, code in aligned))
+
+        # URL with omitted slashes still aligns cleanly with non-empty code slices.
+        url_segs = segment_clause("github.com/foo/bar 仓库", "github.comfoobarchku")
+        url_aligned = align_segments_to_raw_code(url_segs, "github.comfoobarchku")
+        self.assertEqual("".join(code for _, code in url_aligned), "github.comfoobarchku")
+        self.assertTrue(all(code for _, code in url_aligned))
+
+    def test_generate_accept_variants_and_context_sensitivity(self):
+        from mixed_ml.eval.annotations import generate_accept_variants
+
+        self.assertIn("再", generate_accept_variants("在", "zd"))
+        self.assertIn("方案很简捷", generate_accept_variants("方案很简洁", "fghfjmjp"))
+        self.assertIn("她觉得不错", generate_accept_variants("他觉得不错", "tajtdebuco", preceding_context=""))
+        self.assertEqual(generate_accept_variants("他觉得不错", "tajtdebuco", preceding_context="小明说"), [])
+
+    def test_eval_datasets_have_complete_aligned_segments(self):
+        from mixed_ml.eval.annotations import align_segments_to_raw_code
+        from mixed_ml.eval.dataset import DEFAULT_OUT_DIR
+
+        for name in ("dev", "smoke", "archive"):
+            path = DEFAULT_OUT_DIR / f"{name}.jsonl"
+            if not path.is_file():
+                continue
+            rows = load_jsonl(path)
+            self.assertGreater(len(rows), 0)
+            accept_hits = 0
+            for doc in rows:
+                for cl in doc["clauses"]:
+                    segs = cl.get("segments")
+                    self.assertIsInstance(segs, list)
+                    self.assertGreater(len(segs), 0)
+                    aligned = align_segments_to_raw_code(segs, cl["raw_code"])
+                    self.assertEqual("".join(c for _, c in aligned), cl["raw_code"])
+                    self.assertTrue(all(c for _, c in aligned))
+                    if cl.get("accept"):
+                        accept_hits += 1
+            self.assertGreater(accept_hits, 0, f"{name}.jsonl should have non-empty accept annotations")
+
+
 if __name__ == "__main__":
     unittest.main()

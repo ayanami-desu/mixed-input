@@ -12,7 +12,7 @@ from .stats import clopper_pearson_upper, paired_cluster_bootstrap, per_document
 
 CN_HIJACK_UCB95_LIMIT = 0.01  # 1.0%
 SMOKE_COLLAPSE_FACTOR = 1.5
-OUTCOME_ORDER = ("one_shot_top1", "one_shot_first_page", "prefix_steps", "paged", "unreachable")
+OUTCOME_ORDER = ("one_shot_top1", "one_shot_first_page", "prefix_steps", "paged", "word_fallback", "unreachable")
 
 
 def _percentile(sorted_vals: Sequence[float], q: float) -> float:
@@ -36,6 +36,7 @@ def _compact_clause(row: dict[str, Any]) -> dict[str, Any]:
         "cn_target": bool(row["cn_target"]),
         "cn_hijack_fp": bool(row["cn_hijack_fp"]),
         "normalization_fixes": int(row.get("normalization_fixes", 0)),
+        "word_fallback_count": int(row.get("word_fallback_count", 0)),
         "initial_top1_exact": bool(row.get("initial_top1_exact", False)),
         "initial_top1": row.get("initial_top1") if "initial_top1" in row else (first_page[0] if first_page else None),
     }
@@ -52,6 +53,9 @@ def summarize_rows(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
     outcomes = Counter(r["outcome"] for r in rows)
     one_shot_top1 = outcomes.get("one_shot_top1", 0)
     first_page = one_shot_top1 + outcomes.get("one_shot_first_page", 0)
+    word_fallback_clauses = sum(
+        1 for r in rows if int(r.get("word_fallback_count", 0)) > 0 or r["outcome"] == "word_fallback"
+    )
     unreachable = outcomes.get("unreachable", 0)
     cn_targets = sum(1 for r in rows if r["cn_target"])
     cn_hijack = sum(1 for r in rows if r["cn_hijack_fp"])
@@ -98,6 +102,8 @@ def summarize_rows(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
         "ea_per_100c": round(ea_per_100c, 4),
         "one_shot_top1_rate": round(one_shot_top1 / clauses, 4) if clauses else 0.0,
         "first_page_rate": round(first_page / clauses, 4) if clauses else 0.0,
+        "word_fallback_clauses": word_fallback_clauses,
+        "word_fallback_rate": round(word_fallback_clauses / clauses, 4) if clauses else 0.0,
         "unreachable_rate": round(unreachable / clauses, 4) if clauses else 0.0,
         "outcome_counts": {k: outcomes.get(k, 0) for k in OUTCOME_ORDER},
         "normalization_fix_clauses": norm_fix_clauses,
@@ -374,6 +380,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"| **EA/100c** (primary, lower better) | **{s['ea_per_100c']:.2f}** | {ea_cmp} |",
         f"| Guardrail: CN-Hijack | {s['cn_hijack_fp']}/{s['cn_targets']} (`{s['cn_hijack_rate']*100:.2f}%`, UCB95 `{ucb_str}`) | {cn_cmp} |",
         f"| Guardrail: Unreachable | {s['outcome_counts']['unreachable']}/{s['clauses']} (`{s['unreachable_rate']*100:.2f}%`) | {unr_cmp} |",
+        f"| Diag: Word Fallback | {s['word_fallback_clauses']}/{s['clauses']} (`{s['word_fallback_rate']*100:.2f}%`) | - |",
         f"| Diag: One-Shot Top-1 | {s['outcome_counts']['one_shot_top1']}/{s['clauses']} (`{s['one_shot_top1_rate']*100:.2f}%`) | {t1_cmp} |",
         "",
         (

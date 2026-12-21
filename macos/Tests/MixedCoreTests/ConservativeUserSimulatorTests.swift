@@ -140,12 +140,116 @@ final class ConservativeUserSimulatorTests: XCTestCase {
         XCTAssertEqual(exact.normalizationFixes, 0)
 
         let looseEngine = ScriptedReplayEngine(["gitlsui": [cand("git 历史", "gitlsui")]])
-        let (loose, _) = ConservativeUserSimulator(engine: looseEngine)
+        let (casingOnly, _) = ConservativeUserSimulator(engine: looseEngine)
+            .replayClause(ReplayClauseInput(expected: "Git 历史", rawCode: "gitlsui"), context: TypingContext(), pendingEnglishAutoSpace: false)
+        XCTAssertEqual(casingOnly.outcome, .oneShotTop1)
+        XCTAssertEqual(casingOnly.normalizationFixes, 1)
+        XCTAssertEqual(casingOnly.extraActions, 1)
+        XCTAssertEqual(casingOnly.committedOutput, "Git 历史")
+
+        // 1 case-diff run ("g" -> "G") + 1 space removal ("git 历史" -> "Git历史") = 2 fixes.
+        let (casingAndSpace, _) = ConservativeUserSimulator(engine: ScriptedReplayEngine(["gitlsui": [cand("git 历史", "gitlsui")]]))
             .replayClause(ReplayClauseInput(expected: "Git历史", rawCode: "gitlsui"), context: TypingContext(), pendingEnglishAutoSpace: false)
-        XCTAssertEqual(loose.outcome, .oneShotTop1)
-        XCTAssertEqual(loose.normalizationFixes, 1)
-        XCTAssertEqual(loose.extraActions, 1)
-        XCTAssertEqual(loose.committedOutput, "Git 历史", "Fixed text (with Pangu spacing) enters the document")
+        XCTAssertEqual(casingAndSpace.outcome, .oneShotTop1)
+        XCTAssertEqual(casingAndSpace.normalizationFixes, 2)
+        XCTAssertEqual(casingAndSpace.extraActions, 2)
+        XCTAssertEqual(casingAndSpace.committedOutput, "Git 历史", "Fixed text (with Pangu spacing) enters the document")
+    }
+
+    func testMultiSiteCasingAndSpacingPenaltyScalesProportionally() {
+        // "用swiftui写coreml" vs "用 SwiftUI 写 CoreML":
+        // 4 case-diff runs ("S", "UI", "C", "ML") + 3 inserted spaces = 7 fixes.
+        XCTAssertEqual(
+            ConservativeUserSimulator.normalizationFixCost(candidate: "用swiftui写coreml", target: "用 SwiftUI 写 CoreML"),
+            7
+        )
+        let code = "ysswiftuixpcoreml"
+        let engine = ScriptedReplayEngine([code: [cand("用swiftui写coreml", code)]])
+        let (r, _) = ConservativeUserSimulator(engine: engine).replayClause(
+            ReplayClauseInput(expected: "用 SwiftUI 写 CoreML", rawCode: code),
+            context: TypingContext(),
+            pendingEnglishAutoSpace: false
+        )
+        XCTAssertEqual(r.outcome, .oneShotTop1)
+        XCTAssertEqual(r.normalizationFixes, 7)
+        XCTAssertEqual(r.extraActions, 7)
+        XCTAssertEqual(r.committedOutput, "用 SwiftUI 写 CoreML")
+    }
+
+    func testWordByWordFallbackSucceedsWhenWholeAndPrefixMissPage1() {
+        // Whole clause misses page 1 (all fillers), then falls back to segments ["知道", "答案"].
+        let full = "vidcdaan"
+        let engine = ScriptedReplayEngine([
+            full: fillers(full, 10),
+            "vidc": [cand("知道", "vidc")],
+            "daan": fillers("daan", 8) + [cand("答案", "daan")], // page 2 (1 flip)
+        ])
+        let sim = ConservativeUserSimulator(engine: engine)
+        let (r, _) = sim.replayClause(
+            ReplayClauseInput(expected: "知道答案", rawCode: full, segments: ["知道", "答案"]),
+            context: TypingContext(precedingText: "我"),
+            pendingEnglishAutoSpace: false
+        )
+        XCTAssertEqual(r.outcome, .wordFallback)
+        XCTAssertEqual(r.wordFallbackCount, 1)
+        XCTAssertEqual(r.unreachableCodeLength, 0)
+        XCTAssertEqual(r.committedOutput, "知道答案")
+        // Actions: 8 (initial) + 8 (delete) + 4 (word1) + 1 (rank0) + 4 (word2) + 1 (flip) + 2 (digit) = 28; ideal = 9; extra = 19.
+        XCTAssertEqual(r.actions, 28)
+        XCTAssertEqual(r.extraActions, 19)
+        XCTAssertEqual(engine.decodeContexts.map(\.preceding), ["我", "我", "我知道"])
+    }
+
+    func testWordFallbackMarksOnlyFailedWordUnreachableAndContinues() {
+        let full = "vidcdaan"
+        let engine = ScriptedReplayEngine([
+            full: fillers(full, 10),
+            "vidc": fillers("vidc", 30), // unreachable even after 2 page flips
+            "daan": [cand("答案", "daan")], // succeeds on page 1
+        ])
+        let sim = ConservativeUserSimulator(engine: engine)
+        let (r, _) = sim.replayClause(
+            ReplayClauseInput(expected: "知道答案", rawCode: full, segments: ["知道", "答案"]),
+            context: TypingContext(),
+            pendingEnglishAutoSpace: false
+        )
+        XCTAssertEqual(r.outcome, .unreachable)
+        XCTAssertEqual(r.wordFallbackCount, 1)
+        XCTAssertEqual(r.unreachableCodeLength, 4)
+        XCTAssertEqual(r.committedOutput, "知道答案")
+        // Actions: 8 (initial) + 8 (delete) + 4 (word1 type) + 4 (word1 penalty) + 4 (word2 type) + 1 (word2 rank0) = 29; ideal = 9.
+        XCTAssertEqual(r.actions, 29)
+        XCTAssertEqual(r.extraActions, 20)
+        // Second word still sees "知道" in document context and learns "答案".
+        XCTAssertEqual(engine.decodeContexts.last?.preceding, "知道")
+        XCTAssertEqual(engine.feedback.map(\.chosen), ["答案"])
+    }
+
+    func testReplayDrivesInputSessionHostSynchronouslyWithVirtualClock() {
+        final class ClockBox: @unchecked Sendable {
+            var t: TimeInterval = 1000
+        }
+        let clock = ClockBox()
+        let engine = ScriptedReplayEngine(["vidc": [cand("知道", "vidc")]])
+        let host = InputSessionHost(
+            settings: AppSettingsSnapshot(enableFrictionLogging: false, enableEmojiSuggestions: false),
+            engineProvider: { engine },
+            onCommittedWorkspaceText: { engine.observeTopicText($0) },
+            nowProvider: { clock.t },
+            synchronousReplayMode: true
+        )
+        let sim = ConservativeUserSimulator(sessionHost: host)
+        sim.afterClause = { clock.t += 3.0 }
+        let results = sim.replayDocument(
+            [ReplayClauseInput(expected: "知道", rawCode: "vidc", segments: ["知道"])],
+            baseContext: TypingContext(precedingText: "前文")
+        )
+        XCTAssertEqual(results.count, 1)
+        XCTAssertEqual(results[0].outcome, .oneShotTop1)
+        XCTAssertEqual(clock.t, 1003.0)
+        // Learning happened synchronously before replayDocument returned.
+        XCTAssertEqual(engine.feedback.map(\.chosen), ["知道"])
+        XCTAssertEqual(engine.topics, ["知道"])
     }
 
     func testReplayIsDeterministicAcrossRuns() {

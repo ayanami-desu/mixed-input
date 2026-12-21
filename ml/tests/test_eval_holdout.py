@@ -186,13 +186,17 @@ class BuildFreshHoldoutTests(unittest.TestCase):
         self.assertEqual(seen_since, ["2026-12-06"])
         self.assertEqual(len(cands), 1)
         self.assertEqual(cands[0]["date"], "2026-12-06")
+        self.assertIsInstance(cands[0]["segments"], list)
+        self.assertGreater(len(cands[0]["segments"]), 0)
+        self.assertIsInstance(cands[0]["accept"], list)
 
         # Chaining directly into build_fresh_holdout with the same cutoff keeps the fetched candidate.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            holdout_path = root / "holdout.jsonl"
             manifest = build_fresh_holdout(
                 cands,
-                out_path=root / "holdout.jsonl",
+                out_path=holdout_path,
                 manifest_path=root / "manifest.json",
                 access_log_path=root / "holdout_access.jsonl",
                 last_milestone_date="2026-12-05",
@@ -202,6 +206,9 @@ class BuildFreshHoldoutTests(unittest.TestCase):
             self.assertEqual(manifest["clauses"], 1)
             self.assertEqual(manifest["dedup"]["dropped_before_or_on_cutoff"], 0)
             self.assertEqual(manifest["date_range"], {"min": "2026-12-06", "max": "2026-12-06"})
+            written_docs = [json.loads(ln) for ln in holdout_path.read_text(encoding="utf-8").splitlines()]
+            self.assertIsInstance(written_docs[0]["clauses"][0]["segments"], list)
+            self.assertGreater(len(written_docs[0]["clauses"][0]["segments"]), 0)
 
         # Explicit candidate_date overrides stamped date.
         cands_explicit = collect_github_fresh_candidates(

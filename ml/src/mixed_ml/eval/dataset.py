@@ -29,6 +29,8 @@ from pathlib import Path
 from collections.abc import Iterable, Sequence
 from typing import Any
 
+from .annotations import annotate_clause
+
 REPO_ROOT = Path(__file__).resolve().parents[4]
 DATA_DIR = REPO_ROOT / "ml" / "data"
 DEFAULT_OUT_DIR = DATA_DIR / "eval"
@@ -141,14 +143,45 @@ def legacy_rows_to_documents(
     seen_ids: Counter = Counter()
     for idx, row in enumerate(rows, 1):
         if "sentences" in row:
-            clauses = [
-                Clause(expected=s["expected"], raw_code=s["raw_code"], category=s.get("category") or "paragraph")
-                for s in row["sentences"]
-            ]
+            clauses = []
+            running_ctx = ""
+            for s in row["sentences"]:
+                segs, acc = annotate_clause(
+                    s["expected"],
+                    s["raw_code"],
+                    preceding_context=running_ctx,
+                    existing_segments=s.get("segments"),
+                    existing_accept=s.get("accept"),
+                )
+                clauses.append(
+                    Clause(
+                        expected=s["expected"],
+                        raw_code=s["raw_code"],
+                        category=s.get("category") or "paragraph",
+                        segments=segs,
+                        accept=acc,
+                    )
+                )
+                running_ctx += s["expected"]
             context = ""
         else:
-            clauses = [Clause(expected=row["expected"], raw_code=row["raw_code"], category=row.get("category") or default_category)]
             context = row.get("context") or ""
+            segs, acc = annotate_clause(
+                row["expected"],
+                row["raw_code"],
+                preceding_context=context,
+                existing_segments=row.get("segments"),
+                existing_accept=row.get("accept"),
+            )
+            clauses = [
+                Clause(
+                    expected=row["expected"],
+                    raw_code=row["raw_code"],
+                    category=row.get("category") or default_category,
+                    segments=segs,
+                    accept=acc,
+                )
+            ]
         setup = {k: row[k] for k in SETUP_KEYS if row.get(k)} if include_setup else {}
         if prefix_doc_id_with_stem:
             base_id = f"{stem}:{row['id']}"
