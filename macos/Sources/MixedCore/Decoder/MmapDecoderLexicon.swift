@@ -99,20 +99,24 @@ public final class MmapDecoderLexicon: @unchecked Sendable {
         guard magicVal == Self.magic, ver == Self.formatVersion else { return nil }
 
         let defBgBits = UInt32(littleEndian: b.loadUnaligned(fromByteOffset: 16, as: UInt32.self))
-        let bgCap = Int(UInt32(littleEndian: b.loadUnaligned(fromByteOffset: 20, as: UInt32.self)))
-        let nNodes = Int(UInt32(littleEndian: b.loadUnaligned(fromByteOffset: 24, as: UInt32.self)))
-        let nEdges = Int(UInt32(littleEndian: b.loadUnaligned(fromByteOffset: 28, as: UInt32.self)))
-        let bgOff = Int(UInt64(littleEndian: b.loadUnaligned(fromByteOffset: 32, as: UInt64.self)))
-        let nodesOff = Int(UInt64(littleEndian: b.loadUnaligned(fromByteOffset: 40, as: UInt64.self)))
-        let edgesOff = Int(UInt64(littleEndian: b.loadUnaligned(fromByteOffset: 48, as: UInt64.self)))
-        let declaredSize = Int(UInt64(littleEndian: b.loadUnaligned(fromByteOffset: 56, as: UInt64.self)))
+        guard let bgCap = MmapBinaryBounds.exactInt(UInt32(littleEndian: b.loadUnaligned(fromByteOffset: 20, as: UInt32.self))),
+              let nNodes = MmapBinaryBounds.exactInt(UInt32(littleEndian: b.loadUnaligned(fromByteOffset: 24, as: UInt32.self))),
+              let nEdges = MmapBinaryBounds.exactInt(UInt32(littleEndian: b.loadUnaligned(fromByteOffset: 28, as: UInt32.self))),
+              let bgOff = MmapBinaryBounds.exactOffset(UInt64(littleEndian: b.loadUnaligned(fromByteOffset: 32, as: UInt64.self))),
+              let nodesOff = MmapBinaryBounds.exactOffset(UInt64(littleEndian: b.loadUnaligned(fromByteOffset: 40, as: UInt64.self))),
+              let edgesOff = MmapBinaryBounds.exactOffset(UInt64(littleEndian: b.loadUnaligned(fromByteOffset: 48, as: UInt64.self))),
+              let declaredSize = MmapBinaryBounds.exactOffset(UInt64(littleEndian: b.loadUnaligned(fromByteOffset: 56, as: UInt64.self))) else {
+            return nil
+        }
 
         guard declaredSize == nsData.length,
               bgCap == 0 || (bgCap > 0 && (bgCap & (bgCap - 1)) == 0),
               bgOff >= Self.headerSize, (bgOff & 7) == 0,
-              nodesOff >= bgOff + bgCap * Self.bgSlotSize, (nodesOff & 7) == 0,
-              edgesOff >= nodesOff + nNodes * Self.nodeSize, (edgesOff & 7) == 0,
-              edgesOff + nEdges * Self.edgeSize <= nsData.length else {
+              (nodesOff & 7) == 0,
+              (edgesOff & 7) == 0,
+              MmapBinaryBounds.checkedSectionEnd(offset: bgOff, count: bgCap, elementSize: Self.bgSlotSize, limit: nodesOff) != nil,
+              MmapBinaryBounds.checkedSectionEnd(offset: nodesOff, count: nNodes, elementSize: Self.nodeSize, limit: edgesOff) != nil,
+              MmapBinaryBounds.checkedSectionEnd(offset: edgesOff, count: nEdges, elementSize: Self.edgeSize, limit: nsData.length) != nil else {
             return nil
         }
 
@@ -213,7 +217,8 @@ public final class MmapDecoderLexicon: @unchecked Sendable {
                 let eOff = idx << 3
                 let s = UInt32(littleEndian: edgesPtr.loadUnaligned(fromByteOffset: eOff, as: UInt32.self))
                 if s == scalar {
-                    return Int(UInt32(littleEndian: edgesPtr.loadUnaligned(fromByteOffset: eOff + 4, as: UInt32.self)))
+                    let child = Int(UInt32(littleEndian: edgesPtr.loadUnaligned(fromByteOffset: eOff + 4, as: UInt32.self)))
+                    return (child >= 0 && child < nodeCount) ? child : nil
                 }
                 if s > scalar { return nil }
             }
@@ -227,7 +232,8 @@ public final class MmapDecoderLexicon: @unchecked Sendable {
             let eOff = mid << 3
             let s = UInt32(littleEndian: edgesPtr.loadUnaligned(fromByteOffset: eOff, as: UInt32.self))
             if s == scalar {
-                return Int(UInt32(littleEndian: edgesPtr.loadUnaligned(fromByteOffset: eOff + 4, as: UInt32.self)))
+                let child = Int(UInt32(littleEndian: edgesPtr.loadUnaligned(fromByteOffset: eOff + 4, as: UInt32.self)))
+                return (child >= 0 && child < nodeCount) ? child : nil
             } else if s < scalar {
                 lo = mid + 1
             } else {

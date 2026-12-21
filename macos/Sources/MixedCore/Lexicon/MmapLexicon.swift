@@ -26,7 +26,8 @@ public struct PackedLexiconHit: Sendable, Equatable {
 
 /// Lock-free, zero-copy `mmap` reader for Lexicon Binary v1 (MXLEX01) `lexicon.bin` (`MXLEX01\0`).
 public final class MmapLexicon: @unchecked Sendable {
-    private static let magic: UInt64 = 0x00_31_30_58_45_4C_58_4D, headerSize = 64, entrySize = 12, emptyIndex: UInt32 = 0xFFFF_FFFF
+    private static let magic: UInt64 = 0x00_31_30_58_45_4C_58_4D, headerSize = 64, entrySize = 12
+    static let emptyIndex: UInt32 = 0xFFFF_FFFF
 
     let mappedStorage: NSData
     let basePtr: UnsafeRawPointer
@@ -41,17 +42,31 @@ public final class MmapLexicon: @unchecked Sendable {
         guard UInt64(littleEndian: b.loadUnaligned(fromByteOffset: 0, as: UInt64.self)) == Self.magic,
               u32(8) == 1, u32(16) == nsData.length else { return nil }
         let o = (0..<9).map { u32(28 + $0 * 4) }
-        guard o.allSatisfy({ $0 >= Self.headerSize && $0 <= nsData.length && ($0 & 7) == 0 }) else { return nil }
+        guard o.allSatisfy({ $0 >= Self.headerSize && $0 <= nsData.length && ($0 & 7) == 0 }),
+              MmapBinaryBounds.hasHeadroom(offset: o[1], bytes: 8, limit: nsData.length),
+              MmapBinaryBounds.hasHeadroom(offset: o[4], bytes: 8, limit: nsData.length),
+              MmapBinaryBounds.hasHeadroom(offset: o[5], bytes: 8, limit: nsData.length),
+              MmapBinaryBounds.hasHeadroom(offset: o[7], bytes: 8, limit: nsData.length) else { return nil }
         let cnCnt = u32(20), enCnt = u32(24), c = [u32(o[1]), u32(o[4]), u32(o[5]), u32(o[7]), u32(o[7] + 4)]
-        guard o[0] + 88 <= o[1], o[1] + 8 + c[0] * 4 <= o[2],
-              o[2] + cnCnt * Self.entrySize <= o[3], o[3] + 26 * (8 + 20 * Self.entrySize) <= o[4],
-              o[4] + 8 + c[1] * 20 <= o[5], o[5] + 8 + c[2] * 4 <= o[6],
-              o[6] + enCnt * Self.entrySize <= o[7], o[7] + 8 + c[3] * 4 + c[4] * 4 <= o[8] else { return nil }
+        guard MmapBinaryBounds.checkedByteRange(offset: o[0], byteCount: 88, limit: o[1]) != nil,
+              let cnDatStart = MmapBinaryBounds.checkedByteRange(offset: o[1], byteCount: 8, limit: o[2]),
+              MmapBinaryBounds.checkedSectionEnd(offset: cnDatStart, count: c[0], elementSize: 4, limit: o[2]) != nil,
+              MmapBinaryBounds.checkedSectionEnd(offset: o[2], count: cnCnt, elementSize: Self.entrySize, limit: o[3]) != nil,
+              MmapBinaryBounds.checkedByteRange(offset: o[3], byteCount: 26 * (8 + 20 * Self.entrySize), limit: o[4]) != nil,
+              let cnOddStart = MmapBinaryBounds.checkedByteRange(offset: o[4], byteCount: 8, limit: o[5]),
+              let cnOddTriplesStart = MmapBinaryBounds.checkedSectionEnd(offset: cnOddStart, count: c[1], elementSize: 8, limit: o[5]),
+              MmapBinaryBounds.checkedSectionEnd(offset: cnOddTriplesStart, count: c[1], elementSize: 12, limit: o[5]) != nil,
+              let enDatStart = MmapBinaryBounds.checkedByteRange(offset: o[5], byteCount: 8, limit: o[6]),
+              MmapBinaryBounds.checkedSectionEnd(offset: enDatStart, count: c[2], elementSize: 4, limit: o[6]) != nil,
+              MmapBinaryBounds.checkedSectionEnd(offset: o[6], count: enCnt, elementSize: Self.entrySize, limit: o[7]) != nil,
+              let symDatStart = MmapBinaryBounds.checkedByteRange(offset: o[7], byteCount: 8, limit: o[8]),
+              let symBktStart = MmapBinaryBounds.checkedSectionEnd(offset: symDatStart, count: c[3], elementSize: 4, limit: o[8]),
+              MmapBinaryBounds.checkedSectionEnd(offset: symBktStart, count: c[4], elementSize: 4, limit: o[8]) != nil else { return nil }
         mappedStorage = nsData; basePtr = b; crc32 = Self.u32(b, 12); fileSize = nsData.length; cnEntryCount = cnCnt; enEntryCount = enCnt
-        spOff = o[0]; cnDatOff = o[1] + 8; cnDatN = c[0]; cnPoolOff = o[2]; cnInitOff = o[3]
-        cnOddKeysOff = o[4] + 8; cnOddTriplesOff = o[4] + 8 + c[1] * 8; cnOddN = c[1]
-        enDatOff = o[5] + 8; enDatN = c[2]; enPoolOff = o[6]
-        symDatOff = o[7] + 8; symDatN = c[3]; symBktOff = o[7] + 8 + c[3] * 4; symBktN = c[4]
+        spOff = o[0]; cnDatOff = cnDatStart; cnDatN = c[0]; cnPoolOff = o[2]; cnInitOff = o[3]
+        cnOddKeysOff = cnOddStart; cnOddTriplesOff = cnOddTriplesStart; cnOddN = c[1]
+        enDatOff = enDatStart; enDatN = c[2]; enPoolOff = o[6]
+        symDatOff = symDatStart; symDatN = c[3]; symBktOff = symBktStart; symBktN = c[4]
         blobOff = o[8]; blobLen = nsData.length - o[8]
         if verifyChecksum && !self.verifyChecksum() { return nil }
     }
