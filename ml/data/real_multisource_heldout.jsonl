@@ -452,7 +452,6 @@
 {"id": "ms_ho_0452", "source": "github", "category": "punctuation_url", "context": "", "hotwords": [], "raw_code": "qkwfxmzdngviiiazuredegpt-5moxklema", "expected": "请问现在能支持 azure 的 GPT-5 模型了吗"}
 {"id": "ms_ho_0453", "source": "v2ex", "category": "pure_chinese", "context": "退出全屏的时候就会卡死", "hotwords": [], "raw_code": "vggelqljqidzwufadmji", "expected": "整个浏览器都无法点击"}
 {"id": "ms_ho_0454", "source": "github", "category": "short_code_disambig_cn", "context": "- 若当前卡还没揭晓答案", "hotwords": [], "raw_code": "tnjbgrliyeuilbuimorfgrbi", "expected": "跳进管理页时临时默认关闭"}
-{"id": "ms_ho_0455", "source": "segmentfault", "category": "pure_chinese", "context": "除非你能事先知道这个号码正在被攻击", "hotwords": [], "raw_code": "-dvyueeyidehwkegsjixkww", "expected": "- 对于恶意的黑客攻击行为"}
 {"id": "ms_ho_0456", "source": "segmentfault", "category": "pure_chinese", "context": "加密证书只需要提供 RSA 的公钥不就好了", "hotwords": [], "raw_code": "wwufmexuychxhfdoqmufqkvegevguune", "expected": "为什么需要花很多钱申请这个证书呢"}
 {"id": "ms_ho_0457", "source": "zhihu", "category": "short_code_disambig_cn", "context": "尤其是老年人", "hotwords": [], "raw_code": "hvjtdebprfsszijijiqiiswuuizdfuyjziji", "expected": "会觉得别人送自己机器宠物是在敷衍自己"}
 {"id": "ms_ho_0458", "source": "github", "category": "pure_chinese", "context": "但是从闪卡的观看到闪卡的编辑还是出现不自然的过渡", "hotwords": [], "raw_code": "griafaxm", "expected": "观察发现"}
@@ -647,7 +646,6 @@
 {"id": "ms_ho_0647", "source": "github", "category": "pure_chinese", "context": "", "hotwords": [], "raw_code": "tmjxkexrxl", "expected": "添加可选项"}
 {"id": "ms_ho_0648", "source": "segmentfault", "category": "mixed_single_en", "context": "", "hotwords": [], "raw_code": "rejecthzdedsxi", "expected": "reject 后的东西"}
 {"id": "ms_ho_0649", "source": "zhihu", "category": "pure_chinese", "context": "则酒盖能换至少 1 瓶新酒", "hotwords": [], "raw_code": "jxuhugxxdoyude1gejqgd", "expected": "加上剩下多余的 1 个酒盖"}
-{"id": "ms_ho_0650", "source": "segmentfault", "category": "mixed_single_en", "context": "则转换为 1", "hotwords": [], "raw_code": "-rugouifalse", "expected": "- 如果是 false"}
 {"id": "ms_ho_0651", "source": "zhihu", "category": "pure_chinese", "context": "声称现在的宽度有任何演化上的好处", "hotwords": [], "raw_code": "dzhfkeyi", "expected": "都很可疑"}
 {"id": "ms_ho_0652", "source": "segmentfault", "category": "short_code_disambig_cn", "context": "姓张的多少人.", "hotwords": [], "raw_code": "veyeviuijugelizi", "expected": "这也只是举个例子"}
 {"id": "ms_ho_0653", "source": "douban", "category": "short_code_disambig_cn", "context": "律师执业以来", "hotwords": [], "raw_code": "cjyugojxdobuvsycfalv", "expected": "参与国家多部重要法律"}
