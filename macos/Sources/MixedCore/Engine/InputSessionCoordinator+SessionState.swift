@@ -283,7 +283,7 @@ extension InputSessionHost {
             }
             if !isFallbackPanel {
                 let ctx = state.sessionBaseContext ?? fallbackContext ?? TypingContext()
-                usageDailyLogger?.recordPrefixCommit(context: ctx)
+                usageDailyLogger?.recordPrefixCommit(context: ctx, selectedRank1Based: index + 1)
             }
             return .refreshCandidates(fallbackContext: fallbackContext)
         case .committed(let result):
@@ -423,7 +423,13 @@ extension InputSessionHost {
                 isFallbackOnly: isFallbackOnly
             )
             if !isFallbackOnly {
-                state.lastCommittedForTelemetry = (timestamp: nowTs, context: ctx, backspaceRecorded: false)
+                state.lastCommittedForTelemetry = (
+                    timestamp: nowTs,
+                    context: ctx,
+                    committedChars: result.text.count,
+                    deletedChars: 0,
+                    backspaceRecorded: false
+                )
             } else {
                 state.lastCommittedForTelemetry = nil
             }
@@ -543,10 +549,25 @@ extension InputSessionHost {
             state.lastCommittedForTelemetry = nil
             return
         }
-        guard !last.backspaceRecorded else { return }
-        last.backspaceRecorded = true
-        state.lastCommittedForTelemetry = last
-        usageDailyLogger?.recordPostCommitBackspace(context: last.context)
+        if !last.backspaceRecorded {
+            last.backspaceRecorded = true
+            usageDailyLogger?.recordPostCommitBackspace(context: last.context)
+        }
+        guard last.deletedChars < last.committedChars else {
+            state.lastCommittedForTelemetry = nil
+            return
+        }
+        last.deletedChars += 1
+        let commitFullyDeleted = last.deletedChars >= last.committedChars
+        usageDailyLogger?.recordPostCommitDeletedChar(
+            context: last.context,
+            commitFullyDeleted: commitFullyDeleted
+        )
+        if commitFullyDeleted {
+            state.lastCommittedForTelemetry = nil
+        } else {
+            state.lastCommittedForTelemetry = last
+        }
     }
 
     func forgetHighlightedCandidateLocked(
