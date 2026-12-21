@@ -162,6 +162,38 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     dataset_path = args.dataset or (DEFAULT_SMOKE_DATASET if args.profile == "test" else DEFAULT_DEV_DATASET)
     workers = args.workers if args.workers is not None else (1 if args.profile == "test" else 2)
+
+    if args.compare is not None and not args.compare.is_file():
+        print(
+            f"Error: --compare baseline file not found: {args.compare}",
+            file=sys.stderr,
+        )
+        return 2
+
+    compare_path: Path | None = args.compare
+    if compare_path is None and not args.no_compare and args.baseline_path.is_file():
+        compare_path = args.baseline_path
+
+    is_initial_pin = bool(
+        args.pin_baseline
+        and args.profile == "dev"
+        and not args.baseline_path.is_file()
+    )
+    require_baseline = bool(
+        args.strict
+        and not args.no_compare
+        and not is_initial_pin
+    )
+    if require_baseline and compare_path is None:
+        print(
+            f"Error: --profile {args.profile} --strict requires a baseline report, "
+            f"but `{args.baseline_path}` does not exist and --compare was not provided. "
+            "Initialize the baseline with `python3 scripts/eval.py --profile dev --pin-baseline --no-compare`, "
+            "pass `--compare <baseline.json>`, or pass `--no-compare` for an exploratory run.",
+            file=sys.stderr,
+        )
+        return 2
+
     config = RunnerConfig(
         bench_bin=args.bench_bin,
         lexicon_bin=args.lexicon_bin,
@@ -194,10 +226,6 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     comparison: dict[str, Any] | None = None
     smoke_baseline_ea: float | None = None
-    compare_path: Path | None = args.compare
-    if compare_path is None and not args.no_compare and args.baseline_path.is_file():
-        compare_path = args.baseline_path
-
     if compare_path is not None:
         baseline = _load_json(compare_path)
         if args.profile == "test":
@@ -235,6 +263,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         comparison=comparison,
         smoke_baseline_ea=smoke_baseline_ea,
         diagnostic_slices=diagnostic_slices,
+        require_baseline=require_baseline,
+        baseline_hint=str(compare_path or args.baseline_path),
     )
     markdown = render_markdown(report)
     print(markdown)
