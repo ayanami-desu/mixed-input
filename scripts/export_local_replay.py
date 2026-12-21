@@ -3,7 +3,7 @@
 
 Keeps personal typing data strictly outside the Git repository (default output:
 ~/Library/Application Support/MixedInput/personal_replay.jsonl) while producing JSONL compatible with
-`mixed-bench` and `scripts/eval_suite.py --local-replay`.
+`mixed-bench --mode replay` and `scripts/eval.py`.
 
 Usage:
   # Export full deduplicated local replay set
@@ -187,6 +187,36 @@ def write_jsonl(path: Path, rows: Sequence[Dict[str, Any]]) -> None:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
+def _to_replay_docs_jsonl(dataset_path: Path, out_path: Path) -> Path:
+    lines = [ln for ln in dataset_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    if lines and "clauses" in json.loads(lines[0]):
+        return dataset_path
+    docs: List[str] = []
+    for idx, ln in enumerate(lines, 1):
+        row = json.loads(ln)
+        doc = {
+            "doc_id": str(row.get("id") or f"local_{idx:04d}"),
+            "origin_dataset": dataset_path.name,
+            "slice": "local_replay",
+            "domain": "local_replay",
+            "source": "friction_log",
+            "app_prior": row.get("app_prior") or "balanced",
+            "preceding_context": row.get("context") or "",
+            "setup": {},
+            "clauses": [
+                {
+                    "expected": row["expected"],
+                    "raw_code": row["raw_code"],
+                    "category": row.get("category") or "real_pain",
+                    "accept": [],
+                }
+            ],
+        }
+        docs.append(json.dumps(doc, ensure_ascii=False))
+    out_path.write_text(("\n".join(docs) + "\n") if docs else "", encoding="utf-8")
+    return out_path
+
+
 def run_bench_summary(
     bench_bin: Path,
     dataset_path: Path,
@@ -198,16 +228,20 @@ def run_bench_summary(
     tag: str,
 ) -> Dict[str, Any]:
     sum_path = work_dir / f"{tag}_summary.json"
+    out_path = work_dir / f"{tag}_rows.jsonl"
+    replay_docs = _to_replay_docs_jsonl(dataset_path, work_dir / f"{tag}_docs.jsonl")
     cmd = [
         str(bench_bin),
         "--mode",
-        "static",
+        "replay",
         "--lexicon-bin",
         str(lexicon_bin_path),
         "--scheme",
         str(scheme_path),
         "--dataset",
-        str(dataset_path),
+        str(replay_docs),
+        "--output",
+        str(out_path),
         "--summary-json",
         str(sum_path),
     ]
@@ -218,31 +252,50 @@ def run_bench_summary(
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0:
         raise RuntimeError(f"mixed-bench failed ({proc.returncode}): {proc.stderr.strip()}")
-    return json.loads(sum_path.read_text(encoding="utf-8"))
+    summary = json.loads(sum_path.read_text(encoding="utf-8"))
+    cats: Dict[str, Dict[str, int]] = {}
+    if out_path.is_file():
+        for ln in out_path.read_text(encoding="utf-8").splitlines():
+            if not ln.strip():
+                continue
+            r = json.loads(ln)
+            c = cats.setdefault(r.get("category") or "uncategorized", {"clauses": 0, "top1": 0, "first_page": 0, "extra_actions": 0, "target_chars": 0})
+            c["clauses"] += 1
+            if r.get("outcome") == "one_shot_top1":
+                c["top1"] += 1
+                c["first_page"] += 1
+            elif r.get("outcome") == "one_shot_first_page":
+                c["first_page"] += 1
+            c["extra_actions"] += int(r.get("extra_actions", 0))
+            c["target_chars"] += int(r.get("target_chars", 0))
+    summary["categories"] = cats
+    return summary
 
 
 def format_eval_summary(label: str, summary: Dict[str, Any]) -> str:
-    total = int(summary.get("total", 0))
-    top1 = int(summary.get("top1", 0))
-    top5 = int(summary.get("top5", 0))
-    cn_tot = int(summary.get("cn_target_total", 0))
+    clauses = int(summary.get("clauses", 0))
+    outcomes = summary.get("outcome_counts") or {}
+    top1 = int(outcomes.get("one_shot_top1", 0))
+    first_page = top1 + int(outcomes.get("one_shot_first_page", 0))
+    unr = int(outcomes.get("unreachable", 0))
+    cn_tot = int(summary.get("cn_targets", 0))
     cn_fp = int(summary.get("cn_hijack_fp", 0))
-    kspc = float(summary.get("kspc", 0.0))
-    p95 = float(summary.get("p95_ms", 0.0))
+    ea = float(summary.get("ea_per_100c", 0.0))
+    p95 = float(summary.get("decode_p95_ms", 0.0))
     lines = [
-        f"[{label}] Top-1: {top1}/{total} ({top1 * 100.0 / max(total, 1):.1f}%) | "
-        f"Top-5: {top5}/{total} ({top5 * 100.0 / max(total, 1):.1f}%) | "
-        f"KSPC: {kspc:.3f} | CN-FP: {cn_fp}/{cn_tot} ({cn_fp * 100.0 / max(cn_tot, 1):.1f}%) | "
-        f"P95: {p95:.2f} ms"
+        f"[{label}] EA/100c: {ea:.2f} | Top-1: {top1}/{clauses} ({top1 * 100.0 / max(clauses, 1):.1f}%) | "
+        f"First-Page: {first_page}/{clauses} ({first_page * 100.0 / max(clauses, 1):.1f}%) | "
+        f"Unreachable: {unr}/{clauses} | CN-FP: {cn_fp}/{cn_tot} | Decode P95: {p95:.2f} ms"
     ]
     cats = summary.get("categories") or {}
     for cat, st in sorted(cats.items()):
-        ct = int(st.get("total", 0))
+        ct = int(st.get("clauses", 0))
         c1 = int(st.get("top1", 0))
-        c5 = int(st.get("top5", 0))
+        cf = int(st.get("first_page", 0))
+        cea = 100.0 * int(st.get("extra_actions", 0)) / max(int(st.get("target_chars", 0)), 1)
         lines.append(
-            f"  - {cat:20s}: Top-1 {c1:3d}/{ct:<3d} ({c1 * 100.0 / max(ct, 1):5.1f}%) | "
-            f"Top-5 {c5:3d}/{ct:<3d} ({c5 * 100.0 / max(ct, 1):5.1f}%)"
+            f"  - {cat:20s}: EA/100c {cea:5.2f} | Top-1 {c1:3d}/{ct:<3d} ({c1 * 100.0 / max(ct, 1):5.1f}%) | "
+            f"First-Page {cf:3d}/{ct:<3d} ({cf * 100.0 / max(ct, 1):5.1f}%)"
         )
     return "\n".join(lines)
 

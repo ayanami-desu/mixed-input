@@ -37,6 +37,11 @@ final class EngineRuntime: @unchecked Sendable {
     private var lastObservedWorkspaceTokens: Set<String> = []
     private let bootstrapGroup = DispatchGroup()
     private let frictionLogger = FrictionLogger(logURL: SettingsStore.frictionLogURL)
+    private let usageDailyLogger = UsageDailyLogger(
+        logURL: SettingsStore.usageDailyLogURL,
+        engineBuildHash: UsageDailyLogger.defaultEngineBuildHash(),
+        modelManifestHash: UsageDailyLogger.modelManifestHash(in: SettingsStore.neuralModelsDirectoryURL)
+    )
     private var sessionHost: InputSessionHost!
 
     private init() {
@@ -58,7 +63,8 @@ final class EngineRuntime: @unchecked Sendable {
             onRefreshWorkspace: { [weak self] in
                 self?.refreshWorkspaceAsync()
             },
-            frictionLogger: frictionLogger
+            frictionLogger: frictionLogger,
+            usageDailyLogger: usageDailyLogger
         )
         bootstrapGroup.enter()
         lifecycleQueue.async { [weak self] in
@@ -229,6 +235,7 @@ final class EngineRuntime: @unchecked Sendable {
 
         let resolvedNeuralURL = neuralDir.resolvingSymlinksInPath().standardizedFileURL
         let bundleDigest = ModelAssetManifest.bundleDigest12(in: resolvedNeuralURL)
+        usageDailyLogger.updateModelManifestHash(UsageDailyLogger.modelManifestHash(in: resolvedNeuralURL))
 
         stateLock.withLock {
             activeEngine = stage1Engine
@@ -334,11 +341,13 @@ final class EngineRuntime: @unchecked Sendable {
             kind = "neural"
             modelsPath = resolvedURL.path
             bundleDigest = ModelAssetManifest.bundleDigest12(in: resolvedURL)
+            usageDailyLogger.updateModelManifestHash(UsageDailyLogger.modelManifestHash(in: resolvedURL))
         } else {
             builtEngine = fallbackEngine
             kind = "lexicon"
             modelsPath = nil
             bundleDigest = nil
+            usageDailyLogger.updateModelManifestHash("none")
         }
 
         stateLock.withLock {

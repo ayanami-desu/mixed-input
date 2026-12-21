@@ -1015,8 +1015,10 @@ extension InputSessionHost {
         }
         if effect.triggersBackspaceUndo {
             handlePostCommitBackspaceUndoLocked(state: &state, builder: &builder)
+            handlePostCommitBackspaceTelemetryLocked(state: &state)
         } else {
             state.lastLearnedCommit = nil
+            state.lastCommittedForTelemetry = nil
         }
         if effect.resetsQuoteState {
             state.quoteState.reset()

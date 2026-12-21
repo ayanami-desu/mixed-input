@@ -14,7 +14,7 @@ committing any third-party raw data into this repository:
 
 Raw datasets are cloned or read from a local gitignored cache directory
 (default: ml/cache/external_benchmarks) and converted on the fly
-inside a temporary directory before invoking `mixed-bench --mode static`.
+inside a temporary directory before invoking `mixed-bench --mode replay`.
 """
 
 from __future__ import annotations
@@ -438,7 +438,40 @@ def write_jsonl(path: Path, records: Sequence[Dict[str, Any]]) -> None:
             fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
 
-def run_mixed_bench_static(
+def _ensure_replay_docs_jsonl(dataset_path: Path, out_dir: Path) -> Path:
+    if not dataset_path.is_file():
+        return dataset_path
+    lines = [ln for ln in dataset_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    if not lines or "clauses" in json.loads(lines[0]):
+        return dataset_path
+    doc_path = out_dir / f"{dataset_path.stem}.replay_docs.jsonl"
+    out_lines: List[str] = []
+    for idx, ln in enumerate(lines, 1):
+        row = json.loads(ln)
+        doc = {
+            "doc_id": str(row.get("id") or f"ext_{idx:05d}"),
+            "origin_dataset": dataset_path.name,
+            "slice": "external_cs",
+            "domain": "external_cs",
+            "source": "external_cs",
+            "app_prior": row.get("app_prior") or "balanced",
+            "preceding_context": row.get("context") or "",
+            "setup": {},
+            "clauses": [
+                {
+                    "expected": row["expected"],
+                    "raw_code": row["raw_code"],
+                    "category": row.get("category") or "external_cs",
+                    "accept": [],
+                }
+            ],
+        }
+        out_lines.append(json.dumps(doc, ensure_ascii=False))
+    doc_path.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+    return doc_path
+
+
+def run_mixed_bench_replay(
     binary: Path,
     dataset_path: Path,
     summary_json_path: Path,
@@ -448,13 +481,14 @@ def run_mixed_bench_static(
     no_fuzzy: bool = False,
     sealed: bool = True,
 ) -> Dict[str, Any]:
-    """Run `mixed-bench --mode static` and return parsed JSON summary."""
+    """Run `mixed-bench --mode replay` and return parsed JSON summary."""
+    replay_ds = _ensure_replay_docs_jsonl(dataset_path, summary_json_path.parent)
     cmd: List[str] = [
         str(binary),
-        "--mode", "static",
+        "--mode", "replay",
         "--lexicon-bin", str(lexicon_bin),
         "--scheme", str(scheme_path),
-        "--dataset", str(dataset_path),
+        "--dataset", str(replay_ds),
         "--summary-json", str(summary_json_path),
     ]
     if models_dir is not None:
@@ -556,7 +590,7 @@ def evaluate_external_cs(
         for label, no_fuzzy in variant_specs:
             safe_lbl = re.sub(r"[^a-zA-Z0-9_]+", "_", label).strip("_")
             sum_path = ext_dir / f"{st.name}_{safe_lbl}_summary.json"
-            summary = run_mixed_bench_static(
+            summary = run_mixed_bench_replay(
                 binary=bench_bin,
                 dataset_path=ds_path,
                 summary_json_path=sum_path,

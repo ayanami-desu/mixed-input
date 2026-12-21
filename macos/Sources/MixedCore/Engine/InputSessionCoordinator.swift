@@ -286,6 +286,7 @@ public final class InputSessionHost: @unchecked Sendable {
         var pendingPartialSkippedFeedback: [String: [String]] = [:]
         var prefixDecodeCache: [PrefixDecodeCacheKey: [Candidate]] = [:]
         var lastLearnedCommit: LearnedCommitState?
+        var lastCommittedForTelemetry: (timestamp: TimeInterval, context: TypingContext, backspaceRecorded: Bool)?
         var recentUndoneCommit: (rawCode: String, text: String, timestamp: TimeInterval)?
         var lastCommitTop5: [String] = []
         var lastCommitChosenRank: Int = 0
@@ -377,6 +378,7 @@ public final class InputSessionHost: @unchecked Sendable {
     let onCommittedWorkspaceText: @Sendable (String) -> Void
     let onRefreshWorkspace: @Sendable () -> Void
     let frictionLogger: FrictionLogger?
+    let usageDailyLogger: UsageDailyLogger?
     let nowProvider: @Sendable () -> TimeInterval
     let maxSessions: Int
     let barrierTimeoutSeconds: TimeInterval
@@ -389,6 +391,7 @@ public final class InputSessionHost: @unchecked Sendable {
         onCommittedWorkspaceText: @escaping @Sendable (String) -> Void = { _ in },
         onRefreshWorkspace: @escaping @Sendable () -> Void = {},
         frictionLogger: FrictionLogger? = nil,
+        usageDailyLogger: UsageDailyLogger? = nil,
         nowProvider: @escaping @Sendable () -> TimeInterval = { Date().timeIntervalSinceReferenceDate },
         maxSessions: Int = 64,
         panelBarrierTimeoutSeconds: TimeInterval? = nil
@@ -400,6 +403,7 @@ public final class InputSessionHost: @unchecked Sendable {
         self.onCommittedWorkspaceText = onCommittedWorkspaceText
         self.onRefreshWorkspace = onRefreshWorkspace
         self.frictionLogger = frictionLogger
+        self.usageDailyLogger = usageDailyLogger
         self.nowProvider = nowProvider
         self.maxSessions = max(4, maxSessions)
         self.barrierTimeoutSeconds = max(0.001, panelBarrierTimeoutSeconds ?? Self.panelBarrierTimeoutSeconds)
@@ -691,15 +695,26 @@ public final class InputSessionHost: @unchecked Sendable {
             builder.consumed = true
 
         case .paginate(let newIndex):
+            let changed = state.normalPanel.applyPaginate(to: newIndex, pageSize: pageSize, firstRowSize: firstRowSize)
+            if changed {
+                let ctx = state.sessionBaseContext ?? event.context ?? TypingContext()
+                usageDailyLogger?.recordPageFlip(context: ctx)
+            }
             refreshPanelIfNeededLocked(
-                changed: state.normalPanel.applyPaginate(to: newIndex, pageSize: pageSize, firstRowSize: firstRowSize),
+                changed: changed,
                 barrierWaited: barrierWaited, sequence: event.sequence, state: &state, builder: &builder
             )
             builder.consumed = true
 
         case .setExpanded(let expanded, let newIndex):
+            let wasExpanded = state.normalPanel.isExpanded
+            let changed = state.normalPanel.applySetExpanded(expanded, to: newIndex, pageSize: pageSize, firstRowSize: firstRowSize)
+            if !wasExpanded && expanded && changed {
+                let ctx = state.sessionBaseContext ?? event.context ?? TypingContext()
+                usageDailyLogger?.recordPageFlip(context: ctx)
+            }
             refreshPanelIfNeededLocked(
-                changed: state.normalPanel.applySetExpanded(expanded, to: newIndex, pageSize: pageSize, firstRowSize: firstRowSize),
+                changed: changed,
                 barrierWaited: barrierWaited, sequence: event.sequence, state: &state, builder: &builder
             )
             builder.consumed = true
@@ -964,8 +979,14 @@ public final class InputSessionHost: @unchecked Sendable {
             builder.consumed = true
 
         case .toggleExpanded(let pageSize):
+            let wasExpanded = state.normalPanel.isExpanded
+            let changed = state.normalPanel.toggleExpanded(pageSize: max(1, pageSize), firstRowSize: request.firstRowSize)
+            if !wasExpanded && state.normalPanel.isExpanded && changed {
+                let ctx = state.sessionBaseContext ?? request.context ?? TypingContext()
+                usageDailyLogger?.recordPageFlip(context: ctx)
+            }
             refreshPanelIfNeededLocked(
-                changed: state.normalPanel.toggleExpanded(pageSize: max(1, pageSize), firstRowSize: request.firstRowSize),
+                changed: changed,
                 barrierWaited: barrierWaited, sequence: request.sequence, state: &state, builder: &builder
             )
             builder.consumed = true

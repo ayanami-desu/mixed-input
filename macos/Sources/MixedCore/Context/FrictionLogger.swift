@@ -2,11 +2,49 @@ import Foundation
 
 /// Friction event types recorded ONLY when the user explicitly opts in (`SettingsStore.enableFrictionLogging`)
 /// and only at genuine correction / disfluency moments (never a full keylogger).
-public enum FrictionEventType: String, Sendable, Codable {
-    case nonTop1Select = "non_top1_select"
-    case backspaceRetype = "backspace_retype"
-    case forgetCandidate = "forget_candidate"
-    case multiStepCompose = "multi_step_compose"
+/// Unknown/legacy event names (such as `"punctuation_flip"`) decode into `.unknown(String)` without failing
+/// and round-trip with their original raw string.
+public enum FrictionEventType: Sendable, Codable, Equatable, Hashable, RawRepresentable {
+    case nonTop1Select
+    case backspaceRetype
+    case forgetCandidate
+    case multiStepCompose
+    case unknown(String)
+
+    public var rawValue: String {
+        switch self {
+        case .nonTop1Select: return "non_top1_select"
+        case .backspaceRetype: return "backspace_retype"
+        case .forgetCandidate: return "forget_candidate"
+        case .multiStepCompose: return "multi_step_compose"
+        case .unknown(let value): return value
+        }
+    }
+
+    public init?(rawValue: String) {
+        self.init(wireValue: rawValue)
+    }
+
+    public init(wireValue: String) {
+        switch wireValue {
+        case "non_top1_select": self = .nonTop1Select
+        case "backspace_retype": self = .backspaceRetype
+        case "forget_candidate": self = .forgetCandidate
+        case "multi_step_compose": self = .multiStepCompose
+        default: self = .unknown(wireValue)
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        self.init(wireValue: raw)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
 public struct FrictionEvent: Sendable, Codable {
@@ -55,6 +93,15 @@ public final class FrictionLogger: @unchecked Sendable {
         self.logURL = logURL
     }
 
+    public static func isContextBlocked(_ context: TypingContext) -> Bool {
+        guard !context.isSecureField else { return true }
+        if let bid = context.frontmostBundleID?.lowercased(),
+           blockedBundlePrefixes.contains(where: { bid.hasPrefix($0.lowercased()) }) {
+            return true
+        }
+        return false
+    }
+
     public func log(
         type: FrictionEventType,
         context: TypingContext,
@@ -65,11 +112,7 @@ public final class FrictionLogger: @unchecked Sendable {
         wrongRawCode: String? = nil,
         wrongText: String? = nil
     ) {
-        guard !context.isSecureField else { return }
-        if let bid = context.frontmostBundleID?.lowercased(),
-           Self.blockedBundlePrefixes.contains(where: { bid.hasPrefix($0.lowercased()) }) {
-            return
-        }
+        guard !Self.isContextBlocked(context) else { return }
         guard !Self.looksSensitive(rawCode),
               !Self.looksSensitive(chosenText),
               !(wrongText.map(Self.looksSensitive) ?? false) else {

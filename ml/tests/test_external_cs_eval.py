@@ -17,7 +17,7 @@ from mixed_ml.external_cs_eval import (
     convert_lfang1_corpus,
     detokenize_stanford_zh_en,
     evaluate_external_cs,
-    run_mixed_bench_static,
+    run_mixed_bench_replay,
 )
 
 
@@ -154,11 +154,11 @@ class ExternalCSEvalTests(unittest.TestCase):
         self.assertEqual(non_stats.converted, 1)
         self.assertEqual(non_cases[0]["expected"], "房子的照片在附件中")
 
-    def test_run_mixed_bench_static_passes_models_dir_only_when_requested(self) -> None:
+    def test_run_mixed_bench_replay_passes_models_dir_only_when_requested(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             summary_path = tmp / "sum.json"
-            summary_path.write_text('{"total": 1}', encoding="utf-8")
+            summary_path.write_text('{"clauses": 1}', encoding="utf-8")
             lexicon_bin = tmp / "lexicon.bin"
             (tmp / "models" / "neural").mkdir(parents=True)
 
@@ -169,7 +169,7 @@ class ExternalCSEvalTests(unittest.TestCase):
                 return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
             with mock.patch("mixed_ml.external_cs_eval.subprocess.run", side_effect=fake_run):
-                run_mixed_bench_static(
+                run_mixed_bench_replay(
                     binary=tmp / "mixed-bench",
                     dataset_path=tmp / "ds.jsonl",
                     summary_json_path=summary_path,
@@ -177,7 +177,7 @@ class ExternalCSEvalTests(unittest.TestCase):
                     scheme_path=tmp / "xiaohe.json",
                     models_dir=None,
                 )
-                run_mixed_bench_static(
+                run_mixed_bench_replay(
                     binary=tmp / "mixed-bench",
                     dataset_path=tmp / "ds.jsonl",
                     summary_json_path=summary_path,
@@ -186,6 +186,7 @@ class ExternalCSEvalTests(unittest.TestCase):
                     models_dir=tmp / "models" / "neural",
                 )
 
+            self.assertEqual(recorded_cmds[0][recorded_cmds[0].index("--mode") + 1], "replay")
             self.assertNotIn("--models-dir", recorded_cmds[0])
             self.assertNotIn("--g15-dir", recorded_cmds[0])
             self.assertIn("--models-dir", recorded_cmds[1])

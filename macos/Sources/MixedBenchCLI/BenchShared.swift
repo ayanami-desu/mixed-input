@@ -4,12 +4,9 @@ import MixedCore
 // MARK: - Shared Bench Types & Helpers
 
 enum BenchMode: String {
-    case `static`
     case streaming
-    case session
-    case formatting
-    case paragraph
     case interaction
+    case replay
 }
 
 struct BenchPriorSelection: Codable {
@@ -29,40 +26,12 @@ struct BenchInputCase: Codable {
     let prior_user_selection: BenchPriorSelection?
 }
 
-struct BenchPredictionOutput: Codable {
-    let id: String
-    let category: String
-    let predicted: String
-    let top_candidates: [String]
-    let latency_ms: Double
-    let exact: Bool
-    let case_insensitive_exact: Bool
-    let cer_edits: Int
-    let cn_hijack_fp: Bool
-}
-
-struct CategoryStats {
-    var total = 0
-    var top1 = 0
-    var caseInsensitiveTop1 = 0
-    var top5 = 0
-    var cerEdits = 0
-    var cerRefChars = 0
-    var cnTargetTotal = 0
-    var cnHijackFP = 0
-    var totalKeystrokes = 0
-    var totalExpectedChars = 0
-    var prefixReachHits = 0
-    var prefixReachTotal = 0
-}
-
 struct BenchCLIOptions {
-    let lexiconBinPath: String?
-    let schemePath: String?
+    let lexiconBinPath: String
+    let schemePath: String
     let datasetPath: String
     let modelsDirPath: String?
     let disableRescorer: Bool
-    let topK: Int
     let streamLimit: Int
     let gapMs: Int
     let stress: Bool
@@ -73,11 +42,9 @@ struct BenchCLIOptions {
     let enableFuzzyTyping: Bool
     let enableNeuralFuzzy: Bool
     let strictAssets: Bool
-    let verboseFP: Bool
     let sealed: Bool
     let outputPath: String?
     let summaryJSONPath: String?
-    let traceJSONPath: String?
 }
 
 struct EngineDiagnostics: Codable {
@@ -149,33 +116,6 @@ final class NeuralStageTimingsCollector {
             prefix_p95_us: roundTo(percentile(pref, 0.95), decimals: 2)
         )
     }
-}
-
-func characterEditDistance(_ a: String, _ b: String) -> Int {
-    if a == b { return 0 }
-    let lhs = Array(a)
-    let rhs = Array(b)
-    if lhs.isEmpty { return rhs.count }
-    if rhs.isEmpty { return lhs.count }
-
-    let (short, long) = lhs.count <= rhs.count ? (lhs, rhs) : (rhs, lhs)
-    let m = short.count
-    var prev = Array(0...m)
-    var curr = Array(repeating: 0, count: m + 1)
-
-    for i in 1...long.count {
-        let longChar = long[i - 1]
-        curr[0] = i
-        for j in 1...m {
-            let cost = (longChar == short[j - 1]) ? 0 : 1
-            let del = prev[j] + 1
-            let ins = curr[j - 1] + 1
-            let sub = prev[j - 1] + cost
-            curr[j] = min(del, min(ins, sub))
-        }
-        swap(&prev, &curr)
-    }
-    return prev[m]
 }
 
 func containsASCIILetter(_ text: String) -> Bool {

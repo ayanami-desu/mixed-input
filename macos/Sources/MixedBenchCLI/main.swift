@@ -3,10 +3,10 @@ import MixedCore
 
 private func printUsage() {
     fputs(
-        "Usage: mixed-bench [--mode <static|streaming|session|formatting|paragraph|interaction>] --lexicon-bin <lexicon.bin> --scheme <xiaohe.json> --dataset <benchmark.jsonl> "
-            + "[--models-dir <models/neural>] [--no-rescorer] [--top-k <int>] [--stream-limit <int>] [--no-fuzzy] [--no-lexicon-fuzzy] [--no-neural-fuzzy] [--strict-assets] "
+        "Usage: mixed-bench [--mode <replay|streaming|interaction>] --lexicon-bin <lexicon.bin> --scheme <xiaohe.json> --dataset <benchmark.jsonl> "
+            + "[--models-dir <models/neural>] [--no-rescorer] [--stream-limit <int>] [--no-fuzzy] [--no-lexicon-fuzzy] [--no-neural-fuzzy] [--strict-assets] "
             + "[--hotwords <hotwords.yaml>] [--workspace-noise <identifiers.txt>] [--noise-mode <filtered|naive>] "
-            + "[--gap-ms <int>] [--stress] [--stress-threads <int>] [--verbose-fp] [--sealed] [--output <predictions.jsonl>] [--summary-json <summary.json>] [--trace-json <trace.json>]\n",
+            + "[--gap-ms <int>] [--stress] [--stress-threads <int>] [--sealed] [--output <predictions.jsonl>] [--summary-json <summary.json>]\n",
         stderr
     )
 }
@@ -23,20 +23,15 @@ func run() throws {
         return args[idx + 1]
     }
 
-    let modeStr = (argValue("--mode") ?? "static").lowercased()
+    let modeStr = (argValue("--mode") ?? "replay").lowercased()
     guard let mode = BenchMode(rawValue: modeStr) else {
-        fputs("Error: --mode must be one of 'static', 'streaming', 'session', 'formatting', 'paragraph', 'interaction'\n", stderr)
+        fputs("Error: --mode must be one of 'replay', 'streaming', 'interaction'\n", stderr)
         exit(2)
     }
 
-    guard let datasetPath = argValue("--dataset") else {
-        printUsage()
-        exit(2)
-    }
-
-    let lexiconBinPath = argValue("--lexicon-bin")
-    let schemePath = argValue("--scheme")
-    if mode != .formatting && (lexiconBinPath == nil || schemePath == nil) {
+    guard let datasetPath = argValue("--dataset"),
+          let lexiconBinPath = argValue("--lexicon-bin"),
+          let schemePath = argValue("--scheme") else {
         printUsage()
         exit(2)
     }
@@ -51,7 +46,6 @@ func run() throws {
         datasetPath: datasetPath,
         modelsDirPath: argValue("--models-dir"),
         disableRescorer: args.contains("--no-rescorer"),
-        topK: argValue("--top-k").flatMap(Int.init) ?? 5,
         streamLimit: argValue("--stream-limit").flatMap(Int.init) ?? 210,
         gapMs: max(0, argValue("--gap-ms").flatMap(Int.init) ?? 0),
         stress: args.contains("--stress"),
@@ -62,26 +56,18 @@ func run() throws {
         enableFuzzyTyping: enableLexiconFuzzy,
         enableNeuralFuzzy: enableNeuralFuzzy,
         strictAssets: args.contains("--strict-assets"),
-        verboseFP: args.contains("--verbose-fp"),
         sealed: args.contains("--sealed"),
         outputPath: argValue("--output"),
-        summaryJSONPath: argValue("--summary-json"),
-        traceJSONPath: argValue("--trace-json")
+        summaryJSONPath: argValue("--summary-json")
     )
 
     switch mode {
-    case .static:
-        try runStaticMode(opts: opts, lexiconBinPath: lexiconBinPath!, schemePath: schemePath!)
     case .streaming:
-        try runStreamingMode(opts: opts, lexiconBinPath: lexiconBinPath!, schemePath: schemePath!)
-    case .session:
-        try runSessionMode(opts: opts, lexiconBinPath: lexiconBinPath!, schemePath: schemePath!)
-    case .formatting:
-        try runFormattingMode(opts: opts)
-    case .paragraph:
-        try runParagraphMode(opts: opts, lexiconBinPath: lexiconBinPath!, schemePath: schemePath!)
+        try runStreamingMode(opts: opts, lexiconBinPath: lexiconBinPath, schemePath: schemePath)
     case .interaction:
-        try runInteractionMode(opts: opts, lexiconBinPath: lexiconBinPath!, schemePath: schemePath!)
+        try runInteractionMode(opts: opts, lexiconBinPath: lexiconBinPath, schemePath: schemePath)
+    case .replay:
+        try runReplayMode(opts: opts, lexiconBinPath: lexiconBinPath, schemePath: schemePath)
     }
 }
 

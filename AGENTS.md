@@ -19,11 +19,12 @@
   - 全量单测：`cd macos && swift test`（部分测试会读取 `~/Library/Application Support/MixedInput/` 下的实时 `lexicon.bin` 与 `models/neural`，缺失时自动 `XCTSkip`）
   - 构建离线/真 XPC 评测工具：`cd macos && swift build -c release --product mixed-bench`
   - 构建引擎热重载校验工具：`cd macos && swift build --product mixed-engine-control`
-- 统一评测套件（需先构建 Release 版 `mixed-bench`；报告默认归档至 `ml/artifacts/eval/`）：
-  - 冒烟快检：`python3 scripts/eval_suite.py --profile quick --strict`
-  - 日常开发/调参：`python3 scripts/eval_suite.py --profile dev --strict --strict-assets --with-4way-fuzzy --with-interaction`
-  - 里程碑全量验收：`python3 scripts/eval_suite.py --profile milestone --strict --strict-assets --with-interaction --fetch-external`
-  - 基线对比：`python3 scripts/eval_suite.py --profile dev --compare ml/artifacts/eval/<baseline>.json`
+- 统一评测套件（需先构建 Release 版 `mixed-bench`；核心实现位于 `ml/src/mixed_ml/eval/`，数据集位于 `ml/data/eval/`，报告默认归档至 `ml/artifacts/eval/runs/`）：
+  - 冒烟与 A/A 确定性快检：`python3 scripts/eval.py --profile test --strict`
+  - 日常开发/调参：`python3 scripts/eval.py --profile dev --strict`（可选 `--with-diagnostics` 附带流式与容错诊断切片，不门控）
+  - 里程碑全量验收：`python3 scripts/eval.py --profile milestone --holdout <path> --strict`（配对回放 + 可选 `--run-perf`、`--rime-results`、`--usage-daily`）
+  - 真实使用日报汇总：`python3 scripts/eval.py --usage-only`
+  - 基线固定与对比：`python3 scripts/eval.py --profile dev --no-compare --strict --pin-baseline` 或 `--compare ml/artifacts/eval/<baseline>.json`
 
 ## 架构设计与边界
 
@@ -41,14 +42,14 @@
 - **二进制词库契约（`MXLEX01`）**：修改 `lexicon.bin` 格式、8 字节对齐布局、`EntryFlags` 位定义或 Q10 `scoreQ` 量化比例（`1024.0`）时，必须同步更新 `ml/src/mixed_ml/lexicon_binary.py` 与 `macos/Sources/MixedCore/Lexicon/MmapLexicon.swift`，并同时运行两端测试。
 - **外置词向量表契约（`MXEMB01`）**：修改 `rescorer_embed.bin`（逐行对称 INT8 + FP16 scale）布局时，必须同步更新 `ml/tools/export_hunyuan_rescorer_coreml.py` 与 `macos/Sources/MixedCore/Decoder/MmapEmbeddingTable.swift` 中的 `MmapEmbeddingTable`。
 - **模型资产清单与原子切换**：`models/neural/manifest.json` 校验 `decoder_vocab.json`、`decoder_lexicon.bin`、`rescorer_embed.bin`、`rescorer_tokenizer.json` 及 `.mlmodelc` 目录递归 SHA-256（见 `macos/Sources/MixedCore/Engine/ModelAssetManifest.swift`）。使用 `scripts/hot_update_engine.sh --models-staging <dir>` 时，`~/Library/Application Support/MixedInput/models/neural` 必须是版本符号链接，脚本会先校验清单并通过 `mixed-engine-control verify-bundle` 预热 ANE 分桶，失败自动回滚。
-- **评测封箱隔离纪律**：日常开发与调参严格限定使用 `--profile quick` 或 `--profile dev`；严禁针对封箱集（`ml/data/benchmark_sealed_ood.jsonl`、Dim 7 动态带噪、Dim 8 连续段落、Dim 9 外部双语）调参或拟合权重，仅在里程碑验收时运行 `--profile milestone`。
+- **评测封箱隔离纪律**：日常开发与调参严格限定使用 `scripts/eval.py --profile test` 或 `--profile dev`（数据集 `ml/data/eval/` 下的 `smoke.jsonl` / `dev.jsonl`）；严禁针对里程碑新鲜封箱集（`--profile milestone` 的 `--holdout`）或历史封箱集（`ml/data/benchmark_sealed_ood.jsonl`）调参或拟合权重，里程碑集仅在发版验收时一次性使用后归档至 `ml/data/eval/archive.jsonl`。
 - **工作区与隐私卫生**：禁止提交任何本地构建与发行产物、模型权重、评测报告、数据库文件以及个人热词和摩擦日志，具体排除规则以 `.gitignore` 为准。
 
 ## 验证与部署流程
 
 - 修改 `ml/src/`、`ml/tools/` 或 `config/` 后：运行 `PYTHONPATH=ml/src python3 -m unittest discover -s ml/tests -v`。
 - 修改 `macos/Sources/MixedCore/` 或 `macos/Tests/` 后：先运行定向 `swift test --filter ...`，合并前运行全量 `cd macos && swift test`。
-- 涉及解码、排序、格式化、上下文或模型权重变更时：先重新编译 Release 版 `mixed-bench`，再执行 `python3 scripts/eval_suite.py --profile quick --strict` 或 `--profile dev --strict --strict-assets` 确认 Hard Red-Line Gate 全绿。
+- 涉及解码、排序、格式化、上下文或模型权重变更时：先重新编译 Release 版 `mixed-bench`，再执行 `python3 scripts/eval.py --profile test --strict` 或 `python3 scripts/eval.py --profile dev --strict` 确认主指标与 Hard Guardrail 全绿。
 - 本地安装与更新路径（默认优先使用本地证书 `"MixedInput Dev"`，可通过 `bash scripts/setup_dev_cert.sh` 创建或通过 `MIXEDINPUT_CODESIGN_IDENTITY` 覆盖，缺失时降级为 ad-hoc `-`）：
   - 仅更新引擎代码（零断联，不重启 `MixedInputApp`）：`bash scripts/hot_update_engine.sh`
   - 仅热重载/原子切换神经模型：`bash scripts/hot_update_engine.sh --models-only` 或 `bash scripts/hot_update_engine.sh --models-staging <dir>`

@@ -215,6 +215,10 @@ public final class SettingsStore: @unchecked Sendable {
         appSupportDirectory.appendingPathComponent("friction_log.jsonl")
     }
 
+    public static var usageDailyLogURL: URL {
+        appSupportDirectory.appendingPathComponent("usage_daily.jsonl")
+    }
+
     /// Optional user-override pure-emoji TSV table (`key\temoji1 emoji2 ...`).
     public static var emojiMapURL: URL {
         appSupportDirectory.appendingPathComponent("emoji_map.tsv")
