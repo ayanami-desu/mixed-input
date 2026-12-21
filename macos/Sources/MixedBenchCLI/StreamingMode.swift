@@ -73,11 +73,6 @@ private struct StreamingSummary: Codable {
     let worst_flickers: [StreamingFlickerEvent]
 }
 
-private func isStreamingPrefixAligned(_ prefixChars: [Character], expectedChars: [Character]) -> Bool {
-    guard !prefixChars.isEmpty, prefixChars.count <= expectedChars.count else { return false }
-    return String(prefixChars).lowercased() == String(expectedChars.prefix(prefixChars.count)).lowercased()
-}
-
 func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: String) throws {
     let config = try BenchEngineConfig.load(from: opts, schemePath: schemePath)
     let mmapLexicon = config.loadMmapLexicon(from: lexiconBinPath)
@@ -137,8 +132,8 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
 
         totalCases += 1
         let chars = Array(testCase.raw_code)
-        let expectedChars = Array(testCase.expected.filter { !$0.isWhitespace })
-        var prevTopText = ""
+        let expectedNormChars = StreamingMetrics.normalizeForStreamingComparison(testCase.expected)
+        var prevTop1: Candidate? = nil
         var casePreeditHits = 0
         var caseStabHits = 0
         var caseStabTotal = 0
@@ -186,52 +181,22 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
                 casePreeditHits += 1
             }
 
-            // Candidate zone monotonicity (ignoring raw ASCII fallback at end):
-            // (a) Full-span candidates must stay contiguous at the front and never reappear after a partial prefix.
-            // (b) Short codes (<= 4 keys) preserve strictly non-increasing consumedCodeLength throughout.
-            let checkCands: [Candidate]
-            if cands.count > 1, let last = cands.last, last.text == prefix && last.score <= -900.0 {
-                checkCands = Array(cands.dropLast())
-            } else {
-                checkCands = cands
-            }
-            var isMonotonic = true
-            if checkCands.count >= 2 {
-                var seenPartial = false
-                for cand in checkCands {
-                    if cand.consumedCodeLength < prefix.count {
-                        seenPartial = true
-                    } else if seenPartial {
-                        isMonotonic = false
-                        break
-                    }
-                }
-                if isMonotonic && prefix.count <= 4 {
-                    for idx in 1..<checkCands.count {
-                        if checkCands[idx].consumedCodeLength > checkCands[idx - 1].consumedCodeLength {
-                            isMonotonic = false
-                            break
-                        }
-                    }
-                }
-            }
-            if isMonotonic {
+            if StreamingMetrics.isCandidateListMonotonic(cands, rawCode: prefix) {
                 monotonicHits += 1
                 caseMonoHits += 1
             }
 
             if k >= 3 {
-                let stableLen = max(1, (k - 1) / 2)
-                let prevChars = Array(prevTopText.filter { !$0.isWhitespace })
-                let currChars = Array(currTopText.filter { !$0.isWhitespace })
-                let reqLen = min(stableLen, prevChars.count)
-                let isStable = reqLen > 0
-                    && currChars.count >= reqLen
-                    && prevChars.prefix(reqLen) == currChars.prefix(reqLen)
+                let eval = StreamingMetrics.evaluateTransition(
+                    prevTop1: prevTop1,
+                    currTop1: top1,
+                    expectedNormChars: expectedNormChars,
+                    keystrokeIndex: k
+                )
 
                 stabilityTotal += 1
                 caseStabTotal += 1
-                if isStable {
+                if eval.isStable {
                     stabilityHits += 1
                     caseStabHits += 1
                 } else {
@@ -242,63 +207,48 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
                             category: category,
                             k: k,
                             prefix: prefix,
-                            prev_top1: prevTopText,
+                            prev_top1: prevTop1?.text ?? "",
                             curr_top1: currTopText,
-                            stable_len: stableLen,
+                            stable_len: eval.stableLen,
                             case_flickers: 0,
                             case_transitions: 0
                         )
                     }
                 }
 
-                if k % 2 == 1 {
+                if eval.isEvenToOddBoundary {
                     evenToOddTotal += 1
                     caseEvenOddTotal += 1
-                    if isStable {
+                    if eval.isStable {
                         evenToOddHits += 1
                         caseEvenOddHits += 1
                     }
                 }
 
-                let prevAligned = isStreamingPrefixAligned(prevChars, expectedChars: expectedChars)
-                let currAligned = isStreamingPrefixAligned(currChars, expectedChars: expectedChars)
-                let commonCount = min(prevChars.count, currChars.count)
-                var firstDiffPos = commonCount
-                for idx in 0..<commonCount {
-                    if prevChars[idx] != currChars[idx] {
-                        firstDiffPos = idx
-                        break
-                    }
-                }
-                let existingPrefixChanged = (firstDiffPos < prevChars.count)
-
-                if prevAligned && currAligned {
+                switch eval.transitionClass {
+                case .correctToCorrect:
                     correctToCorrect += 1
                     caseC2C += 1
-                } else if !prevAligned && currAligned {
+                case .errorToCorrect:
                     errorToCorrect += 1
                     caseE2C += 1
-                } else if prevAligned && !currAligned {
+                case .correctToError:
                     correctToError += 1
                     caseC2E += 1
-                    let prefixLen = max(1, prevChars.count)
-                    let weight = 1.0 + Double(max(0, prefixLen - firstDiffPos)) / Double(prefixLen)
-                    distanceWeightedFlickerSum += weight
-                    caseDistWeightedFlickerSum += weight
-                } else if existingPrefixChanged {
+                    distanceWeightedFlickerSum += eval.distanceWeight
+                    caseDistWeightedFlickerSum += eval.distanceWeight
+                case .errorToOtherError:
                     errorToOtherError += 1
                     caseE2OE += 1
-                    let prefixLen = max(1, prevChars.count)
-                    let weight = 1.0 + Double(max(0, prefixLen - firstDiffPos)) / Double(prefixLen)
-                    distanceWeightedFlickerSum += weight
-                    caseDistWeightedFlickerSum += weight
-                } else {
+                    distanceWeightedFlickerSum += eval.distanceWeight
+                    caseDistWeightedFlickerSum += eval.distanceWeight
+                case .errorToSameError:
                     errorToSameError += 1
                     caseE2SE += 1
                 }
             }
 
-            prevTopText = currTopText
+            prevTop1 = top1
         }
 
         if let firstEv = firstFlickerInCase, caseFlickerCount > 0 {

@@ -72,8 +72,32 @@ public final class LexiconFallbackDecoder: @unchecked Sendable {
         return activeLattice.decode(rawCode: rawCode, context: context, topK: topK)
     }
 
+    /// Minimum `rawCode` length that activates the Apple-style 3-zone spine layout (5–8 keys & >=9 keys).
+    public static let spineLayoutMinCodeLength: Int = 5
+    /// Minimum `rawCode` length that activates the long-sentence layout (strictly 1 full-span candidate).
+    public static let longSentenceMinCodeLength: Int = 9
+    /// Maximum full-span candidates retained in Zone 1 for 5–8-key words/short phrases.
+    public static let maxFullSpanCandidatesMedium: Int = 3
+    /// Maximum full-span candidates retained in Zone 1 for >=9-key long sentences.
+    public static let maxFullSpanCandidatesLong: Int = 1
     /// Maximum number of leading atomic chunks (1 CJK char or 1 English token) surfaced in the Top-1 spine.
     public static let maxSpineChunks: Int = 4
+
+    /// Returns the Zone 1 full-span candidate cap for 3-zone spine layouts (`>= 5` keys), or `nil` for short codes (`<= 4` keys).
+    public static func maxFullSpanCandidates(forCodeLength codeLength: Int) -> Int? {
+        guard codeLength >= spineLayoutMinCodeLength else { return nil }
+        return codeLength >= longSentenceMinCodeLength ? maxFullSpanCandidatesLong : maxFullSpanCandidatesMedium
+    }
+
+    public struct SpinePrefixExpectation: Sendable, Equatable {
+        public let text: String
+        public let consumedCodeLength: Int
+
+        public init(text: String, consumedCodeLength: Int) {
+            self.text = text
+            self.consumedCodeLength = consumedCodeLength
+        }
+    }
 
     private struct AlignedSpineChunk {
         let text: String
@@ -126,6 +150,37 @@ public final class LexiconFallbackDecoder: @unchecked Sendable {
             }
         }
         return chunks.count >= 2 ? chunks : nil
+    }
+
+    /// Compute the expected Zone 2 Top-1 spine prefixes (text + `consumedCodeLength`) in strictly
+    /// decreasing `consumedCodeLength` order. Returns an empty array when `top1` cannot be safely
+    /// split into at least 2 aligned atomic chunks.
+    public static func expectedTop1SpinePrefixes(
+        from top1: Candidate,
+        rawCode: String,
+        formatter: MixedTextFormatter = MixedTextFormatter()
+    ) -> [SpinePrefixExpectation] {
+        guard let chunks = extractAlignedTop1Chunks(from: top1, rawCode: rawCode) else {
+            return []
+        }
+        let spineCount = min(maxSpineChunks, chunks.count - 1)
+        guard spineCount >= 1 else { return [] }
+
+        var ascending: [SpinePrefixExpectation] = []
+        ascending.reserveCapacity(spineCount)
+        var rawJoinedText = ""
+        var consumed = 0
+        for k in 0..<spineCount {
+            let chunk = chunks[k]
+            rawJoinedText += chunk.text
+            consumed += chunk.rawSlice.count
+            guard consumed > 0, consumed < rawCode.count else { continue }
+            ascending.append(SpinePrefixExpectation(
+                text: formatter.applyPanguSpacing(rawJoinedText),
+                consumedCodeLength: consumed
+            ))
+        }
+        return ascending.reversed()
     }
 
     /// Synthesize strictly decreasing Top-1 spine prefixes (up to `maxSpineChunks` atomic chunks)
@@ -202,8 +257,8 @@ public final class LexiconFallbackDecoder: @unchecked Sendable {
         let memSnap = userMemory.snapshot()
         let lower = rawCode.lowercased()
         let lowerBytes = Array(lower.utf8)
-        let usesSpineLayout = rawCode.count >= 5
-        let isLongSentence = rawCode.count >= 9
+        let usesSpineLayout = rawCode.count >= Self.spineLayoutMinCodeLength
+        let isLongSentence = rawCode.count >= Self.longSentenceMinCodeLength
 
         let activeLattice = latticeLock.withLock { latticeDecoder }
         var out: [Candidate] = []
@@ -229,10 +284,10 @@ public final class LexiconFallbackDecoder: @unchecked Sendable {
             out = Array(fullSpanCandidates.prefix(min(fullSpanCandidates.count, 6)))
         } else if !isLongSentence {
             // 5-8 keys (3-4 char words): keep up to 3 full-span word alternatives before spine/prefix fallback.
-            out = Array(fullSpanCandidates.prefix(min(fullSpanCandidates.count, 3)))
-        } else if let top1 = fullSpanCandidates.first {
+            out = Array(fullSpanCandidates.prefix(min(fullSpanCandidates.count, Self.maxFullSpanCandidatesMedium)))
+        } else {
             // >=9 keys (5+ char sentences): strictly Top-1 full sentence, pure Apple style.
-            out = [top1]
+            out = Array(fullSpanCandidates.prefix(min(fullSpanCandidates.count, Self.maxFullSpanCandidatesLong)))
         }
         var seen = Set(out.map(\.text))
 
