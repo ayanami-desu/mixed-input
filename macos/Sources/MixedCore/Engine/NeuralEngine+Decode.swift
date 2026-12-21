@@ -28,10 +28,11 @@ extension NeuralEngine {
         includePrefixes: Bool = false
     ) -> (candidates: [Candidate], timings: DecodeStageTimings, trace: DecodeTrace) {
         var timings = DecodeStageTimings()
+        let baseBudget = rescorer?.batchSize ?? 8
         var trace = DecodeTrace(
             rawCode: rawCode,
             precedingContext: context.precedingText,
-            rescorerBudget: rescorer?.batchSize ?? 8
+            rescorerBudget: rawCode.count >= 16 ? min(baseBudget, 6) : baseBudget
         )
         let cands = decodeCore(
             rawCode: rawCode,
@@ -173,6 +174,7 @@ extension NeuralEngine {
         }
 
         if let trace {
+            // Post-CandidatePoolBuilder snapshot (merged beam + fallback after first canonical casing pass).
             trace.pointee.record(stage: "sanitized", candidates: proposals.map {
                 StageCandidateSnapshot(text: $0.text, score: $0.s1 ?? -99.0, source: $0.origin.contains(.beam) ? "neuralDecoder" : "lexicon", nEdits: $0.edits, consumedCodeLength: $0.consumed)
             })
@@ -196,7 +198,8 @@ extension NeuralEngine {
 
         let selectedSet = Set(selection.selectedIndices)
         if let trace {
-            trace.pointee.rescorerBudget = rescorerBudget
+            trace.pointee.rescorerBudget = selection.effectiveBudget
+            trace.pointee.skippedEarlyExit = selection.shouldSkipRescorer
             var orderedPool: [StageCandidateSnapshot] = []
             orderedPool.reserveCapacity(proposals.count)
             for idx in selection.selectedIndices {
@@ -231,6 +234,9 @@ extension NeuralEngine {
             }
         }
         if let timings { timings.pointee.rescorerNs = DispatchTime.now().uptimeNanoseconds &- tRes0 }
+        if let trace {
+            trace.pointee.rescorerRan = rescorerRan
+        }
 
         // 4. Zero-fit log-probability ranking + R1/R2/R3 hard rules.
         let tPost0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
@@ -265,6 +271,7 @@ extension NeuralEngine {
             let finalSnaps = result.prefix(20).map {
                 StageCandidateSnapshot(text: $0.text, score: $0.score, source: "\($0.source)", consumedCodeLength: $0.consumedCodeLength)
             }
+            // Compatibility snapshot aligned with `result` (canonical casing already resolved in CandidatePoolBuilder).
             trace.pointee.record(stage: "casingResolved", candidates: finalSnaps)
         }
 

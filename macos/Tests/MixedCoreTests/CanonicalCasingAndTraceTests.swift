@@ -540,4 +540,222 @@ final class CanonicalCasingAndTraceTests: XCTestCase {
         )
         XCTAssertEqual(apiShiftCtx.resolve(text: "api"), "API")
     }
+
+    func testRescorerBatchSelectorExposesEffectiveBudgetForShortAndLongClauses() {
+        let memSnap = UserMemory().snapshot()
+        let shortCode = "ysvllmbuuu" // 10 chars < 16
+        let longCode = "ysvllmbuuutiddtensorrt" // 22 chars >= 16
+
+        let makeProposals: (String) -> [PooledCandidate] = { code in
+            let beams = (0..<10).map { i in
+                makeFsaCandidate(
+                    text: "候选\(i)",
+                    score: -Double(i) * 0.5,
+                    lexScore: 0.0,
+                    hasEn: false,
+                    consumed: code.count
+                )
+            }
+            return CandidatePoolBuilder.collect(
+                rawBeamCands: beams,
+                fallbackFullSpan: [],
+                rawCode: code,
+                rawLower: code.lowercased(),
+                context: TypingContext(),
+                memSnap: memSnap,
+                formatter: MixedTextFormatter(),
+                resolveCasing: { text, _ in text },
+                isMalformedEn: { _ in false },
+                hasUnknownEn: { _ in false },
+                alignWithLattice: { _ in nil }
+            )
+        }
+
+        let shortProposals = makeProposals(shortCode)
+        let shortSelection = RescorerBatchSelector.select(
+            proposals: shortProposals,
+            budget: 8,
+            rawCode: shortCode,
+            rawLower: shortCode,
+            context: TypingContext(),
+            memSnap: memSnap,
+            fallbackTopIsFuzzy: false,
+            allowRescorer: true
+        )
+        XCTAssertEqual(shortSelection.effectiveBudget, 8)
+        XCTAssertEqual(shortSelection.selectedIndices.count, 8)
+
+        let longProposals = makeProposals(longCode)
+        let longSelection = RescorerBatchSelector.select(
+            proposals: longProposals,
+            budget: 8,
+            rawCode: longCode,
+            rawLower: longCode,
+            context: TypingContext(),
+            memSnap: memSnap,
+            fallbackTopIsFuzzy: false,
+            allowRescorer: true
+        )
+        XCTAssertEqual(longSelection.effectiveBudget, 6)
+        XCTAssertEqual(longSelection.selectedIndices.count, 6)
+
+        let emptySelection = RescorerBatchSelector.select(
+            proposals: [],
+            budget: 8,
+            rawCode: longCode,
+            rawLower: longCode,
+            context: TypingContext(),
+            memSnap: memSnap,
+            fallbackTopIsFuzzy: false,
+            allowRescorer: true
+        )
+        XCTAssertEqual(emptySelection.effectiveBudget, 0)
+        XCTAssertTrue(emptySelection.selectedIndices.isEmpty)
+    }
+
+    func testDecodeTraceLongClauseTailBudgetExclusionAndDroppedAtMergeBudget() {
+        let target = "目标长句候选"
+        var trace = DecodeTrace(
+            rawCode: "ysvllmbuuutiddtensorrt",
+            precedingContext: "",
+            rescorerBudget: 6,
+            rescorerRan: true,
+            skippedEarlyExit: false
+        )
+        let sanitized = (0..<6).map { i in
+            StageCandidateSnapshot(text: "选中\(i)", score: -Double(i), source: "neuralDecoder")
+        } + [
+            StageCandidateSnapshot(text: target, score: -6.5, source: "neuralDecoder"),
+            StageCandidateSnapshot(text: "尾部7", score: -7.0, source: "neuralDecoder"),
+        ]
+        let mergedPool = (0..<6).map { i in
+            StageCandidateSnapshot(text: "选中\(i)", score: -Double(i), source: "selected")
+        } + [
+            StageCandidateSnapshot(text: target, score: -6.5, source: "tail"),
+            StageCandidateSnapshot(text: "尾部7", score: -7.0, source: "tail"),
+        ]
+        trace.record(stage: "sanitized", candidates: sanitized)
+        trace.record(stage: "mergedPool", candidates: mergedPool)
+        trace.record(stage: "final", candidates: [
+            StageCandidateSnapshot(text: "选中0", score: -0.1, source: "neuralRescorer")
+        ])
+
+        let analysis = trace.analyze(expected: target)
+        XCTAssertFalse(analysis.inRescorerBudgetExact)
+        XCTAssertFalse(analysis.inRescorerBudgetCI)
+        XCTAssertEqual(analysis.outcome, "dropped_at_merge_budget")
+
+        // Even if a trace carries a larger nominal rescorerBudget (e.g. legacy 8) or fewer selected candidates,
+        // a candidate tagged `source == "tail"` must never be counted as inside rescorer budget.
+        var tailWithinNominalBudget = DecodeTrace(
+            rawCode: "ysvllmbuuutiddtensorrt",
+            precedingContext: "",
+            rescorerBudget: 8,
+            rescorerRan: true,
+            skippedEarlyExit: false
+        )
+        tailWithinNominalBudget.record(stage: "sanitized", candidates: sanitized)
+        tailWithinNominalBudget.record(stage: "mergedPool", candidates: mergedPool)
+        tailWithinNominalBudget.record(stage: "final", candidates: [
+            StageCandidateSnapshot(text: "选中0", score: -0.1, source: "neuralRescorer")
+        ])
+        let legacyBudgetAnalysis = tailWithinNominalBudget.analyze(expected: target)
+        XCTAssertFalse(legacyBudgetAnalysis.inRescorerBudgetExact)
+        XCTAssertFalse(legacyBudgetAnalysis.inRescorerBudgetCI)
+        XCTAssertEqual(legacyBudgetAnalysis.outcome, "dropped_at_merge_budget")
+    }
+
+    func testDecodeTraceDistinguishesEarlyExitRescorerNotRunAndDemotedAfterRescorer() throws {
+        let target = "目标候选"
+        let makeBaseTrace: (Bool, Bool, Bool) -> DecodeTrace = { rescorerRan, skippedEarlyExit, recordRescored in
+            var tr = DecodeTrace(
+                rawCode: "mubnhzxr",
+                precedingContext: "",
+                rescorerBudget: 8,
+                rescorerRan: rescorerRan,
+                skippedEarlyExit: skippedEarlyExit
+            )
+            tr.record(stage: "sanitized", candidates: [
+                StageCandidateSnapshot(text: "冠军候选", score: 0.0, source: "neuralDecoder"),
+                StageCandidateSnapshot(text: target, score: -4.0, source: "neuralDecoder"),
+            ])
+            tr.record(stage: "mergedPool", candidates: [
+                StageCandidateSnapshot(text: "冠军候选", score: 0.0, source: "selected"),
+                StageCandidateSnapshot(text: target, score: -4.0, source: "selected"),
+            ])
+            if recordRescored {
+                tr.record(stage: "rescored", candidates: [
+                    StageCandidateSnapshot(text: "冠军候选", score: 0.0, source: "neuralRescorer", rescorerScore: -1.0),
+                    StageCandidateSnapshot(text: target, score: -4.0, source: "neuralRescorer", rescorerScore: -5.0),
+                ])
+            }
+            tr.record(stage: "final", candidates: [
+                StageCandidateSnapshot(text: "冠军候选", score: 0.0, source: "neuralDecoder")
+            ])
+            return tr
+        }
+
+        // 1. Early-Exit skipped Stage-2 rescorer while target was inside budget and absent from final.
+        let earlyExitAnalysis = makeBaseTrace(false, true, false).analyze(expected: target)
+        XCTAssertTrue(earlyExitAnalysis.inRescorerBudgetExact)
+        XCTAssertTrue(earlyExitAnalysis.inRescorerBudgetCI)
+        XCTAssertEqual(earlyExitAnalysis.outcome, "early_exit_missed")
+
+        // 2. Stage-2 rescorer did not run and was not skipped by Early-Exit.
+        let notRunAnalysis = makeBaseTrace(false, false, false).analyze(expected: target)
+        XCTAssertTrue(notRunAnalysis.inRescorerBudgetCI)
+        XCTAssertEqual(notRunAnalysis.outcome, "rescorer_not_run")
+
+        // 3. Stage-2 rescorer actually ran and target was demoted out of final.
+        let demotedAnalysis = makeBaseTrace(true, false, true).analyze(expected: target)
+        XCTAssertTrue(demotedAnalysis.inRescorerBudgetCI)
+        XCTAssertEqual(demotedAnalysis.outcome, "demoted_after_rescorer")
+
+        // 4. Backward-compatible decoding of legacy DecodeTrace JSON missing `rescorerRan` and `skippedEarlyExit`.
+        let legacyJSON = """
+        {
+          "rawCode": "mubnhzxr",
+          "precedingContext": "",
+          "rescorerBudget": 8,
+          "stages": [
+            {
+              "stage": "sanitized",
+              "totalCount": 2,
+              "candidates": [
+                {"text": "冠军候选", "score": 0.0, "source": "neuralDecoder", "nEdits": 0},
+                {"text": "目标候选", "score": -4.0, "source": "neuralDecoder", "nEdits": 0}
+              ]
+            },
+            {
+              "stage": "mergedPool",
+              "totalCount": 2,
+              "candidates": [
+                {"text": "冠军候选", "score": 0.0, "source": "selected", "nEdits": 0},
+                {"text": "目标候选", "score": -4.0, "source": "selected", "nEdits": 0}
+              ]
+            },
+            {
+              "stage": "rescored",
+              "totalCount": 2,
+              "candidates": [
+                {"text": "冠军候选", "score": 0.0, "source": "neuralRescorer", "nEdits": 0, "rescorerScore": -1.0},
+                {"text": "目标候选", "score": -4.0, "source": "neuralRescorer", "nEdits": 0, "rescorerScore": -5.0}
+              ]
+            },
+            {
+              "stage": "final",
+              "totalCount": 1,
+              "candidates": [
+                {"text": "冠军候选", "score": 0.0, "source": "neuralRescorer", "nEdits": 0}
+              ]
+            }
+          ]
+        }
+        """
+        let decodedLegacy = try JSONDecoder().decode(DecodeTrace.self, from: Data(legacyJSON.utf8))
+        XCTAssertFalse(decodedLegacy.rescorerRan)
+        XCTAssertFalse(decodedLegacy.skippedEarlyExit)
+        // Legacy trace with a recorded `rescored` stage continues to classify as `demoted_after_rescorer`.
+        XCTAssertEqual(decodedLegacy.analyze(expected: target).outcome, "demoted_after_rescorer")
+    }
 }
