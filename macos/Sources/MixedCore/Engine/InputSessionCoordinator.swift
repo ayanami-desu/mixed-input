@@ -351,7 +351,13 @@ public final class InputSessionHost: @unchecked Sendable {
         var pendingPartialSkippedFeedback: [String: [String]] = [:]
         var prefixDecodeCache: [PrefixDecodeCacheKey: [Candidate]] = [:]
         var lastLearnedCommit: LearnedCommitState?
-        var lastCommittedForTelemetry: (timestamp: TimeInterval, context: TypingContext, backspaceRecorded: Bool)?
+        var lastCommittedForTelemetry: (
+            timestamp: TimeInterval,
+            context: TypingContext,
+            committedChars: Int,
+            deletedChars: Int,
+            backspaceRecorded: Bool
+        )?
         var recentUndoneCommit: (rawCode: String, text: String, timestamp: TimeInterval)?
         var lastCommitTop5: [String] = []
         var lastCommitChosenRank: Int = 0

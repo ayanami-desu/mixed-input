@@ -37,6 +37,27 @@ targets:
     dependencies:
       - target: MixedCore
         embed: false
+    postBuildScripts:
+      - name: Inject Git Commit Into Info.plist
+        basedOnDependencyAnalysis: false
+        script: |
+          PLIST="${BUILT_PRODUCTS_DIR}/${INFOPLIST_PATH}"
+          if [ -f "${PLIST}" ]; then
+            COMMIT=""
+            if command -v git >/dev/null 2>&1 && git -C "${SRCROOT}/.." rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+              COMMIT="$(git -C "${SRCROOT}/.." rev-parse --short=7 HEAD 2>/dev/null || true)"
+              if [ -n "${COMMIT}" ]; then
+                if ! git -C "${SRCROOT}/.." diff --quiet --ignore-submodules -- 2>/dev/null || ! git -C "${SRCROOT}/.." diff --cached --quiet --ignore-submodules -- 2>/dev/null; then
+                  COMMIT="${COMMIT}-dirty"
+                fi
+              fi
+            fi
+            if [ -z "${COMMIT}" ]; then
+              COMMIT="$(date -u +%Y%m%d%H%M)"
+            fi
+            /usr/libexec/PlistBuddy -c "Set :MixedInputGitCommit ${COMMIT}" "${PLIST}" 2>/dev/null \
+              || /usr/libexec/PlistBuddy -c "Add :MixedInputGitCommit string ${COMMIT}" "${PLIST}"
+          fi
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.mixedinput.inputmethod.MixedInputEngine

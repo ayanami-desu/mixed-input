@@ -32,7 +32,12 @@ COUNTER_FIELDS: tuple[str, ...] = (
     "rank_2_to_7_commits",
     "rank_paged_commits",
     "prefix_commits",
+    "prefix_rank_1_commits",
+    "prefix_rank_2_to_7_commits",
+    "prefix_rank_paged_commits",
     "post_commit_backspace_5s",
+    "post_commit_deleted_chars_5s",
+    "post_commit_deleted_commits_5s",
     "page_flips",
     "forgets",
 )
@@ -222,44 +227,69 @@ def load_friction_summary(path: Path) -> dict[str, Any]:
     }
 
 
-def _compute_metrics(counters: Mapping[str, int]) -> dict[str, Any]:
+def _compute_metrics(
+    counters: Mapping[str, int],
+    *,
+    backspace_actions_override: int | None = None,
+) -> dict[str, Any]:
     commits = int(counters.get("commits", 0))
     committed_chars = int(counters.get("committed_chars", 0))
     r1 = int(counters.get("rank_1_commits", 0))
     r2_7 = int(counters.get("rank_2_to_7_commits", 0))
     r_paged = int(counters.get("rank_paged_commits", 0))
     prefix = int(counters.get("prefix_commits", 0))
+    prefix_r1 = int(counters.get("prefix_rank_1_commits", 0))
+    prefix_r2_7 = int(counters.get("prefix_rank_2_to_7_commits", 0))
+    prefix_r_paged = int(counters.get("prefix_rank_paged_commits", 0))
     backspace_5s = int(counters.get("post_commit_backspace_5s", 0))
+    deleted_chars_5s = int(counters.get("post_commit_deleted_chars_5s", 0))
+    deleted_commits_5s = int(counters.get("post_commit_deleted_commits_5s", 0))
     page_flips = int(counters.get("page_flips", 0))
     forgets = int(counters.get("forgets", 0))
 
-    non_top1_num = r2_7 + r_paged
-    if commits > 0:
-        non_top1_rate: float | None = round(non_top1_num / commits, 6)
-        non_top1_bounds = wilson_ci(non_top1_num, commits)
+    prefix_ranked = prefix_r1 + prefix_r2_7 + prefix_r_paged
+    prefix_non_top1 = prefix_r2_7 + prefix_r_paged
+    non_top1_num = r2_7 + r_paged + prefix_non_top1
+    non_top1_denom = commits + prefix_ranked
+
+    if non_top1_denom > 0:
+        non_top1_rate: float | None = round(non_top1_num / non_top1_denom, 6)
+        non_top1_bounds = wilson_ci(non_top1_num, non_top1_denom)
         non_top1_ci: dict[str, float] | None = (
             {"low": round(non_top1_bounds[0], 6), "high": round(non_top1_bounds[1], 6)}
             if non_top1_bounds is not None
             else None
         )
-        post_edit_rate: float | None = round(backspace_5s / commits, 6)
-        post_edit_bounds = wilson_ci(backspace_5s, commits)
+    else:
+        non_top1_rate = None
+        non_top1_ci = None
+
+    effective_chars = max(0, committed_chars - deleted_chars_5s)
+    effective_commits = max(0, commits - deleted_commits_5s)
+    post_edit_denom = max(backspace_5s, effective_commits)
+
+    if commits > 0 and post_edit_denom > 0:
+        post_edit_rate: float | None = round(backspace_5s / post_edit_denom, 6)
+        post_edit_bounds = wilson_ci(backspace_5s, post_edit_denom)
         post_edit_ci: dict[str, float] | None = (
             {"low": round(post_edit_bounds[0], 6), "high": round(post_edit_bounds[1], 6)}
             if post_edit_bounds is not None
             else None
         )
-        paged_rate: float | None = round(r_paged / commits, 6)
     else:
-        non_top1_rate = None
-        non_top1_ci = None
         post_edit_rate = None
         post_edit_ci = None
-        paged_rate = None
 
-    extra_actions_approx = r2_7 + r_paged + page_flips + prefix + backspace_5s
+    paged_rate: float | None = round(r_paged / commits, 6) if commits > 0 else None
+
+    backspace_actions = (
+        backspace_actions_override
+        if backspace_actions_override is not None
+        else max(deleted_chars_5s, backspace_5s)
+    )
+    extra_actions_approx = r2_7 + r_paged + prefix_non_top1 + page_flips + prefix + backspace_actions
     real_ea_approx: float | None = (
-        round(100.0 * extra_actions_approx / committed_chars, 4) if committed_chars > 0 else None
+        round(100.0 * extra_actions_approx / effective_chars, 4) if effective_chars > 0 else None
     )
 
     return {
@@ -269,7 +299,12 @@ def _compute_metrics(counters: Mapping[str, int]) -> dict[str, Any]:
         "rank_2_to_7_commits": r2_7,
         "rank_paged_commits": r_paged,
         "prefix_commits": prefix,
+        "prefix_rank_1_commits": prefix_r1,
+        "prefix_rank_2_to_7_commits": prefix_r2_7,
+        "prefix_rank_paged_commits": prefix_r_paged,
         "post_commit_backspace_5s": backspace_5s,
+        "post_commit_deleted_chars_5s": deleted_chars_5s,
+        "post_commit_deleted_commits_5s": deleted_commits_5s,
         "page_flips": page_flips,
         "forgets": forgets,
         "non_top1_rate": non_top1_rate,
@@ -306,6 +341,9 @@ def summarize_usage(
     overall_acc = _zero_counters()
     group_acc: dict[tuple[str, str], dict[str, int]] = defaultdict(_zero_counters)
     group_app_acc: dict[tuple[str, str], dict[str, dict[str, int]]] = defaultdict(lambda: defaultdict(_zero_counters))
+    overall_bs_actions = 0
+    group_bs_actions: dict[tuple[str, str], int] = defaultdict(int)
+    group_app_bs_actions: dict[tuple[str, str], dict[str, int]] = defaultdict(lambda: defaultdict(int))
     group_dates: dict[tuple[str, str], list[str]] = defaultdict(list)
     all_dates: list[str] = []
 
@@ -323,6 +361,13 @@ def summarize_usage(
             overall_acc[field] += val
             group_acc[gkey][field] += val
             group_app_acc[gkey][app_prior][field] += val
+        row_bs_actions = max(
+            int(row.get("post_commit_deleted_chars_5s", 0)),
+            int(row.get("post_commit_backspace_5s", 0)),
+        )
+        overall_bs_actions += row_bs_actions
+        group_bs_actions[gkey] += row_bs_actions
+        group_app_bs_actions[gkey][app_prior] += row_bs_actions
 
     groups: list[dict[str, Any]] = []
     for gkey in sorted(
@@ -330,9 +375,12 @@ def summarize_usage(
         key=lambda k: (min(group_dates[k]) if group_dates[k] else "", k[0], k[1]),
     ):
         dates = group_dates[gkey]
-        metrics = _compute_metrics(group_acc[gkey])
+        metrics = _compute_metrics(group_acc[gkey], backspace_actions_override=group_bs_actions[gkey])
         by_app = {
-            app: _compute_metrics(group_app_acc[gkey][app])
+            app: _compute_metrics(
+                group_app_acc[gkey][app],
+                backspace_actions_override=group_app_bs_actions[gkey][app],
+            )
             for app in sorted(group_app_acc[gkey])
         }
         groups.append({
@@ -352,7 +400,7 @@ def summarize_usage(
         "date_max": max(all_dates) if all_dates else None,
         "total_rows": len(filtered),
         "skipped_lines": skipped_lines,
-        "overall": _compute_metrics(overall_acc),
+        "overall": _compute_metrics(overall_acc, backspace_actions_override=overall_bs_actions),
         "groups": groups,
         "friction": friction_summary,
     }
