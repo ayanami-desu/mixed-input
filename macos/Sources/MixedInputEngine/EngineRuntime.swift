@@ -180,9 +180,9 @@ final class EngineRuntime: @unchecked Sendable {
         return !disabled && FileManager.default.fileExists(atPath: neuralDir.appendingPathComponent("decoder.mlmodelc").path)
     }
 
-    private func makeFallbackEngineLocked() -> LexiconEngine? {
+    private func makeFallbackEngineLocked(settings snapOverride: AppSettingsSnapshot? = nil) -> LexiconEngine? {
         guard let scheme, let lexicon, let userMemory else { return nil }
-        let snap = stateLock.withLock { settings }
+        let snap = snapOverride ?? stateLock.withLock { settings }
         let formatter = MixedTextFormatter(settings: snap.formattingSettings)
         return LexiconEngine(
             scheme: scheme,
@@ -195,8 +195,8 @@ final class EngineRuntime: @unchecked Sendable {
     }
 
     private func upgradeToNeuralProgressiveLocked(bootStartNs: UInt64) {
-        guard let userMemory, let fallbackEngine = makeFallbackEngineLocked() else { return }
         let snap = stateLock.withLock { settings }
+        guard let userMemory, let fallbackEngine = makeFallbackEngineLocked(settings: snap) else { return }
         let neuralDir = SettingsStore.neuralModelsDirectoryURL
         guard Self.isNeuralAvailable(at: neuralDir) else {
             let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds &- bootStartNs) / 1_000_000.0
@@ -304,9 +304,44 @@ final class EngineRuntime: @unchecked Sendable {
         }
     }
 
-    private func rebuildEngineLocked() {
-        guard let userMemory, let fallbackEngine = makeFallbackEngineLocked() else { return }
+    private func rebindEngineForSettingsLocked() {
         let snap = stateLock.withLock { settings }
+        guard let userMemory else { return }
+        let currentEngine = stateLock.withLock { activeEngine }
+
+        let outcome = EngineSettingsRebinder.rebind(
+            settings: snap,
+            currentEngine: currentEngine,
+            as: NeuralEngine.self,
+            makeFallback: { settings in
+                makeFallbackEngineLocked(settings: settings)
+            },
+            rebindNeural: { existingNeural, newFallback, settings in
+                existingNeural.rebinding(
+                    fallback: newFallback,
+                    userMemory: userMemory,
+                    enableSubEditBeam: settings.enableFuzzyTyping
+                )
+            },
+            commitEngine: { engine in
+                stateLock.withLock {
+                    activeEngine = engine
+                }
+            },
+            invalidateCache: {
+                sessionHost.invalidateCache()
+            },
+            fullRebuild: {
+                logger.warning("NeuralEngine.rebinding returned existing instance; falling back to full rebuild")
+                rebuildEngineLocked()
+            }
+        )
+        logger.debug("Applied settings engine transition (outcome=\(outcome.rawValue, privacy: .public))")
+    }
+
+    private func rebuildEngineLocked() {
+        let snap = stateLock.withLock { settings }
+        guard let userMemory, let fallbackEngine = makeFallbackEngineLocked(settings: snap) else { return }
         let neuralDir = SettingsStore.neuralModelsDirectoryURL
 
         let builtEngine: any InputEngine
@@ -487,21 +522,18 @@ final class EngineRuntime: @unchecked Sendable {
     }
 
     func updateSettings(_ newSettings: AppSettingsSnapshot) {
-        let (changed, needsEngineRebuild): (Bool, Bool) = stateLock.withLock {
+        let (changed, needsEngineRebind): (Bool, Bool) = stateLock.withLock {
             let old = settings
             let diff = (old != newSettings)
-            let rebuild = old.enablePanguSpacing != newSettings.enablePanguSpacing
-                || old.enableSmartAutoSpace != newSettings.enableSmartAutoSpace
-                || old.enableContextPunctuation != newSettings.enableContextPunctuation
-                || old.enableFuzzyTyping != newSettings.enableFuzzyTyping
+            let rebind = EngineSettingsRebinder.requiresEngineRebind(from: old, to: newSettings)
             settings = newSettings
-            return (diff, rebuild)
+            return (diff, rebind)
         }
         guard changed else { return }
         sessionHost.updateSettings(newSettings)
-        if needsEngineRebuild {
+        if needsEngineRebind {
             lifecycleQueue.async { [weak self] in
-                self?.rebuildEngineLocked()
+                self?.rebindEngineForSettingsLocked()
             }
         }
     }
