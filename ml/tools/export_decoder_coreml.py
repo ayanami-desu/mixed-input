@@ -15,6 +15,7 @@ import argparse
 import json
 import math
 import os
+import pickle
 import shutil
 import subprocess
 import time
@@ -232,6 +233,61 @@ def parse_buckets(spec: str) -> list[tuple[str, int, int, int]]:
     return buckets
 
 
+def load_checkpoint(
+    ckpt_path: Path,
+    config_json: Path | None = None,
+) -> tuple[dict, dict[str, torch.Tensor]]:
+    """Safely load a decoder checkpoint with weights_only=True and validate its structure."""
+    try:
+        ck = torch.load(ckpt_path, map_location="cpu", weights_only=True)
+    except pickle.UnpicklingError as exc:
+        raise pickle.UnpicklingError(
+            f"Failed to load checkpoint '{ckpt_path}' with weights_only=True: {exc}. "
+            "Refusing unsafe pickle deserialization; re-save the checkpoint with tensor weights "
+            "and primitive config values only, or pass --config-json with a weights-only checkpoint."
+        ) from exc
+
+    if not isinstance(ck, dict):
+        raise ValueError(
+            f"Expected checkpoint '{ckpt_path}' to be a dict, got {type(ck).__name__}"
+        )
+
+    if config_json is not None:
+        cfg = json.loads(config_json.read_text(encoding="utf-8"))
+        if not isinstance(cfg, dict):
+            raise ValueError(
+                f"Expected config JSON '{config_json}' to be a JSON object, got {type(cfg).__name__}"
+            )
+        raw_sd = ck["model"] if "model" in ck else ck
+    else:
+        if "model_config" not in ck:
+            raise ValueError(
+                f"Checkpoint '{ckpt_path}' is missing 'model_config'; "
+                "provide a checkpoint with 'model_config' or pass --config-json"
+            )
+        cfg = ck["model_config"]
+        if not isinstance(cfg, dict):
+            raise ValueError(
+                f"Expected checkpoint['model_config'] to be a dict, got {type(cfg).__name__}"
+            )
+        if "model" not in ck:
+            raise ValueError(f"Checkpoint '{ckpt_path}' is missing 'model' state_dict")
+        raw_sd = ck["model"]
+
+    if not isinstance(raw_sd, dict) or not raw_sd:
+        raise ValueError(
+            f"Expected checkpoint model state_dict to be a non-empty dict of tensors, got {type(raw_sd).__name__}"
+        )
+    for k, v in raw_sd.items():
+        if not isinstance(k, str) or not isinstance(v, torch.Tensor):
+            raise ValueError(
+                f"Expected checkpoint model state_dict entries to map str -> torch.Tensor, "
+                f"got key={type(k).__name__}, value={type(v).__name__} for key {k!r}"
+            )
+
+    return cfg, raw_sd
+
+
 def prepare_state_dict(raw_sd: dict[str, torch.Tensor], cfg: dict) -> tuple[dict[str, torch.Tensor], bool]:
     cleaned: dict[str, torch.Tensor] = {}
     for k, v in raw_sd.items():
@@ -360,6 +416,12 @@ def convert_single_bucket(
 def main() -> None:
     p = argparse.ArgumentParser(description="Export streaming neural decoder (.pt) to ANE CoreML INT8 decoder.mlmodelc")
     p.add_argument("--ckpt", type=Path, required=True, help="Path to streaming decoder .pt checkpoint")
+    p.add_argument(
+        "--config-json",
+        type=Path,
+        default=None,
+        help="Optional JSON file with model_config (for weights-only checkpoints without embedded model_config)",
+    )
     p.add_argument("--out-dir", type=Path, required=True, help="Output directory for decoder.mlmodelc")
     p.add_argument(
         "--buckets",
@@ -395,9 +457,8 @@ def main() -> None:
     if len(buckets) < 2:
         raise ValueError("Multi-Function export requires at least 2 buckets (default: 32:26:5,64:31:32,128:63:64)")
 
-    ck = torch.load(args.ckpt, map_location="cpu", weights_only=False)
-    cfg = ck["model_config"]
-    sd, untied_cn_head = prepare_state_dict(ck["model"], cfg)
+    cfg, raw_sd = load_checkpoint(args.ckpt, config_json=args.config_json)
+    sd, untied_cn_head = prepare_state_dict(raw_sd, cfg)
 
     print(
         f"[Load] ckpt={args.ckpt.name} | {cfg['n_layers']}L d={cfg['d_model']} "
