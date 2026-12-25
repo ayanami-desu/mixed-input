@@ -239,34 +239,34 @@ final class PersonalLexiconServiceTests: XCTestCase {
         @MainActor
         final class SearchRaceHarness {
             let service: PersonalLexiconService
-            let debounceNs: UInt64
+            let debounceDuration: Duration
             var queryTask: Task<Void, Never>?
             var queryGeneration: UInt64 = 0
             var executedQueryCount: Int = 0
             var appliedQuery: String = ""
             var latestPage: PageResult<UserWordRecord> = PageResult(items: [], pageIndex: 0, pageSize: 20, totalItems: 0, totalPages: 1)
 
-            init(service: PersonalLexiconService, debounceNs: UInt64) {
+            init(service: PersonalLexiconService, debounceDuration: Duration) {
                 self.service = service
-                self.debounceNs = debounceNs
+                self.debounceDuration = debounceDuration
             }
 
-            func updateSearch(_ text: String, artificialDelayNs: UInt64 = 0, debounced: Bool = true) {
+            func updateSearch(_ text: String, artificialDelay: Duration = .zero, debounced: Bool = true) {
                 queryTask?.cancel()
                 queryGeneration &+= 1
                 let expectedGen = queryGeneration
                 let svc = service
-                let sleepNs = debounced ? debounceNs : 0
+                let sleepDuration = debounced ? debounceDuration : .zero
 
                 queryTask = Task { @MainActor [weak self] in
-                    if sleepNs > 0 {
-                        try? await Task.sleep(nanoseconds: sleepNs)
+                    if sleepDuration > .zero {
+                        try? await Task.sleep(for: sleepDuration)
                         if Task.isCancelled { return }
                     }
                     self?.executedQueryCount += 1
                     let page = await svc.fetchPage(query: text, pageSize: 20)
-                    if artificialDelayNs > 0 {
-                        try? await Task.sleep(nanoseconds: artificialDelayNs)
+                    if artificialDelay > .zero {
+                        try? await Task.sleep(for: artificialDelay)
                     }
                     guard let self, !Task.isCancelled, self.queryGeneration == expectedGen else { return }
                     self.appliedQuery = text
@@ -276,13 +276,13 @@ final class PersonalLexiconServiceTests: XCTestCase {
         }
 
         // Part A: 10 rapid keystrokes within ~50ms coalesce to 1-2 actual DB queries.
-        let harness = await MainActor.run { SearchRaceHarness(service: service, debounceNs: 160_000_000) }
+        let harness = await MainActor.run { SearchRaceHarness(service: service, debounceDuration: .milliseconds(160)) }
         let keystrokes = ["p", "py", "pyt", "pyto", "pytor", "pytorc", "pytorch", "pytorch1", "pytorch19", "pytorch199"]
         for key in keystrokes {
             await MainActor.run { harness.updateSearch(key, debounced: true) }
-            try await Task.sleep(nanoseconds: 5_000_000) // 5ms between keystrokes
+            try await Task.sleep(for: .milliseconds(5)) // 5ms between keystrokes
         }
-        try await Task.sleep(nanoseconds: 300_000_000) // wait for debounce + query completion
+        try await Task.sleep(for: .milliseconds(300)) // wait for debounce + query completion
 
         let (execCount, applied, items) = await MainActor.run {
             (harness.executedQueryCount, harness.appliedQuery, harness.latestPage.items)
@@ -305,14 +305,14 @@ final class PersonalLexiconServiceTests: XCTestCase {
             raceState.generation &+= 1
             let gen1 = raceState.generation
             let page1 = await service.fetchPage(query: "py", pageSize: 20)
-            try? await Task.sleep(nanoseconds: 120_000_000) // slow query finishes later
+            try? await Task.sleep(for: .milliseconds(120)) // slow query finishes later
             if raceState.generation == gen1 {
                 raceState.appliedText = "py"
                 raceState.appliedPage = page1
             }
         }
 
-        try await Task.sleep(nanoseconds: 15_000_000)
+        try await Task.sleep(for: .milliseconds(15))
 
         let fastTask = Task { @MainActor in
             raceState.generation &+= 1
