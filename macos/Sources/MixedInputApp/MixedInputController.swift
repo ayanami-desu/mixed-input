@@ -532,12 +532,12 @@ final class MixedInputController: IMKInputController {
 
     private func addToggleItem(
         _ title: String,
-        keyPath: ReferenceWritableKeyPath<SettingsStore, Bool>,
+        action: Selector,
+        isOn: Bool,
         to menu: NSMenu
     ) {
-        let item = NSMenuItem(title: title, action: #selector(toggleSetting(_:)), keyEquivalent: "")
-        item.state = SharedRuntime.shared.settings[keyPath: keyPath] ? .on : .off
-        item.representedObject = keyPath
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.state = isOn ? .on : .off
         item.target = self
         menu.addItem(item)
     }
@@ -549,25 +549,45 @@ final class MixedInputController: IMKInputController {
     }
 
     override func menu() -> NSMenu! {
+        let settings = SharedRuntime.shared.settings
         let menu = NSMenu(title: "MixedInput")
-        addToggleItem("中英文之间自动加空格", keyPath: \.enablePanguSpacing, to: menu)
-        addToggleItem("自动匹配中/英文标点", keyPath: \.enableContextPunctuation, to: menu)
-        addToggleItem("按键容错与拼写纠错", keyPath: \.enableFuzzyTyping, to: menu)
-        addToggleItem("Emoji 表情联想", keyPath: \.enableEmojiSuggestions, to: menu)
+        addToggleItem("中英文之间自动加空格", action: #selector(togglePanguSpacing(_:)), isOn: settings.enablePanguSpacing, to: menu)
+        addToggleItem("自动匹配中/英文标点", action: #selector(toggleContextPunctuation(_:)), isOn: settings.enableContextPunctuation, to: menu)
+        addToggleItem("按键容错与拼写纠错", action: #selector(toggleFuzzyTyping(_:)), isOn: settings.enableFuzzyTyping, to: menu)
+        addToggleItem("Emoji 表情联想", action: #selector(toggleEmojiSuggestions(_:)), isOn: settings.enableEmojiSuggestions, to: menu)
         menu.addItem(.separator())
         addActionItem("个人词库与统计", action: #selector(openUserStats(_:)), to: menu)
         addActionItem("自定义常用词", action: #selector(openCustomHotwords(_:)), to: menu)
         addActionItem(hasNeuralModel ? "神经模型管理与更新…" : "下载神经模型…", action: #selector(openNeuralModels(_:)), to: menu)
         addActionItem("重载输入法", action: #selector(reloadEngine(_:)), to: menu)
         menu.addItem(.separator())
-        addToggleItem("记录本地纠错日志", keyPath: \.enableFrictionLogging, to: menu)
+        addToggleItem("记录本地纠错日志", action: #selector(toggleFrictionLogging(_:)), isOn: settings.enableFrictionLogging, to: menu)
         return menu
     }
 
-    @objc private func toggleSetting(_ sender: NSMenuItem) {
-        guard let keyPath = sender.representedObject as? ReferenceWritableKeyPath<SettingsStore, Bool> else { return }
+    private func toggleSetting(_ keyPath: ReferenceWritableKeyPath<SettingsStore, Bool>) {
         SharedRuntime.shared.settings[keyPath: keyPath].toggle()
         SharedRuntime.shared.syncEngineSettings()
+    }
+
+    @objc private func togglePanguSpacing(_ sender: Any?) {
+        toggleSetting(\.enablePanguSpacing)
+    }
+
+    @objc private func toggleContextPunctuation(_ sender: Any?) {
+        toggleSetting(\.enableContextPunctuation)
+    }
+
+    @objc private func toggleFuzzyTyping(_ sender: Any?) {
+        toggleSetting(\.enableFuzzyTyping)
+    }
+
+    @objc private func toggleEmojiSuggestions(_ sender: Any?) {
+        toggleSetting(\.enableEmojiSuggestions)
+    }
+
+    @objc private func toggleFrictionLogging(_ sender: Any?) {
+        toggleSetting(\.enableFrictionLogging)
     }
 
     @objc private func openUserStats(_ sender: Any?) {

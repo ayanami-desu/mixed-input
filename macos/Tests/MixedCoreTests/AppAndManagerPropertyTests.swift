@@ -414,4 +414,35 @@ final class AppAndManagerPropertyTests: XCTestCase {
             "Toolbar refresh button (Cmd+R) must call modelStore.refreshStatus(force: true)"
         )
     }
+
+    // MARK: - Prop 20: IMKit Menu Bar Toggle Selector Isolation Invariants
+    // Guards against: IMKit cross-process menu dispatch passing an NSDictionary (not NSMenuItem)
+    // and stripping non-serializable Swift KeyPaths stored in `NSMenuItem.representedObject`.
+
+    func testProp20_IMKitMenuBarToggleSelectorsDoNotRelyOnRepresentedObject() throws {
+        let controllerURL = PropertyTestHelpers.repoRootURL()
+            .appendingPathComponent("macos/Sources/MixedInputApp/MixedInputController.swift")
+        let src = try String(contentsOf: controllerURL, encoding: .utf8)
+
+        XCTAssertFalse(
+            src.contains("representedObject"),
+            "IMKInputController.menu() items must not rely on representedObject across IMKit menu IPC"
+        )
+        XCTAssertFalse(
+            src.contains("@objc private func toggleSetting(_ sender: NSMenuItem)"),
+            "IMKInputController menu actions receive NSDictionary/Any? from IMKit, not NSMenuItem"
+        )
+        for selector in [
+            "togglePanguSpacing(_ sender: Any?)",
+            "toggleContextPunctuation(_ sender: Any?)",
+            "toggleFuzzyTyping(_ sender: Any?)",
+            "toggleEmojiSuggestions(_ sender: Any?)",
+            "toggleFrictionLogging(_ sender: Any?)",
+        ] {
+            XCTAssertTrue(
+                src.contains("@objc private func \(selector)"),
+                "MixedInputController must expose dedicated @objc selector `\(selector)` for IMKit menu dispatch"
+            )
+        }
+    }
 }
