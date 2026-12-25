@@ -39,14 +39,11 @@ from .runner import (
     run_subprocess_cmd,
     sha256_file,
 )
-
-
-def _try_import_usage_report() -> Any | None:
-    try:
-        from . import usage_report  # type: ignore[attr-defined]
-        return usage_report
-    except Exception:
-        return None
+from .usage_report import (
+    load_usage_daily,
+    render_usage_markdown,
+    summarize_usage,
+)
 
 
 def retire_holdout_to_archive(
@@ -170,29 +167,15 @@ def _build_usage_section(
         return {"available": True, "summary": usage_summary, "markdown": None}
     if usage_daily_path is None:
         return None
-
-    ur = _try_import_usage_report()
-    if ur is None:
-        return {
-            "available": False,
-            "path": str(usage_daily_path),
-            "error": "eval.usage_report module not available",
-        }
     if not usage_daily_path.is_file():
         return {
             "available": False,
             "path": str(usage_daily_path),
             "error": f"usage_daily file not found: {usage_daily_path}",
         }
-    loaded = ur.load_usage_daily(usage_daily_path)
-    if hasattr(loaded, "rows"):
-        rows = loaded.rows
-    elif isinstance(loaded, tuple):
-        rows = loaded[0]
-    else:
-        rows = loaded
-    summary = ur.summarize_usage(rows, since_date=since_date, until_date=until_date)
-    md = ur.render_usage_markdown(summary) if hasattr(ur, "render_usage_markdown") else None
+    rows = load_usage_daily(usage_daily_path).rows
+    summary = summarize_usage(rows, since_date=since_date, until_date=until_date)
+    md = render_usage_markdown(summary)
     return {"available": True, "path": str(usage_daily_path), "summary": summary, "markdown": md}
 
 

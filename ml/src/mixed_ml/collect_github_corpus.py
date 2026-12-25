@@ -444,7 +444,7 @@ def main() -> int:
 
     heldout: list[dict[str, object]] = []
     train: list[dict[str, object]] = []
-    for cat, items in sorted(grouped_sel.items()):
+    for _cat, items in sorted(grouped_sel.items()):
         h_n = max(1, int(round(len(items) * heldout_ratio))) if len(items) >= 4 else 0
         heldout.extend(items[:h_n])
         train.extend(items[h_n:])

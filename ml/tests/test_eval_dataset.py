@@ -1,11 +1,9 @@
 import hashlib
-import json
 import tempfile
 import unittest
 from pathlib import Path
 
 from mixed_ml.eval.dataset import (
-    _allocate,
     build_pool,
     clause_count,
     ensure_replay_docs_jsonl,
@@ -99,7 +97,6 @@ class StratifiedSelectTests(unittest.TestCase):
         self.assertNotEqual([d.doc_id for d in a], [d.doc_id for d in c])
 
     def test_allocate_caps_at_stratum_size(self):
-        self.assertIs(_allocate, largest_remainder_alloc)
         self.assertEqual(largest_remainder_alloc(10, {"x": 2, "y": 100}), {"x": 0, "y": 10})
         self.assertEqual(sum(largest_remainder_alloc(51, {"x": 30, "y": 70}).values()), 51)
         self.assertEqual(largest_remainder_alloc(500, {"x": 3, "y": 4}), {"x": 3, "y": 4})

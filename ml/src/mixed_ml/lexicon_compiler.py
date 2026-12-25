@@ -775,7 +775,7 @@ def compile_binary_lexicon(
             if prev is None or cal_w > prev[0]:
                 initial_best[init_ch][text] = (cal_w, flags)
 
-    for code, entries in cn_entries_by_code.items():
+    for _code, entries in cn_entries_by_code.items():
         entries.sort(key=lambda item: (-item[2], item[0]))
 
     cn_initial_top: dict[str, list[tuple[str, int, int]]] = {}
