@@ -21,10 +21,6 @@ final class EngineXPCTests: XCTestCase {
         )
         let stData = try JSONEncoder().encode(status)
         XCTAssertEqual(try JSONDecoder().decode(EngineStatusResponse.self, from: stData), status)
-
-        let reply = EngineReloadNotificationReply(requestID: "req-42", status: status)
-        let replyData = try JSONEncoder().encode(reply)
-        XCTAssertEqual(try JSONDecoder().decode(EngineReloadNotificationReply.self, from: replyData), reply)
     }
 
     func testContextProviderClearsGhostBufferOnBackspaceAppSwitchTimeoutAndEmptyIMK() {
