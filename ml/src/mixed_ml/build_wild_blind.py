@@ -24,8 +24,6 @@ import json
 import random
 import re
 import sys
-import urllib.parse
-import urllib.request
 from pathlib import Path
 from collections.abc import Sequence
 from typing import Any
@@ -211,6 +209,7 @@ def normalize_raw_for_dedup(raw_code: str) -> str:
 
 from mixed_ml.corpus_fetch import (
     fetch_github_repo_blobs,
+    fetch_hf_coig_jsonl as _shared_fetch_hf_coig_jsonl,
     fetch_hf_coig_rows,
     fetch_v2ex_posts,
     http_get_json as _shared_http_get_json,
@@ -274,37 +273,11 @@ def fetch_v2ex_blobs(max_reply_topics: int = 60) -> list[str]:
 
 
 def fetch_hf_coig_jsonl(src_tag: str, rel_paths: Sequence[str]) -> list[str]:
-    blobs: list[str] = []
-    dec = json.JSONDecoder(strict=False)
-    for rel_path in rel_paths:
-        url = f"https://huggingface.co/datasets/m-a-p/COIG-CQIA/resolve/main/{rel_path}"
-        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-        try:
-            with urllib.request.urlopen(req, timeout=30.0) as resp:
-                raw = resp.read().decode("utf-8", errors="ignore")
-        except Exception as exc:
-            print(f"  [warn] HF JSONL failed {rel_path}: {exc}", file=sys.stderr)
-            continue
-        idx = 0
-        n = len(raw)
-        while idx < n:
-            while idx < n and raw[idx].isspace():
-                idx += 1
-            if idx >= n:
-                break
-            try:
-                rw, end = dec.raw_decode(raw, idx)
-                idx = end
-            except json.JSONDecodeError:
-                nl = raw.find("\n", idx)
-                idx = n if nl < 0 else nl + 1
-                continue
-            if isinstance(rw, dict):
-                combined = "\n".join(
-                    str(rw.get(k) or "") for k in ("instruction", "input", "output") if str(rw.get(k) or "").strip()
-                )
-                if combined:
-                    blobs.append(combined)
+    blobs = _shared_fetch_hf_coig_jsonl(
+        rel_paths,
+        user_agent=USER_AGENT,
+        timeout=30.0,
+    )
     print(f"  [hf:{src_tag}] fetched {len(blobs)} rows from {len(rel_paths)} JSONL file(s)", file=sys.stderr)
     return blobs
 

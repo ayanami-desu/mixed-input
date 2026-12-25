@@ -32,9 +32,7 @@ import shutil
 import subprocess
 import sys
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from pathlib import Path
 from collections.abc import Sequence
 from typing import Any
@@ -169,7 +167,13 @@ WEIBO_TOPIC_RE = re.compile(r"#([^#\n]{1,30})#")
 WIKI_REF_RE = re.compile(r"\[\s*(?:注\s*)?\d+\s*\]")
 
 
-from mixed_ml.corpus_fetch import fetch_github_repo_blobs, load_jsonl_exclusions
+from mixed_ml.corpus_fetch import (
+    fetch_github_repo_blobs,
+    fetch_hf_coig_jsonl as _shared_fetch_hf_coig_jsonl,
+    http_get_json as _shared_http_get_json,
+    http_get_text as _shared_http_get_text,
+    load_jsonl_exclusions,
+)
 
 
 def load_all_leak_exclusions(
@@ -186,40 +190,23 @@ def load_all_leak_exclusions(
 
 
 def http_get_text(url: str, timeout: float = 25.0, retries: int = 3) -> str | None:
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    for attempt in range(retries + 1):
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return resp.read().decode("utf-8", errors="ignore")
-        except urllib.error.HTTPError as exc:
-            if exc.code == 429 and attempt < retries:
-                retry_after = exc.headers.get("Retry-After") if exc.headers else None
-                wait_s = float(retry_after) if retry_after and retry_after.isdigit() else 4.0 * (attempt + 1)
-                time.sleep(min(wait_s, 15.0))
-                continue
-            if attempt < retries and exc.code >= 500:
-                time.sleep(1.0 * (attempt + 1))
-                continue
-            print(f"  [warn] GET failed {url[:95]}: {exc}", file=sys.stderr)
-            return None
-        except Exception as exc:
-            if attempt < retries:
-                time.sleep(0.8 * (attempt + 1))
-                continue
-            print(f"  [warn] GET failed {url[:95]}: {exc}", file=sys.stderr)
-            return None
-    return None
+    return _shared_http_get_text(
+        url,
+        user_agent=USER_AGENT,
+        timeout=timeout,
+        retries=retries,
+        warn_url_limit=95,
+    )
 
 
 def http_get_json(url: str, timeout: float = 20.0, retries: int = 3) -> Any | None:
-    raw = http_get_text(url, timeout=timeout, retries=retries)
-    if raw is None:
-        return None
-    try:
-        return json.loads(raw)
-    except Exception as exc:
-        print(f"  [warn] JSON parse failed {url[:95]}: {exc}", file=sys.stderr)
-        return None
+    return _shared_http_get_json(
+        url,
+        user_agent=USER_AGENT,
+        timeout=timeout,
+        retries=retries,
+        warn_url_limit=95,
+    )
 
 
 def fetch_hf_rows_pages(
@@ -383,32 +370,13 @@ def fetch_wiki_sources(random_count: int = 160) -> dict[str, list[str]]:
 # Domain 4: non_it_domain (Medical, Finance, Law, News)
 # ---------------------------------------------------------------------------
 def fetch_coig_finance_direct() -> list[str]:
-    url = "https://huggingface.co/datasets/m-a-p/COIG-CQIA/resolve/main/finance/finance_coig_pc.jsonl"
-    raw = http_get_text(url, timeout=30.0)
-    if not raw:
-        return []
-    blobs: list[str] = []
-    dec = json.JSONDecoder(strict=False)
-    idx = 0
-    n = len(raw)
-    while idx < n:
-        while idx < n and raw[idx].isspace():
-            idx += 1
-        if idx >= n:
-            break
-        try:
-            rw, end = dec.raw_decode(raw, idx)
-            idx = end
-        except json.JSONDecodeError:
-            nl = raw.find("\n", idx)
-            idx = n if nl < 0 else nl + 1
-            continue
-        if isinstance(rw, dict):
-            parts = [str(rw.get(k) or "").strip() for k in ("instruction", "input", "output")]
-            combined = "\n".join(p for p in parts if p)
-            if combined:
-                blobs.append(combined)
-    return blobs
+    return _shared_fetch_hf_coig_jsonl(
+        ("finance/finance_coig_pc.jsonl",),
+        user_agent=USER_AGENT,
+        timeout=30.0,
+        retries=3,
+        warn_url_limit=95,
+    )
 
 
 def fetch_chinese_law_direct(max_files: int = 16) -> list[str]:

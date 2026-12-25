@@ -7,6 +7,7 @@ import json
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -16,20 +17,69 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 
+def _format_warn_label(url: str, exc: Exception, warn_url_limit: int) -> str:
+    return f"{url[:warn_url_limit]}: {exc}" if warn_url_limit > 0 else type(exc).__name__
+
+
+def http_get_text(
+    url: str,
+    *,
+    user_agent: str,
+    timeout: float = 15.0,
+    retries: int = 0,
+    warn_url_limit: int = 90,
+) -> str | None:
+    req = urllib.request.Request(url, headers={"User-Agent": user_agent})
+    max_retries = max(0, retries)
+    for attempt in range(max_retries + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read().decode("utf-8", errors="ignore")
+        except urllib.error.HTTPError as exc:
+            if exc.code == 429 and attempt < max_retries:
+                retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                retry_after_str = retry_after.strip() if isinstance(retry_after, str) else ""
+                wait_s = float(retry_after_str) if retry_after_str.isdigit() else 4.0 * (attempt + 1)
+                time.sleep(min(wait_s, 15.0))
+                continue
+            if attempt < max_retries and exc.code >= 500:
+                time.sleep(1.0 * (attempt + 1))
+                continue
+            label = _format_warn_label(url, exc, warn_url_limit)
+            print(f"  [warn] GET failed {label}", file=sys.stderr)
+            return None
+        except Exception as exc:
+            if attempt < max_retries:
+                time.sleep(0.8 * (attempt + 1))
+                continue
+            label = _format_warn_label(url, exc, warn_url_limit)
+            print(f"  [warn] GET failed {label}", file=sys.stderr)
+            return None
+    return None
+
+
 def http_get_json(
     url: str,
     *,
     user_agent: str,
     timeout: float = 15.0,
+    retries: int = 0,
     warn_url_limit: int = 90,
 ) -> Any | None:
-    req = urllib.request.Request(url, headers={"User-Agent": user_agent})
+    raw = http_get_text(
+        url,
+        user_agent=user_agent,
+        timeout=timeout,
+        retries=retries,
+        warn_url_limit=warn_url_limit,
+    )
+    if raw is None:
+        return None
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8", errors="ignore"))
+        return json.loads(raw)
     except Exception as exc:
-        label = f"{url[:warn_url_limit]}: {exc}" if warn_url_limit > 0 else type(exc).__name__
-        print(f"  [warn] GET failed {label}", file=sys.stderr)
+        label = _format_warn_label(url, exc, warn_url_limit)
+        print(f"  [warn] JSON parse failed {label}", file=sys.stderr)
         return None
 
 
@@ -472,6 +522,59 @@ def fetch_wikipedia_recent_items(
                 }
             )
     return items
+
+
+def parse_coig_jsonl_text(raw: str) -> list[str]:
+    """Parse streamed COIG-CQIA JSONL text with line-skipping recovery on malformed records."""
+    if not raw:
+        return []
+    blobs: list[str] = []
+    dec = json.JSONDecoder(strict=False)
+    idx = 0
+    n = len(raw)
+    while idx < n:
+        while idx < n and raw[idx].isspace():
+            idx += 1
+        if idx >= n:
+            break
+        try:
+            rw, end = dec.raw_decode(raw, idx)
+            idx = end
+        except json.JSONDecodeError:
+            nl = raw.find("\n", idx)
+            idx = n if nl < 0 else nl + 1
+            continue
+        if isinstance(rw, dict):
+            parts = [str(rw.get(k) or "").strip() for k in ("instruction", "input", "output")]
+            combined = "\n".join(p for p in parts if p)
+            if combined:
+                blobs.append(combined)
+    return blobs
+
+
+def fetch_hf_coig_jsonl(
+    rel_paths: Sequence[str],
+    *,
+    user_agent: str,
+    timeout: float = 30.0,
+    retries: int = 0,
+    warn_url_limit: int = 90,
+) -> list[str]:
+    """Fetch and parse one or more m-a-p/COIG-CQIA JSONL files directly from HuggingFace."""
+    blobs: list[str] = []
+    for rel_path in rel_paths:
+        url = f"https://huggingface.co/datasets/m-a-p/COIG-CQIA/resolve/main/{rel_path.lstrip('/')}"
+        raw = http_get_text(
+            url,
+            user_agent=user_agent,
+            timeout=timeout,
+            retries=retries,
+            warn_url_limit=warn_url_limit,
+        )
+        if not raw:
+            continue
+        blobs.extend(parse_coig_jsonl_text(raw))
+    return blobs
 
 
 def fetch_hf_coig_rows(
