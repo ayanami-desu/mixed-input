@@ -49,6 +49,7 @@ final class MmapLexiconTests: XCTestCase {
         Claude\tclaude\t12000
         PyTorch\tpytorch\t12000
         Kubernetes\tkubernetes\t13000
+        InternationalizationFrameworkConfig\tinternationalizationframeworkconfig\t12000
         """.write(to: enDict, atomically: true, encoding: .utf8)
 
         let outBin = dir.appendingPathComponent("lexicon.bin")
@@ -344,5 +345,30 @@ final class MmapLexiconTests: XCTestCase {
         XCTAssertNil(upperHits[4], "All-uppercase 4-char prefix 'CLAU' must be skipped")
         XCTAssertEqual(upperHits[5]?.first, "Claude", "5-char mixed-case 'CLAUd' must still match 'Claude'")
         XCTAssertEqual(upperHits[7]?.first, "Claude", "7-char mixed-case 'CLAUdee' must still match 'Claude'")
+    }
+
+    func testLookupEnglishFuzzyNormalizedSupportsQueriesLongerThan31Bytes() throws {
+        let dir = try makeTempDir("mmaplex-fuzzy-long")
+        let binURL = try buildBinaryFixture(in: dir)
+        guard let lex = MmapLexicon(url: binURL) else {
+            XCTFail("Failed to mmap lexicon.bin")
+            return
+        }
+
+        let canonical = "InternationalizationFrameworkConfig"
+        XCTAssertGreaterThan(canonical.utf8.count, 31)
+
+        // Exact match (> 31 bytes) skips fuzzy and returns empty.
+        XCTAssertTrue(lex.lookupEnglishFuzzy(key: "internationalizationframeworkconfig").isEmpty)
+        // Missing last char (34 bytes -> un-deleted symUnits[qLen]).
+        XCTAssertEqual(lex.lookupEnglishFuzzy(key: "internationalizationframeworkconfi").first?.entry.text, canonical)
+        // Extra char at end (36 bytes -> delPos == qLen - 1 on enUnits).
+        XCTAssertEqual(lex.lookupEnglishFuzzy(key: "internationalizationframeworkconfigx").first?.entry.text, canonical)
+        // Extra char in middle (36 bytes -> stepDelete1Suffixes on enUnits).
+        XCTAssertEqual(lex.lookupEnglishFuzzy(key: "internationxalizationframeworkconfig").first?.entry.text, canonical)
+        // Substitution at last char (35 bytes -> delPos == qLen - 1 on symUnits).
+        XCTAssertEqual(lex.lookupEnglishFuzzy(key: "internationalizationframeworkconfix").first?.entry.text, canonical)
+        // Transposition in middle (35 bytes -> stepDelete1Suffixes on symUnits).
+        XCTAssertEqual(lex.lookupEnglishFuzzy(key: "internationalizationframeworkconifg").first?.entry.text, canonical)
     }
 }

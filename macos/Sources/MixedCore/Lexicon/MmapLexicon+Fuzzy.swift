@@ -45,28 +45,20 @@ extension MmapLexicon {
                 let symUnitBase = strideLen * 3
 
                 // 1. Single prefix walk on enUnits; cache states and exclude lengths with exact English hits.
-                var failEnIdx = -1
-                if enDatN > 0 {
-                    var pos: UInt32 = 0
-                    var unit = Self.u32(enUnits, 0)
-                    buf[enPosBase] = pos
-                    buf[enUnitBase] = unit
-                    failEnIdx = scanMax
-                    for k in 0..<scanMax {
-                        guard let next = Self.datStep(enUnits, unitCount: enDatN, pos: pos, unit: unit, byte: lowerBytes[start + k]) else {
-                            failEnIdx = k
-                            break
-                        }
-                        pos = next.pos
-                        unit = next.unit
-                        buf[enPosBase + k + 1] = pos
-                        buf[enUnitBase + k + 1] = unit
-                        let elen = k + 1
-                        if elen >= effectiveMin && (activeMask & (UInt32(1) << UInt32(elen))) != 0 {
-                            if let exVal = Self.datLeafValue(enUnits, unitCount: enDatN, pos: pos, unit: unit),
-                               hasExactEnglishEntry(val: exVal, base: base) {
-                                activeMask &= ~(UInt32(1) << UInt32(elen))
-                            }
+                let failEnIdx = walkDatPrefix(
+                    units: enUnits,
+                    unitCount: enDatN,
+                    bytes: lowerBytes,
+                    start: start,
+                    length: scanMax,
+                    buf: buf,
+                    posBase: enPosBase,
+                    unitBase: enUnitBase
+                ) { elen, pos, unit in
+                    if elen >= effectiveMin && (activeMask & (UInt32(1) << UInt32(elen))) != 0 {
+                        if let exVal = Self.datLeafValue(enUnits, unitCount: enDatN, pos: pos, unit: unit),
+                           hasExactEnglishEntry(val: exVal, base: base) {
+                            activeMask &= ~(UInt32(1) << UInt32(elen))
                         }
                     }
                 }
@@ -74,100 +66,66 @@ extension MmapLexicon {
                 let activeMax = 31 - activeMask.leadingZeroBitCount
 
                 // 2. Single prefix walk on symUnits up to activeMax.
-                var failSymIdx = -1
-                if symDatN > 0 {
-                    var pos: UInt32 = 0
-                    var unit = Self.u32(symUnits, 0)
-                    buf[symPosBase] = pos
-                    buf[symUnitBase] = unit
-                    failSymIdx = activeMax
-                    for k in 0..<activeMax {
-                        guard let next = Self.datStep(symUnits, unitCount: symDatN, pos: pos, unit: unit, byte: lowerBytes[start + k]) else {
-                            failSymIdx = k
-                            break
-                        }
-                        pos = next.pos
-                        unit = next.unit
-                        buf[symPosBase + k + 1] = pos
-                        buf[symUnitBase + k + 1] = unit
-                    }
-                }
+                let failSymIdx = walkDatPrefix(
+                    units: symUnits,
+                    unitCount: symDatN,
+                    bytes: lowerBytes,
+                    start: start,
+                    length: activeMax,
+                    buf: buf,
+                    posBase: symPosBase,
+                    unitBase: symUnitBase
+                )
 
                 var perLenCandidates = Array(repeating: Set<UInt32>(), count: activeMax + 1)
-
-                @inline(__always) func addEnLeaf(_ val: UInt32, toLen elen: Int) {
-                    let poolOff = Int(val & 0x3F_FFFF), cnt = min(Int((val >> 22) & 0x1FF), enEntryCount - poolOff)
-                    for i in 0..<max(0, cnt) { perLenCandidates[elen].insert(UInt32(poolOff + i)) }
-                }
-                @inline(__always) func addSymLeaf(_ val: UInt32, toLen elen: Int) {
-                    let bOff = Int(val & 0xFF_FFFF), cnt = min(Int((val >> 24) & 0x7F), symBktN - bOff)
-                    for i in 0..<max(0, cnt) {
-                        let idx = Self.u32(base, symBktOff + (bOff + i) * 4)
-                        if idx != Self.emptyIndex && Int(idx) < enEntryCount {
-                            perLenCandidates[elen].insert(idx)
-                        }
-                    }
-                }
 
                 // 3. Direct prefix-cache reuse: un-deleted symUnits[elen] and delete-last-char (delPos == elen - 1).
                 for elen in effectiveMin...activeMax {
                     guard (activeMask & (UInt32(1) << UInt32(elen))) != 0 else { continue }
                     if elen <= failSymIdx,
                        let val = Self.datLeafValue(symUnits, unitCount: symDatN, pos: buf[symPosBase + elen], unit: buf[symUnitBase + elen]) {
-                        addSymLeaf(val, toLen: elen)
+                        insertSymLeaf(val, base: base, into: &perLenCandidates[elen])
                     }
                     let prev = elen - 1
                     if prev <= failEnIdx,
                        let val = Self.datLeafValue(enUnits, unitCount: enDatN, pos: buf[enPosBase + prev], unit: buf[enUnitBase + prev]) {
-                        addEnLeaf(val, toLen: elen)
+                        insertEnLeaf(val, into: &perLenCandidates[elen])
                     }
                     if prev <= failSymIdx,
                        let val = Self.datLeafValue(symUnits, unitCount: symDatN, pos: buf[symPosBase + prev], unit: buf[symUnitBase + prev]) {
-                        addSymLeaf(val, toLen: elen)
+                        insertSymLeaf(val, base: base, into: &perLenCandidates[elen])
                     }
                 }
 
                 // 4. Incremental delete-1 suffix stepping on enUnits for delPos < activeMax - 1.
-                if failEnIdx >= 0 {
-                    let maxDelEn = min(activeMax - 1, failEnIdx + 1)
-                    for delPos in 0..<maxDelEn {
-                        var pos = buf[enPosBase + delPos]
-                        var unit = buf[enUnitBase + delPos]
-                        for k in (delPos + 1)..<activeMax {
-                            guard let next = Self.datStep(enUnits, unitCount: enDatN, pos: pos, unit: unit, byte: lowerBytes[start + k]) else {
-                                break
-                            }
-                            pos = next.pos
-                            unit = next.unit
-                            let elen = k + 1
-                            if elen >= effectiveMin && (activeMask & (UInt32(1) << UInt32(elen))) != 0,
-                               let val = Self.datLeafValue(enUnits, unitCount: enDatN, pos: pos, unit: unit) {
-                                addEnLeaf(val, toLen: elen)
-                            }
-                        }
-                    }
-                }
+                stepDelete1Suffixes(
+                    units: enUnits,
+                    unitCount: enDatN,
+                    bytes: lowerBytes,
+                    start: start,
+                    maxLen: activeMax,
+                    failIdx: failEnIdx,
+                    buf: buf,
+                    posBase: enPosBase,
+                    unitBase: enUnitBase,
+                    shouldProbe: { elen in elen >= effectiveMin && (activeMask & (UInt32(1) << UInt32(elen))) != 0 },
+                    onLeaf: { elen, val in insertEnLeaf(val, into: &perLenCandidates[elen]) }
+                )
 
                 // 5. Incremental delete-1 suffix stepping on symUnits for delPos < activeMax - 1.
-                if failSymIdx >= 0 {
-                    let maxDelSym = min(activeMax - 1, failSymIdx + 1)
-                    for delPos in 0..<maxDelSym {
-                        var pos = buf[symPosBase + delPos]
-                        var unit = buf[symUnitBase + delPos]
-                        for k in (delPos + 1)..<activeMax {
-                            guard let next = Self.datStep(symUnits, unitCount: symDatN, pos: pos, unit: unit, byte: lowerBytes[start + k]) else {
-                                break
-                            }
-                            pos = next.pos
-                            unit = next.unit
-                            let elen = k + 1
-                            if elen >= effectiveMin && (activeMask & (UInt32(1) << UInt32(elen))) != 0,
-                               let val = Self.datLeafValue(symUnits, unitCount: symDatN, pos: pos, unit: unit) {
-                                addSymLeaf(val, toLen: elen)
-                            }
-                        }
-                    }
-                }
+                stepDelete1Suffixes(
+                    units: symUnits,
+                    unitCount: symDatN,
+                    bytes: lowerBytes,
+                    start: start,
+                    maxLen: activeMax,
+                    failIdx: failSymIdx,
+                    buf: buf,
+                    posBase: symPosBase,
+                    unitBase: symUnitBase,
+                    shouldProbe: { elen in elen >= effectiveMin && (activeMask & (UInt32(1) << UInt32(elen))) != 0 },
+                    onLeaf: { elen, val in insertSymLeaf(val, base: base, into: &perLenCandidates[elen]) }
+                )
 
                 // 6. Score, sort, and emit hits per eligible length.
                 let blobBase = base.assumingMemoryBound(to: UInt8.self).advanced(by: blobOff)
@@ -201,120 +159,169 @@ extension MmapLexicon {
                 let symUnitBase = strideLen * 3
 
                 // 1. Prefix walk on enUnits; abort immediately if exact English match exists.
-                var failEnIdx = -1
-                if enDatN > 0 {
-                    var pos: UInt32 = 0
-                    var unit = Self.u32(enUnits, 0)
-                    buf[enPosBase] = pos
-                    buf[enUnitBase] = unit
-                    failEnIdx = qLen
-                    for k in 0..<qLen {
-                        guard let next = Self.datStep(enUnits, unitCount: enDatN, pos: pos, unit: unit, byte: queryBuf[k]) else {
-                            failEnIdx = k
-                            break
-                        }
-                        pos = next.pos
-                        unit = next.unit
-                        buf[enPosBase + k + 1] = pos
-                        buf[enUnitBase + k + 1] = unit
-                    }
-                    if failEnIdx == qLen,
-                       let exVal = Self.datLeafValue(enUnits, unitCount: enDatN, pos: buf[enPosBase + qLen], unit: buf[enUnitBase + qLen]),
-                       hasExactEnglishEntry(val: exVal, base: base) {
-                        return []
-                    }
+                let failEnIdx = walkDatPrefix(
+                    units: enUnits,
+                    unitCount: enDatN,
+                    bytes: queryBuf,
+                    start: 0,
+                    length: qLen,
+                    buf: buf,
+                    posBase: enPosBase,
+                    unitBase: enUnitBase
+                )
+                if failEnIdx == qLen,
+                   let exVal = Self.datLeafValue(enUnits, unitCount: enDatN, pos: buf[enPosBase + qLen], unit: buf[enUnitBase + qLen]),
+                   hasExactEnglishEntry(val: exVal, base: base) {
+                    return []
                 }
 
                 // 2. Prefix walk on symUnits.
-                var failSymIdx = -1
-                if symDatN > 0 {
-                    var pos: UInt32 = 0
-                    var unit = Self.u32(symUnits, 0)
-                    buf[symPosBase] = pos
-                    buf[symUnitBase] = unit
-                    failSymIdx = qLen
-                    for k in 0..<qLen {
-                        guard let next = Self.datStep(symUnits, unitCount: symDatN, pos: pos, unit: unit, byte: queryBuf[k]) else {
-                            failSymIdx = k
-                            break
-                        }
-                        pos = next.pos
-                        unit = next.unit
-                        buf[symPosBase + k + 1] = pos
-                        buf[symUnitBase + k + 1] = unit
-                    }
-                }
+                let failSymIdx = walkDatPrefix(
+                    units: symUnits,
+                    unitCount: symDatN,
+                    bytes: queryBuf,
+                    start: 0,
+                    length: qLen,
+                    buf: buf,
+                    posBase: symPosBase,
+                    unitBase: symUnitBase
+                )
 
                 var candidates = Set<UInt32>()
 
-                @inline(__always) func addEnLeaf(_ val: UInt32) {
-                    let poolOff = Int(val & 0x3F_FFFF), cnt = min(Int((val >> 22) & 0x1FF), enEntryCount - poolOff)
-                    for i in 0..<max(0, cnt) { candidates.insert(UInt32(poolOff + i)) }
-                }
-                @inline(__always) func addSymLeaf(_ val: UInt32) {
-                    let bOff = Int(val & 0xFF_FFFF), cnt = min(Int((val >> 24) & 0x7F), symBktN - bOff)
-                    for i in 0..<max(0, cnt) {
-                        let idx = Self.u32(base, symBktOff + (bOff + i) * 4)
-                        if idx != Self.emptyIndex && Int(idx) < enEntryCount {
-                            candidates.insert(idx)
-                        }
-                    }
-                }
-
-                // Un-deleted symUnits probe.
+                // 3. Direct prefix-cache reuse: un-deleted symUnits[qLen] and delete-last-char (delPos == qLen - 1).
                 if failSymIdx == qLen,
                    let val = Self.datLeafValue(symUnits, unitCount: symDatN, pos: buf[symPosBase + qLen], unit: buf[symUnitBase + qLen]) {
-                    addSymLeaf(val)
+                    insertSymLeaf(val, base: base, into: &candidates)
+                }
+                let prev = qLen - 1
+                if prev <= failEnIdx,
+                   let val = Self.datLeafValue(enUnits, unitCount: enDatN, pos: buf[enPosBase + prev], unit: buf[enUnitBase + prev]) {
+                    insertEnLeaf(val, into: &candidates)
+                }
+                if prev <= failSymIdx,
+                   let val = Self.datLeafValue(symUnits, unitCount: symDatN, pos: buf[symPosBase + prev], unit: buf[symUnitBase + prev]) {
+                    insertSymLeaf(val, base: base, into: &candidates)
                 }
 
-                // Delete-1 probes on enUnits (with prefix reuse & early break).
-                if failEnIdx >= 0 {
-                    let maxDelEn = min(qLen, failEnIdx + 1)
-                    for delPos in 0..<maxDelEn {
-                        var pos = buf[enPosBase + delPos]
-                        var unit = buf[enUnitBase + delPos]
-                        var alive = true
-                        if delPos + 1 < qLen {
-                            for k in (delPos + 1)..<qLen {
-                                guard let next = Self.datStep(enUnits, unitCount: enDatN, pos: pos, unit: unit, byte: queryBuf[k]) else {
-                                    alive = false
-                                    break
-                                }
-                                pos = next.pos
-                                unit = next.unit
-                            }
-                        }
-                        if alive, let val = Self.datLeafValue(enUnits, unitCount: enDatN, pos: pos, unit: unit) {
-                            addEnLeaf(val)
-                        }
-                    }
-                }
+                // 4. Delete-1 suffix stepping on enUnits for delPos < qLen - 1.
+                stepDelete1Suffixes(
+                    units: enUnits,
+                    unitCount: enDatN,
+                    bytes: queryBuf,
+                    start: 0,
+                    maxLen: qLen,
+                    failIdx: failEnIdx,
+                    buf: buf,
+                    posBase: enPosBase,
+                    unitBase: enUnitBase,
+                    shouldProbe: { $0 == qLen },
+                    onLeaf: { _, val in insertEnLeaf(val, into: &candidates) }
+                )
 
-                // Delete-1 probes on symUnits (with prefix reuse & early break).
-                if failSymIdx >= 0 {
-                    let maxDelSym = min(qLen, failSymIdx + 1)
-                    for delPos in 0..<maxDelSym {
-                        var pos = buf[symPosBase + delPos]
-                        var unit = buf[symUnitBase + delPos]
-                        var alive = true
-                        if delPos + 1 < qLen {
-                            for k in (delPos + 1)..<qLen {
-                                guard let next = Self.datStep(symUnits, unitCount: symDatN, pos: pos, unit: unit, byte: queryBuf[k]) else {
-                                    alive = false
-                                    break
-                                }
-                                pos = next.pos
-                                unit = next.unit
-                            }
-                        }
-                        if alive, let val = Self.datLeafValue(symUnits, unitCount: symDatN, pos: pos, unit: unit) {
-                            addSymLeaf(val)
-                        }
-                    }
-                }
+                // 5. Delete-1 suffix stepping on symUnits for delPos < qLen - 1.
+                stepDelete1Suffixes(
+                    units: symUnits,
+                    unitCount: symDatN,
+                    bytes: queryBuf,
+                    start: 0,
+                    maxLen: qLen,
+                    failIdx: failSymIdx,
+                    buf: buf,
+                    posBase: symPosBase,
+                    unitBase: symUnitBase,
+                    shouldProbe: { $0 == qLen },
+                    onLeaf: { _, val in insertSymLeaf(val, base: base, into: &candidates) }
+                )
 
                 let blobBase = base.assumingMemoryBound(to: UInt8.self).advanced(by: blobOff)
                 return scoreFuzzyCandidates(candidates, queryBuf: queryBuf, limit: limit, base: base, blobBase: blobBase)
+            }
+        }
+    }
+
+    @inline(__always)
+    private func walkDatPrefix(
+        units: UnsafeRawPointer,
+        unitCount: Int,
+        bytes: UnsafeBufferPointer<UInt8>,
+        start: Int,
+        length: Int,
+        buf: UnsafeMutableBufferPointer<UInt32>,
+        posBase: Int,
+        unitBase: Int,
+        onStep: (_ elen: Int, _ pos: UInt32, _ unit: UInt32) -> Void = { _, _, _ in }
+    ) -> Int {
+        guard unitCount > 0 else { return -1 }
+        var pos: UInt32 = 0
+        var unit = Self.u32(units, 0)
+        buf[posBase] = pos
+        buf[unitBase] = unit
+        for k in 0..<length {
+            guard let next = Self.datStep(units, unitCount: unitCount, pos: pos, unit: unit, byte: bytes[start + k]) else {
+                return k
+            }
+            pos = next.pos
+            unit = next.unit
+            let elen = k + 1
+            buf[posBase + elen] = pos
+            buf[unitBase + elen] = unit
+            onStep(elen, pos, unit)
+        }
+        return length
+    }
+
+    @inline(__always)
+    private func insertEnLeaf(_ val: UInt32, into candidates: inout Set<UInt32>) {
+        let poolOff = Int(val & 0x3F_FFFF)
+        let cnt = min(Int((val >> 22) & 0x1FF), enEntryCount - poolOff)
+        for i in 0..<max(0, cnt) {
+            candidates.insert(UInt32(poolOff + i))
+        }
+    }
+
+    @inline(__always)
+    private func insertSymLeaf(_ val: UInt32, base: UnsafeRawPointer, into candidates: inout Set<UInt32>) {
+        let bOff = Int(val & 0xFF_FFFF)
+        let cnt = min(Int((val >> 24) & 0x7F), symBktN - bOff)
+        for i in 0..<max(0, cnt) {
+            let idx = Self.u32(base, symBktOff + (bOff + i) * 4)
+            if idx != Self.emptyIndex && Int(idx) < enEntryCount {
+                candidates.insert(idx)
+            }
+        }
+    }
+
+    @inline(__always)
+    private func stepDelete1Suffixes(
+        units: UnsafeRawPointer,
+        unitCount: Int,
+        bytes: UnsafeBufferPointer<UInt8>,
+        start: Int,
+        maxLen: Int,
+        failIdx: Int,
+        buf: UnsafeMutableBufferPointer<UInt32>,
+        posBase: Int,
+        unitBase: Int,
+        shouldProbe: (_ elen: Int) -> Bool,
+        onLeaf: (_ elen: Int, _ val: UInt32) -> Void
+    ) {
+        guard failIdx >= 0 else { return }
+        let maxDel = max(0, min(maxLen - 1, failIdx + 1))
+        for delPos in 0..<maxDel {
+            var pos = buf[posBase + delPos]
+            var unit = buf[unitBase + delPos]
+            for k in (delPos + 1)..<maxLen {
+                guard let next = Self.datStep(units, unitCount: unitCount, pos: pos, unit: unit, byte: bytes[start + k]) else {
+                    break
+                }
+                pos = next.pos
+                unit = next.unit
+                let elen = k + 1
+                if shouldProbe(elen),
+                   let val = Self.datLeafValue(units, unitCount: unitCount, pos: pos, unit: unit) {
+                    onLeaf(elen, val)
+                }
             }
         }
     }
