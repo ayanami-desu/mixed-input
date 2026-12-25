@@ -106,42 +106,14 @@ final class PrefixKVSlotCoordinator<Slot: PrefixKVSlot>: @unchecked Sendable {
             slotStateLock.unlock()
             return false
         }
-        while stagingSlot.readerCount > 0 {
-            if foregroundPrefillWaiterCount > 0 {
-                slotStateLock.unlock()
-                return false
-            }
-            waitingForUnpinCount += 1
-            slotStateLock.wait()
-            waitingForUnpinCount -= 1
-        }
-        if foregroundPrefillWaiterCount > 0 {
-            slotStateLock.unlock()
-            return false
-        }
-        let targetSlot = stagingSlot
-        targetSlot.isValid = false
-        targetSlot.cachedPrefixIDs.removeAll(keepingCapacity: true)
-        inFlightPrefillSlot = targetSlot
-        inFlightPrefillPrefixIDs = prefixIDs
+        let published = prefillStagingAndPublishLocked(
+            prefixIDs: prefixIDs,
+            pinPublishedSlot: false,
+            yieldOnForegroundWaiter: true,
+            runPrefill: { shouldYield() ? false : runPrefill($0) }
+        )
         slotStateLock.unlock()
-
-        let ok = shouldYield() ? false : runPrefill(targetSlot)
-
-        slotStateLock.lock()
-        inFlightPrefillSlot = nil
-        inFlightPrefillPrefixIDs = nil
-        if ok {
-            targetSlot.cachedPrefixIDs = prefixIDs
-            targetSlot.isValid = true
-            swap(&activeSlot, &stagingSlot)
-        } else {
-            targetSlot.isValid = false
-            targetSlot.cachedPrefixIDs.removeAll(keepingCapacity: true)
-        }
-        slotStateLock.broadcast()
-        slotStateLock.unlock()
-        return ok
+        return published != nil
     }
 
     /// Acquire and pin a slot covering `prefixIDs` for foreground scoring.
@@ -153,15 +125,7 @@ final class PrefixKVSlotCoordinator<Slot: PrefixKVSlot>: @unchecked Sendable {
 
         while true {
             slotStateLock.lock()
-            if activeSlot.coversPrefix(prefixIDs) {
-                let slot = activeSlot
-                slot.readerCount += 1
-                slotStateLock.unlock()
-                return slot
-            }
-            if inFlightPrefillSlot !== stagingSlot && stagingSlot.coversPrefix(prefixIDs) {
-                let slot = stagingSlot
-                slot.readerCount += 1
+            if let slot = pinCoveringSlotLocked(for: prefixIDs) {
                 slotStateLock.unlock()
                 return slot
             }
@@ -172,15 +136,7 @@ final class PrefixKVSlotCoordinator<Slot: PrefixKVSlot>: @unchecked Sendable {
                     slotStateLock.wait()
                 }
                 foregroundPrefillWaiterCount -= 1
-                if activeSlot.coversPrefix(prefixIDs) {
-                    let slot = activeSlot
-                    slot.readerCount += 1
-                    slotStateLock.unlock()
-                    return slot
-                }
-                if inFlightPrefillSlot !== stagingSlot && stagingSlot.coversPrefix(prefixIDs) {
-                    let slot = stagingSlot
-                    slot.readerCount += 1
+                if let slot = pinCoveringSlotLocked(for: prefixIDs) {
                     slotStateLock.unlock()
                     return slot
                 }
@@ -200,50 +156,81 @@ final class PrefixKVSlotCoordinator<Slot: PrefixKVSlot>: @unchecked Sendable {
             defer { prefillLock.unlock() }
 
             slotStateLock.lock()
-            if activeSlot.coversPrefix(prefixIDs) {
-                let slot = activeSlot
-                slot.readerCount += 1
+            if let slot = pinCoveringSlotLocked(for: prefixIDs) {
                 slotStateLock.unlock()
                 return slot
             }
-            if inFlightPrefillSlot !== stagingSlot && stagingSlot.coversPrefix(prefixIDs) {
-                let slot = stagingSlot
-                slot.readerCount += 1
-                slotStateLock.unlock()
-                return slot
-            }
-            while stagingSlot.readerCount > 0 {
-                waitingForUnpinCount += 1
-                slotStateLock.wait()
-                waitingForUnpinCount -= 1
-            }
-            let targetSlot = stagingSlot
-            targetSlot.isValid = false
-            targetSlot.cachedPrefixIDs.removeAll(keepingCapacity: true)
-            inFlightPrefillSlot = targetSlot
-            inFlightPrefillPrefixIDs = prefixIDs
+            let published = prefillStagingAndPublishLocked(
+                prefixIDs: prefixIDs,
+                pinPublishedSlot: true,
+                runPrefill: runPrefill
+            )
             slotStateLock.unlock()
+            return published
+        }
+    }
 
-            let ok = runPrefill(targetSlot)
+    /// Assumes caller holds `slotStateLock` and keeps it locked on return.
+    private func pinCoveringSlotLocked(for prefixIDs: [Int32]) -> Slot? {
+        if activeSlot.coversPrefix(prefixIDs) {
+            let slot = activeSlot
+            slot.readerCount += 1
+            return slot
+        }
+        if inFlightPrefillSlot !== stagingSlot && stagingSlot.coversPrefix(prefixIDs) {
+            let slot = stagingSlot
+            slot.readerCount += 1
+            return slot
+        }
+        return nil
+    }
 
-            slotStateLock.lock()
-            inFlightPrefillSlot = nil
-            inFlightPrefillPrefixIDs = nil
-            if ok {
-                targetSlot.cachedPrefixIDs = prefixIDs
-                targetSlot.isValid = true
-                swap(&activeSlot, &stagingSlot)
-                targetSlot.readerCount += 1
-                slotStateLock.broadcast()
-                slotStateLock.unlock()
-                return targetSlot
-            } else {
-                targetSlot.isValid = false
-                targetSlot.cachedPrefixIDs.removeAll(keepingCapacity: true)
-                slotStateLock.broadcast()
-                slotStateLock.unlock()
+    /// Assumes caller holds both `prefillLock` and `slotStateLock`, and returns with `slotStateLock` held.
+    /// Temporarily releases `slotStateLock` while invoking `runPrefill`.
+    private func prefillStagingAndPublishLocked(
+        prefixIDs: [Int32],
+        pinPublishedSlot: Bool,
+        yieldOnForegroundWaiter: Bool = false,
+        runPrefill: (Slot) -> Bool
+    ) -> Slot? {
+        while stagingSlot.readerCount > 0 {
+            if yieldOnForegroundWaiter && foregroundPrefillWaiterCount > 0 {
                 return nil
             }
+            waitingForUnpinCount += 1
+            slotStateLock.wait()
+            waitingForUnpinCount -= 1
+        }
+        if yieldOnForegroundWaiter && foregroundPrefillWaiterCount > 0 {
+            return nil
+        }
+
+        let targetSlot = stagingSlot
+        targetSlot.isValid = false
+        targetSlot.cachedPrefixIDs.removeAll(keepingCapacity: true)
+        inFlightPrefillSlot = targetSlot
+        inFlightPrefillPrefixIDs = prefixIDs
+        slotStateLock.unlock()
+
+        let ok = runPrefill(targetSlot)
+
+        slotStateLock.lock()
+        inFlightPrefillSlot = nil
+        inFlightPrefillPrefixIDs = nil
+        if ok {
+            targetSlot.cachedPrefixIDs = prefixIDs
+            targetSlot.isValid = true
+            swap(&activeSlot, &stagingSlot)
+            if pinPublishedSlot {
+                targetSlot.readerCount += 1
+            }
+            slotStateLock.broadcast()
+            return targetSlot
+        } else {
+            targetSlot.isValid = false
+            targetSlot.cachedPrefixIDs.removeAll(keepingCapacity: true)
+            slotStateLock.broadcast()
+            return nil
         }
     }
 

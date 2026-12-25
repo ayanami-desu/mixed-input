@@ -434,6 +434,85 @@ final class RescorerTelemetryTests: XCTestCase {
         XCTAssertEqual(prefillCount.value, 1, "Foreground must reuse in-flight same-prefix prefill instead of running a duplicate kv_prefill")
     }
 
+    func testDoubleBufferedKVSlotCoordinatorPrefillFailureClearsInFlightAndWakesWaiters() {
+        let bos = MockKVSlot(name: "bos")
+        bos.isValid = true
+        let coordinator = PrefixKVSlotCoordinator(
+            bosSlot: bos,
+            activeSlot: MockKVSlot(name: "slotA"),
+            stagingSlot: MockKVSlot(name: "slotB")
+        )
+
+        let prefixA: [Int32] = [1, 10, 20]
+        XCTAssertTrue(coordinator.prewarm(prefixIDs: prefixA) { slot in
+            slot.writtenPrefix = prefixA
+            return true
+        })
+
+        // 1. Background prewarm fails while a foreground waiter is blocked on the in-flight prefix.
+        let prefillEntered = DispatchSemaphore(value: 0)
+        let prefillRelease = DispatchSemaphore(value: 0)
+        let bgDone = DispatchSemaphore(value: 0)
+        let targetPrefix: [Int32] = [1, 50, 51, 52]
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            let ok = coordinator.prewarm(prefixIDs: targetPrefix) { _ in
+                prefillEntered.signal()
+                _ = prefillRelease.wait(timeout: .now() + 2.0)
+                return false
+            }
+            XCTAssertFalse(ok)
+            bgDone.signal()
+        }
+
+        XCTAssertEqual(prefillEntered.wait(timeout: .now() + 1.0), .success)
+
+        let fgDone = DispatchSemaphore(value: 0)
+        let fgRequested: [Int32] = [1, 50, 51]
+        DispatchQueue.global(qos: .userInteractive).async {
+            let slot = coordinator.acquirePinnedSlot(covering: fgRequested) { target in
+                target.writtenPrefix = fgRequested
+                return true
+            }
+            XCTAssertNotNil(slot)
+            XCTAssertEqual(slot?.writtenPrefix, fgRequested)
+            if let slot { coordinator.unpinSlot(slot) }
+            fgDone.signal()
+        }
+
+        // Wait deterministically until foreground enters the in-flight wait loop.
+        let deadline = Date().addingTimeInterval(1.0)
+        while !coordinator.hasForegroundPrefillWaiter && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.002)
+        }
+        XCTAssertTrue(coordinator.hasForegroundPrefillWaiter)
+
+        prefillRelease.signal()
+        XCTAssertEqual(bgDone.wait(timeout: .now() + 2.0), .success)
+        XCTAssertEqual(fgDone.wait(timeout: .now() + 2.0), .success)
+        XCTAssertFalse(coordinator.hasForegroundPrefillWaiter)
+
+        // 2. Direct foreground acquirePinnedSlot failure must not swap activeSlot or leave stagingSlot valid/pinned.
+        let activeBeforeFail = coordinator.activeSlot
+        let failPrefix: [Int32] = [1, 90, 91]
+        let failedSlot = coordinator.acquirePinnedSlot(covering: failPrefix) { _ in false }
+        XCTAssertNil(failedSlot)
+        XCTAssertTrue(coordinator.activeSlot === activeBeforeFail)
+        XCTAssertTrue(coordinator.activeSlot.isValid)
+        XCTAssertFalse(coordinator.stagingSlot.isValid)
+        XCTAssertTrue(coordinator.stagingSlot.cachedPrefixIDs.isEmpty)
+        XCTAssertEqual(coordinator.stagingSlot.readerCount, 0)
+
+        // Subsequent acquire for the same prefix must succeed (in-flight state and locks cleanly released).
+        let retrySlot = coordinator.acquirePinnedSlot(covering: failPrefix) { target in
+            target.writtenPrefix = failPrefix
+            return true
+        }
+        XCTAssertNotNil(retrySlot)
+        XCTAssertEqual(retrySlot?.writtenPrefix, failPrefix)
+        if let retrySlot { coordinator.unpinSlot(retrySlot) }
+    }
+
     func testDoubleBufferedKVSlotCoordinatorConcurrentStressTSanClean() {
         let bos = MockKVSlot(name: "bos")
         bos.cachedPrefixIDs = [1]
