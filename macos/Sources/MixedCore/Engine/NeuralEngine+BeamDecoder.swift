@@ -407,116 +407,238 @@ extension NeuralEngine {
                 return top
             }
 
+            @inline(__always)
+            func appendExactCnEmissions(
+                from beam: BeamHyp,
+                candCjk: [(Int, Double)],
+                nEdits: UInt8,
+                into target: inout [BeamHyp]
+            ) {
+                let emitBase = beam.score + mCnEmit
+                for (tid, deltaLP) in candCjk {
+                    let hanzi = idToTok[tid]
+                    var newTail = beam.tailCjk
+                    let sc = idToFirstScalar[tid]
+                    if sc != 0 { newTail.append(sc) }
+                    let bgS = beam.lastCjkID > 0 ? bigramLift(beam.lastCjkID, tid) : 0.0
+                    let phS = decoderLexicon?.longestSuffixBonus(newTail) ?? 0.0
+                    let stepLex = lexBgWeight * bgS + lexPhWeight * phS
+                    target.append(BeamHyp(
+                        score: emitBase + deltaLP + stepLex,
+                        text: beam.text + hanzi,
+                        inCnCont: false,
+                        pendingInit: 0,
+                        lastCjkID: tid,
+                        tailCjk: newTail,
+                        hasEn: beam.hasEn,
+                        nSwitches: beam.nSwitches,
+                        nSpaces: beam.nSpaces,
+                        lexScore: beam.lexScore + stepLex,
+                        lastScript: 1,
+                        nEdits: nEdits
+                    ))
+                }
+            }
+
+            @inline(__always)
+            func expandNonCnContBeam(
+                _ beam: BeamHyp,
+                nEdits: UInt8,
+                allowTailJianpin: Bool,
+                into target: inout [BeamHyp]
+            ) {
+                let cnSpOptions: [(Int, Double)] = usesConditionalEnSpaceHead ? [(0, 0.0)] : spOptions
+                let enSpOptions: [(Int, Double)]
+                if usesConditionalEnSpaceHead {
+                    let prevConnector = beam.text.utf8.last.map(Self.isSpaceConnector) ?? false
+                    let allowEnSpace = (t > 0 && beam.lastScript == 2 && !Self.isSpaceConnector(bCh) && !prevConnector)
+                    enSpOptions = allowEnSpace ? spOptions : [(0, 0.0)]
+                } else {
+                    enSpOptions = spOptions
+                }
+
+                for (spFlag, spLP) in cnSpOptions {
+                    let addSpace = (spFlag == 1 && !beam.text.isEmpty)
+                    let prefixText = addSpace ? (beam.text + " ") : beam.text
+                    let nextSpaces = beam.nSpaces + (addSpace ? 1 : 0)
+
+                    // 1. CN_CONT (never insert space between adjacent CN characters!)
+                    if isAlpha, let initIDs = initToIDs[bCh], !(spFlag == 1 && beam.lastScript == 1) {
+                        let sw = beam.nSwitches + (beam.lastScript == 2 ? 1 : 0)
+                        target.append(BeamHyp(
+                            score: beam.score + mCnCont + spLP,
+                            text: prefixText,
+                            inCnCont: true,
+                            pendingInit: bCh,
+                            lastCjkID: spFlag == 0 ? beam.lastCjkID : 0,
+                            tailCjk: spFlag == 0 ? beam.tailCjk : TailScalars(),
+                            hasEn: beam.hasEn,
+                            nSwitches: sw,
+                            nSpaces: nextSpaces,
+                            lexScore: beam.lexScore,
+                            lastScript: 1,
+                            nEdits: nEdits
+                        ))
+
+                        // 1b. Tail 1-key jianpin CN_EMIT (odd-length prefixes like dvl -> 对了, nihcw -> 你好我).
+                        // Neural decoder's cn_delta is only supervised on even CN_EMIT steps, so score trailing 1-key
+                        // completions using lexicon bigram/phrase continuity + corpus frequency rank instead of noisy cn_delta.
+                        if allowTailJianpin && isLast {
+                            let jpBase = beam.score + mCnCont + spLP + tailJianpinPenalty
+                            if beam.lastCjkID > 0 {
+                                var scoredTail: [(tid: Int, rank: Int, stepLex: Double, sortScore: Double, newTail: TailScalars)] = []
+                                scoredTail.reserveCapacity(16)
+                                let maxScan = min(initIDs.count, 160)
+                                for rank in 0..<maxScan {
+                                    let tid = initIDs[rank]
+                                    let sc = idToFirstScalar[tid]
+                                    guard sc != 0 else { continue }
+                                    var newTail = beam.tailCjk
+                                    newTail.append(sc)
+                                    let bgS = bigramLift(beam.lastCjkID, tid)
+                                    let phS = decoderLexicon?.longestSuffixBonus(newTail) ?? 0.0
+                                    let hasLexSupport = (phS > 0.0 || bgS >= 0.6)
+                                    if !hasLexSupport && rank >= 2 { continue }
+                                    let stepLex = lexBgWeight * bgS + lexPhWeight * phS
+                                    let freqPrior = -0.28 * log1p(Double(rank))
+                                    let supportPenalty = hasLexSupport ? 0.0 : -1.8
+                                    let sortScore = stepLex + freqPrior + supportPenalty
+                                    scoredTail.append((tid, rank, stepLex, sortScore, newTail))
+                                }
+                                // Tie-break by frequency rank so equal `sortScore` never depends on sort stability.
+                                scoredTail.sort { $0.sortScore != $1.sortScore ? $0.sortScore > $1.sortScore : $0.rank < $1.rank }
+                                for item in scoredTail.prefix(4) {
+                                    let hanzi = idToTok[item.tid]
+                                    target.append(BeamHyp(
+                                        score: jpBase + item.sortScore,
+                                        text: prefixText + hanzi,
+                                        inCnCont: false,
+                                        pendingInit: 0,
+                                        lastCjkID: item.tid,
+                                        tailCjk: item.newTail,
+                                        hasEn: beam.hasEn,
+                                        nSwitches: sw,
+                                        nSpaces: nextSpaces,
+                                        lexScore: beam.lexScore + item.stepLex,
+                                        lastScript: 1,
+                                        nEdits: nEdits
+                                    ))
+                                }
+                            } else if !Self.endsWithIsolatedSingleAsciiLetter(beam.text) {
+                                // Leading single-key or first Chinese initial right after a valid English/punct span (e.g. "PyTorch x"):
+                                // forbid after an isolated 1-letter ASCII fragment (`y`, `L`, `B`) to eliminate `y成`/`L 下`/`B个` junk.
+                                let maxChars = (L == 1) ? 8 : 3
+                                let initChar = Character(UnicodeScalar(bCh))
+                                let lexInitials = fallback.mmapLexicon?.lookupChineseInitial(initial: initChar, limit: maxChars) ?? []
+                                if !lexInitials.isEmpty {
+                                    for (rank, entry) in lexInitials.enumerated() {
+                                        guard let ch = entry.text.first, let sc = entry.text.unicodeScalars.first?.value else { continue }
+                                        let tid = Int(tokToID[ch] ?? 0)
+                                        let freqPrior = -0.25 * log1p(Double(rank))
+                                        var ts = TailScalars()
+                                        ts.append(sc)
+                                        target.append(BeamHyp(
+                                            score: (L == 1 ? (beam.score + mCnCont + spLP - 0.10) : jpBase) + freqPrior,
+                                            text: prefixText + entry.text,
+                                            inCnCont: false,
+                                            pendingInit: 0,
+                                            lastCjkID: tid,
+                                            tailCjk: ts,
+                                            hasEn: beam.hasEn,
+                                            nSwitches: sw,
+                                            nSpaces: nextSpaces,
+                                            lexScore: beam.lexScore,
+                                            lastScript: 1,
+                                            nEdits: nEdits
+                                        ))
+                                    }
+                                } else {
+                                    for rank in 0..<min(initIDs.count, maxChars) {
+                                        let tid = initIDs[rank]
+                                        let hanzi = idToTok[tid]
+                                        let sc = idToFirstScalar[tid]
+                                        guard sc != 0 else { continue }
+                                        let freqPrior = -0.25 * log1p(Double(rank))
+                                        var ts = TailScalars()
+                                        ts.append(sc)
+                                        target.append(BeamHyp(
+                                            score: (L == 1 ? (beam.score + mCnCont + spLP - 0.10) : jpBase) + freqPrior,
+                                            text: prefixText + hanzi,
+                                            inCnCont: false,
+                                            pendingInit: 0,
+                                            lastCjkID: tid,
+                                            tailCjk: ts,
+                                            hasEn: beam.hasEn,
+                                            nSwitches: sw,
+                                            nSpaces: nextSpaces,
+                                            lexScore: beam.lexScore,
+                                            lastScript: 1,
+                                            nEdits: nEdits
+                                        ))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 4. CN_PUNCT
+                    if let cnP = Self.asciiToCnPunct[bCh], mCnPunct > -4.5 {
+                        target.append(BeamHyp(
+                            score: beam.score + mCnPunct + spLP,
+                            text: prefixText + cnP,
+                            inCnCont: false,
+                            pendingInit: 0,
+                            lastCjkID: 0,
+                            tailCjk: TailScalars(),
+                            hasEn: beam.hasEn,
+                            nSwitches: beam.nSwitches,
+                            nSpaces: nextSpaces,
+                            lexScore: beam.lexScore,
+                            lastScript: 1,
+                            nEdits: nEdits
+                        ))
+                    }
+                }
+
+                // 2. Unified EN (logaddexp of EN_LOWER + EN_UPPER); surface casing follows user Shift
+                // and single-pass `CanonicalCasingResolver`, eliminating case-permutation beam bloat.
+                let swEn = beam.nSwitches + (beam.lastScript == 1 ? 1 : 0)
+                let enLP = isAlpha ? Self.logAddExp(mEnLower, mEnUpper) : mEnLower
+                let enChar = (isAlpha && shiftFlags[t])
+                    ? String(UnicodeScalar(bCh - 32))
+                    : String(UnicodeScalar(bCh))
+                for (spFlag, spLP) in enSpOptions {
+                    let addSpace = (spFlag == 1 && !beam.text.isEmpty)
+                    let prefixText = addSpace ? (beam.text + " ") : beam.text
+                    let nextSpaces = beam.nSpaces + (addSpace ? 1 : 0)
+                    target.append(BeamHyp(
+                        score: beam.score + enLP + spLP,
+                        text: prefixText + enChar,
+                        inCnCont: false,
+                        pendingInit: 0,
+                        lastCjkID: 0,
+                        tailCjk: TailScalars(),
+                        hasEn: true,
+                        nSwitches: swEn,
+                        nSpaces: nextSpaces,
+                        lexScore: beam.lexScore,
+                        lastScript: 2,
+                        nEdits: nEdits
+                    ))
+                }
+            }
+
             // Expand isolated `nEdits == 1` sub-beam using ONLY exact transitions (never a 2nd edit)
             if enableSubEditBeam && !editBeams.isEmpty {
                 for eb in editBeams {
                     if eb.inCnCont {
                         let key: UInt16 = (UInt16(eb.pendingInit) << 8) | UInt16(bCh)
                         let candCjk = cachedExactCn(for: key)
-                        let emitBase = eb.score + mCnEmit
-                        for (tid, deltaLP) in candCjk {
-                            let hanzi = idToTok[tid]
-                            var newTail = eb.tailCjk
-                            let sc = idToFirstScalar[tid]
-                            if sc != 0 { newTail.append(sc) }
-                            let bgS = eb.lastCjkID > 0 ? bigramLift(eb.lastCjkID, tid) : 0.0
-                            let phS = decoderLexicon?.longestSuffixBonus(newTail) ?? 0.0
-                            let stepLex = lexBgWeight * bgS + lexPhWeight * phS
-                            nextEditBeams.append(BeamHyp(
-                                score: emitBase + deltaLP + stepLex,
-                                text: eb.text + hanzi,
-                                inCnCont: false,
-                                pendingInit: 0,
-                                lastCjkID: tid,
-                                tailCjk: newTail,
-                                hasEn: eb.hasEn,
-                                nSwitches: eb.nSwitches,
-                                nSpaces: eb.nSpaces,
-                                lexScore: eb.lexScore + stepLex,
-                                lastScript: 1,
-                                nEdits: 1
-                            ))
-                        }
+                        appendExactCnEmissions(from: eb, candCjk: candCjk, nEdits: 1, into: &nextEditBeams)
                         continue
                     }
 
-                    let cnSpOptions: [(Int, Double)] = usesConditionalEnSpaceHead ? [(0, 0.0)] : spOptions
-                    let enSpOptions: [(Int, Double)]
-                    if usesConditionalEnSpaceHead {
-                        let prevConnector = eb.text.utf8.last.map(Self.isSpaceConnector) ?? false
-                        let allowEnSpace = (t > 0 && eb.lastScript == 2 && !Self.isSpaceConnector(bCh) && !prevConnector)
-                        enSpOptions = allowEnSpace ? spOptions : [(0, 0.0)]
-                    } else {
-                        enSpOptions = spOptions
-                    }
-
-                    for (spFlag, spLP) in cnSpOptions {
-                        let addSpace = (spFlag == 1 && !eb.text.isEmpty)
-                        let prefixText = addSpace ? (eb.text + " ") : eb.text
-                        let nextSpaces = eb.nSpaces + (addSpace ? 1 : 0)
-
-                        if isAlpha, initToIDs[bCh] != nil, !(spFlag == 1 && eb.lastScript == 1) {
-                            let sw = eb.nSwitches + (eb.lastScript == 2 ? 1 : 0)
-                            nextEditBeams.append(BeamHyp(
-                                score: eb.score + mCnCont + spLP,
-                                text: prefixText,
-                                inCnCont: true,
-                                pendingInit: bCh,
-                                lastCjkID: spFlag == 0 ? eb.lastCjkID : 0,
-                                tailCjk: spFlag == 0 ? eb.tailCjk : TailScalars(),
-                                hasEn: eb.hasEn,
-                                nSwitches: sw,
-                                nSpaces: nextSpaces,
-                                lexScore: eb.lexScore,
-                                lastScript: 1,
-                                nEdits: 1
-                            ))
-                        }
-
-                        if let cnP = Self.asciiToCnPunct[bCh], mCnPunct > -4.5 {
-                            nextEditBeams.append(BeamHyp(
-                                score: eb.score + mCnPunct + spLP,
-                                text: prefixText + cnP,
-                                inCnCont: false,
-                                pendingInit: 0,
-                                lastCjkID: 0,
-                                tailCjk: TailScalars(),
-                                hasEn: eb.hasEn,
-                                nSwitches: eb.nSwitches,
-                                nSpaces: nextSpaces,
-                                lexScore: eb.lexScore,
-                                lastScript: 1,
-                                nEdits: 1
-                            ))
-                        }
-                    }
-
-                    // Unified EN mode (logaddexp of EN_LOWER + EN_UPPER); surface casing follows user Shift
-                    // and single-pass `CanonicalCasingResolver`, eliminating case-permutation beam bloat.
-                    let swEn = eb.nSwitches + (eb.lastScript == 1 ? 1 : 0)
-                    let enLP = isAlpha ? Self.logAddExp(mEnLower, mEnUpper) : mEnLower
-                    let enChar = (isAlpha && shiftFlags[t])
-                        ? String(UnicodeScalar(bCh - 32))
-                        : String(UnicodeScalar(bCh))
-                    for (spFlag, spLP) in enSpOptions {
-                        let addSpace = (spFlag == 1 && !eb.text.isEmpty)
-                        let prefixText = addSpace ? (eb.text + " ") : eb.text
-                        let nextSpaces = eb.nSpaces + (addSpace ? 1 : 0)
-                        nextEditBeams.append(BeamHyp(
-                            score: eb.score + enLP + spLP,
-                            text: prefixText + enChar,
-                            inCnCont: false,
-                            pendingInit: 0,
-                            lastCjkID: 0,
-                            tailCjk: TailScalars(),
-                            hasEn: true,
-                            nSwitches: swEn,
-                            nSpaces: nextSpaces,
-                            lexScore: eb.lexScore,
-                            lastScript: 2,
-                            nEdits: 1
-                        ))
-                    }
+                    expandNonCnContBeam(eb, nEdits: 1, allowTailJianpin: false, into: &nextEditBeams)
                 }
             }
 
@@ -563,206 +685,11 @@ extension NeuralEngine {
                         }
                     }
 
-                    let emitBase = b.score + mCnEmit
-                    for (tid, deltaLP) in candCjk {
-                        let hanzi = idToTok[tid]
-                        var newTail = b.tailCjk
-                        let sc = idToFirstScalar[tid]
-                        if sc != 0 {
-                            newTail.append(sc)
-                        }
-                        let bgS = b.lastCjkID > 0 ? bigramLift(b.lastCjkID, tid) : 0.0
-                        let phS = decoderLexicon?.longestSuffixBonus(newTail) ?? 0.0
-                        let stepLex = lexBgWeight * bgS + lexPhWeight * phS
-                        nextBeams.append(BeamHyp(
-                            score: emitBase + deltaLP + stepLex,
-                            text: b.text + hanzi,
-                            inCnCont: false,
-                            pendingInit: 0,
-                            lastCjkID: tid,
-                            tailCjk: newTail,
-                            hasEn: b.hasEn,
-                            nSwitches: b.nSwitches,
-                            nSpaces: b.nSpaces,
-                            lexScore: b.lexScore + stepLex,
-                            lastScript: 1
-                        ))
-                    }
+                    appendExactCnEmissions(from: b, candCjk: candCjk, nEdits: 0, into: &nextBeams)
                     continue
                 }
 
-                let cnSpOptions: [(Int, Double)] = usesConditionalEnSpaceHead ? [(0, 0.0)] : spOptions
-                let enSpOptions: [(Int, Double)]
-                if usesConditionalEnSpaceHead {
-                    let prevConnector = b.text.utf8.last.map(Self.isSpaceConnector) ?? false
-                    let allowEnSpace = (t > 0 && b.lastScript == 2 && !Self.isSpaceConnector(bCh) && !prevConnector)
-                    enSpOptions = allowEnSpace ? spOptions : [(0, 0.0)]
-                } else {
-                    enSpOptions = spOptions
-                }
-
-                for (spFlag, spLP) in cnSpOptions {
-                    let addSpace = (spFlag == 1 && !b.text.isEmpty)
-                    let prefixText = addSpace ? (b.text + " ") : b.text
-                    let nextSpaces = b.nSpaces + (addSpace ? 1 : 0)
-
-                    // 1. CN_CONT (never insert space between adjacent CN characters!)
-                    if isAlpha, let initIDs = initToIDs[bCh], !(spFlag == 1 && b.lastScript == 1) {
-                        let sw = b.nSwitches + (b.lastScript == 2 ? 1 : 0)
-                        nextBeams.append(BeamHyp(
-                            score: b.score + mCnCont + spLP,
-                            text: prefixText,
-                            inCnCont: true,
-                            pendingInit: bCh,
-                            lastCjkID: spFlag == 0 ? b.lastCjkID : 0,
-                            tailCjk: spFlag == 0 ? b.tailCjk : TailScalars(),
-                            hasEn: b.hasEn,
-                            nSwitches: sw,
-                            nSpaces: nextSpaces,
-                            lexScore: b.lexScore,
-                            lastScript: 1
-                        ))
-
-                        // 1b. Tail 1-key jianpin CN_EMIT (odd-length prefixes like dvl -> 对了, nihcw -> 你好我).
-                        // Neural decoder's cn_delta is only supervised on even CN_EMIT steps, so score trailing 1-key
-                        // completions using lexicon bigram/phrase continuity + corpus frequency rank instead of noisy cn_delta.
-                        if isLast {
-                            let jpBase = b.score + mCnCont + spLP + tailJianpinPenalty
-                            if b.lastCjkID > 0 {
-                                var scoredTail: [(tid: Int, rank: Int, stepLex: Double, sortScore: Double, newTail: TailScalars)] = []
-                                scoredTail.reserveCapacity(16)
-                                let maxScan = min(initIDs.count, 160)
-                                for rank in 0..<maxScan {
-                                    let tid = initIDs[rank]
-                                    let sc = idToFirstScalar[tid]
-                                    guard sc != 0 else { continue }
-                                    var newTail = b.tailCjk
-                                    newTail.append(sc)
-                                    let bgS = bigramLift(b.lastCjkID, tid)
-                                    let phS = decoderLexicon?.longestSuffixBonus(newTail) ?? 0.0
-                                    let hasLexSupport = (phS > 0.0 || bgS >= 0.6)
-                                    if !hasLexSupport && rank >= 2 { continue }
-                                    let stepLex = lexBgWeight * bgS + lexPhWeight * phS
-                                    let freqPrior = -0.28 * log1p(Double(rank))
-                                    let supportPenalty = hasLexSupport ? 0.0 : -1.8
-                                    let sortScore = stepLex + freqPrior + supportPenalty
-                                    scoredTail.append((tid, rank, stepLex, sortScore, newTail))
-                                }
-                                // Tie-break by frequency rank so equal `sortScore` never depends on sort stability.
-                                scoredTail.sort { $0.sortScore != $1.sortScore ? $0.sortScore > $1.sortScore : $0.rank < $1.rank }
-                                for item in scoredTail.prefix(4) {
-                                    let hanzi = idToTok[item.tid]
-                                    nextBeams.append(BeamHyp(
-                                        score: jpBase + item.sortScore,
-                                        text: prefixText + hanzi,
-                                        inCnCont: false,
-                                        pendingInit: 0,
-                                        lastCjkID: item.tid,
-                                        tailCjk: item.newTail,
-                                        hasEn: b.hasEn,
-                                        nSwitches: sw,
-                                        nSpaces: nextSpaces,
-                                        lexScore: b.lexScore + item.stepLex,
-                                        lastScript: 1
-                                    ))
-                                }
-                            } else if !Self.endsWithIsolatedSingleAsciiLetter(b.text) {
-                                // Leading single-key or first Chinese initial right after a valid English/punct span (e.g. "PyTorch x"):
-                                // forbid after an isolated 1-letter ASCII fragment (`y`, `L`, `B`) to eliminate `y成`/`L 下`/`B个` junk.
-                                let maxChars = (L == 1) ? 8 : 3
-                                let initChar = Character(UnicodeScalar(bCh))
-                                let lexInitials = fallback.mmapLexicon?.lookupChineseInitial(initial: initChar, limit: maxChars) ?? []
-                                if !lexInitials.isEmpty {
-                                    for (rank, entry) in lexInitials.enumerated() {
-                                        guard let ch = entry.text.first, let sc = entry.text.unicodeScalars.first?.value else { continue }
-                                        let tid = Int(tokToID[ch] ?? 0)
-                                        let freqPrior = -0.25 * log1p(Double(rank))
-                                        var ts = TailScalars()
-                                        ts.append(sc)
-                                        nextBeams.append(BeamHyp(
-                                            score: (L == 1 ? (b.score + mCnCont + spLP - 0.10) : jpBase) + freqPrior,
-                                            text: prefixText + entry.text,
-                                            inCnCont: false,
-                                            pendingInit: 0,
-                                            lastCjkID: tid,
-                                            tailCjk: ts,
-                                            hasEn: b.hasEn,
-                                            nSwitches: sw,
-                                            nSpaces: nextSpaces,
-                                            lexScore: b.lexScore,
-                                            lastScript: 1
-                                        ))
-                                    }
-                                } else {
-                                    for rank in 0..<min(initIDs.count, maxChars) {
-                                        let tid = initIDs[rank]
-                                        let hanzi = idToTok[tid]
-                                        let sc = idToFirstScalar[tid]
-                                        guard sc != 0 else { continue }
-                                        let freqPrior = -0.25 * log1p(Double(rank))
-                                        var ts = TailScalars()
-                                        ts.append(sc)
-                                        nextBeams.append(BeamHyp(
-                                            score: (L == 1 ? (b.score + mCnCont + spLP - 0.10) : jpBase) + freqPrior,
-                                            text: prefixText + hanzi,
-                                            inCnCont: false,
-                                            pendingInit: 0,
-                                            lastCjkID: tid,
-                                            tailCjk: ts,
-                                            hasEn: b.hasEn,
-                                            nSwitches: sw,
-                                            nSpaces: nextSpaces,
-                                            lexScore: b.lexScore,
-                                            lastScript: 1
-                                        ))
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // 4. CN_PUNCT
-                    if let cnP = Self.asciiToCnPunct[bCh], mCnPunct > -4.5 {
-                        nextBeams.append(BeamHyp(
-                            score: b.score + mCnPunct + spLP,
-                            text: prefixText + cnP,
-                            inCnCont: false,
-                            pendingInit: 0,
-                            lastCjkID: 0,
-                            tailCjk: TailScalars(),
-                            hasEn: b.hasEn,
-                            nSwitches: b.nSwitches,
-                            nSpaces: nextSpaces,
-                            lexScore: b.lexScore,
-                            lastScript: 1
-                        ))
-                    }
-                }
-
-                // 2. Unified EN (logaddexp of EN_LOWER + EN_UPPER; preserves explicit Shift verbatim)
-                let swEn = b.nSwitches + (b.lastScript == 1 ? 1 : 0)
-                let enLP = isAlpha ? Self.logAddExp(mEnLower, mEnUpper) : mEnLower
-                let enChar = (isAlpha && shiftFlags[t])
-                    ? String(UnicodeScalar(bCh - 32))
-                    : String(UnicodeScalar(bCh))
-                for (spFlag, spLP) in enSpOptions {
-                    let addSpace = (spFlag == 1 && !b.text.isEmpty)
-                    let prefixText = addSpace ? (b.text + " ") : b.text
-                    let nextSpaces = b.nSpaces + (addSpace ? 1 : 0)
-                    nextBeams.append(BeamHyp(
-                        score: b.score + enLP + spLP,
-                        text: prefixText + enChar,
-                        inCnCont: false,
-                        pendingInit: 0,
-                        lastCjkID: 0,
-                        tailCjk: TailScalars(),
-                        hasEn: true,
-                        nSwitches: swEn,
-                        nSpaces: nextSpaces,
-                        lexScore: b.lexScore,
-                        lastScript: 2
-                    ))
-                }
+                expandNonCnContBeam(b, nEdits: 0, allowTailJianpin: true, into: &nextBeams)
 
                 // 5. SKIP (isolated to `nEdits == 1` sub-beam on v3+ models where MODE_SKIP is untrained)
                 if mSkip > -2.5 {
@@ -892,57 +819,28 @@ extension NeuralEngine {
         }
 
         // Final text merge
-        var finalMap: [String: (text: String, hyp: BeamHyp)] = [:]
-        finalMap.reserveCapacity(beams.count)
-        for b in beams {
-            let txt = trimSpaces(b.text)
-            guard !txt.isEmpty else { continue }
-            if let prev = finalMap[txt] {
-                if b.score > prev.hyp.score { finalMap[txt] = (txt, b) }
-            } else {
-                finalMap[txt] = (txt, b)
-            }
-        }
-
-        var results: [FsaCandidate] = finalMap.values.sorted { BeamHyp.ranksBefore($0.hyp, $1.hyp) }.prefix(beamSize).map { entry in
-            let txt = entry.text
-            let b = entry.hyp
-            var cjkCount = 0
-            var totalCount = 0
-            for ch in txt {
-                totalCount += 1
-                if MixedTextFormatter.isCJK(ch) { cjkCount += 1 }
-            }
-            let cnRatio = Double(cjkCount) / Double(max(1, totalCount))
-            // A beam ending in `inCnCont` has an uncommitted trailing initial key, so it consumes `L - 1` keys.
-            let consumed = (b.inCnCont && L > 1) ? (L - 1) : L
-            return FsaCandidate(
-                text: txt,
-                decoderScore: b.score,
-                lexScore: b.lexScore,
-                hasEn: b.hasEn,
-                nSwitches: b.nSwitches,
-                nSpaces: b.nSpaces,
-                cnRatio: cnRatio,
-                consumedCodeLength: consumed,
-                nEdits: 0
-            )
-        }
-
-        if enableSubEditBeam && !editBeams.isEmpty {
-            let cleanTexts = Set(results.map(\.text))
-            var editFinalMap: [String: (text: String, hyp: BeamHyp)] = [:]
-            editFinalMap.reserveCapacity(editBeams.count)
-            for b in editBeams {
+        func finalizeCandidates(
+            from source: [BeamHyp],
+            limit: Int,
+            excludedTexts: Set<String>? = nil,
+            isTypoRescue: Bool = false,
+            bypassHijackGuard: Bool = false,
+            nEdits: UInt8 = 0
+        ) -> [FsaCandidate] {
+            var finalMap: [String: (text: String, hyp: BeamHyp)] = [:]
+            finalMap.reserveCapacity(source.count)
+            for b in source {
                 let txt = trimSpaces(b.text)
-                guard !txt.isEmpty, !cleanTexts.contains(txt) else { continue }
-                if let prev = editFinalMap[txt] {
-                    if b.score > prev.hyp.score { editFinalMap[txt] = (txt, b) }
+                guard !txt.isEmpty else { continue }
+                if let excludedTexts, excludedTexts.contains(txt) { continue }
+                if let prev = finalMap[txt] {
+                    if b.score > prev.hyp.score { finalMap[txt] = (txt, b) }
                 } else {
-                    editFinalMap[txt] = (txt, b)
+                    finalMap[txt] = (txt, b)
                 }
             }
-            let editResults = editFinalMap.values.sorted { BeamHyp.ranksBefore($0.hyp, $1.hyp) }.prefix(3).map { entry -> FsaCandidate in
+
+            return finalMap.values.sorted { BeamHyp.ranksBefore($0.hyp, $1.hyp) }.prefix(limit).map { entry in
                 let txt = entry.text
                 let b = entry.hyp
                 var cjkCount = 0
@@ -952,6 +850,7 @@ extension NeuralEngine {
                     if MixedTextFormatter.isCJK(ch) { cjkCount += 1 }
                 }
                 let cnRatio = Double(cjkCount) / Double(max(1, totalCount))
+                // A beam ending in `inCnCont` has an uncommitted trailing initial key, so it consumes `L - 1` keys.
                 let consumed = (b.inCnCont && L > 1) ? (L - 1) : L
                 return FsaCandidate(
                     text: txt,
@@ -962,11 +861,23 @@ extension NeuralEngine {
                     nSpaces: b.nSpaces,
                     cnRatio: cnRatio,
                     consumedCodeLength: consumed,
-                    isTypoRescue: true,
-                    bypassHijackGuard: true,
-                    nEdits: 1
+                    isTypoRescue: isTypoRescue,
+                    bypassHijackGuard: bypassHijackGuard,
+                    nEdits: nEdits
                 )
             }
+        }
+
+        var results = finalizeCandidates(from: beams, limit: beamSize)
+        if enableSubEditBeam && !editBeams.isEmpty {
+            let editResults = finalizeCandidates(
+                from: editBeams,
+                limit: 3,
+                excludedTexts: Set(results.map(\.text)),
+                isTypoRescue: true,
+                bypassHijackGuard: true,
+                nEdits: 1
+            )
             results.append(contentsOf: editResults)
         }
         return results
