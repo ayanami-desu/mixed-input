@@ -48,17 +48,26 @@ final class RescorerTelemetryTests: XCTestCase {
         ids.withUnsafeBufferPointer { buf in
             table.fillInputEmbeddings(tokenIDs: buf.baseAddress!, usedNodes: 2, clearUpTo: 3, into: embeds)
         }
-        let ePtr = embeds.dataPointer.bindMemory(to: Float16.self, capacity: 3 * hiddenDim)
         let s1 = embeds.strides[1].intValue
-        XCTAssertEqual(Float(ePtr[0]), 1.0, accuracy: 1e-3)
-        XCTAssertEqual(Float(ePtr[1]), -2.0, accuracy: 1e-3)
-        XCTAssertEqual(Float(ePtr[2]), 3.0, accuracy: 1e-3)
-        XCTAssertEqual(Float(ePtr[2 * s1]), 0.0, accuracy: 1e-3) // cleared padding row
+        let embedElems = max(3 * hiddenDim, 2 * s1 + 1)
+        try embeds.withUnsafeBytes { rawBuf in
+            let base = try XCTUnwrap(rawBuf.baseAddress)
+            XCTAssertGreaterThanOrEqual(rawBuf.count, embedElems * MemoryLayout<Float16>.stride)
+            let ePtr = base.bindMemory(to: Float16.self, capacity: embedElems)
+            XCTAssertEqual(Float(ePtr[0]), 1.0, accuracy: 1e-3)
+            XCTAssertEqual(Float(ePtr[1]), -2.0, accuracy: 1e-3)
+            XCTAssertEqual(Float(ePtr[2]), 3.0, accuracy: 1e-3)
+            XCTAssertEqual(Float(ePtr[2 * s1]), 0.0, accuracy: 1e-3) // cleared padding row
+        }
 
         // Dot product with h = [1, 1, ..., 1]: sum([1, -2, 3, 0, 1, -1, 2, 4]) = 8.0
         let hSel = try MLMultiArray(shape: [1, NSNumber(value: hiddenDim)], dataType: .float16)
-        let hPtr = hSel.dataPointer.bindMemory(to: Float16.self, capacity: hiddenDim)
-        for d in 0..<hiddenDim { hPtr[d] = Float16(1.0) }
+        try hSel.withUnsafeMutableBytes { rawBuf, _ in
+            let base = try XCTUnwrap(rawBuf.baseAddress)
+            XCTAssertGreaterThanOrEqual(rawBuf.count, hiddenDim * MemoryLayout<Float16>.stride)
+            let hPtr = base.bindMemory(to: Float16.self, capacity: hiddenDim)
+            for d in 0..<hiddenDim { hPtr[d] = Float16(1.0) }
+        }
         var outLogits = [0.0]
         let tgt: [Int32] = [1]
         let ok = tgt.withUnsafeBufferPointer { tBuf in

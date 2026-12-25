@@ -68,48 +68,52 @@ final class MmapEmbeddingTable: @unchecked Sendable {
         let capacity = max(usedNodes, clearUpTo) * s1
         guard capacity > 0 else { return }
 
-        let dstPtr = array.dataPointer.bindMemory(to: Float16.self, capacity: capacity)
-        data.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return }
-            let scalesPtr = base.advanced(by: scalesOffset).assumingMemoryBound(to: Float16.self)
-            let weightsPtr = base.advanced(by: weightsOffset).assumingMemoryBound(to: Int8.self)
+        let requiredBytes = capacity * MemoryLayout<Float16>.stride
+        array.withUnsafeMutableBytes { dstRaw, _ in
+            guard let dstBase = dstRaw.baseAddress, dstRaw.count >= requiredBytes else { return }
+            let dstPtr = dstBase.bindMemory(to: Float16.self, capacity: capacity)
+            data.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                let scalesPtr = base.advanced(by: scalesOffset).assumingMemoryBound(to: Float16.self)
+                let weightsPtr = base.advanced(by: weightsOffset).assumingMemoryBound(to: Int8.self)
 
-            for slot in 0..<usedNodes {
-                let rawID = Int(tokenIDs[slot])
-                let tid = (rawID >= 0 && rawID < vocabSize) ? rawID : 0
-                let scale = Float(scalesPtr[tid])
-                let wRow = weightsPtr.advanced(by: tid * dim)
-                let dstRow = dstPtr.advanced(by: slot * s1)
-                if s2 == 1 {
-                    var d = 0
-                    let limit = dim & ~3
-                    while d < limit {
-                        dstRow[d] = Float16(Float(wRow[d]) * scale)
-                        dstRow[d &+ 1] = Float16(Float(wRow[d &+ 1]) * scale)
-                        dstRow[d &+ 2] = Float16(Float(wRow[d &+ 2]) * scale)
-                        dstRow[d &+ 3] = Float16(Float(wRow[d &+ 3]) * scale)
-                        d &+= 4
-                    }
-                    while d < dim {
-                        dstRow[d] = Float16(Float(wRow[d]) * scale)
-                        d &+= 1
-                    }
-                } else {
-                    for d in 0..<dim {
-                        dstRow[d * s2] = Float16(Float(wRow[d]) * scale)
-                    }
-                }
-            }
-
-            if usedNodes < clearUpTo {
-                let zero = Float16(0.0)
-                for slot in usedNodes..<clearUpTo {
+                for slot in 0..<usedNodes {
+                    let rawID = Int(tokenIDs[slot])
+                    let tid = (rawID >= 0 && rawID < vocabSize) ? rawID : 0
+                    let scale = Float(scalesPtr[tid])
+                    let wRow = weightsPtr.advanced(by: tid * dim)
                     let dstRow = dstPtr.advanced(by: slot * s1)
                     if s2 == 1 {
-                        dstRow.initialize(repeating: zero, count: dim)
+                        var d = 0
+                        let limit = dim & ~3
+                        while d < limit {
+                            dstRow[d] = Float16(Float(wRow[d]) * scale)
+                            dstRow[d &+ 1] = Float16(Float(wRow[d &+ 1]) * scale)
+                            dstRow[d &+ 2] = Float16(Float(wRow[d &+ 2]) * scale)
+                            dstRow[d &+ 3] = Float16(Float(wRow[d &+ 3]) * scale)
+                            d &+= 4
+                        }
+                        while d < dim {
+                            dstRow[d] = Float16(Float(wRow[d]) * scale)
+                            d &+= 1
+                        }
                     } else {
                         for d in 0..<dim {
-                            dstRow[d * s2] = zero
+                            dstRow[d * s2] = Float16(Float(wRow[d]) * scale)
+                        }
+                    }
+                }
+
+                if usedNodes < clearUpTo {
+                    let zero = Float16(0.0)
+                    for slot in usedNodes..<clearUpTo {
+                        let dstRow = dstPtr.advanced(by: slot * s1)
+                        if s2 == 1 {
+                            dstRow.initialize(repeating: zero, count: dim)
+                        } else {
+                            for d in 0..<dim {
+                                dstRow[d * s2] = zero
+                            }
                         }
                     }
                 }
@@ -171,30 +175,38 @@ final class MmapEmbeddingTable: @unchecked Sendable {
             let weightsPtr = base.advanced(by: weightsOffset).assumingMemoryBound(to: Int8.self)
 
             if array.dataType == .float16 {
-                let hPtr = array.dataPointer.bindMemory(to: Float16.self, capacity: capacity)
-                for e in 0..<count {
-                    let rawID = Int(targetIDs[e])
-                    let tid = (rawID >= 0 && rawID < vocabSize) ? rawID : 0
-                    let hRow = hPtr.advanced(by: (firstRowOffset + e * perTargetRowStride) * s0)
-                    let val = Double(Self.dotFP16(hRow, weightsPtr.advanced(by: tid * dim), dim: dim, stride: s1) * Float(scalesPtr[tid]))
-                    if !val.isFinite { return false }
-                    outLogits[e] = val
+                let requiredBytes = capacity * MemoryLayout<Float16>.stride
+                return array.withUnsafeBytes { hRaw -> Bool in
+                    guard let hBase = hRaw.baseAddress, hRaw.count >= requiredBytes else { return false }
+                    let hPtr = hBase.bindMemory(to: Float16.self, capacity: capacity)
+                    for e in 0..<count {
+                        let rawID = Int(targetIDs[e])
+                        let tid = (rawID >= 0 && rawID < vocabSize) ? rawID : 0
+                        let hRow = hPtr.advanced(by: (firstRowOffset + e * perTargetRowStride) * s0)
+                        let val = Double(Self.dotFP16(hRow, weightsPtr.advanced(by: tid * dim), dim: dim, stride: s1) * Float(scalesPtr[tid]))
+                        if !val.isFinite { return false }
+                        outLogits[e] = val
+                    }
+                    return true
                 }
-                return true
             } else if array.dataType == .float32 {
-                let hPtr = array.dataPointer.bindMemory(to: Float32.self, capacity: capacity)
-                for e in 0..<count {
-                    let rawID = Int(targetIDs[e])
-                    let tid = (rawID >= 0 && rawID < vocabSize) ? rawID : 0
-                    let wRow = weightsPtr.advanced(by: tid * dim)
-                    let hRow = hPtr.advanced(by: (firstRowOffset + e * perTargetRowStride) * s0)
-                    var acc: Float = 0
-                    for d in 0..<dim { acc += hRow[d * s1] * Float(wRow[d]) }
-                    let val = Double(acc * Float(scalesPtr[tid]))
-                    if !val.isFinite { return false }
-                    outLogits[e] = val
+                let requiredBytes = capacity * MemoryLayout<Float32>.stride
+                return array.withUnsafeBytes { hRaw -> Bool in
+                    guard let hBase = hRaw.baseAddress, hRaw.count >= requiredBytes else { return false }
+                    let hPtr = hBase.bindMemory(to: Float32.self, capacity: capacity)
+                    for e in 0..<count {
+                        let rawID = Int(targetIDs[e])
+                        let tid = (rawID >= 0 && rawID < vocabSize) ? rawID : 0
+                        let wRow = weightsPtr.advanced(by: tid * dim)
+                        let hRow = hPtr.advanced(by: (firstRowOffset + e * perTargetRowStride) * s0)
+                        var acc: Float = 0
+                        for d in 0..<dim { acc += hRow[d * s1] * Float(wRow[d]) }
+                        let val = Double(acc * Float(scalesPtr[tid]))
+                        if !val.isFinite { return false }
+                        outLogits[e] = val
+                    }
+                    return true
                 }
-                return true
             }
             return false
         }

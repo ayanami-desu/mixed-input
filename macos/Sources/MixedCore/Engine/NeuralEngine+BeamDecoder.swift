@@ -53,15 +53,24 @@ extension NeuralEngine {
 
         switch arr.dataType {
         case .float32:
-            return copyActiveDense(ptr: arr.dataPointer.bindMemory(to: Float32.self, capacity: capacity), rows: rows, cols: cols, s1: s1, s2: s2, zero: 0)
-        case .float16:
-            let ptr = arr.dataPointer.bindMemory(to: Float16.self, capacity: capacity)
-            var out = Array(repeating: Float32(0), count: rows * cols)
-            for t in 0..<rows {
-                let srcRow = t * s1, dstRow = t * cols
-                for c in 0..<cols { out[dstRow + c] = Float32(ptr[srcRow + c * s2]) }
+            let requiredBytes = capacity * MemoryLayout<Float32>.stride
+            return arr.withUnsafeBytes { rawBuf -> [Float32]? in
+                guard let base = rawBuf.baseAddress, rawBuf.count >= requiredBytes else { return nil }
+                let ptr = base.bindMemory(to: Float32.self, capacity: capacity)
+                return copyActiveDense(ptr: ptr, rows: rows, cols: cols, s1: s1, s2: s2, zero: 0)
             }
-            return out
+        case .float16:
+            let requiredBytes = capacity * MemoryLayout<Float16>.stride
+            return arr.withUnsafeBytes { rawBuf -> [Float32]? in
+                guard let base = rawBuf.baseAddress, rawBuf.count >= requiredBytes else { return nil }
+                let ptr = base.bindMemory(to: Float16.self, capacity: capacity)
+                var out = Array(repeating: Float32(0), count: rows * cols)
+                for t in 0..<rows {
+                    let srcRow = t * s1, dstRow = t * cols
+                    for c in 0..<cols { out[dstRow + c] = Float32(ptr[srcRow + c * s2]) }
+                }
+                return out
+            }
         default:
             return nil
         }
@@ -110,7 +119,12 @@ extension NeuralEngine {
         let s2 = strides[2].intValue
         let capacity = (rows - 1) * s1 + (cols - 1) * s2 + 1
         guard capacity > 0 else { return nil }
-        return copyActiveDense(ptr: arr.dataPointer.bindMemory(to: Float16.self, capacity: capacity), rows: rows, cols: cols, s1: s1, s2: s2, zero: 0)
+        let requiredBytes = capacity * MemoryLayout<Float16>.stride
+        return arr.withUnsafeBytes { rawBuf -> [Float16]? in
+            guard let base = rawBuf.baseAddress, rawBuf.count >= requiredBytes else { return nil }
+            let ptr = base.bindMemory(to: Float16.self, capacity: capacity)
+            return copyActiveDense(ptr: ptr, rows: rows, cols: cols, s1: s1, s2: s2, zero: 0)
+        }
     }
 
     @inline(__always)
@@ -157,45 +171,65 @@ extension NeuralEngine {
 
         predictLock.lock()
 
-        let encPtr = bucket.encIDsArray.dataPointer.bindMemory(to: Int32.self, capacity: encLen)
-        let shPtr = bucket.shiftIDsArray.dataPointer.bindMemory(to: Int32.self, capacity: encLen)
-        let pbPtr = bucket.padBiasArray.dataPointer.bindMemory(to: Float32.self, capacity: encLen)
-
-        for i in 0..<maxCtx {
-            if i < ctxPad {
-                encPtr[i] = Self.padID
-                pbPtr[i] = -10000.0
-            } else {
-                let ch = ctxChars[i - ctxPad]
-                encPtr[i] = tokToID[ch] ?? Self.unkID
-                pbPtr[i] = 0.0
-            }
-            shPtr[i] = 0
-        }
-        encPtr[maxCtx] = Self.sepID
-        shPtr[maxCtx] = 0
-        pbPtr[maxCtx] = 0.0
-
         var lowerBytes = [UInt8]()
         lowerBytes.reserveCapacity(L)
         var shiftFlags = [Bool]()
         shiftFlags.reserveCapacity(L)
-        for i in 0..<maxKeys {
-            let slot = maxCtx + 1 + i
-            if i < L {
-                let ch = rawChars[i]
-                let isUpper = ch.isASCII && ch.isUppercase
-                let lowCh = isUpper ? Character(ch.lowercased()) : ch
-                encPtr[slot] = tokToID[lowCh] ?? Self.unkID
-                shPtr[slot] = isUpper ? 1 : 0
-                pbPtr[slot] = 0.0
-                lowerBytes.append(lowCh.asciiValue ?? UInt8(ascii: "?"))
-                shiftFlags.append(isUpper)
-            } else {
-                encPtr[slot] = Self.padID
-                shPtr[slot] = 0
-                pbPtr[slot] = -10000.0
+
+        let inputsFilled: Bool = bucket.encIDsArray.withUnsafeMutableBytes { encRaw, _ in
+            bucket.shiftIDsArray.withUnsafeMutableBytes { shRaw, _ in
+                bucket.padBiasArray.withUnsafeMutableBytes { pbRaw, _ in
+                    guard let encBase = encRaw.baseAddress,
+                          encRaw.count >= encLen * MemoryLayout<Int32>.stride,
+                          let shBase = shRaw.baseAddress,
+                          shRaw.count >= encLen * MemoryLayout<Int32>.stride,
+                          let pbBase = pbRaw.baseAddress,
+                          pbRaw.count >= encLen * MemoryLayout<Float32>.stride else {
+                        return false
+                    }
+                    let encPtr = encBase.bindMemory(to: Int32.self, capacity: encLen)
+                    let shPtr = shBase.bindMemory(to: Int32.self, capacity: encLen)
+                    let pbPtr = pbBase.bindMemory(to: Float32.self, capacity: encLen)
+
+                    for i in 0..<maxCtx {
+                        if i < ctxPad {
+                            encPtr[i] = Self.padID
+                            pbPtr[i] = -10000.0
+                        } else {
+                            let ch = ctxChars[i - ctxPad]
+                            encPtr[i] = tokToID[ch] ?? Self.unkID
+                            pbPtr[i] = 0.0
+                        }
+                        shPtr[i] = 0
+                    }
+                    encPtr[maxCtx] = Self.sepID
+                    shPtr[maxCtx] = 0
+                    pbPtr[maxCtx] = 0.0
+
+                    for i in 0..<maxKeys {
+                        let slot = maxCtx + 1 + i
+                        if i < L {
+                            let ch = rawChars[i]
+                            let isUpper = ch.isASCII && ch.isUppercase
+                            let lowCh = isUpper ? Character(ch.lowercased()) : ch
+                            encPtr[slot] = tokToID[lowCh] ?? Self.unkID
+                            shPtr[slot] = isUpper ? 1 : 0
+                            pbPtr[slot] = 0.0
+                            lowerBytes.append(lowCh.asciiValue ?? UInt8(ascii: "?"))
+                            shiftFlags.append(isUpper)
+                        } else {
+                            encPtr[slot] = Self.padID
+                            shPtr[slot] = 0
+                            pbPtr[slot] = -10000.0
+                        }
+                    }
+                    return true
+                }
             }
+        }
+        guard inputsFilled else {
+            predictLock.unlock()
+            return ([], nil)
         }
 
         let predicted: (modeBuf: [Float32], spaceBuf: [Float32], out: any MLFeatureProvider, cnArr: MLMultiArray)? = autoreleasepool {
@@ -897,21 +931,37 @@ extension NeuralEngine {
         let warmedEncLen = selectDecoderBucket(forKeyCount: 4).encLen
         predictLock.lock()
         for bucket in loadedDecoderBuckets where bucket.encLen != warmedEncLen {
-            let encPtr = bucket.encIDsArray.dataPointer.bindMemory(to: Int32.self, capacity: bucket.encLen)
-            let shPtr = bucket.shiftIDsArray.dataPointer.bindMemory(to: Int32.self, capacity: bucket.encLen)
-            let pbPtr = bucket.padBiasArray.dataPointer.bindMemory(to: Float32.self, capacity: bucket.encLen)
-            for i in 0..<bucket.encLen {
-                encPtr[i] = Self.padID
-                shPtr[i] = 0
-                pbPtr[i] = -10000.0
+            let filled: Bool = bucket.encIDsArray.withUnsafeMutableBytes { encRaw, _ in
+                bucket.shiftIDsArray.withUnsafeMutableBytes { shRaw, _ in
+                    bucket.padBiasArray.withUnsafeMutableBytes { pbRaw, _ in
+                        guard let encBase = encRaw.baseAddress,
+                              encRaw.count >= bucket.encLen * MemoryLayout<Int32>.stride,
+                              let shBase = shRaw.baseAddress,
+                              shRaw.count >= bucket.encLen * MemoryLayout<Int32>.stride,
+                              let pbBase = pbRaw.baseAddress,
+                              pbRaw.count >= bucket.encLen * MemoryLayout<Float32>.stride else {
+                            return false
+                        }
+                        let encPtr = encBase.bindMemory(to: Int32.self, capacity: bucket.encLen)
+                        let shPtr = shBase.bindMemory(to: Int32.self, capacity: bucket.encLen)
+                        let pbPtr = pbBase.bindMemory(to: Float32.self, capacity: bucket.encLen)
+                        for i in 0..<bucket.encLen {
+                            encPtr[i] = Self.padID
+                            shPtr[i] = 0
+                            pbPtr[i] = -10000.0
+                        }
+                        encPtr[bucket.maxCtx] = Self.sepID
+                        pbPtr[bucket.maxCtx] = 0.0
+                        let warmKeys = min(4, bucket.maxKeys)
+                        for i in 0..<warmKeys {
+                            encPtr[bucket.maxCtx + 1 + i] = Self.unkID
+                            pbPtr[bucket.maxCtx + 1 + i] = 0.0
+                        }
+                        return true
+                    }
+                }
             }
-            encPtr[bucket.maxCtx] = Self.sepID
-            pbPtr[bucket.maxCtx] = 0.0
-            let warmKeys = min(4, bucket.maxKeys)
-            for i in 0..<warmKeys {
-                encPtr[bucket.maxCtx + 1 + i] = Self.unkID
-                pbPtr[bucket.maxCtx + 1 + i] = 0.0
-            }
+            guard filled else { continue }
             autoreleasepool {
                 _ = try? bucket.model.prediction(from: bucket.inputProvider)
             }

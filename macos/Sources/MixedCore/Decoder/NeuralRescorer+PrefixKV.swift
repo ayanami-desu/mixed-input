@@ -40,17 +40,26 @@ extension NeuralRescorer {
         let stride = array.strides.first?.intValue ?? 1
         let off = index * stride
         guard off >= 0, off < array.count else { return nil }
-        let val: Double
+        let val: Double?
         if array.dataType == .float16 {
-            let ptr = array.dataPointer.bindMemory(to: Float16.self, capacity: array.count)
-            val = Double(ptr[off])
+            let requiredBytes = (off + 1) * MemoryLayout<Float16>.stride
+            val = array.withUnsafeBytes { rawBuf -> Double? in
+                guard let base = rawBuf.baseAddress, rawBuf.count >= requiredBytes else { return nil }
+                let ptr = base.bindMemory(to: Float16.self, capacity: off + 1)
+                return Double(ptr[off])
+            }
         } else if array.dataType == .float32 {
-            let ptr = array.dataPointer.bindMemory(to: Float32.self, capacity: array.count)
-            val = Double(ptr[off])
+            let requiredBytes = (off + 1) * MemoryLayout<Float32>.stride
+            val = array.withUnsafeBytes { rawBuf -> Double? in
+                guard let base = rawBuf.baseAddress, rawBuf.count >= requiredBytes else { return nil }
+                let ptr = base.bindMemory(to: Float32.self, capacity: off + 1)
+                return Double(ptr[off])
+            }
         } else {
             val = array[index].doubleValue
         }
-        return val.isFinite ? val : nil
+        guard let val, val.isFinite else { return nil }
+        return val
     }
 
     /// Execute `kv_prefill` into `slot` while caller holds `prefillLock` (and does NOT hold `slotStateLock`).
@@ -65,32 +74,46 @@ extension NeuralRescorer {
         let P = min(prefixIDs.count, cap)
         guard P >= 1 else { return false }
 
-        let posPtr = prefill.posArray.dataPointer.bindMemory(to: Int32.self, capacity: cap)
-        let maskPtr = prefill.attnMaskArray.dataPointer.bindMemory(to: Float16.self, capacity: cap * cap)
         let negInf = Float16(-10000.0)
         let zero16 = Float16(0.0)
         let dirtyLimit = max(P, prefill.prevUsedNodes)
+        let maskElems = cap * cap
 
-        for i in 0..<P {
-            prefill.nodeTokenIDs[i] = prefixIDs[i]
-            posPtr[i] = Int32(i)
-            let rowOff = i * cap
-            for j in 0...i { maskPtr[rowOff + j] = zero16 }
-            if i + 1 < dirtyLimit {
-                for j in (i + 1)..<dirtyLimit { maskPtr[rowOff + j] = negInf }
+        let inputsPrepared: Bool = prefill.posArray.withUnsafeMutableBytes { posRaw, _ in
+            prefill.attnMaskArray.withUnsafeMutableBytes { maskRaw, _ in
+                guard let posBase = posRaw.baseAddress,
+                      posRaw.count >= cap * MemoryLayout<Int32>.stride,
+                      let maskBase = maskRaw.baseAddress,
+                      maskRaw.count >= maskElems * MemoryLayout<Float16>.stride else {
+                    return false
+                }
+                let posPtr = posBase.bindMemory(to: Int32.self, capacity: cap)
+                let maskPtr = maskBase.bindMemory(to: Float16.self, capacity: maskElems)
+
+                for i in 0..<P {
+                    prefill.nodeTokenIDs[i] = prefixIDs[i]
+                    posPtr[i] = Int32(i)
+                    let rowOff = i * cap
+                    for j in 0...i { maskPtr[rowOff + j] = zero16 }
+                    if i + 1 < dirtyLimit {
+                        for j in (i + 1)..<dirtyLimit { maskPtr[rowOff + j] = negInf }
+                    }
+                }
+                if P < prefill.prevUsedNodes {
+                    for i in P..<prefill.prevUsedNodes {
+                        posPtr[i] = 0
+                        let rowOff = i * cap
+                        maskPtr[rowOff] = zero16
+                        for j in 1..<prefill.prevUsedNodes { maskPtr[rowOff + j] = negInf }
+                    }
+                }
+                for i in max(P, prefill.prevUsedNodes)..<cap {
+                    posPtr[i] = 0
+                }
+                return true
             }
         }
-        if P < prefill.prevUsedNodes {
-            for i in P..<prefill.prevUsedNodes {
-                posPtr[i] = 0
-                let rowOff = i * cap
-                maskPtr[rowOff] = zero16
-                for j in 1..<prefill.prevUsedNodes { maskPtr[rowOff + j] = negInf }
-            }
-        }
-        for i in max(P, prefill.prevUsedNodes)..<cap {
-            posPtr[i] = 0
-        }
+        guard inputsPrepared else { return false }
 
         prefill.nodeTokenIDs.withUnsafeBufferPointer { idsBuf in
             if let base = idsBuf.baseAddress {
@@ -295,58 +318,76 @@ extension NeuralRescorer {
             if usedNodes > 0 && usedEdges > 0 {
                 anyANECall = true
                 let chunkLPs: [Double]? = scoreLock.withLock {
-                    let posPtr = sc.posArray.dataPointer.bindMemory(to: Int32.self, capacity: trieLen)
-                    let maskPtr = sc.attnMaskArray.dataPointer.bindMemory(to: Float16.self, capacity: trieLen * totalCols)
-                    let sPosPtr = sc.scorePosArray.dataPointer.bindMemory(to: Int32.self, capacity: maxEdges)
                     let prevUsed = sc.prevUsedNodes
                     let dirtyTrieCols = max(usedNodes, prevUsed)
+                    let maskElems = trieLen * totalCols
 
-                    for idx in 0..<usedNodes {
-                        let node = plan.addedNodes[idx]
-                        sc.nodeTokenIDs[idx] = node.tokenID
-                        posPtr[idx] = node.depth
-                        let rowOff = idx * totalCols
-
-                        if node.parentSlot < 0 {
-                            // Direct child of cached prefix root: attends to k_hist[0..<P] and self (cap + idx).
-                            for col in 0..<P { maskPtr[rowOff + col] = zero16 }
-                            for col in P..<cap { maskPtr[rowOff + col] = negInf }
-                            for col in 0..<dirtyTrieCols { maskPtr[rowOff + cap + col] = negInf }
-                            maskPtr[rowOff + cap + idx] = zero16
-                        } else {
-                            let parentOff = node.parentSlot * totalCols
-                            maskPtr.advanced(by: rowOff).update(from: maskPtr.advanced(by: parentOff), count: cap + idx)
-                            maskPtr[rowOff + cap + idx] = zero16
-                            if idx + 1 < dirtyTrieCols {
-                                for col in (idx + 1)..<dirtyTrieCols {
-                                    maskPtr[rowOff + cap + col] = negInf
+                    let inputsPrepared: Bool = sc.posArray.withUnsafeMutableBytes { posRaw, _ in
+                        sc.attnMaskArray.withUnsafeMutableBytes { maskRaw, _ in
+                            sc.scorePosArray.withUnsafeMutableBytes { sPosRaw, _ in
+                                guard let posBase = posRaw.baseAddress,
+                                      posRaw.count >= trieLen * MemoryLayout<Int32>.stride,
+                                      let maskBase = maskRaw.baseAddress,
+                                      maskRaw.count >= maskElems * MemoryLayout<Float16>.stride,
+                                      let sPosBase = sPosRaw.baseAddress,
+                                      sPosRaw.count >= maxEdges * MemoryLayout<Int32>.stride else {
+                                    return false
                                 }
+                                let posPtr = posBase.bindMemory(to: Int32.self, capacity: trieLen)
+                                let maskPtr = maskBase.bindMemory(to: Float16.self, capacity: maskElems)
+                                let sPosPtr = sPosBase.bindMemory(to: Int32.self, capacity: maxEdges)
+
+                                for idx in 0..<usedNodes {
+                                    let node = plan.addedNodes[idx]
+                                    sc.nodeTokenIDs[idx] = node.tokenID
+                                    posPtr[idx] = node.depth
+                                    let rowOff = idx * totalCols
+
+                                    if node.parentSlot < 0 {
+                                        // Direct child of cached prefix root: attends to k_hist[0..<P] and self (cap + idx).
+                                        for col in 0..<P { maskPtr[rowOff + col] = zero16 }
+                                        for col in P..<cap { maskPtr[rowOff + col] = negInf }
+                                        for col in 0..<dirtyTrieCols { maskPtr[rowOff + cap + col] = negInf }
+                                        maskPtr[rowOff + cap + idx] = zero16
+                                    } else {
+                                        let parentOff = node.parentSlot * totalCols
+                                        maskPtr.advanced(by: rowOff).update(from: maskPtr.advanced(by: parentOff), count: cap + idx)
+                                        maskPtr[rowOff + cap + idx] = zero16
+                                        if idx + 1 < dirtyTrieCols {
+                                            for col in (idx + 1)..<dirtyTrieCols {
+                                                maskPtr[rowOff + cap + col] = negInf
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if usedNodes < prevUsed {
+                                    for slotIdx in usedNodes..<prevUsed {
+                                        posPtr[slotIdx] = 0
+                                        let rowOff = slotIdx * totalCols
+                                        maskPtr[rowOff] = zero16
+                                        for col in 1..<cap { maskPtr[rowOff + col] = negInf }
+                                        for col in 0..<prevUsed { maskPtr[rowOff + cap + col] = negInf }
+                                    }
+                                }
+                                for slotIdx in max(usedNodes, prevUsed)..<trieLen {
+                                    posPtr[slotIdx] = 0
+                                }
+
+                                for e in 0..<usedEdges {
+                                    let edge = plan.trieEdges[e]
+                                    sPosPtr[e] = edge.scorePos
+                                    sc.targetTokenIDs[e] = edge.targetID
+                                }
+                                for e in usedEdges..<maxEdges {
+                                    sPosPtr[e] = 0
+                                    sc.targetTokenIDs[e] = 0
+                                }
+                                return true
                             }
                         }
                     }
-
-                    if usedNodes < prevUsed {
-                        for slotIdx in usedNodes..<prevUsed {
-                            posPtr[slotIdx] = 0
-                            let rowOff = slotIdx * totalCols
-                            maskPtr[rowOff] = zero16
-                            for col in 1..<cap { maskPtr[rowOff + col] = negInf }
-                            for col in 0..<prevUsed { maskPtr[rowOff + cap + col] = negInf }
-                        }
-                    }
-                    for slotIdx in max(usedNodes, prevUsed)..<trieLen {
-                        posPtr[slotIdx] = 0
-                    }
-
-                    for e in 0..<usedEdges {
-                        let edge = plan.trieEdges[e]
-                        sPosPtr[e] = edge.scorePos
-                        sc.targetTokenIDs[e] = edge.targetID
-                    }
-                    for e in usedEdges..<maxEdges {
-                        sPosPtr[e] = 0
-                        sc.targetTokenIDs[e] = 0
-                    }
+                    guard inputsPrepared else { return nil }
 
                     sc.nodeTokenIDs.withUnsafeBufferPointer { idsBuf in
                         if let base = idsBuf.baseAddress {
