@@ -268,11 +268,26 @@ public final class NeuralRescorer: @unchecked Sendable {
 
             scoreLock.withLock {
                 let sc = kvPair.score
-                let posPtr = sc.posArray.dataPointer.bindMemory(to: Int32.self, capacity: sc.trieLen)
-                let sPosPtr = sc.scorePosArray.dataPointer.bindMemory(to: Int32.self, capacity: sc.maxEdges)
-                for i in 0..<sc.trieLen { posPtr[i] = 0 }
-                for e in 0..<sc.maxEdges { sPosPtr[e] = 0 }
-                posPtr[0] = 1
+                let posOK: Bool = sc.posArray.withUnsafeMutableBytes { rawBuf, _ in
+                    guard let base = rawBuf.baseAddress,
+                          rawBuf.count >= sc.trieLen * MemoryLayout<Int32>.stride else {
+                        return false
+                    }
+                    let posPtr = base.bindMemory(to: Int32.self, capacity: sc.trieLen)
+                    for i in 0..<sc.trieLen { posPtr[i] = 0 }
+                    posPtr[0] = 1
+                    return true
+                }
+                let sPosOK: Bool = sc.scorePosArray.withUnsafeMutableBytes { rawBuf, _ in
+                    guard let base = rawBuf.baseAddress,
+                          rawBuf.count >= sc.maxEdges * MemoryLayout<Int32>.stride else {
+                        return false
+                    }
+                    let sPosPtr = base.bindMemory(to: Int32.self, capacity: sc.maxEdges)
+                    for e in 0..<sc.maxEdges { sPosPtr[e] = 0 }
+                    return true
+                }
+                guard posOK, sPosOK else { return }
                 sc.nodeTokenIDs[0] = tokenizer.bosTokenID
                 sc.nodeTokenIDs.withUnsafeBufferPointer { idsBuf in
                     if let base = idsBuf.baseAddress {

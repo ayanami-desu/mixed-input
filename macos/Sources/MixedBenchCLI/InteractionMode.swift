@@ -223,24 +223,44 @@ private final class InteractionStressHarness: @unchecked Sendable {
                            "shift_ids": MLFeatureValue(multiArray: shArr),
                            "pad_bias": MLFeatureValue(multiArray: pbArr),
                        ]) {
-                        let encPtr = encArr.dataPointer.bindMemory(to: Int32.self, capacity: encLen)
-                        let shPtr = shArr.dataPointer.bindMemory(to: Int32.self, capacity: encLen)
-                        let pbPtr = pbArr.dataPointer.bindMemory(to: Float32.self, capacity: encLen)
-                        for i in 0..<encLen {
-                            encPtr[i] = 0
-                            shPtr[i] = 0
-                            pbPtr[i] = -10000.0
+                        let filled: Bool = encArr.withUnsafeMutableBytes { encRaw, _ in
+                            shArr.withUnsafeMutableBytes { shRaw, _ in
+                                pbArr.withUnsafeMutableBytes { pbRaw, _ in
+                                    guard let encBase = encRaw.baseAddress,
+                                          encRaw.count >= encLen * MemoryLayout<Int32>.stride,
+                                          let shBase = shRaw.baseAddress,
+                                          shRaw.count >= encLen * MemoryLayout<Int32>.stride,
+                                          let pbBase = pbRaw.baseAddress,
+                                          pbRaw.count >= encLen * MemoryLayout<Float32>.stride else {
+                                        return false
+                                    }
+                                    let encPtr = encBase.bindMemory(to: Int32.self, capacity: encLen)
+                                    let shPtr = shBase.bindMemory(to: Int32.self, capacity: encLen)
+                                    let pbPtr = pbBase.bindMemory(to: Float32.self, capacity: encLen)
+                                    for i in 0..<encLen {
+                                        encPtr[i] = 0
+                                        shPtr[i] = 0
+                                        pbPtr[i] = -10000.0
+                                    }
+                                    // Active separator + up to 16 token slots with valid UNK token ID (4)
+                                    encPtr[maxCtx] = 3
+                                    pbPtr[maxCtx] = 0.0
+                                    let activeN = min(16, maxKeys)
+                                    for i in 0..<activeN {
+                                        encPtr[maxCtx + 1 + i] = 4
+                                        pbPtr[maxCtx + 1 + i] = 0.0
+                                    }
+                                    return true
+                                }
+                            }
                         }
-                        // Active separator + up to 16 token slots with valid UNK token ID (4)
-                        encPtr[maxCtx] = 3
-                        pbPtr[maxCtx] = 0.0
-                        let activeN = min(16, maxKeys)
-                        for i in 0..<activeN {
-                            encPtr[maxCtx + 1 + i] = 4
-                            pbPtr[maxCtx + 1 + i] = 0.0
-                        }
-                        let warmupOK: Bool = autoreleasepool {
-                            (try? loaded.prediction(from: provider)) != nil
+                        let warmupOK: Bool
+                        if filled {
+                            warmupOK = autoreleasepool {
+                                (try? loaded.prediction(from: provider)) != nil
+                            }
+                        } else {
+                            warmupOK = false
                         }
                         if warmupOK {
                             aneModel = loaded

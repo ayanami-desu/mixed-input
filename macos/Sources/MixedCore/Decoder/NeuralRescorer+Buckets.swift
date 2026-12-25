@@ -48,14 +48,23 @@ extension NeuralRescorer {
                   ]) else {
                 return nil
             }
-            let maskPtr = maskArr.dataPointer.bindMemory(to: Float16.self, capacity: cap * cap)
-            let negInf = Float16(-10000.0)
-            let zero16 = Float16(0.0)
-            for row in 0..<cap {
-                let off = row * cap
-                maskPtr[off] = zero16
-                for col in 1..<cap { maskPtr[off + col] = negInf }
+            let maskElems = cap * cap
+            let maskOK: Bool = maskArr.withUnsafeMutableBytes { rawBuf, _ in
+                guard let base = rawBuf.baseAddress,
+                      rawBuf.count >= maskElems * MemoryLayout<Float16>.stride else {
+                    return false
+                }
+                let maskPtr = base.bindMemory(to: Float16.self, capacity: maskElems)
+                let negInf = Float16(-10000.0)
+                let zero16 = Float16(0.0)
+                for row in 0..<cap {
+                    let off = row * cap
+                    maskPtr[off] = zero16
+                    for col in 1..<cap { maskPtr[off + col] = negInf }
+                }
+                return true
             }
+            guard maskOK else { return nil }
 
             self.name = name
             self.model = model
@@ -121,14 +130,23 @@ extension NeuralRescorer {
             }
 
             let totalCols = expectedCap + tLen
-            let maskPtr = maskArr.dataPointer.bindMemory(to: Float16.self, capacity: tLen * totalCols)
-            let negInf = Float16(-10000.0)
-            let zero16 = Float16(0.0)
-            for row in 0..<tLen {
-                let off = row * totalCols
-                maskPtr[off] = zero16
-                for col in 1..<totalCols { maskPtr[off + col] = negInf }
+            let maskElems = tLen * totalCols
+            let maskOK: Bool = maskArr.withUnsafeMutableBytes { rawBuf, _ in
+                guard let base = rawBuf.baseAddress,
+                      rawBuf.count >= maskElems * MemoryLayout<Float16>.stride else {
+                    return false
+                }
+                let maskPtr = base.bindMemory(to: Float16.self, capacity: maskElems)
+                let negInf = Float16(-10000.0)
+                let zero16 = Float16(0.0)
+                for row in 0..<tLen {
+                    let off = row * totalCols
+                    maskPtr[off] = zero16
+                    for col in 1..<totalCols { maskPtr[off + col] = negInf }
+                }
+                return true
             }
+            guard maskOK else { return nil }
 
             self.name = name
             self.model = model
@@ -172,10 +190,11 @@ extension NeuralRescorer {
                   ]) else {
                 return nil
             }
-            memset(kh.dataPointer, 0, kh.count * 2)
-            memset(vh.dataPointer, 0, vh.count * 2)
-            memset(ph.dataPointer, 0, ph.count * 2)
-            memset(plse.dataPointer, 0, plse.count * 2)
+            for arr in [kh, vh, ph, plse] {
+                arr.withUnsafeMutableBytes { rawBuf, _ in
+                    _ = rawBuf.initializeMemory(as: UInt8.self, repeating: 0)
+                }
+            }
 
             let opts = MLPredictionOptions()
             opts.outputBackings = [
@@ -232,20 +251,33 @@ extension NeuralRescorer {
         usedEdges: Int,
         into outLPs: inout [Double]
     ) -> Bool {
+        guard usedEdges > 0 else { return true }
         let lseStride = lseArray.strides.first?.intValue ?? 1
+        guard lseStride >= 0 else { return false }
+        let capacity = (usedEdges - 1) * lseStride + 1
         if lseArray.dataType == .float16 {
-            let ptr = lseArray.dataPointer.bindMemory(to: Float16.self, capacity: max(1, usedEdges * lseStride))
-            for e in 0..<usedEdges {
-                let lse = Double(ptr[e * lseStride])
-                if !lse.isFinite { return false }
-                outLPs[e] = logitsScratch[e] - lse
+            let requiredBytes = capacity * MemoryLayout<Float16>.stride
+            return lseArray.withUnsafeBytes { rawBuf -> Bool in
+                guard let base = rawBuf.baseAddress, rawBuf.count >= requiredBytes else { return false }
+                let ptr = base.bindMemory(to: Float16.self, capacity: capacity)
+                for e in 0..<usedEdges {
+                    let lse = Double(ptr[e * lseStride])
+                    if !lse.isFinite { return false }
+                    outLPs[e] = logitsScratch[e] - lse
+                }
+                return true
             }
         } else if lseArray.dataType == .float32 {
-            let ptr = lseArray.dataPointer.bindMemory(to: Float32.self, capacity: max(1, usedEdges * lseStride))
-            for e in 0..<usedEdges {
-                let lse = Double(ptr[e * lseStride])
-                if !lse.isFinite { return false }
-                outLPs[e] = logitsScratch[e] - lse
+            let requiredBytes = capacity * MemoryLayout<Float32>.stride
+            return lseArray.withUnsafeBytes { rawBuf -> Bool in
+                guard let base = rawBuf.baseAddress, rawBuf.count >= requiredBytes else { return false }
+                let ptr = base.bindMemory(to: Float32.self, capacity: capacity)
+                for e in 0..<usedEdges {
+                    let lse = Double(ptr[e * lseStride])
+                    if !lse.isFinite { return false }
+                    outLPs[e] = logitsScratch[e] - lse
+                }
+                return true
             }
         } else {
             for e in 0..<usedEdges {
@@ -253,8 +285,8 @@ extension NeuralRescorer {
                 if !lse.isFinite { return false }
                 outLPs[e] = logitsScratch[e] - lse
             }
+            return true
         }
-        return true
     }
 }
 #endif
