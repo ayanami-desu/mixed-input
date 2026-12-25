@@ -251,10 +251,6 @@ public final class NeuralRescorer: @unchecked Sendable {
         return prepared
     }
 
-    func cachedContextTokenIDs(for contextSlice: String) -> [Int32] {
-        cachedPreparedContext(for: contextSlice).fullTokenIDs
-    }
-
     private func warmup() {
         // Prefill permanent [BOS] KV slot and warm up the kv_score ANE plan once at startup.
         let bosOK: Bool = prefillLock.withLock {

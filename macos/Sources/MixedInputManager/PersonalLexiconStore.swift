@@ -219,10 +219,6 @@ final class PersonalLexiconStore: ObservableObject {
         }
     }
 
-    func loadWordPage() {
-        scheduleWordPageLoad(debounced: false)
-    }
-
     private func scheduleWordPageLoad(debounced: Bool) {
         queryTask?.cancel()
         queryGeneration &+= 1

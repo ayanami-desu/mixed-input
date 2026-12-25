@@ -156,7 +156,6 @@ struct CustomHotwordsManagerView: View {
 }
 
 private struct HotwordEditSheet: View {
-    let item: HotwordItem
     let onCancel: () -> Void
     let onSave: (String, String) -> Void
 
@@ -168,7 +167,6 @@ private struct HotwordEditSheet: View {
         onCancel: @escaping () -> Void,
         onSave: @escaping (String, String) -> Void
     ) {
-        self.item = item
         self.onCancel = onCancel
         self.onSave = onSave
         _wordText = State(initialValue: item.text)

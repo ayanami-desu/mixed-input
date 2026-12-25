@@ -5,16 +5,6 @@ public enum MixedInputEngineXPC {
     public static let protocolVersion = 6
 }
 
-public struct EngineReloadNotificationReply: Sendable, Codable, Equatable {
-    public let requestID: String
-    public let status: EngineStatusResponse
-
-    public init(requestID: String, status: EngineStatusResponse) {
-        self.requestID = requestID
-        self.status = status
-    }
-}
-
 public struct EngineStatusResponse: Sendable, Codable, Equatable {
     public let pid: Int32
     public let protocolVersion: Int
@@ -314,9 +304,6 @@ private final class ReplyBox<Value>: @unchecked Sendable {
     private let sem = DispatchSemaphore(value: 0)
     private var completed = false
     private var value: Value?
-
-    var isCompleted: Bool { lock.withLock { completed } }
-    var currentValue: Value? { lock.withLock { value } }
 
     func complete(_ val: Value?) {
         let shouldSignal = lock.withLock { () -> Bool in

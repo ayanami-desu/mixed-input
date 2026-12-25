@@ -196,7 +196,7 @@ public final class UsageDailyLogger: @unchecked Sendable {
     private let clock: @Sendable () -> Date
     private let calendar: Calendar
 
-    private var engineBuildHash: String
+    private let engineBuildHash: String
     private var modelManifestHash: String
     private var buckets: [BucketKey: BucketCounters] = [:]
     private var pendingEventCount: Int = 0
@@ -249,14 +249,6 @@ public final class UsageDailyLogger: @unchecked Sendable {
         let normalized = trimmed.isEmpty ? "none" : trimmed
         lock.withLock {
             modelManifestHash = normalized
-        }
-    }
-
-    public func updateEngineBuildHash(_ hash: String) {
-        let trimmed = hash.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalized = trimmed.isEmpty ? "unknown" : trimmed
-        lock.withLock {
-            engineBuildHash = normalized
         }
     }
 

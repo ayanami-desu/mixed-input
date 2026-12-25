@@ -3,7 +3,6 @@ import Foundation
 public enum EntryOrigin: UInt8, Sendable, Equatable {
     case dictionary = 0
     case userHotword = 1
-    case userPhrase = 2
 }
 
 public struct LexiconEntry: Sendable, Equatable {
