@@ -37,8 +37,6 @@ struct BenchCLIOptions {
     let stress: Bool
     let stressThreads: Int
     let hotwordsPath: String?
-    let workspaceNoisePath: String?
-    let noiseMode: String
     let enableFuzzyTyping: Bool
     let enableNeuralFuzzy: Bool
     let strictAssets: Bool
@@ -173,9 +171,6 @@ func writeJSONSummary<T: Encodable>(_ summary: T, to path: String) throws {
 struct BenchEngineConfig {
     let scheme: ShuangpinScheme
     let hotwords: [UserHotword]
-    let workspaceIdentifiers: [String]
-    let workspaceCollidingTokens: Set<String>
-    let noiseMode: String
     let modelsDirPath: String?
     let disableRescorer: Bool
     let enableFuzzyTyping: Bool
@@ -190,33 +185,9 @@ struct BenchEngineConfig {
             hotwords = try UserHotwordsLoader.load(from: URL(fileURLWithPath: hwPath))
         }
 
-        var identifiers: [String] = []
-        var collidingTokens: Set<String> = []
-        if let noisePath = opts.workspaceNoisePath {
-            guard opts.noiseMode == "filtered" || opts.noiseMode == "naive" else {
-                fputs("Error: --noise-mode must be 'filtered' or 'naive'\n", stderr)
-                exit(2)
-            }
-            let noiseRaw = try String(contentsOfFile: noisePath, encoding: .utf8)
-            identifiers = noiseRaw
-                .components(separatedBy: .newlines)
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty && !$0.hasPrefix("#") }
-            if opts.noiseMode == "filtered" {
-                for id in identifiers {
-                    if WorkspaceIdentifierClassifier.classify(id, scheme: scheme) == .colliding {
-                        collidingTokens.insert(id.lowercased())
-                    }
-                }
-            }
-        }
-
         return BenchEngineConfig(
             scheme: scheme,
             hotwords: hotwords,
-            workspaceIdentifiers: identifiers,
-            workspaceCollidingTokens: collidingTokens,
-            noiseMode: opts.noiseMode,
             modelsDirPath: opts.modelsDirPath,
             disableRescorer: opts.disableRescorer,
             enableFuzzyTyping: opts.enableFuzzyTyping,
@@ -225,23 +196,10 @@ struct BenchEngineConfig {
         )
     }
 
-    func makeLexicon(logNoiseStats: Bool = false) -> LexiconStore {
+    func makeLexicon() -> LexiconStore {
         let lexicon = LexiconStore()
         if !hotwords.isEmpty {
             lexicon.loadHotwords(hotwords)
-        }
-        if !workspaceIdentifiers.isEmpty {
-            let stats = lexicon.loadWorkspaceIdentifiers(
-                workspaceIdentifiers,
-                scheme: scheme,
-                enforceCollisionFilter: (noiseMode == "filtered")
-            )
-            if logNoiseStats {
-                fputs(
-                    "[MixedBenchCLI] Workspace noise (\(noiseMode)): total=\(stats.total) injected=\(stats.injectedSafe) withheld_colliding=\(stats.withheldColliding) ignored=\(stats.ignored)\n",
-                    stderr
-                )
-            }
         }
         return lexicon
     }

@@ -172,11 +172,29 @@ public final class FrictionLogger: @unchecked Sendable {
                 consecutiveDigits = 0
             }
         }
-        // Reject secret prefixes / hex hashes via WorkspaceIdentifierClassifier
+        // Reject secret prefixes / hex hashes
         for part in text.split(whereSeparator: { $0.isWhitespace }) {
-            if WorkspaceIdentifierClassifier.looksLikeSecretOrHash(String(part)) {
+            if looksLikeSecretOrHash(String(part)) {
                 return true
             }
+        }
+        return false
+    }
+
+    /// Reject common high-entropy secrets/hashes (hex hashes >= 16 chars, JWT-like or `sk-`/`ghp_` tokens).
+    private static func looksLikeSecretOrHash(_ token: String) -> Bool {
+        let lower = token.lowercased()
+        if lower.hasPrefix("sk-") || lower.hasPrefix("ghp_") || lower.hasPrefix("gho_")
+            || lower.hasPrefix("ghs_") || lower.hasPrefix("ghu_")
+            || lower.hasPrefix("glpat-") || lower.hasPrefix("xoxb-") || lower.hasPrefix("xoxp-")
+            || lower.hasPrefix("akia") || lower.hasPrefix("aiza")
+            || (token.hasPrefix("eyJ") && token.count >= 20) {
+            return true
+        }
+        if token.count >= 16 && token.allSatisfy({ ch in
+            ch.isASCII && (ch.isNumber || ("a"..."f").contains(ch.lowercased()))
+        }) {
+            return true
         }
         return false
     }

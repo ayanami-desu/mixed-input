@@ -17,32 +17,17 @@ public struct TypingContext: Sendable, Equatable, Codable {
     public let frontmostBundleID: String?
     public let appPrior: AppLanguagePrior
     public let isSecureField: Bool
-    /// Collision-prone 2–4 char lowercase tokens recently seen in workspace (clipboard/session/symbols).
-    /// Withheld from unconditional dictionary injection so short code tokens never hijack Chinese.
-    public let workspaceCollidingTokens: Set<String>
 
     public init(
         precedingText: String = "",
         frontmostBundleID: String? = nil,
         appPrior: AppLanguagePrior = .balanced,
-        isSecureField: Bool = false,
-        workspaceCollidingTokens: Set<String> = []
+        isSecureField: Bool = false
     ) {
         self.precedingText = precedingText
         self.frontmostBundleID = frontmostBundleID
         self.appPrior = appPrior
         self.isSecureField = isSecureField
-        self.workspaceCollidingTokens = workspaceCollidingTokens
-    }
-
-    public func withWorkspaceColliding(_ tokens: Set<String>) -> TypingContext {
-        TypingContext(
-            precedingText: precedingText,
-            frontmostBundleID: frontmostBundleID,
-            appPrior: appPrior,
-            isSecureField: isSecureField,
-            workspaceCollidingTokens: tokens
-        )
     }
 
     public func appendingPrecedingText(_ suffix: String) -> TypingContext {
@@ -51,8 +36,7 @@ public struct TypingContext: Sendable, Equatable, Codable {
             precedingText: String((precedingText + suffix).suffix(ContextProvider.defaultMaxPrecedingLength)),
             frontmostBundleID: frontmostBundleID,
             appPrior: appPrior,
-            isSecureField: isSecureField,
-            workspaceCollidingTokens: workspaceCollidingTokens
+            isSecureField: isSecureField
         )
     }
 }

@@ -3,8 +3,7 @@ import Foundation
 public enum EntryOrigin: UInt8, Sendable, Equatable {
     case dictionary = 0
     case userHotword = 1
-    case workspaceSafe = 2
-    case userPhrase = 3
+    case userPhrase = 2
 }
 
 public struct LexiconEntry: Sendable, Equatable {
@@ -48,11 +47,11 @@ public struct UserHotword: Sendable, Equatable {
     }
 }
 
-/// Immutable point-in-time snapshot of dynamic English hotwords, safe workspace tokens,
+/// Immutable point-in-time snapshot of dynamic English hotwords
 /// and optional in-memory English entries. Grabbed once per decode so the decoder performs
 /// ZERO locks, ZERO String allocations on misses, and lock-free trie/fuzzy matching.
 public final class EnglishOverlaySnapshot: @unchecked Sendable {
-    public static let empty = EnglishOverlaySnapshot(version: 0, hotwords: [:], workspaceSafe: [:], extraEnglish: [:])
+    public static let empty = EnglishOverlaySnapshot(version: 0, hotwords: [:], extraEnglish: [:])
 
     private struct TrieNode {
         var edgeStart: Int32 = 0
@@ -67,7 +66,7 @@ public final class EnglishOverlaySnapshot: @unchecked Sendable {
     public let version: UInt64
     public let hasEntries: Bool
     public let hasFuzzyEntries: Bool
-    /// Lowercased ASCII tokens recognized as valid English from user hotwords (including mixed CN-EN hotwords) and workspace safe overlay.
+    /// Lowercased ASCII tokens recognized as valid English from user hotwords (including mixed CN-EN hotwords).
     public let knownEnglishTokens: Set<String>
     /// Exact canonical casing strings from user hotwords (used to exempt custom casings like `KV-Cache`, `GPT-4o`, `vLLM`).
     public let canonicalHotwords: Set<String>
@@ -84,13 +83,12 @@ public final class EnglishOverlaySnapshot: @unchecked Sendable {
     public init(
         version: UInt64 = 1,
         hotwords: [String: [LexiconEntry]],
-        workspaceSafe: [String: LexiconEntry],
         extraEnglish: [String: [LexiconEntry]],
         knownEnglishTokens: Set<String> = [],
         canonicalHotwords: Set<String> = []
     ) {
         self.version = version
-        self.hasEntries = !hotwords.isEmpty || !workspaceSafe.isEmpty || !extraEnglish.isEmpty
+        self.hasEntries = !hotwords.isEmpty || !extraEnglish.isEmpty
         self.knownEnglishTokens = knownEnglishTokens
         self.canonicalHotwords = canonicalHotwords
         guard self.hasEntries else {
@@ -100,10 +98,9 @@ public final class EnglishOverlaySnapshot: @unchecked Sendable {
         }
 
         var merged: [String: [LexiconEntry]] = [:]
-        merged.reserveCapacity(hotwords.count + workspaceSafe.count + extraEnglish.count)
+        merged.reserveCapacity(hotwords.count + extraEnglish.count)
         for (k, list) in extraEnglish { merged[k, default: []].append(contentsOf: list) }
         for (k, list) in hotwords { merged[k, default: []].append(contentsOf: list) }
-        for (k, entry) in workspaceSafe { merged[k, default: []].append(entry) }
 
         final class BuilderNode {
             var children: [UInt8: Int] = [:]
@@ -330,13 +327,6 @@ public final class EnglishOverlaySnapshot: @unchecked Sendable {
 /// and lightweight synthetic test lexicons (static production lexicon lives in `MmapLexicon`;
 /// dynamic personal memory lives in `UserMemory`).
 public final class LexiconStore: @unchecked Sendable {
-    public struct WorkspaceLoadStats: Sendable, Equatable {
-        public let total: Int
-        public let injectedSafe: Int
-        public let withheldColliding: Int
-        public let ignored: Int
-    }
-
     private let lock = NSLock()
     private var cnMemory: [String: [LexiconEntry]] = [:]
     private var cnInitialTopChars: [Character: [LexiconEntry]] = [:]
@@ -347,7 +337,6 @@ public final class LexiconStore: @unchecked Sendable {
     private var cnHotwordMemory: [String: [LexiconEntry]] = [:]
     private var hotwordKnownEnglishTokens: Set<String> = []
     private var hotwordCanonicalStrings: Set<String> = []
-    private var workspaceSafeOverlay: [String: LexiconEntry] = [:]
     private var hanziToCodes: [Character: Set<String>] = [:]
     private var overlaySnapshot: EnglishOverlaySnapshot = .empty
     private var overlaySnapshotVersion: UInt64 = 0
@@ -355,7 +344,7 @@ public final class LexiconStore: @unchecked Sendable {
 
     public init() {}
 
-    /// Monotonic version counter bumped on any in-memory entry, hotword, or workspace overlay mutation.
+    /// Monotonic version counter bumped on any in-memory entry or hotword mutation.
     public var mutationVersion: UInt64 {
         lock.withLock { _mutationVersion }
     }
@@ -561,79 +550,6 @@ public final class LexiconStore: @unchecked Sendable {
         return out
     }
 
-    /// Inject dynamic workspace identifiers into the in-memory English overlay with optional Xiaohe collision filtering.
-    @discardableResult
-    public func loadWorkspaceIdentifiers(
-        _ identifiers: [String],
-        scheme: ShuangpinScheme,
-        enforceCollisionFilter: Bool = true,
-        weight: Int = 60_000
-    ) -> WorkspaceLoadStats {
-        var injected = 0, withheld = 0, ignored = 0
-        var entriesToInsert: [(String, LexiconEntry)] = []
-        for raw in identifiers {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            switch WorkspaceIdentifierClassifier.classify(trimmed, scheme: scheme) {
-            case .ignored:
-                ignored += 1
-            case .colliding:
-                if enforceCollisionFilter {
-                    withheld += 1
-                } else {
-                    injected += 1
-                    let entry = LexiconEntry(text: trimmed, weight: Double(max(weight, 1)), isEnglish: true, isProperNoun: trimmed.contains(where: \.isUppercase))
-                    entriesToInsert.append((trimmed.lowercased(), entry))
-                }
-            case .safe:
-                injected += 1
-                let hasUpper = trimmed.contains(where: \.isUppercase)
-                var canonical = trimmed, isProper = hasUpper
-                if !hasUpper, let first = lookupEnglish(key: trimmed, limit: 1).first, first.text.contains(where: \.isUppercase) {
-                    canonical = first.text; isProper = true
-                }
-                entriesToInsert.append((trimmed.lowercased(), LexiconEntry(text: canonical, weight: Double(max(weight, 1)), isEnglish: true, isProperNoun: isProper)))
-            }
-        }
-        lock.withLock {
-            for (key, entry) in entriesToInsert { enMemory[key, default: []].append(entry) }
-            if !entriesToInsert.isEmpty { rebuildOverlaySnapshotLocked() }
-        }
-        return WorkspaceLoadStats(total: identifiers.count, injectedSafe: injected, withheldColliding: withheld, ignored: ignored)
-    }
-
-    /// Atomically replace the transient safe workspace overlay (preserving existing canonical casing).
-    /// Returns `true` if the overlay changed and triggered a snapshot rebuild, or `false` if unchanged.
-    @discardableResult
-    public func setWorkspaceSafeOverlay(_ safeTokens: [String: String], weight: Int = 60_000) -> Bool {
-        var nextOverlay: [String: LexiconEntry] = [:]
-        nextOverlay.reserveCapacity(safeTokens.count)
-        let buildInput: OverlaySnapshotBuildInput? = lock.withLock {
-            for (lowerKey, rawCanonical) in safeTokens {
-                let hasUpper = rawCanonical.contains(where: \.isUppercase)
-                var canonical = rawCanonical, isProper = hasUpper
-                if !hasUpper,
-                   let existing = hotwordMemory[lowerKey]?.first(where: { $0.text.contains(where: \.isUppercase) })
-                    ?? enMemory[lowerKey]?.first(where: { $0.text.contains(where: \.isUppercase) }) {
-                    canonical = existing.text; isProper = true
-                }
-                nextOverlay[lowerKey] = LexiconEntry(text: canonical, weight: Double(max(weight, 1)), isEnglish: true, isProperNoun: isProper, origin: .workspaceSafe)
-            }
-            guard nextOverlay != workspaceSafeOverlay else {
-                return nil
-            }
-            workspaceSafeOverlay = nextOverlay
-            return prepareOverlaySnapshotBuildLocked()
-        }
-        guard let buildInput else { return false }
-        let builtSnapshot = Self.buildOverlaySnapshot(from: buildInput)
-        lock.withLock {
-            if overlaySnapshotVersion == builtSnapshot.version {
-                overlaySnapshot = builtSnapshot
-            }
-        }
-        return true
-    }
-
     public func lookupChinese(spCode: String, limit: Int = 6) -> [LexiconEntry] {
         let key = spCode.lowercased()
         let entries = lock.withLock { (cnMemory[key] ?? []) + (cnHotwordMemory[key] ?? []) }
@@ -677,7 +593,6 @@ public final class LexiconStore: @unchecked Sendable {
         let results: [LexiconEntry] = lock.withLock {
             var out = enMemory[lower] ?? []
             if let hw = hotwordMemory[lower] { out.append(contentsOf: hw.filter(\.isEnglish)) }
-            if let ws = workspaceSafeOverlay[lower] { out.append(ws) }
             return out
         }
         return UserMemorySnapshot.deduplicateOverlayEntries(results, limit: limit)
@@ -686,7 +601,6 @@ public final class LexiconStore: @unchecked Sendable {
     private struct OverlaySnapshotBuildInput {
         let version: UInt64
         let hotwords: [String: [LexiconEntry]]
-        let workspaceSafe: [String: LexiconEntry]
         let extraEnglish: [String: [LexiconEntry]]
         let hotwordKnownEnglishTokens: Set<String>
         let hotwordCanonicalStrings: Set<String>
@@ -698,7 +612,6 @@ public final class LexiconStore: @unchecked Sendable {
         return OverlaySnapshotBuildInput(
             version: overlaySnapshotVersion,
             hotwords: hotwordMemory,
-            workspaceSafe: workspaceSafeOverlay,
             extraEnglish: enMemory,
             hotwordKnownEnglishTokens: hotwordKnownEnglishTokens,
             hotwordCanonicalStrings: hotwordCanonicalStrings
@@ -706,19 +619,11 @@ public final class LexiconStore: @unchecked Sendable {
     }
 
     private static func buildOverlaySnapshot(from input: OverlaySnapshotBuildInput) -> EnglishOverlaySnapshot {
-        var knownEn = input.hotwordKnownEnglishTokens
-        for (lowerKey, entry) in input.workspaceSafe {
-            knownEn.insert(lowerKey)
-            for tok in extractAsciiAlphaTokens(from: entry.text) {
-                knownEn.insert(tok.lowercased())
-            }
-        }
-        return EnglishOverlaySnapshot(
+        EnglishOverlaySnapshot(
             version: input.version,
             hotwords: input.hotwords,
-            workspaceSafe: input.workspaceSafe,
             extraEnglish: input.extraEnglish,
-            knownEnglishTokens: knownEn,
+            knownEnglishTokens: input.hotwordKnownEnglishTokens,
             canonicalHotwords: input.hotwordCanonicalStrings
         )
     }

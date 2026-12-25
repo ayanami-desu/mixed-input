@@ -5,7 +5,7 @@ import os
 /// Out-of-process decoding runtime hosted exclusively inside `MixedInputEngine.xpc`.
 ///
 /// Isolates all heavy, crash-prone, and frequently iterated components (CoreML neural decoder & rescorer,
-/// MmapLexicon, SQLite UserMemory, LexiconFallbackDecoder, WorkspaceHotwordService)
+/// MmapLexicon, SQLite UserMemory, LexiconFallbackDecoder)
 /// away from the thin `IMKServer` shell (`MixedInputApp`).
 final class EngineRuntime: @unchecked Sendable {
     static let shared = EngineRuntime()
@@ -13,7 +13,6 @@ final class EngineRuntime: @unchecked Sendable {
     private let logger = Logger(subsystem: "io.mixedinput.inputmethod.MixedInputEngine", category: "runtime")
 
     private let lifecycleQueue = DispatchQueue(label: "io.mixedinput.engine.lifecycle", qos: .userInitiated)
-    private let workspaceQueue = DispatchQueue(label: "io.mixedinput.engine.workspace", qos: .utility)
 
     private let stateLock = NSLock()
     private var settings: AppSettingsSnapshot = SettingsStore.shared.snapshot
@@ -28,13 +27,10 @@ final class EngineRuntime: @unchecked Sendable {
     private var mmapLexicon: MmapLexicon?
     private var emojiLexicon: EmojiLexicon?
     private var userMemory: UserMemory?
-    private var workspaceService: WorkspaceHotwordService?
     private var hotwordsWatcher: HotwordsFileWatcher?
 
     private var controlServer: EngineControlServer?
     private let reloadCoordinator = EngineReloadCoordinator(minimumCooldownInterval: 2.0)
-    private var lastObservedWorkspaceTokens: Set<String> = []
-    private var workspaceSnapshotApplier = WorkspaceSnapshotApplier()
     private let bootstrapGroup = DispatchGroup()
     private let frictionLogger = FrictionLogger(logURL: SettingsStore.frictionLogURL)
     private let usageDailyLogger = UsageDailyLogger(
@@ -53,15 +49,6 @@ final class EngineRuntime: @unchecked Sendable {
             },
             emojiLexiconProvider: { [weak self] in
                 self?.stateLock.withLock { self?.emojiLexicon }
-            },
-            workspaceCollidingProvider: { [weak self] in
-                self?.workspaceService?.currentSnapshot().collidingTokens ?? []
-            },
-            onCommittedWorkspaceText: { [weak self] text in
-                self?.recordCommittedWorkspaceTextAsync(text)
-            },
-            onRefreshWorkspace: { [weak self] in
-                self?.refreshWorkspaceAsync()
             },
             frictionLogger: frictionLogger,
             usageDailyLogger: usageDailyLogger
@@ -100,7 +87,6 @@ final class EngineRuntime: @unchecked Sendable {
         reloadHotwordsLocked()
         reloadEmojiLexiconLocked()
 
-        workspaceService = WorkspaceHotwordService(scheme: loadedScheme)
         hotwordsWatcher = HotwordsFileWatcher(url: SettingsStore.userHotwordsURL) { [weak self] in
             guard let self else { return }
             self.lifecycleQueue.async { [weak self] in
@@ -127,7 +113,6 @@ final class EngineRuntime: @unchecked Sendable {
         lifecycleQueue.async { [weak self] in
             guard let self else { return }
             self.upgradeToNeuralProgressiveLocked(bootStartNs: t0)
-            self.refreshWorkspaceAsync()
         }
     }
 
@@ -386,7 +371,7 @@ final class EngineRuntime: @unchecked Sendable {
     /// while strictly preserving the active generation (`activeBucketCount * 2` newest entries).
     private func pruneStaleE5BundleCachesAsync(activeBucketCount: Int) {
         let keepCount = max(4, activeBucketCount * 2)
-        workspaceQueue.async { [logger] in
+        DispatchQueue.global(qos: .utility).async { [logger] in
             let fm = FileManager.default
             guard let bundleID = Bundle.main.bundleIdentifier, !bundleID.isEmpty,
                   let cachesDir = fm.urls(for: .cachesDirectory, in: .userDomainMask).first else {
@@ -564,38 +549,5 @@ final class EngineRuntime: @unchecked Sendable {
             logger.debug("Coalesced or rate-limited reload request within cooldown window (pid=\(getpid()))")
         }
         return status
-    }
-
-    private func refreshWorkspaceAsync() {
-        workspaceQueue.async { [weak self] in
-            guard let self else { return }
-            _ = self.bootstrapGroup.wait(timeout: .now() + 4.0)
-            guard let ws = self.workspaceService, let lex = self.lexicon else { return }
-            let snap = ws.refreshFromEnvironment()
-            self.workspaceSnapshotApplier.apply(snap, to: lex) {
-                self.invalidateFallbackCache()
-            }
-
-            let currentTokens = Set(snap.safeTokens.values).union(snap.collidingTokens)
-            let newTokens = currentTokens.subtracting(self.lastObservedWorkspaceTokens)
-            self.lastObservedWorkspaceTokens = currentTokens
-            if !newTokens.isEmpty {
-                self.currentEngineSnapshot()?.observeTopicText(newTokens.joined(separator: " "))
-            }
-        }
-    }
-
-    private func recordCommittedWorkspaceTextAsync(_ text: String) {
-        guard !text.isEmpty else { return }
-        workspaceQueue.async { [weak self] in
-            guard let self else { return }
-            _ = self.bootstrapGroup.wait(timeout: .now() + 4.0)
-            guard let ws = self.workspaceService, let lex = self.lexicon else { return }
-            let snap = ws.ingestText(text)
-            self.workspaceSnapshotApplier.apply(snap, to: lex) {
-                self.invalidateFallbackCache()
-            }
-            self.currentEngineSnapshot()?.observeTopicText(text)
-        }
     }
 }

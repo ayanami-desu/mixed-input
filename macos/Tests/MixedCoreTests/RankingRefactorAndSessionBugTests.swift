@@ -70,7 +70,7 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
         // Real friction regression: `xp -> 写` (freqCount=10, margin=0) must NOT drown out `鞋` after "中跟乐福".
         let xieWrite = makePooledCandidate(
             "写", consumed: 2, s1: -0.8, s2: -7.15, lexLogP: -7.41, origin: [.beam, .lexicon],
-            user: CandidateUserSignals(margin: 0.0, topicCache: 0.0, freqCount: 10, forgotten: false, isUserHotword: false, isExactUserHotword: false, isWorkspaceSafe: false)
+            user: CandidateUserSignals(margin: 0.0, topicCache: 0.0, freqCount: 10, forgotten: false, isUserHotword: false, isExactUserHotword: false)
         )
         let xieShoe = makePooledCandidate("鞋", consumed: 2, s1: -2.2, s2: -3.20, lexLogP: -9.60, origin: [.beam, .lexicon])
 
@@ -84,7 +84,7 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
         // Multi-char phrases (e.g. `lefuxp -> 乐福鞋`) still receive positive freqCount reinforcement.
         let lefuShoe = makePooledCandidate(
             "乐福鞋", consumed: 6, s1: -4.0, s2: -15.0, lexLogP: -11.9, origin: .lexicon,
-            user: CandidateUserSignals(margin: 0.0, topicCache: 0.0, freqCount: 2, forgotten: false, isUserHotword: false, isExactUserHotword: false, isWorkspaceSafe: false)
+            user: CandidateUserSignals(margin: 0.0, topicCache: 0.0, freqCount: 2, forgotten: false, isUserHotword: false, isExactUserHotword: false)
         )
         XCTAssertGreaterThan(
             Personalization.fixedDelta(for: lefuShoe, rawCodeLength: 6, context: TypingContext()),
@@ -509,18 +509,14 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
         XCTAssertFalse(sel.shouldSkipRescorer, "Lattice #1 disagreeing with neural top-1 must block early-exit")
     }
 
-    func testSecureFieldSuppressesLearningWorkspaceHotwordsAndContextBufferCommands() {
+    func testSecureFieldSuppressesLearningTopicObservationAndContextBufferCommands() {
         let engine = StubInputEngine(map: [
             "n": [makeCandidate("你", rawCode: "n")],
             "ni": [makeCandidate("你", rawCode: "ni"), makeCandidate("拟", rawCode: "ni")],
         ])
-        let workspaceTexts = LockedBox<[String]>([])
         let host = InputSessionHost(
             settings: AppSettingsSnapshot(),
-            engineProvider: { engine },
-            onCommittedWorkspaceText: { text in
-                workspaceTexts.withLock { $0.append(text) }
-            }
+            engineProvider: { engine }
         )
 
         let secureCtx = TypingContext(
@@ -600,9 +596,9 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
         XCTAssertTrue(engine.recordedFeedbacks.isEmpty, "Secure field must never invoke recordSelectionWithFeedback")
         XCTAssertTrue(engine.forgotten.isEmpty, "Secure field must never invoke forgetSelection")
         XCTAssertTrue(engine.prewarmedContexts.isEmpty, "Secure field must never invoke prewarmContext")
-        XCTAssertTrue(workspaceTexts.withLock { $0 }.isEmpty, "Secure field must never invoke onCommittedWorkspaceText")
+        XCTAssertTrue(engine.observedTopicTexts.isEmpty, "Secure field must never invoke observeTopicText")
 
-        // 5. Control check: normal (non-secure) field still records learning, workspace text, and contextBufferCommands.
+        // 5. Control check: normal (non-secure) field still records learning, topic observation on raw Enter commit, and contextBufferCommands.
         let normalCtx = TypingContext(precedingText: "", appPrior: .balanced, isSecureField: false)
         let normalSid = "normal-field-session"
         _ = host.handleKeyEvent(ShellKeyEvent(
@@ -621,6 +617,23 @@ final class RankingRefactorAndSessionBugTests: XCTestCase {
         XCTAssertEqual(normalCommit.commits.map(\.text), ["你"])
         XCTAssertEqual(normalCommit.contextBufferCommands, [.append("你")])
         XCTAssertFalse(engine.recordedFeedbacks.isEmpty, "Normal field commit should record learning feedback")
-        XCTAssertEqual(workspaceTexts.withLock { $0 }, ["你"])
+        XCTAssertTrue(engine.observedTopicTexts.isEmpty, "Learned commits already update topic cache via recordSelections without duplicate observeTopicText")
+
+        // Raw Enter commit (no learnedSelections) still feeds committed text into topic cache on normal fields.
+        _ = host.handleKeyEvent(ShellKeyEvent(
+            sessionID: normalSid, generation: 1, sequence: 4, kind: .keyDown,
+            keyCode: 45, characters: "n", charactersIgnoringModifiers: "n", context: normalCtx
+        ))
+        _ = host.handleKeyEvent(ShellKeyEvent(
+            sessionID: normalSid, generation: 1, sequence: 5, kind: .keyDown,
+            keyCode: 34, characters: "i", charactersIgnoringModifiers: "i", context: normalCtx
+        ))
+        let rawCommit = host.handleKeyEvent(ShellKeyEvent(
+            sessionID: normalSid, generation: 1, sequence: 6, kind: .keyDown,
+            keyCode: 36, characters: "\r", charactersIgnoringModifiers: "\r", context: normalCtx
+        ))
+        host.drainLearningQueue()
+        XCTAssertEqual(rawCommit.commits.map(\.text), ["ni"])
+        XCTAssertEqual(engine.observedTopicTexts, ["ni"])
     }
 }

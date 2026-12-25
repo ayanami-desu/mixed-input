@@ -9,7 +9,7 @@ final class PanguDiversityAndShortCodeTests: XCTestCase {
         let rawCode = "uisejg"
         let input = [
             makeFsaCandidate(text: "UI设计稿更新了", score: -1.2, lexScore: 0.3, hasEn: true, consumed: 14, isUserHotword: true),
-            makeFsaCandidate(text: "UI 设计稿更新了", score: -0.9, lexScore: 0.7, hasEn: true, consumed: 14, isExactUserHotword: true, isWorkspaceSafe: true),
+            makeFsaCandidate(text: "UI 设计稿更新了", score: -0.9, lexScore: 0.7, hasEn: true, consumed: 14, isExactUserHotword: true),
             // Case duplicate ("render" vs "Render") collapses strictly 1-to-1 into one semantic slot.
             makeFsaCandidate(text: "每次 render 都在中算", score: 3.5, hasEn: true, consumed: 18),
             makeFsaCandidate(text: "每次 Render 都在中算", score: 2.3, hasEn: true, consumed: 18),
@@ -27,7 +27,6 @@ final class PanguDiversityAndShortCodeTests: XCTestCase {
         XCTAssertEqual(ui.edits, 0)
         XCTAssertTrue(ui.user.isUserHotword)
         XCTAssertTrue(ui.user.isExactUserHotword)
-        XCTAssertTrue(ui.user.isWorkspaceSafe)
 
         let render = proposals[1]
         XCTAssertEqual(render.text, "每次 render 都在中算")

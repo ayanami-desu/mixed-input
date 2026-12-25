@@ -30,7 +30,6 @@ DEFAULT_LEXICON_BIN = DEFAULT_APP_SUPPORT / "lexicon.bin"
 DEFAULT_MODELS_DIR = DEFAULT_APP_SUPPORT / "models" / "neural"
 DEFAULT_SCHEME = REPO_ROOT / "config" / "shuangpin" / "xiaohe.json"
 DEFAULT_HOTWORDS = REPO_ROOT / "config" / "user_hotwords.example.yaml"
-DEFAULT_NOISE = REPO_ROOT / "ml" / "data" / "workspace_noise_500.txt"
 DEFAULT_SMOKE_DATASET = DEFAULT_OUT_DIR / "smoke.jsonl"
 DEFAULT_DEV_DATASET = DEFAULT_OUT_DIR / "dev.jsonl"
 DEFAULT_FLUENCY_DATASET = REPO_ROOT / "ml" / "data" / "benchmark_fluency_v2.jsonl"
@@ -46,8 +45,6 @@ class RunnerConfig:
     scheme: Path = DEFAULT_SCHEME
     models_dir: Path | None = DEFAULT_MODELS_DIR
     hotwords: Path | None = DEFAULT_HOTWORDS
-    workspace_noise: Path | None = DEFAULT_NOISE
-    noise_mode: str = "filtered"
     strict_assets: bool = True
     workers: int = 1
     sealed: bool = False
@@ -118,7 +115,6 @@ def collect_fingerprint(
         "lexicon_bin": sha256_file(config.lexicon_bin),
         "scheme": sha256_file(config.scheme),
         "hotwords": sha256_file(config.hotwords),
-        "workspace_noise": sha256_file(config.workspace_noise),
     }
     if config.models_dir is not None:
         assets["models_manifest"] = sha256_file(config.models_dir / "manifest.json")
@@ -133,7 +129,6 @@ def collect_fingerprint(
         },
         "config": {
             "neural_enabled": config.models_dir is not None,
-            "noise_mode": config.noise_mode,
             "strict_assets": config.strict_assets,
             "workers": config.workers,
             "sealed": config.sealed,
@@ -178,8 +173,6 @@ def append_asset_args(
     *,
     models_dir: Path | None = None,
     hotwords: Path | None = None,
-    workspace_noise: Path | None = None,
-    noise_mode: str = "filtered",
     strict_assets: bool = True,
     sealed: bool = False,
 ) -> list[str]:
@@ -187,16 +180,12 @@ def append_asset_args(
     if config is not None:
         models_dir = config.models_dir
         hotwords = config.hotwords
-        workspace_noise = config.workspace_noise
-        noise_mode = config.noise_mode
         strict_assets = config.strict_assets
         sealed = config.sealed
     if models_dir is not None:
         cmd.extend(["--models-dir", str(models_dir)])
     if hotwords is not None and hotwords.is_file():
         cmd.extend(["--hotwords", str(hotwords)])
-    if workspace_noise is not None and workspace_noise.is_file():
-        cmd.extend(["--workspace-noise", str(workspace_noise), "--noise-mode", noise_mode])
     if strict_assets and models_dir is not None:
         cmd.append("--strict-assets")
     if sealed:

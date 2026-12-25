@@ -92,7 +92,6 @@ extension NeuralEngine {
         var bypassHijackGuard: Bool = false
         var isUserHotword: Bool = false
         var isExactUserHotword: Bool = false
-        var isWorkspaceSafe: Bool = false
         var nEdits: UInt8 = 0
     }
 }

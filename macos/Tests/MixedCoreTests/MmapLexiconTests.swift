@@ -212,17 +212,16 @@ final class MmapLexiconTests: XCTestCase {
         XCTAssertLessThan(avgNs, 2_000.0, "Expected sub-2us lookup (sub-us in release): \(avgNs) ns")
     }
 
-    func testLongWorkspaceOverlayIdentifiersDoNotCrash() {
+    func testLongHotwordOverlayIdentifiersDoNotCrash() {
         let store = LexiconStore()
         // Regression test: identifiers of length 33..48 (e.g. UUIDs, long filenames) previously
         // triggered a closed-range crash `max(4, len - 1)...min(31, len + 1)` in EnglishOverlaySnapshot.
-        let longTokens: [String: String] = [
-            "081a65cb-2a53-42ff-9c63-65d44f49aa89": "081a65cb-2a53-42ff-9c63-65d44f49aa89",
-            "media_1796908873352_e3ef2272.png": "media_1796908873352_e3ef2272.png",
-            "mixedinputcontroller_commitandfeedback_long_48ch": "MixedInputController_CommitAndFeedback_Long_48ch",
-            "pytorch": "PyTorch",
-        ]
-        store.setWorkspaceSafeOverlay(longTokens)
+        store.loadHotwords([
+            UserHotword(canonical: "081a65cb-2a53-42ff-9c63-65d44f49aa89", aliases: ["081a65cb-2a53-42ff-9c63-65d44f49aa89"], weight: 200),
+            UserHotword(canonical: "media_1796908873352_e3ef2272.png", aliases: ["media_1796908873352_e3ef2272.png"], weight: 200),
+            UserHotword(canonical: "MixedInputController_CommitAndFeedback_Long_48ch", aliases: ["mixedinputcontroller_commitandfeedback_long_48ch"], weight: 200),
+            UserHotword(canonical: "PyTorch", aliases: ["pytorch"], weight: 200),
+        ])
         let snap = store.englishOverlaySnapshot()
         XCTAssertTrue(snap.hasEntries)
         XCTAssertEqual(store.lookupEnglish(key: "081a65cb-2a53-42ff-9c63-65d44f49aa89", limit: 1).first?.text, "081a65cb-2a53-42ff-9c63-65d44f49aa89")

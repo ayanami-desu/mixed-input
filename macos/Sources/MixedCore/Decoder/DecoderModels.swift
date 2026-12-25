@@ -6,22 +6,19 @@ public struct DecodedSegment: Sendable, Equatable, Codable {
     public let isEnglish: Bool
     public let isProperNoun: Bool
     public let isUserHotword: Bool
-    public let isWorkspaceSafe: Bool
 
     public init(
         rawSlice: String,
         text: String,
         isEnglish: Bool,
         isProperNoun: Bool = false,
-        isUserHotword: Bool = false,
-        isWorkspaceSafe: Bool = false
+        isUserHotword: Bool = false
     ) {
         self.rawSlice = rawSlice
         self.text = text
         self.isEnglish = isEnglish
         self.isProperNoun = isProperNoun
         self.isUserHotword = isUserHotword
-        self.isWorkspaceSafe = isWorkspaceSafe
     }
 
     public init(from decoder: Decoder) throws {
@@ -31,7 +28,6 @@ public struct DecodedSegment: Sendable, Equatable, Codable {
         self.isEnglish = try c.decode(Bool.self, forKey: .isEnglish)
         self.isProperNoun = try c.decodeIfPresent(Bool.self, forKey: .isProperNoun) ?? false
         self.isUserHotword = try c.decodeIfPresent(Bool.self, forKey: .isUserHotword) ?? false
-        self.isWorkspaceSafe = try c.decodeIfPresent(Bool.self, forKey: .isWorkspaceSafe) ?? false
     }
 }
 
@@ -64,10 +60,6 @@ public struct Candidate: Sendable, Equatable, Codable {
 
     public var hasUserHotword: Bool {
         segments.contains(where: \.isUserHotword)
-    }
-
-    public var hasWorkspaceSafe: Bool {
-        segments.contains(where: \.isWorkspaceSafe)
     }
 
     public init(

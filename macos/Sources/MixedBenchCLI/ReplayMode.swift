@@ -87,7 +87,7 @@ func runReplayMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
     let tStart = DispatchTime.now().uptimeNanoseconds
     let config = try BenchEngineConfig.load(from: opts, schemePath: schemePath)
     let mmapLexicon = config.loadMmapLexicon(from: lexiconBinPath)
-    let lexicon = config.makeLexicon(logNoiseStats: true)
+    let lexicon = config.makeLexicon()
     let clock = ReplayVirtualClock(epoch: 1_798_761_600) // 2027-01-01T00:00:00Z, fixed
     let userMemory = UserMemory(
         sqliteURL: nil,
@@ -143,8 +143,7 @@ func runReplayMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: St
 
         let baseContext = TypingContext(
             precedingText: preceding,
-            appPrior: appPrior,
-            workspaceCollidingTokens: config.workspaceCollidingTokens
+            appPrior: appPrior
         )
         let inputs = doc.clauses.map { ReplayClauseInput(expected: $0.expected, rawCode: $0.raw_code, accept: $0.accept ?? []) }
         let results = simulator.replayDocument(inputs, baseContext: baseContext)

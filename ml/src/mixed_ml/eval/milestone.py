@@ -31,7 +31,6 @@ from .runner import (
     DEFAULT_HOTWORDS,
     DEFAULT_LEXICON_BIN,
     DEFAULT_MODELS_DIR,
-    DEFAULT_NOISE,
     DEFAULT_SCHEME,
     ReplayRunResult,
     RunnerConfig,
@@ -354,8 +353,6 @@ def run_milestone(
             cand_cfg.scheme,
             models_dir=cand_cfg.models_dir,
             hotwords=cand_cfg.hotwords,
-            workspace_noise=cand_cfg.workspace_noise,
-            noise_mode=cand_cfg.noise_mode,
             strict_assets=cand_cfg.strict_assets,
             runs=perf_runs,
             force=perf_force,
@@ -579,8 +576,6 @@ def add_milestone_arguments(parser: argparse.ArgumentParser) -> argparse.Argumen
     parser.add_argument("--no-strict-assets", action="store_true")
     parser.add_argument("--scheme", type=Path, default=DEFAULT_SCHEME)
     parser.add_argument("--hotwords", type=Path, default=DEFAULT_HOTWORDS)
-    parser.add_argument("--workspace-noise", type=Path, default=DEFAULT_NOISE)
-    parser.add_argument("--noise-mode", choices=("filtered", "naive"), default="filtered")
     parser.add_argument("--workers", type=int, default=2)
 
     parser.add_argument("--baseline-bench-bin", type=Path, default=None)
@@ -635,8 +630,6 @@ def run_milestone_cli(args: argparse.Namespace) -> int:
         scheme=args.scheme,
         models_dir=None if getattr(args, "no_neural", False) else args.models_dir,
         hotwords=args.hotwords,
-        workspace_noise=args.workspace_noise,
-        noise_mode=getattr(args, "noise_mode", "filtered"),
         strict_assets=not getattr(args, "no_strict_assets", False),
         workers=max(1, getattr(args, "workers", 2)),
         sealed=not getattr(args, "unsealed", False),
@@ -661,8 +654,6 @@ def run_milestone_cli(args: argparse.Namespace) -> int:
             scheme=args.scheme,
             models_dir=base_models_arg or cand_cfg.models_dir,
             hotwords=args.hotwords,
-            workspace_noise=args.workspace_noise,
-            noise_mode=cand_cfg.noise_mode,
             strict_assets=cand_cfg.strict_assets,
             workers=cand_cfg.workers,
             sealed=cand_cfg.sealed,

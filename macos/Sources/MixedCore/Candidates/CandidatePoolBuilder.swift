@@ -7,9 +7,8 @@ struct CandidateOrigin: OptionSet, Sendable, Equatable {
     static let beam = CandidateOrigin(rawValue: 1 << 0)
     static let lexicon = CandidateOrigin(rawValue: 1 << 1)
     static let hotword = CandidateOrigin(rawValue: 1 << 2)
-    static let workspace = CandidateOrigin(rawValue: 1 << 3)
-    static let memory = CandidateOrigin(rawValue: 1 << 4)
-    static let fuzzy = CandidateOrigin(rawValue: 1 << 5)
+    static let memory = CandidateOrigin(rawValue: 1 << 3)
+    static let fuzzy = CandidateOrigin(rawValue: 1 << 4)
 }
 
 /// Per-proposal user memory and hotword signals computed once during collection.
@@ -20,7 +19,6 @@ struct CandidateUserSignals: Sendable, Equatable {
     let forgotten: Bool
     let isUserHotword: Bool
     let isExactUserHotword: Bool
-    let isWorkspaceSafe: Bool
 
     static let empty = CandidateUserSignals(
         margin: 0.0,
@@ -28,8 +26,7 @@ struct CandidateUserSignals: Sendable, Equatable {
         freqCount: 0,
         forgotten: false,
         isUserHotword: false,
-        isExactUserHotword: false,
-        isWorkspaceSafe: false
+        isExactUserHotword: false
     )
 }
 
@@ -131,7 +128,6 @@ enum CandidatePoolBuilder {
             var origin: CandidateOrigin
             var isUserHotword: Bool
             var isExactUserHotword: Bool
-            var isWorkspaceSafe: Bool
             var latticeRank: Int?
         }
 
@@ -153,7 +149,6 @@ enum CandidatePoolBuilder {
             origin: CandidateOrigin,
             isUserHotword: Bool,
             isExactUserHotword: Bool,
-            isWorkspaceSafe: Bool,
             latticeRank: Int? = nil
         ) {
             guard !rawText.isEmpty else { return }
@@ -183,7 +178,6 @@ enum CandidatePoolBuilder {
                 }
                 if isUserHotword { drafts[idx].isUserHotword = true }
                 if isExactUserHotword { drafts[idx].isExactUserHotword = true }
-                if isWorkspaceSafe { drafts[idx].isWorkspaceSafe = true }
                 return
             }
 
@@ -200,7 +194,6 @@ enum CandidatePoolBuilder {
                 origin: origin,
                 isUserHotword: isUserHotword,
                 isExactUserHotword: isExactUserHotword,
-                isWorkspaceSafe: isWorkspaceSafe,
                 latticeRank: latticeRank
             ))
         }
@@ -227,13 +220,12 @@ enum CandidatePoolBuilder {
                     edits: Int(fc.nEdits),
                     origin: wantClean ? .beam : [.beam, .fuzzy],
                     isUserHotword: fc.isUserHotword,
-                    isExactUserHotword: fc.isExactUserHotword,
-                    isWorkspaceSafe: fc.isWorkspaceSafe
+                    isExactUserHotword: fc.isExactUserHotword
                 )
             }
         }
 
-        // 2. WordLatticeDecoder full-span entries (verified lexicon, hotwords, safe workspace, fuzzy rescues).
+        // 2. WordLatticeDecoder full-span entries (verified lexicon, hotwords, fuzzy rescues).
         var fallbackRank = 0
         for fb in fallbackFullSpan where !fb.isPartial && !fb.text.isEmpty && fb.score > -500.0 {
             let isRawPassthroughOov = (fb.text == rawCode && fb.segments.first?.isEnglish == true && hasUnknownEn(fb.text))
@@ -248,7 +240,6 @@ enum CandidatePoolBuilder {
 
             var origin: CandidateOrigin = .lexicon
             if fb.hasUserHotword { origin.insert(.hotword) }
-            if fb.hasWorkspaceSafe { origin.insert(.workspace) }
             if isFuzzy { origin.insert(.fuzzy) }
 
             upsert(
@@ -262,7 +253,6 @@ enum CandidatePoolBuilder {
                 origin: origin,
                 isUserHotword: fb.hasUserHotword,
                 isExactUserHotword: isExactHW,
-                isWorkspaceSafe: fb.hasWorkspaceSafe,
                 latticeRank: currentLatticeRank
             )
         }
@@ -279,8 +269,7 @@ enum CandidatePoolBuilder {
                 edits: 0,
                 origin: .memory,
                 isUserHotword: false,
-                isExactUserHotword: false,
-                isWorkspaceSafe: false
+                isExactUserHotword: false
             )
         }
 
@@ -323,8 +312,7 @@ enum CandidatePoolBuilder {
                 freqCount: max(0, freq),
                 forgotten: forgotten,
                 isUserHotword: draft.isUserHotword,
-                isExactUserHotword: draft.isExactUserHotword,
-                isWorkspaceSafe: draft.isWorkspaceSafe
+                isExactUserHotword: draft.isExactUserHotword
             )
 
             var finalS1 = draft.s1

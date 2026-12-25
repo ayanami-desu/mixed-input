@@ -759,8 +759,8 @@ final class WordLatticeDecoderTests: XCTestCase {
         mem.recordSelection(rawCode: "swif", selectedText: "测试")
 
         let overlayStore = LexiconStore()
-        overlayStore.setWorkspaceSafeOverlay([
-            "mycustomtool": "MyCustomTool",
+        overlayStore.loadHotwords([
+            UserHotword(canonical: "MyCustomTool", aliases: ["mycustomtool"], weight: 220),
         ])
 
         let decoder = WordLatticeDecoder(

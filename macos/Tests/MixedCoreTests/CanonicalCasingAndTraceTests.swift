@@ -11,8 +11,8 @@ final class CanonicalCasingAndTraceTests: XCTestCase {
         lex.loadHotwords([
             UserHotword(canonical: "KV-Cache", aliases: ["kv-cache"], weight: 220),
             UserHotword(canonical: "vLLM", aliases: ["vllm"], weight: 220),
+            UserHotword(canonical: "MyCustomSymbol", aliases: ["mycustomsymbol"], weight: 220),
         ])
-        lex.setWorkspaceSafeOverlay(["mycustomsymbol": "MyCustomSymbol"])
 
         let mem = UserMemory()
         mem.recordSelection(rawCode: "api", selectedText: "api")
@@ -47,7 +47,7 @@ final class CanonicalCasingAndTraceTests: XCTestCase {
             "api"
         )
 
-        // Priority 3: User hotwords & workspace safe identifiers
+        // Priority 3: User hotwords
         XCTAssertEqual(
             CanonicalCasingResolver.resolve(text: "清理 kv-cache 缓存", rawCode: "qklikv-cachehrcy", lexicon: lex, mmapLexicon: mmap),
             "清理 KV-Cache 缓存"
@@ -337,7 +337,7 @@ final class CanonicalCasingAndTraceTests: XCTestCase {
 
         let rawBeamCands: [NeuralEngine.FsaCandidate] = [
             makeFsaCandidate(text: "UI设计稿更新了", score: -1.2, lexScore: 0.3, hasEn: true, consumed: 14, isUserHotword: true),
-            makeFsaCandidate(text: "UI 设计稿更新了", score: -0.9, lexScore: 0.7, hasEn: true, consumed: 14, isExactUserHotword: true, isWorkspaceSafe: true),
+            makeFsaCandidate(text: "UI 设计稿更新了", score: -0.9, lexScore: 0.7, hasEn: true, consumed: 14, isExactUserHotword: true),
             makeFsaCandidate(text: "ui设计稿更新了", score: -2.0, lexScore: 0.1, hasEn: true, consumed: 14, nEdits: 1),
             makeFsaCandidate(text: "用 VLLM 部署", score: -0.4, lexScore: 0.5, hasEn: true, consumed: 14),
             makeFsaCandidate(text: "用 vllm 部署", score: -1.1, lexScore: 0.2, hasEn: true, consumed: 14),
@@ -412,7 +412,6 @@ final class CanonicalCasingAndTraceTests: XCTestCase {
         XCTAssertTrue(ui.origin.contains([.beam, .fuzzy, .lexicon, .hotword, .memory]))
         XCTAssertTrue(ui.user.isUserHotword)
         XCTAssertTrue(ui.user.isExactUserHotword)
-        XCTAssertTrue(ui.user.isWorkspaceSafe)
         XCTAssertEqual(ui.user.freqCount, 1)
 
         let vllm = try! XCTUnwrap(proposals.first(where: { $0.key == "用 vllm 部署" }))
@@ -477,8 +476,10 @@ final class CanonicalCasingAndTraceTests: XCTestCase {
         }
 
         let lex = LexiconStore()
-        lex.loadHotwords([UserHotword(canonical: "KV-Cache", aliases: ["kv-cache"], weight: 220)])
-        lex.setWorkspaceSafeOverlay(["mycustomsymbol": "MyCustomSymbol"])
+        lex.loadHotwords([
+            UserHotword(canonical: "KV-Cache", aliases: ["kv-cache"], weight: 220),
+            UserHotword(canonical: "MyCustomSymbol", aliases: ["mycustomsymbol"], weight: 220),
+        ])
 
         let mem = UserMemory()
         mem.recordSelection(rawCode: "api", selectedText: "Api")

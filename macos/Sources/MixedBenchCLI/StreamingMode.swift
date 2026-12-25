@@ -76,7 +76,7 @@ private struct StreamingSummary: Codable {
 func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath: String) throws {
     let config = try BenchEngineConfig.load(from: opts, schemePath: schemePath)
     let mmapLexicon = config.loadMmapLexicon(from: lexiconBinPath)
-    let lexicon = config.makeLexicon(logNoiseStats: true)
+    let lexicon = config.makeLexicon()
     let userMemory = UserMemory(sqliteURL: nil, hanziToCodes: mmapLexicon.buildSingleCharPhoneticMap())
     let built = config.makeInputEngine(lexicon: lexicon, mmapLexicon: mmapLexicon, userMemory: userMemory)
     let activeEngine = built.engine
@@ -126,8 +126,7 @@ func runStreamingMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePath:
 
         let ctx = TypingContext(
             precedingText: preceding,
-            appPrior: appPrior,
-            workspaceCollidingTokens: config.workspaceCollidingTokens
+            appPrior: appPrior
         )
 
         totalCases += 1

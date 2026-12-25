@@ -375,7 +375,7 @@ final class CacheAndPackedTrieTests: XCTestCase {
             ], false),
             ("putk", TypingContext(), [
                 makePooledCandidate("普通", consumed: 4, s1: -1.0),
-                makePooledCandidate("热词", consumed: 4, s1: -6.0, user: CandidateUserSignals(margin: 0, topicCache: 0, freqCount: 0, forgotten: false, isUserHotword: true, isExactUserHotword: false, isWorkspaceSafe: false)),
+                makePooledCandidate("热词", consumed: 4, s1: -6.0, user: CandidateUserSignals(margin: 0, topicCache: 0, freqCount: 0, forgotten: false, isUserHotword: true, isExactUserHotword: false)),
             ], false),
         ]
         for c in cases {

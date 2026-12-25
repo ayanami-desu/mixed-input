@@ -5,7 +5,7 @@ private func printUsage() {
     fputs(
         "Usage: mixed-bench [--mode <replay|streaming|interaction>] --lexicon-bin <lexicon.bin> --scheme <xiaohe.json> --dataset <benchmark.jsonl> "
             + "[--models-dir <models/neural>] [--no-rescorer] [--stream-limit <int>] [--no-fuzzy] [--no-lexicon-fuzzy] [--no-neural-fuzzy] [--strict-assets] "
-            + "[--hotwords <hotwords.yaml>] [--workspace-noise <identifiers.txt>] [--noise-mode <filtered|naive>] "
+            + "[--hotwords <hotwords.yaml>] "
             + "[--gap-ms <int>] [--stress] [--stress-threads <int>] [--sealed] [--output <predictions.jsonl>] [--summary-json <summary.json>]\n",
         stderr
     )
@@ -51,8 +51,6 @@ func run() throws {
         stress: args.contains("--stress"),
         stressThreads: max(0, argValue("--stress-threads").flatMap(Int.init) ?? 4),
         hotwordsPath: argValue("--hotwords"),
-        workspaceNoisePath: argValue("--workspace-noise"),
-        noiseMode: (argValue("--noise-mode") ?? "filtered").lowercased(),
         enableFuzzyTyping: enableLexiconFuzzy,
         enableNeuralFuzzy: enableNeuralFuzzy,
         strictAssets: args.contains("--strict-assets"),

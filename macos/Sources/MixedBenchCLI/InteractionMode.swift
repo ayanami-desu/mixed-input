@@ -340,7 +340,7 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
     #else
     let config = try BenchEngineConfig.load(from: opts, schemePath: schemePath)
     let mmapLexicon = config.loadMmapLexicon(from: lexiconBinPath)
-    let lexicon = config.makeLexicon(logNoiseStats: true)
+    let lexicon = config.makeLexicon()
     let userMemory = UserMemory(sqliteURL: nil, hanziToCodes: mmapLexicon.buildSingleCharPhoneticMap())
     let built = config.makeInputEngine(lexicon: lexicon, mmapLexicon: mmapLexicon, userMemory: userMemory)
     let activeEngine = built.engine
@@ -348,8 +348,7 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
 
     let host = InputSessionHost(
         settings: AppSettingsSnapshot(enableFuzzyTyping: config.enableFuzzyTyping),
-        engineProvider: { activeEngine },
-        workspaceCollidingProvider: { config.workspaceCollidingTokens }
+        engineProvider: { activeEngine }
     )
     let handler = BenchXPCServiceHandler(host: host, engineKind: engineKind)
     let delegate = BenchXPCListenerDelegate(handler: handler)
@@ -438,8 +437,7 @@ func runInteractionMode(opts: BenchCLIOptions, lexiconBinPath: String, schemePat
 
         let ctx = TypingContext(
             precedingText: preceding,
-            appPrior: appPrior,
-            workspaceCollidingTokens: config.workspaceCollidingTokens
+            appPrior: appPrior
         )
 
         totalCases += 1

@@ -4,8 +4,6 @@ import Foundation
 enum Personalization {
     static let exactHotwordBoost: Double = 8.5
     static let partialHotwordBoost: Double = 3.2
-    static let workspaceSafeBoost: Double = 2.2
-    static let workspaceCollidingAsciiBoost: Double = 1.5
     static let userMarginScale: Double = 5.2
     static let topicCacheScale: Double = 6.5
 
@@ -19,7 +17,6 @@ enum Personalization {
             || p.user.margin > 0.0
             || p.user.topicCache > 0.0
             || p.user.isUserHotword
-            || p.user.isWorkspaceSafe
         let isKnownCleanEn = p.hasEn && !p.hasUnknownEn
 
         switch context.appPrior {
@@ -63,13 +60,6 @@ enum Personalization {
                 delta += exactHotwordBoost
             } else if p.user.isUserHotword {
                 delta += partialHotwordBoost
-            } else if p.user.isWorkspaceSafe {
-                delta += workspaceSafeBoost
-            }
-            if !context.workspaceCollidingTokens.isEmpty && p.hasEn && context.precedingText.last?.isASCII == true {
-                if p.segments.contains(where: { $0.isEnglish && context.workspaceCollidingTokens.contains($0.text.lowercased()) }) {
-                    delta += workspaceCollidingAsciiBoost
-                }
             }
         }
         return delta
@@ -167,7 +157,7 @@ enum CandidateRanker {
                 return isFallbackFuzzy ? (s1Best - 1.2) : (s1Best - s1MaxLag)
             }()
             let isKnownCleanEn = p.hasEn && !p.hasUnknownEn
-            let oovPenalty: Double = (p.hasEn && p.hasUnknownEn && !p.user.isUserHotword && !p.user.isWorkspaceSafe && !rawHasExplicitShift) ? oovEnPenalty : 0.0
+            let oovPenalty: Double = (p.hasEn && p.hasUnknownEn && !p.user.isUserHotword && !rawHasExplicitShift) ? oovEnPenalty : 0.0
 
             let appDelta = Personalization.appPriorDelta(
                 for: p,
@@ -311,7 +301,7 @@ enum CandidateRanker {
         precedingEndsWithCJK: Bool,
         s1Gap: Double
     ) -> Bool {
-        if rawHasExplicitShift || p.user.isUserHotword || p.user.isWorkspaceSafe {
+        if rawHasExplicitShift || p.user.isUserHotword {
             return true
         }
         if p.user.margin > 0.4 || (p.user.topicCache > 0.4 && p.cnRatio == 0.0) {

@@ -113,7 +113,6 @@ class RunnerHelpersTests(unittest.TestCase):
             scheme=Path("/tmp/xiaohe.json"),
             models_dir=None,
             hotwords=None,
-            workspace_noise=None,
             strict_assets=True,
             sealed=True,
         )
@@ -128,18 +127,14 @@ class RunnerHelpersTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             hw = root / "hotwords.yaml"
-            noise = root / "noise.txt"
             models = root / "models"
             hw.write_text("foo\n", encoding="utf-8")
-            noise.write_text("bar\n", encoding="utf-8")
             models.mkdir()
 
             cmd = append_asset_args(
                 ["bench"],
                 models_dir=models,
                 hotwords=hw,
-                workspace_noise=noise,
-                noise_mode="naive",
                 strict_assets=True,
                 sealed=False,
             )
@@ -149,8 +144,6 @@ class RunnerHelpersTests(unittest.TestCase):
                     "bench",
                     "--models-dir", str(models),
                     "--hotwords", str(hw),
-                    "--workspace-noise", str(noise),
-                    "--noise-mode", "naive",
                     "--strict-assets",
                 ],
             )
@@ -182,7 +175,6 @@ class RunnerHelpersTests(unittest.TestCase):
             scheme=Path("/tmp/xiaohe.json"),
             models_dir=None,
             hotwords=None,
-            workspace_noise=None,
         )
         cmd = build_streaming_bench_command(cfg, Path("/tmp/s.jsonl"), Path("/tmp/out.jsonl"), Path("/tmp/sum.json"))
         self.assertIn("--mode", cmd)

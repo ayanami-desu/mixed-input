@@ -207,10 +207,6 @@ public final class SettingsStore: @unchecked Sendable {
         appSupportDirectory.appendingPathComponent("hotwords.yaml")
     }
 
-    public static var workspaceSymbolsURL: URL {
-        appSupportDirectory.appendingPathComponent("workspace_symbols.txt")
-    }
-
     public static var frictionLogURL: URL {
         appSupportDirectory.appendingPathComponent("friction_log.jsonl")
     }

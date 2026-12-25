@@ -158,6 +158,8 @@ extension InputSessionHost {
             (engineProvider() ?? fallbackEngine)?.forgetSelection(rawCode: rawCode, selectedText: selectedText)
         case .prewarmContext(let precedingText):
             engineProvider()?.prewarmContext(precedingText)
+        case .observeTopicText(let text):
+            engineProvider()?.observeTopicText(text)
         }
     }
 

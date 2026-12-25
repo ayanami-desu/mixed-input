@@ -292,17 +292,15 @@ public struct CanonicalCasingResolver: Sendable {
             isStandaloneSingleEn: Bool,
             overlaySnap: EnglishOverlaySnapshot?
         ) -> String {
-            // Priority 3: User hotwords & safe workspace identifiers (exact case-insensitive match)
+            // Priority 3: User hotwords (exact case-insensitive match)
             if let overlaySnap, overlaySnap.hasEntries {
                 var bestOverlay: LexiconEntry? = nil
                 CanonicalCasingResolver.withUTF8Buffer(lower) { buf in
                     overlaySnap.stepTrie(bytes: buf, startingAt: 0, maxLength: buf.count, minLength: buf.count) { len, entries in
                         guard len == buf.count else { return }
-                        for e in entries where (e.origin == .userHotword || e.origin == .workspaceSafe) && e.text.lowercased() == lower {
+                        for e in entries where e.origin == .userHotword && e.text.lowercased() == lower {
                             if let cur = bestOverlay {
-                                if e.origin == .userHotword && cur.origin != .userHotword {
-                                    bestOverlay = e
-                                } else if e.origin == cur.origin && e.score > cur.score {
+                                if e.score > cur.score {
                                     bestOverlay = e
                                 }
                             } else {

@@ -326,8 +326,7 @@ extension WordLatticeDecoder {
                             text: edge.text,
                             isEnglish: edge.isEnglish,
                             isProperNoun: edge.isProperNoun,
-                            isUserHotword: edge.isUserHotword,
-                            isWorkspaceSafe: edge.isWorkspaceSafe
+                            isUserHotword: edge.isUserHotword
                         ))
                         cur = Int(n.parentIdx)
                     }

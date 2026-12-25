@@ -24,7 +24,6 @@ from .runner import (
     DEFAULT_HOTWORDS,
     DEFAULT_LEXICON_BIN,
     DEFAULT_MODELS_DIR,
-    DEFAULT_NOISE,
     DEFAULT_SCHEME,
     DEFAULT_SMOKE_DATASET,
     RunnerConfig,
@@ -87,8 +86,6 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--no-strict-assets", action="store_true", help="Allow neural asset degradation")
     p.add_argument("--scheme", type=Path, default=DEFAULT_SCHEME)
     p.add_argument("--hotwords", type=Path, default=DEFAULT_HOTWORDS)
-    p.add_argument("--workspace-noise", type=Path, default=DEFAULT_NOISE)
-    p.add_argument("--noise-mode", choices=("filtered", "naive"), default="filtered")
     p.add_argument("--compare", type=Path, default=None, help="Baseline report JSON to compare against")
     p.add_argument("--no-compare", action="store_true", help="Disable automatic comparison with dev_baseline.json")
     p.add_argument("--pin-baseline", action="store_true", help="Pin this run's JSON as the dev baseline")
@@ -208,8 +205,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         scheme=args.scheme,
         models_dir=None if args.no_neural else args.models_dir,
         hotwords=args.hotwords,
-        workspace_noise=args.workspace_noise,
-        noise_mode=args.noise_mode,
         strict_assets=not args.no_strict_assets,
         workers=max(1, workers),
     )

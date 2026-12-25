@@ -27,7 +27,6 @@ extension WordLatticeDecoder {
         var isEnglish: Bool = false
         var isProperNoun: Bool = false
         var isUserHotword: Bool = false
-        var isWorkspaceSafe: Bool = false
         var isFuzzy: Bool = false
         var fuzzyPenalty: Double = 0.0
         var isLiteralSymbol: Bool = false
@@ -434,14 +433,13 @@ extension WordLatticeDecoder {
                             && elen == 2
                             && scheme.decodeCode(rawSlice.lowercased()) != nil
                         let isHotword = (entry.origin == .userHotword) && !isXiaoheCollidingTwoLetterEn
-                        let isWorkspace = (entry.origin == .workspaceSafe)
                         let text = entry.isEnglish
                             ? preserveExplicitUppercase(rawSlice: rawSlice, canonical: entry.text)
                             : entry.text
                         let lenBonus = Double(elen) * (elen >= 4 ? 1.25 : 0.85)
                         let priorAdj = (entry.isEnglish && state.context.appPrior == .englishHeavy && elen <= 6) ? 4.5 : 0.0
                         let upperBonus = (entry.isEnglish && hasUpper) ? 4.5 : 0.0
-                        let originBonus = isHotword ? 4.0 : (isWorkspace ? 1.2 : 0.0)
+                        let originBonus = isHotword ? 4.0 : 0.0
                         let s = entry.score + lenBonus + priorAdj + upperBonus + originBonus + (entry.isProperNoun ? 1.5 : 0.0) - 0.8
                         let (firstID, lastID) = entry.isEnglish ? (UInt16(0), UInt16(0)) : analyzeBoundaryChars(text)
                         let endState: Int32 = entry.isEnglish ? Self.stateEnglish : (lastID > 0 ? Int32(lastID) : Self.stateUnknownCjk)
@@ -455,7 +453,6 @@ extension WordLatticeDecoder {
                             isEnglish: entry.isEnglish,
                             isProperNoun: entry.isProperNoun,
                             isUserHotword: isHotword,
-                            isWorkspaceSafe: isWorkspace,
                             firstCjkID: firstID
                         ))
                     }

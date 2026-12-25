@@ -58,39 +58,6 @@ final class MixedCoreTests: XCTestCase {
         XCTAssertEqual(formatter.formatPunctuation("\"", precedingText: "hello", quoteState: &quotes), "\"")
     }
 
-    func testWorkspaceIdentifierCollisionFiltering() throws {
-        let scheme = try loadXiaoheScheme()
-        // High-collision 2–4 char lowercase tokens (direct syllables, boundary hazards, lowercase acronyms)
-        for colliding in ["ui", "ts", "go", "ai", "db", "api", "log", "http", "json", "code", "data", "make", "push", "sync", "time"] {
-            XCTAssertEqual(
-                WorkspaceIdentifierClassifier.classify(colliding, scheme: scheme),
-                .colliding,
-                "Expected \(colliding) to be classified as colliding"
-            )
-        }
-        // Safe OOV/long/CamelCase/digit/symbol tokens are safe
-        for safe in ["MixedInputDecoder", "AXUIElement", "k8s", "vLLM", "HTTP", "API", "sha256", "user_id", "traefik", "flyway", "vitest"] {
-            XCTAssertEqual(
-                WorkspaceIdentifierClassifier.classify(safe, scheme: scheme),
-                .safe,
-                "Expected \(safe) to be classified as safe"
-            )
-        }
-        // Lowercase safe workspace token must preserve existing canonical proper-noun casing
-        let lexicon = LexiconStore()
-        lexicon.addEnglishEntry(key: "pytorch", canonical: "PyTorch", weight: 12_000, isProperNoun: true)
-        lexicon.loadWorkspaceIdentifiers(["pytorch"], scheme: scheme, enforceCollisionFilter: true, weight: 60_000)
-        XCTAssertEqual(lexicon.lookupEnglish(key: "pytorch", limit: 1).first?.text, "PyTorch")
-        // Secrets and single-char tokens must be ignored
-        for ignored in ["a", "sk-1234567890abcdef", "ghp_secretTokenValue12345", "deadbeef0123456789abcdef"] {
-            XCTAssertEqual(
-                WorkspaceIdentifierClassifier.classify(ignored, scheme: scheme),
-                .ignored,
-                "Expected \(ignored) to be ignored"
-            )
-        }
-    }
-
     func testStandaloneDigitInMixedSentence() throws {
         let scheme = try loadXiaoheScheme()
         let lexicon = LexiconStore()
@@ -102,32 +69,6 @@ final class MixedCoreTests: XCTestCase {
         let decoder = LexiconFallbackDecoder(scheme: scheme, lexicon: lexicon)
         let candidates = decoder.decode(rawCode: "vifh5percentlqll", context: TypingContext())
         XCTAssertEqual(candidates.first?.text, "只放 5 percent 流量")
-    }
-
-    func testWorkspaceHotwordServiceFilteringAndTTL() throws {
-        let scheme = try loadXiaoheScheme()
-        let service = WorkspaceHotwordService(
-            scheme: scheme,
-            config: .init(ttlSeconds: 60, externalSymbolsURL: nil)
-        )
-        let t0 = Date(timeIntervalSince1970: 1_000)
-        let snap = service.ingestText(
-            "Fixing MixedInputDecoder.swift with UI and ts plus sk-1234567890abcdef",
-            now: t0
-        )
-        XCTAssertEqual(snap.safeTokens["mixedinputdecoder"], "MixedInputDecoder")
-        // High-collision short codes must stay in collidingTokens, never safeTokens
-        XCTAssertNil(snap.safeTokens["ui"])
-        XCTAssertNil(snap.safeTokens["ts"])
-        XCTAssertTrue(snap.collidingTokens.contains("ui"))
-        XCTAssertTrue(snap.collidingTokens.contains("ts"))
-        // Secrets must be completely dropped
-        XCTAssertNil(snap.safeTokens["sk-1234567890abcdef"])
-
-        // After TTL expiry, snapshot must cleanly prune transient tokens
-        let expiredSnap = service.currentSnapshot(now: t0.addingTimeInterval(61))
-        XCTAssertTrue(expiredSnap.safeTokens.isEmpty)
-        XCTAssertTrue(expiredSnap.collidingTokens.isEmpty)
     }
 
     func testPreeditFormatterSeparatesShuangpinSyllablesAndKeepsEnglishIntact() {
@@ -246,10 +187,6 @@ final class MixedCoreTests: XCTestCase {
         XCTAssertEqual(lexicon.lookupEnglish(key: "newtool", limit: 1).first?.text, "NewTool")
         // Base lexicon entry must remain intact after hotword removal
         XCTAssertEqual(lexicon.lookupEnglish(key: "fastapi", limit: 1).first?.text, "fastapi")
-
-        // Safe workspace lowercase overlay must preserve canonical proper-noun casing from hotwordMemory
-        lexicon.setWorkspaceSafeOverlay(["newtool": "newtool"])
-        XCTAssertEqual(lexicon.lookupEnglish(key: "newtool", limit: 1).first?.text, "NewTool")
     }
 
     func testHotwordsFileWatcherDetectsDirectEditAndAtomicRename() throws {

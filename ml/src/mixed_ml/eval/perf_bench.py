@@ -280,8 +280,6 @@ def build_interaction_command(
     summary_json: Path,
     models_dir: Path | None = None,
     hotwords: Path | None = None,
-    workspace_noise: Path | None = None,
-    noise_mode: str = "filtered",
     strict_assets: bool = True,
     gap_ms: int = 0,
 ) -> list[str]:
@@ -298,8 +296,6 @@ def build_interaction_command(
         cmd,
         models_dir=models_dir,
         hotwords=hotwords,
-        workspace_noise=workspace_noise,
-        noise_mode=noise_mode,
         strict_assets=strict_assets,
     )
 
@@ -351,8 +347,6 @@ def run_perf_bench(
     *,
     models_dir: Path | None = None,
     hotwords: Path | None = None,
-    workspace_noise: Path | None = None,
-    noise_mode: str = "filtered",
     strict_assets: bool = True,
     gap_ms: int = 0,
     runs: int = DEFAULT_PERF_RUNS,
@@ -400,8 +394,6 @@ def run_perf_bench(
                 summary_json=summary_path,
                 models_dir=models_dir,
                 hotwords=hotwords,
-                workspace_noise=workspace_noise,
-                noise_mode=noise_mode,
                 strict_assets=strict_assets,
                 gap_ms=gap_ms,
             )

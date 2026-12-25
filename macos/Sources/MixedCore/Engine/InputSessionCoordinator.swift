@@ -122,6 +122,7 @@ public final class InputSessionHost: @unchecked Sendable {
             fallbackEngine: (any InputEngine)?
         )
         case prewarmContext(precedingText: String)
+        case observeTopicText(text: String)
     }
 
     struct LearnedCommitState {
@@ -137,7 +138,6 @@ public final class InputSessionHost: @unchecked Sendable {
         let rawCode: String
         let precedingText: String
         let appPrior: AppLanguagePrior
-        let workspaceCollidingTokens: Set<String>
         let limit: Int
         let includePrefixes: Bool
         let cacheVersion: EngineCacheVersion
@@ -449,9 +449,6 @@ public final class InputSessionHost: @unchecked Sendable {
 
     let engineProvider: @Sendable () -> (any InputEngine)?
     let emojiLexiconProvider: @Sendable () -> EmojiLexicon?
-    let workspaceCollidingProvider: @Sendable () -> Set<String>
-    let onCommittedWorkspaceText: @Sendable (String) -> Void
-    let onRefreshWorkspace: @Sendable () -> Void
     let frictionLogger: FrictionLogger?
     let usageDailyLogger: UsageDailyLogger?
     let nowProvider: @Sendable () -> TimeInterval
@@ -462,9 +459,6 @@ public final class InputSessionHost: @unchecked Sendable {
         settings: AppSettingsSnapshot = AppSettingsSnapshot(),
         engineProvider: @escaping @Sendable () -> (any InputEngine)?,
         emojiLexiconProvider: @escaping @Sendable () -> EmojiLexicon? = { nil },
-        workspaceCollidingProvider: @escaping @Sendable () -> Set<String> = { [] },
-        onCommittedWorkspaceText: @escaping @Sendable (String) -> Void = { _ in },
-        onRefreshWorkspace: @escaping @Sendable () -> Void = {},
         frictionLogger: FrictionLogger? = nil,
         usageDailyLogger: UsageDailyLogger? = nil,
         nowProvider: @escaping @Sendable () -> TimeInterval = { Date().timeIntervalSinceReferenceDate },
@@ -474,9 +468,6 @@ public final class InputSessionHost: @unchecked Sendable {
         self.settings = settings
         self.engineProvider = engineProvider
         self.emojiLexiconProvider = emojiLexiconProvider
-        self.workspaceCollidingProvider = workspaceCollidingProvider
-        self.onCommittedWorkspaceText = onCommittedWorkspaceText
-        self.onRefreshWorkspace = onRefreshWorkspace
         self.frictionLogger = frictionLogger
         self.usageDailyLogger = usageDailyLogger
         self.nowProvider = nowProvider
@@ -1101,7 +1092,7 @@ public final class InputSessionHost: @unchecked Sendable {
     }
 
     public func notifyLifecycle(_ notification: SessionLifecycleNotification) {
-        let shouldRefreshWorkspace: Bool = lock.withLock {
+        lock.withLock {
             let currentGen = activeGenerationBySession[notification.sessionID] ?? 0
             if notification.generation > 0 && notification.generation < currentGen {
                 // Reject out-of-order stale lifecycle notification from an older session generation.
@@ -1109,7 +1100,7 @@ public final class InputSessionHost: @unchecked Sendable {
                     "EngineStaleLifecycleDropped",
                     detail: "kind=\(notification.kind.rawValue) gen=\(notification.generation) active=\(currentGen)"
                 )
-                return false
+                return
             }
             let effectiveGen = max(currentGen, notification.generation)
             if effectiveGen > currentGen {
@@ -1137,16 +1128,11 @@ public final class InputSessionHost: @unchecked Sendable {
                 state.lastDeliveredCandidateRevision = 0
                 state.lastDeliveredCoverage = .none
                 saveSessionLocked(state, id: notification.sessionID)
-                return true
 
             case .deactivate, .reset:
                 sessions[notification.sessionID]?.pendingDecodeJob?.markSuperseded()
                 sessions.removeValue(forKey: notification.sessionID)
-                return false
             }
-        }
-        if shouldRefreshWorkspace {
-            onRefreshWorkspace()
         }
     }
 

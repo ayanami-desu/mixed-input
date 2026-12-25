@@ -930,13 +930,7 @@ extension InputSessionHost {
             state.sessionBaseContext = captured
             baseCtx = captured
         }
-        var ctx = baseCtx.appendingPrecedingText(lockedPrefix)
-        if ctx.workspaceCollidingTokens.isEmpty {
-            let colliding = workspaceCollidingProvider()
-            if !colliding.isEmpty {
-                ctx = ctx.withWorkspaceColliding(colliding)
-            }
-        }
+        let ctx = baseCtx.appendingPrecedingText(lockedPrefix)
         return (state.session.activeDecodeCode, ctx)
     }
 
@@ -950,7 +944,6 @@ extension InputSessionHost {
                 rawCode: decodeCode,
                 precedingText: context.precedingText,
                 appPrior: context.appPrior,
-                workspaceCollidingTokens: context.workspaceCollidingTokens,
                 limit: 210,
                 includePrefixes: true,
                 cacheVersion: ver

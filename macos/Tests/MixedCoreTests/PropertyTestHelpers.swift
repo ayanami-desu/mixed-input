@@ -129,7 +129,6 @@ extension XCTestCase {
         isEnglish: Bool = false,
         isProperNoun: Bool = false,
         isUserHotword: Bool = false,
-        isWorkspaceSafe: Bool = false,
         fuzzyPenalty: Double = 0.0,
         consumedCodeLength: Int? = nil,
         rawSlice: String? = nil
@@ -145,8 +144,7 @@ extension XCTestCase {
                 text: text,
                 isEnglish: isEnglish,
                 isProperNoun: isProperNoun,
-                isUserHotword: isUserHotword,
-                isWorkspaceSafe: isWorkspaceSafe
+                isUserHotword: isUserHotword
             )],
             consumedCodeLength: consumed,
             fuzzyPenalty: fuzzyPenalty
@@ -161,8 +159,7 @@ extension XCTestCase {
         consumed: Int,
         nEdits: UInt8 = 0,
         isUserHotword: Bool = false,
-        isExactUserHotword: Bool = false,
-        isWorkspaceSafe: Bool = false
+        isExactUserHotword: Bool = false
     ) -> NeuralEngine.FsaCandidate {
         let stats = PooledCandidate.structuralStats(of: text)
         return NeuralEngine.FsaCandidate(
@@ -176,7 +173,6 @@ extension XCTestCase {
             consumedCodeLength: consumed,
             isUserHotword: isUserHotword,
             isExactUserHotword: isExactUserHotword,
-            isWorkspaceSafe: isWorkspaceSafe,
             nEdits: nEdits
         )
     }
@@ -346,6 +342,7 @@ final class StubInputEngine: InputEngine, @unchecked Sendable {
     private var _revertedFeedbacks: [FeedbackCall] = []
     private var _forgotten: [(String, String)] = []
     private var _prewarmedContexts: [String] = []
+    private var _observedTopicTexts: [String] = []
 
     init(
         identity: UInt? = nil,
@@ -371,6 +368,7 @@ final class StubInputEngine: InputEngine, @unchecked Sendable {
     var revertedFeedbacks: [FeedbackCall] { lock.withLock { _revertedFeedbacks } }
     var forgotten: [(String, String)] { lock.withLock { _forgotten } }
     var prewarmedContexts: [String] { lock.withLock { _prewarmedContexts } }
+    var observedTopicTexts: [String] { lock.withLock { _observedTopicTexts } }
 
     func setDelay(ms: Int, for bucket: InputSessionHost.DecodeLengthBucket) {
         lock.withLock { delayByBucket[bucket] = ms }
@@ -440,6 +438,10 @@ final class StubInputEngine: InputEngine, @unchecked Sendable {
 
     func prewarmContext(_ precedingText: String) {
         lock.withLock { _prewarmedContexts.append(precedingText) }
+    }
+
+    func observeTopicText(_ text: String) {
+        lock.withLock { _observedTopicTexts.append(text) }
     }
 }
 

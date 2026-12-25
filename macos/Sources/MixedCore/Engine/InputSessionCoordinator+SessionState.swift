@@ -409,7 +409,9 @@ extension InputSessionHost {
         builder.commits.append(CommitTextAction(text: finalOutput))
         if !isSecureField {
             builder.contextBufferCommands.append(.append(finalOutput))
-            onCommittedWorkspaceText(finalOutput)
+            if !isFallbackOnly && !finalOutput.isEmpty && !(recordLearning && !result.learnedSelections.isEmpty) {
+                builder.deferredLearningActions.append(.observeTopicText(text: finalOutput))
+            }
             if shouldPrewarm {
                 builder.deferredLearningActions.append(
                     .prewarmContext(precedingText: ctx.appendingPrecedingText(finalOutput).precedingText)

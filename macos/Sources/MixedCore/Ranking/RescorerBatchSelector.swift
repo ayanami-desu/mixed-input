@@ -103,14 +103,13 @@ enum RescorerBatchSelector {
             return true
         }
 
-        // 1. Personal overrides (<= 2 slots): user hotwords, safe workspace identifiers, strong user memory/topic.
+        // 1. Personal overrides (<= 2 slots): user hotwords, strong user memory/topic.
         var personalAdded = 0
         for idx in eligibleIndices {
             if personalAdded >= 2 || selected.count >= effectiveBudget { break }
             let p = proposals[idx]
             let isSingleCharCn = (rawCode.count <= 2 && p.isPureCn && p.text.count == 1)
             let isPersonal = p.user.isUserHotword
-                || p.user.isWorkspaceSafe
                 || p.user.margin > 0.25
                 || (!isSingleCharCn && p.user.freqCount > 0)
                 || p.user.topicCache > 0.25
@@ -322,7 +321,7 @@ enum RescorerBatchSelector {
                 continue
             }
             let isSingleCharCn = (rawCode.count <= 2 && p.isPureCn && p.text.count == 1)
-            if p.user.isUserHotword || p.user.isWorkspaceSafe || (!isSingleCharCn && p.user.freqCount > 0) {
+            if p.user.isUserHotword || (!isSingleCharCn && p.user.freqCount > 0) {
                 return false
             }
             if p.isVerifiedLex && !p.hasUnknownEn && !top0.isVerifiedLex {
