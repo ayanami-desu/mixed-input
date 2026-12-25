@@ -1017,6 +1017,13 @@ def _items_to_fresh_candidates(
     return candidates
 
 
+def _resolve_exclusive_since(since: str) -> tuple[date, str]:
+    cutoff_d = parse_iso_date(since)
+    if cutoff_d is None:
+        raise ValueError(f"Invalid since date: {since!r}")
+    return cutoff_d, (cutoff_d + timedelta(days=1)).isoformat()
+
+
 def collect_github_fresh_candidates(
     repos: Sequence[str],
     encoder: Any,
@@ -1038,10 +1045,7 @@ def collect_github_fresh_candidates(
     """
     from mixed_ml.corpus_fetch import fetch_github_repo_items
 
-    cutoff_d = parse_iso_date(since)
-    if cutoff_d is None:
-        raise ValueError(f"Invalid since date: {since!r}")
-    fetch_since = (cutoff_d + timedelta(days=1)).isoformat()
+    cutoff_d, fetch_since = _resolve_exclusive_since(since)
 
     if candidate_date is not None and parse_iso_date(candidate_date) is None:
         raise ValueError(f"Invalid candidate_date: {candidate_date!r}")
@@ -1088,10 +1092,7 @@ def collect_v2ex_fresh_candidates(
     """Online adapter for V2EX topics & replies preserving real per-item `created` UTC dates."""
     from mixed_ml.corpus_fetch import fetch_v2ex_items
 
-    cutoff_d = parse_iso_date(since)
-    if cutoff_d is None:
-        raise ValueError(f"Invalid since date: {since!r}")
-    fetch_since = (cutoff_d + timedelta(days=1)).isoformat()
+    cutoff_d, fetch_since = _resolve_exclusive_since(since)
 
     if fetch_items_fn is not None:
         res = fetch_items_fn(nodes, since=fetch_since)
@@ -1237,53 +1238,30 @@ def load_local_dated_candidates(
     return candidates
 
 
-def collect_news_wiki_fresh_candidates(
+def _collect_hybrid_fresh_candidates(
     encoder: Any | None,
     *,
     since: str,
-    feed_urls: Sequence[str] = (),
-    include_wikipedia: bool = True,
-    wikipedia_limit: int = 50,
-    local_paths: Sequence[Path] = (),
-    domain: str = "news_wiki",
-    source: str = "zh_wikipedia",
-    user_agent: str = DEFAULT_USER_AGENT,
-    fetch_items_fn: Callable[..., list[dict[str, Any]]] | None = None,
+    local_paths: Sequence[Path],
+    domain: str,
+    source: str,
+    missing_encoder_label: str,
+    fetch_items_fn: Callable[..., list[dict[str, Any]]] | None,
+    default_fetch_fn: Callable[[str], list[dict[str, Any]]],
 ) -> list[dict[str, Any]]:
-    """Collect fresh `news_wiki` candidates from Chinese Wikipedia, RSS/Atom feeds, and/or local dated JSONL."""
-    from mixed_ml.corpus_fetch import fetch_rss_feed_items, fetch_wikipedia_recent_items
+    cutoff_d, fetch_since = _resolve_exclusive_since(since)
 
-    cutoff_d = parse_iso_date(since)
-    if cutoff_d is None:
-        raise ValueError(f"Invalid since date: {since!r}")
-    fetch_since = (cutoff_d + timedelta(days=1)).isoformat()
+    if fetch_items_fn is not None:
+        online_items = list(fetch_items_fn(since=fetch_since))
+    elif encoder is not None:
+        online_items = list(default_fetch_fn(fetch_since))
+    else:
+        online_items = []
 
     candidates: list[dict[str, Any]] = []
-    online_items: list[dict[str, Any]] = []
-    if fetch_items_fn is not None:
-        online_items.extend(fetch_items_fn(since=fetch_since))
-    else:
-        if include_wikipedia and encoder is not None:
-            online_items.extend(
-                fetch_wikipedia_recent_items(
-                    user_agent=user_agent,
-                    since=fetch_since,
-                    limit=wikipedia_limit,
-                )
-            )
-        if feed_urls and encoder is not None:
-            online_items.extend(
-                fetch_rss_feed_items(
-                    feed_urls,
-                    user_agent=user_agent,
-                    since=fetch_since,
-                    source="news_rss",
-                )
-            )
-
     if online_items:
         if encoder is None:
-            raise ValueError("encoder is required to convert online news_wiki items into candidates")
+            raise ValueError(f"encoder is required to convert online {missing_encoder_label} items into candidates")
         candidates.extend(
             _items_to_fresh_candidates(
                 online_items,
@@ -1301,6 +1279,42 @@ def collect_news_wiki_fresh_candidates(
             load_local_dated_candidates(lp, domain=domain, encoder=encoder, since=since, app_prior="balanced")
         )
     return candidates
+
+
+def collect_news_wiki_fresh_candidates(
+    encoder: Any | None,
+    *,
+    since: str,
+    feed_urls: Sequence[str] = (),
+    include_wikipedia: bool = True,
+    wikipedia_limit: int = 50,
+    local_paths: Sequence[Path] = (),
+    domain: str = "news_wiki",
+    source: str = "zh_wikipedia",
+    user_agent: str = DEFAULT_USER_AGENT,
+    fetch_items_fn: Callable[..., list[dict[str, Any]]] | None = None,
+) -> list[dict[str, Any]]:
+    """Collect fresh `news_wiki` candidates from Chinese Wikipedia, RSS/Atom feeds, and/or local dated JSONL."""
+    from mixed_ml.corpus_fetch import fetch_rss_feed_items, fetch_wikipedia_recent_items
+
+    def _default_fetch(fetch_since: str) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = []
+        if include_wikipedia:
+            items.extend(fetch_wikipedia_recent_items(user_agent=user_agent, since=fetch_since, limit=wikipedia_limit))
+        if feed_urls:
+            items.extend(fetch_rss_feed_items(feed_urls, user_agent=user_agent, since=fetch_since, source="news_rss"))
+        return items
+
+    return _collect_hybrid_fresh_candidates(
+        encoder,
+        since=since,
+        local_paths=local_paths,
+        domain=domain,
+        source=source,
+        missing_encoder_label="news_wiki",
+        fetch_items_fn=fetch_items_fn,
+        default_fetch_fn=_default_fetch,
+    )
 
 
 def collect_non_it_fresh_candidates(
@@ -1318,55 +1332,27 @@ def collect_non_it_fresh_candidates(
     """Collect fresh `non_it` candidates from RSS/Atom feeds, non-IT V2EX nodes, and/or local dated JSONL."""
     from mixed_ml.corpus_fetch import fetch_rss_feed_items, fetch_v2ex_items
 
-    cutoff_d = parse_iso_date(since)
-    if cutoff_d is None:
-        raise ValueError(f"Invalid since date: {since!r}")
-    fetch_since = (cutoff_d + timedelta(days=1)).isoformat()
-
-    candidates: list[dict[str, Any]] = []
-    online_items: list[dict[str, Any]] = []
-    if fetch_items_fn is not None:
-        online_items.extend(fetch_items_fn(since=fetch_since))
-    else:
-        if feed_urls and encoder is not None:
-            online_items.extend(
-                fetch_rss_feed_items(
-                    feed_urls,
-                    user_agent=user_agent,
-                    since=fetch_since,
-                    source="non_it_rss",
-                )
-            )
-        if v2ex_nodes and encoder is not None:
+    def _default_fetch(fetch_since: str) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = []
+        if feed_urls:
+            items.extend(fetch_rss_feed_items(feed_urls, user_agent=user_agent, since=fetch_since, source="non_it_rss"))
+        if v2ex_nodes:
             v_items, _ = fetch_v2ex_items(
-                v2ex_nodes,
-                user_agent=user_agent,
-                since=fetch_since,
-                max_reply_topics=20,
-                min_replies=4,
+                v2ex_nodes, user_agent=user_agent, since=fetch_since, max_reply_topics=20, min_replies=4
             )
-            online_items.extend(v_items)
+            items.extend(v_items)
+        return items
 
-    if online_items:
-        if encoder is None:
-            raise ValueError("encoder is required to convert online non_it items into candidates")
-        candidates.extend(
-            _items_to_fresh_candidates(
-                online_items,
-                encoder,
-                cutoff_d=cutoff_d,
-                domain=domain,
-                default_source=source,
-                app_prior="balanced",
-                id_prefix=f"fresh_{domain}",
-            )
-        )
-
-    for lp in local_paths:
-        candidates.extend(
-            load_local_dated_candidates(lp, domain=domain, encoder=encoder, since=since, app_prior="balanced")
-        )
-    return candidates
+    return _collect_hybrid_fresh_candidates(
+        encoder,
+        since=since,
+        local_paths=local_paths,
+        domain=domain,
+        source=source,
+        missing_encoder_label="non_it",
+        fetch_items_fn=fetch_items_fn,
+        default_fetch_fn=_default_fetch,
+    )
 
 
 def _parse_domain_quota_arg(spec: str) -> tuple[str, int]:

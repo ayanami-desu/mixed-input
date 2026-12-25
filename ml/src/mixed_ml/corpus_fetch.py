@@ -12,7 +12,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
 
@@ -33,13 +33,38 @@ def http_get_json(
         return None
 
 
+def _iter_github_repo_pages(
+    repo: str,
+    *,
+    pages: int,
+    issue_jq: str | None = None,
+    comment_jq: str | None = None,
+) -> Iterator[tuple[str, str]]:
+    """Yield `(kind, stdout)` pairs (`'issues'` or `'comments'`) across GitHub API pages."""
+    for page in range(1, pages + 1):
+        issue_cmd = ["gh", "api", f"repos/{repo}/issues?state=all&per_page=100&page={page}"]
+        if issue_jq is not None:
+            issue_cmd.extend(["--jq", issue_jq])
+        proc = subprocess.run(issue_cmd, capture_output=True, text=True)
+        if proc.returncode != 0:
+            break
+        if proc.stdout.strip():
+            yield "issues", proc.stdout
+
+        comment_cmd = ["gh", "api", f"repos/{repo}/issues/comments?sort=updated&direction=desc&per_page=100&page={page}"]
+        if comment_jq is not None:
+            comment_cmd.extend(["--jq", comment_jq])
+        proc_c = subprocess.run(comment_cmd, capture_output=True, text=True)
+        if proc_c.returncode == 0 and proc_c.stdout.strip():
+            yield "comments", proc_c.stdout
+
+
 def fetch_github_repo_blobs(
     repo: str,
     *,
     pages: int = 2,
     since: str | None = None,
 ) -> list[str]:
-    blobs: list[str] = []
     if since:
         issue_jq = (
             f'.[] | select(.pull_request == null and (.created_at // "") >= "{since}") '
@@ -50,31 +75,7 @@ def fetch_github_repo_blobs(
         issue_jq = '.[] | select(.pull_request == null) | [(.title // ""), (.body // "")] | join("\n")'
         comment_jq = '.[] | (.body // "")'
 
-    for page in range(1, pages + 1):
-        proc = subprocess.run(
-            ["gh", "api", f"repos/{repo}/issues?state=all&per_page=100&page={page}", "--jq", issue_jq],
-            capture_output=True,
-            text=True,
-        )
-        if proc.returncode != 0:
-            break
-        if proc.stdout.strip():
-            blobs.append(proc.stdout)
-
-        proc_c = subprocess.run(
-            [
-                "gh",
-                "api",
-                f"repos/{repo}/issues/comments?sort=updated&direction=desc&per_page=100&page={page}",
-                "--jq",
-                comment_jq,
-            ],
-            capture_output=True,
-            text=True,
-        )
-        if proc_c.returncode == 0 and proc_c.stdout.strip():
-            blobs.append(proc_c.stdout)
-    return blobs
+    return [stdout for _, stdout in _iter_github_repo_pages(repo, pages=pages, issue_jq=issue_jq, comment_jq=comment_jq)]
 
 
 def _iso_date_from_timestamp(value: Any) -> tuple[str, str]:
@@ -122,145 +123,45 @@ def fetch_github_repo_items(
 ) -> list[dict[str, str]]:
     """Fetch GitHub issues (excluding PRs) and issue comments preserving per-item `created_at`."""
     items: list[dict[str, str]] = []
-    for page in range(1, pages + 1):
-        proc = subprocess.run(
-            ["gh", "api", f"repos/{repo}/issues?state=all&per_page=100&page={page}"],
-            capture_output=True,
-            text=True,
-        )
-        if proc.returncode != 0:
-            break
+    for kind, stdout in _iter_github_repo_pages(repo, pages=pages):
         try:
-            issues = json.loads(proc.stdout) if proc.stdout.strip() else []
+            records = json.loads(stdout)
         except json.JSONDecodeError:
-            issues = []
-        if isinstance(issues, list):
-            for issue in issues:
-                if not isinstance(issue, dict) or issue.get("pull_request") is not None:
-                    continue
-                created_at, iso_date = _iso_date_from_timestamp(issue.get("created_at"))
-                if not iso_date:
-                    continue
-                if since and iso_date < since:
-                    continue
-                title = str(issue.get("title") or "")
-                body = str(issue.get("body") or "")
+            continue
+        if not isinstance(records, list):
+            continue
+        for record in records:
+            if not isinstance(record, dict):
+                continue
+            if kind == "issues" and record.get("pull_request") is not None:
+                continue
+            created_at, iso_date = _iso_date_from_timestamp(record.get("created_at"))
+            if not iso_date or (since and iso_date < since):
+                continue
+            if kind == "issues":
+                title = str(record.get("title") or "")
+                body = str(record.get("body") or "")
                 text = f"{title}\n{body}".strip()
-                if text:
-                    items.append(
-                        {
-                            "text": text,
-                            "created_at": created_at,
-                            "date": iso_date,
-                            "source": "github_issue",
-                            "repo": repo,
-                        }
-                    )
-
-        proc_c = subprocess.run(
-            [
-                "gh",
-                "api",
-                f"repos/{repo}/issues/comments?sort=updated&direction=desc&per_page=100&page={page}",
-            ],
-            capture_output=True,
-            text=True,
-        )
-        if proc_c.returncode == 0 and proc_c.stdout.strip():
-            try:
-                comments = json.loads(proc_c.stdout)
-            except json.JSONDecodeError:
-                comments = []
-            if isinstance(comments, list):
-                for comment in comments:
-                    if not isinstance(comment, dict):
-                        continue
-                    created_at, iso_date = _iso_date_from_timestamp(comment.get("created_at"))
-                    if not iso_date:
-                        continue
-                    if since and iso_date < since:
-                        continue
-                    body = str(comment.get("body") or "").strip()
-                    if body:
-                        items.append(
-                            {
-                                "text": body,
-                                "created_at": created_at,
-                                "date": iso_date,
-                                "source": "github_comment",
-                                "repo": repo,
-                            }
-                        )
+                source = "github_issue"
+            else:
+                text = str(record.get("body") or "").strip()
+                source = "github_comment"
+            if text:
+                items.append({"text": text, "created_at": created_at, "date": iso_date, "source": source, "repo": repo})
     return items
 
 
-def fetch_v2ex_posts(
+def _collect_v2ex_records(
     nodes: Sequence[str],
     *,
     user_agent: str,
+    on_topic: Callable[[str, dict[str, Any]], None],
+    on_reply: Callable[[dict[str, Any]], None],
     max_reply_topics: int = 60,
     min_replies: int = 6,
     node_sleep: float = 0.12,
     reply_sleep: float = 0.10,
-) -> tuple[list[str], int]:
-    blobs: list[str] = []
-    seen_ids: set[int] = set()
-    hot_topic_ids: list[int] = []
-
-    endpoints = [
-        "https://www.v2ex.com/api/topics/hot.json",
-        "https://www.v2ex.com/api/topics/latest.json",
-    ] + [f"https://www.v2ex.com/api/topics/show.json?node_name={n}" for n in nodes]
-
-    for url in endpoints:
-        data = http_get_json(url, user_agent=user_agent, timeout=12.0)
-        if not isinstance(data, list):
-            continue
-        for item in data:
-            if not isinstance(item, dict):
-                continue
-            tid = item.get("id")
-            if isinstance(tid, int):
-                if tid in seen_ids:
-                    continue
-                seen_ids.add(tid)
-                if len(hot_topic_ids) < max_reply_topics and (item.get("replies", 0) or 0) >= min_replies:
-                    hot_topic_ids.append(tid)
-            title = str(item.get("title") or "")
-            content = str(item.get("content") or "")
-            if title or content:
-                blobs.append(f"{title}\n{content}")
-        time.sleep(node_sleep)
-
-    for tid in hot_topic_ids:
-        data = http_get_json(
-            f"https://www.v2ex.com/api/replies/show.json?topic_id={tid}",
-            user_agent=user_agent,
-            timeout=10.0,
-        )
-        if isinstance(data, list):
-            for rep in data:
-                if isinstance(rep, dict):
-                    c = str(rep.get("content") or "")
-                    if c:
-                        blobs.append(c)
-        time.sleep(reply_sleep)
-
-    return blobs, len(seen_ids)
-
-
-def fetch_v2ex_items(
-    nodes: Sequence[str],
-    *,
-    user_agent: str,
-    since: str | None = None,
-    max_reply_topics: int = 60,
-    min_replies: int = 6,
-    node_sleep: float = 0.12,
-    reply_sleep: float = 0.10,
-) -> tuple[list[dict[str, str]], int]:
-    """Fetch V2EX topics and replies preserving per-item `created` UTC timestamps."""
-    items: list[dict[str, str]] = []
+) -> int:
     seen_ids: set[int] = set()
     hot_topic_ids: list[int] = []
 
@@ -283,24 +184,7 @@ def fetch_v2ex_items(
                 seen_ids.add(tid)
                 if len(hot_topic_ids) < max_reply_topics and (item.get("replies", 0) or 0) >= min_replies:
                     hot_topic_ids.append(tid)
-            created_at, iso_date = _iso_date_from_timestamp(item.get("created"))
-            if not iso_date:
-                continue
-            if since and iso_date < since:
-                continue
-            title = str(item.get("title") or "")
-            content = str(item.get("content") or "")
-            text = f"{title}\n{content}".strip()
-            if text:
-                items.append(
-                    {
-                        "text": text,
-                        "created_at": created_at,
-                        "date": iso_date,
-                        "source": "v2ex_topic",
-                        "node": node_label,
-                    }
-                )
+            on_topic(node_label, item)
         if node_sleep > 0:
             time.sleep(node_sleep)
 
@@ -312,27 +196,91 @@ def fetch_v2ex_items(
         )
         if isinstance(data, list):
             for rep in data:
-                if not isinstance(rep, dict):
-                    continue
-                created_at, iso_date = _iso_date_from_timestamp(rep.get("created"))
-                if not iso_date:
-                    continue
-                if since and iso_date < since:
-                    continue
-                c = str(rep.get("content") or "").strip()
-                if c:
-                    items.append(
-                        {
-                            "text": c,
-                            "created_at": created_at,
-                            "date": iso_date,
-                            "source": "v2ex_reply",
-                        }
-                    )
+                if isinstance(rep, dict):
+                    on_reply(rep)
         if reply_sleep > 0:
             time.sleep(reply_sleep)
 
-    return items, len(seen_ids)
+    return len(seen_ids)
+
+
+def fetch_v2ex_posts(
+    nodes: Sequence[str],
+    *,
+    user_agent: str,
+    max_reply_topics: int = 60,
+    min_replies: int = 6,
+    node_sleep: float = 0.12,
+    reply_sleep: float = 0.10,
+) -> tuple[list[str], int]:
+    blobs: list[str] = []
+
+    def _on_topic(_node_label: str, item: dict[str, Any]) -> None:
+        title = str(item.get("title") or "")
+        content = str(item.get("content") or "")
+        if title or content:
+            blobs.append(f"{title}\n{content}")
+
+    def _on_reply(rep: dict[str, Any]) -> None:
+        c = str(rep.get("content") or "")
+        if c:
+            blobs.append(c)
+
+    topic_count = _collect_v2ex_records(
+        nodes,
+        user_agent=user_agent,
+        on_topic=_on_topic,
+        on_reply=_on_reply,
+        max_reply_topics=max_reply_topics,
+        min_replies=min_replies,
+        node_sleep=node_sleep,
+        reply_sleep=reply_sleep,
+    )
+    return blobs, topic_count
+
+
+def fetch_v2ex_items(
+    nodes: Sequence[str],
+    *,
+    user_agent: str,
+    since: str | None = None,
+    max_reply_topics: int = 60,
+    min_replies: int = 6,
+    node_sleep: float = 0.12,
+    reply_sleep: float = 0.10,
+) -> tuple[list[dict[str, str]], int]:
+    """Fetch V2EX topics and replies preserving per-item `created` UTC timestamps."""
+    items: list[dict[str, str]] = []
+
+    def _on_topic(node_label: str, item: dict[str, Any]) -> None:
+        created_at, iso_date = _iso_date_from_timestamp(item.get("created"))
+        if not iso_date or (since and iso_date < since):
+            return
+        text = f"{item.get('title') or ''}\n{item.get('content') or ''}".strip()
+        if text:
+            items.append(
+                {"text": text, "created_at": created_at, "date": iso_date, "source": "v2ex_topic", "node": node_label}
+            )
+
+    def _on_reply(rep: dict[str, Any]) -> None:
+        created_at, iso_date = _iso_date_from_timestamp(rep.get("created"))
+        if not iso_date or (since and iso_date < since):
+            return
+        c = str(rep.get("content") or "").strip()
+        if c:
+            items.append({"text": c, "created_at": created_at, "date": iso_date, "source": "v2ex_reply"})
+
+    topic_count = _collect_v2ex_records(
+        nodes,
+        user_agent=user_agent,
+        on_topic=_on_topic,
+        on_reply=_on_reply,
+        max_reply_topics=max_reply_topics,
+        min_replies=min_replies,
+        node_sleep=node_sleep,
+        reply_sleep=reply_sleep,
+    )
+    return items, topic_count
 
 
 def fetch_rss_feed_items(
