@@ -468,7 +468,7 @@ def run_mixed_bench_replay(
     if sealed:
         cmd.append("--sealed")
 
-    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if proc.returncode != 0:
         raise RuntimeError(
             f"mixed-bench failed (exit={proc.returncode}): {' '.join(cmd)}\n"

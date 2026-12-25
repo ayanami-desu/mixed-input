@@ -76,8 +76,7 @@ def run_subprocess_cmd(
     """Run a subprocess command capturing UTF-8 stdout/stderr and return (rc, stdout, stderr)."""
     proc = subprocess.run(
         list(cmd),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
         text=True,
         timeout=timeout,
         check=False,
@@ -383,7 +382,7 @@ def run_streaming_diagnostic(
         summary_json = work_dir / "streaming_summary.json"
         single_cfg = replace(config, workers=1)
         cmd = build_streaming_bench_command(single_cfg, slice_jsonl, out_jsonl, summary_json)
-        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
         if proc.returncode != 0:
             tail = "\n".join(proc.stderr.strip().splitlines()[-20:])
             raise RuntimeError(f"mixed-bench streaming diagnostic failed (exit {proc.returncode}):\n{tail}")
