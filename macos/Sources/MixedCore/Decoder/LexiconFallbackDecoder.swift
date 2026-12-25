@@ -67,9 +67,14 @@ public final class LexiconFallbackDecoder: @unchecked Sendable {
         }
     }
 
-    public func decode(rawCode: String, context: TypingContext, topK: Int = 15) -> [Candidate] {
+    public func decode(
+        rawCode: String,
+        context: TypingContext,
+        topK: Int = 15,
+        isCancelled: (@Sendable () -> Bool)? = nil
+    ) -> [Candidate] {
         let activeLattice = latticeLock.withLock { latticeDecoder }
-        return activeLattice.decode(rawCode: rawCode, context: context, topK: topK)
+        return activeLattice.decode(rawCode: rawCode, context: context, topK: topK, isCancelled: isCancelled)
     }
 
     /// Minimum `rawCode` length that activates the Apple-style 3-zone spine layout (5–8 keys & >=9 keys).

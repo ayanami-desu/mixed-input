@@ -57,6 +57,8 @@ public final class ContextProvider: @unchecked Sendable {
     private var sessionBuffer: String = ""
     private var lastUpdateTime: TimeInterval = 0
     private var lastBundleID: String?
+    private var cachedFrontmostBundleID: String?
+    private var hasCachedFrontmostBundleID: Bool = false
 
     private static let englishHeavyBundles: Set<String> = [
         "com.apple.Terminal",
@@ -231,7 +233,32 @@ public final class ContextProvider: @unchecked Sendable {
         return .balanced
     }
 
+    public func setCachedFrontmostBundleID(_ bundleID: String?) {
+        lock.lock()
+        cachedFrontmostBundleID = bundleID
+        hasCachedFrontmostBundleID = true
+        if let bundleID, let prev = lastBundleID, bundleID != prev {
+            sessionBuffer.removeAll(keepingCapacity: true)
+            lastUpdateTime = 0
+        }
+        lock.unlock()
+    }
+
+    public func refreshFrontmostBundleID() {
+        #if canImport(AppKit)
+        let current = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        setCachedFrontmostBundleID(current)
+        #endif
+    }
+
     private func frontmostBundleIdentifier() -> String? {
+        lock.lock()
+        if hasCachedFrontmostBundleID {
+            let cached = cachedFrontmostBundleID
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
         #if canImport(AppKit)
         return NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         #else

@@ -140,10 +140,12 @@ public struct ModelAssetManifest: Codable, Sendable, Equatable {
         return candidateURL
     }
 
-    /// Verify all checksums declared by this manifest inside `modelDirectory`.
+    /// Verify all assets declared by this manifest inside `modelDirectory`.
     /// Supports both regular files and `.mlmodelc` bundle directories.
+    /// When `verifyChecksums` is `false`, validates manifest structure, path containment,
+    /// digest syntax, and file presence without reading hundreds of megabytes for SHA-256 hashing.
     /// Returns a list of human-readable issues (empty means all declared assets verified cleanly).
-    public func verifyAssets(in modelDirectory: URL) -> [String] {
+    public func verifyAssets(in modelDirectory: URL, verifyChecksums: Bool = true) -> [String] {
         var issues: [String] = []
         if checksums.isEmpty {
             issues.append("checksums: empty")
@@ -184,20 +186,23 @@ public struct ModelAssetManifest: Codable, Sendable, Equatable {
                 issues.append("\(fileName): invalid path (symlink escapes model directory)")
                 continue
             }
-            let actual = isDir.boolValue ? Self.sha256Hex(ofDirectory: resolvedURL) : Self.sha256Hex(of: resolvedURL)
-            guard let actual else {
-                issues.append("\(fileName): unreadable")
-                continue
-            }
-            if actual != expected {
-                issues.append("\(fileName): sha256 mismatch (expected \(expected.prefix(12)), got \(actual.prefix(12)))")
+            if verifyChecksums {
+                let actual = isDir.boolValue ? Self.sha256Hex(ofDirectory: resolvedURL) : Self.sha256Hex(of: resolvedURL)
+                guard let actual else {
+                    issues.append("\(fileName): unreadable")
+                    continue
+                }
+                if actual != expected {
+                    issues.append("\(fileName): sha256 mismatch (expected \(expected.prefix(12)), got \(actual.prefix(12)))")
+                }
             }
         }
         return issues
     }
 
-    /// Load optional `manifest.json` from `modelDirectory` and verify declared SHA-256 checksums.
-    public static func loadAndVerify(in modelDirectory: URL) -> ModelAssetManifestStatus {
+    /// Load optional `manifest.json` from `modelDirectory` and verify declared assets
+    /// (with full SHA-256 hashing when `verifyChecksums == true`, or fast structural/existence check when `false`).
+    public static func loadAndVerify(in modelDirectory: URL, verifyChecksums: Bool = true) -> ModelAssetManifestStatus {
         let manifestURL = modelDirectory.appendingPathComponent(fileName)
         guard FileManager.default.fileExists(atPath: manifestURL.path) else {
             return .missing
@@ -211,7 +216,7 @@ public struct ModelAssetManifest: Codable, Sendable, Equatable {
         } catch {
             return .invalidFormat("Invalid \(fileName): \(error.localizedDescription)")
         }
-        let issues = manifest.verifyAssets(in: modelDirectory)
+        let issues = manifest.verifyAssets(in: modelDirectory, verifyChecksums: verifyChecksums)
         if issues.isEmpty {
             return .verified(manifest)
         }

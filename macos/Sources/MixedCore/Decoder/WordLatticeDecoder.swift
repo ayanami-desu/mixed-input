@@ -182,18 +182,25 @@ public final class WordLatticeDecoder: @unchecked Sendable {
         self.defaultBgLP = decoderLexicon?.defaultBgLP ?? -8.5
     }
 
-    public func decode(rawCode: String, context: TypingContext, topK: Int = 15) -> [Candidate] {
+    public func decode(
+        rawCode: String,
+        context: TypingContext,
+        topK: Int = 15,
+        isCancelled: (@Sendable () -> Bool)? = nil
+    ) -> [Candidate] {
         var ignoredMetrics: LatticeDecodeMetrics? = nil
-        return decode(rawCode: rawCode, context: context, topK: topK, metrics: &ignoredMetrics)
+        return decode(rawCode: rawCode, context: context, topK: topK, metrics: &ignoredMetrics, isCancelled: isCancelled)
     }
 
     public func decode(
         rawCode: String,
         context: TypingContext,
         topK: Int = 15,
-        metrics: inout LatticeDecodeMetrics?
+        metrics: inout LatticeDecodeMetrics?,
+        isCancelled: (@Sendable () -> Bool)? = nil
     ) -> [Candidate] {
         guard !rawCode.isEmpty, topK > 0 else { return [] }
+        if isCancelled?() == true { return [] }
         if InputTokenRules.isExplicitAllUppercaseAscii(rawCode) {
             return [Candidate(
                 text: rawCode,
@@ -213,10 +220,12 @@ public final class WordLatticeDecoder: @unchecked Sendable {
         let recordTiming = (metrics != nil)
         let tBuild0 = recordTiming ? DispatchTime.now().uptimeNanoseconds : 0
         let lowerStr = rawCode.lowercased()
-        let graph = buildLatticeGraph(rawCode: rawCode, lowerStr: lowerStr, context: context, memSnap: memSnap, topK: topK)
+        let graph = buildLatticeGraph(rawCode: rawCode, lowerStr: lowerStr, context: context, memSnap: memSnap, topK: topK, isCancelled: isCancelled)
+        if isCancelled?() == true { return [] }
 
         let tVit0 = recordTiming ? DispatchTime.now().uptimeNanoseconds : 0
         let heuristics = computeBackwardHeuristics(graph: graph)
+        if isCancelled?() == true { return [] }
 
         let tAStar0 = recordTiming ? DispatchTime.now().uptimeNanoseconds : 0
         let (candidates, pops) = extractNBest(
@@ -285,12 +294,21 @@ public final class WordLatticeDecoder: @unchecked Sendable {
         return Array(out.prefix(topK))
     }
 
-    func lookupChineseMerged(code: String, memSnap: UserMemorySnapshot, limit: Int) -> [LexiconEntry] {
+    func lookupChineseMerged(
+        code: String,
+        memSnap: UserMemorySnapshot,
+        cnSnap: ChineseOverlaySnapshot? = nil,
+        limit: Int
+    ) -> [LexiconEntry] {
         var combined: [LexiconEntry] = []
         if let mmap = mmapLexicon {
             combined.append(contentsOf: mmap.lookupChinese(spCode: code, limit: limit))
         }
-        if let lex = lexicon {
+        if let cnSnap {
+            if cnSnap.hasChineseEntries {
+                combined.append(contentsOf: cnSnap.lookupChinese(lowerCode: code, limit: limit))
+            }
+        } else if let lex = lexicon {
             combined.append(contentsOf: lex.lookupChinese(spCode: code, limit: limit))
         }
         return memSnap.applyUserFreqBoosts(combined, rawCode: code, limit: limit, isSingleInitialKey: false, includeUserChinesePhrases: true)
@@ -302,6 +320,7 @@ public final class WordLatticeDecoder: @unchecked Sendable {
         len: Int,
         code: String,
         memSnap: UserMemorySnapshot,
+        cnSnap: ChineseOverlaySnapshot? = nil,
         limit: Int
     ) -> (entries: [LexiconEntry], hasBaseHit: Bool) {
         var combined: [LexiconEntry] = []
@@ -312,7 +331,11 @@ public final class WordLatticeDecoder: @unchecked Sendable {
                 }
             }
         }
-        if let lex = lexicon {
+        if let cnSnap {
+            if cnSnap.hasChineseEntries {
+                combined.append(contentsOf: cnSnap.lookupChinese(lowerCode: code, limit: limit))
+            }
+        } else if let lex = lexicon {
             combined.append(contentsOf: lex.lookupChinese(spCode: code, limit: limit))
         }
         let hasBaseHit = !combined.isEmpty
@@ -320,25 +343,43 @@ public final class WordLatticeDecoder: @unchecked Sendable {
         return (merged, hasBaseHit)
     }
 
-    func lookupChineseOddMerged(prefix: String, memSnap: UserMemorySnapshot, limit: Int) -> [LexiconEntry] {
+    func lookupChineseOddMerged(
+        prefix: String,
+        memSnap: UserMemorySnapshot,
+        cnSnap: ChineseOverlaySnapshot? = nil,
+        limit: Int
+    ) -> [LexiconEntry] {
         var combined: [LexiconEntry] = []
         let exactLen = prefix.count + 1
         if let mmap = mmapLexicon {
             combined.append(contentsOf: mmap.lookupChineseOddPrefix(spPrefix: prefix, exactCodeLength: exactLen, limit: limit))
         }
-        if let lex = lexicon {
+        if let cnSnap {
+            if cnSnap.hasChineseEntries {
+                combined.append(contentsOf: cnSnap.lookupChinesePrefix(lowerPrefix: prefix, exactCodeLength: exactLen, limit: limit))
+            }
+        } else if let lex = lexicon {
             combined.append(contentsOf: lex.lookupChinesePrefix(spPrefix: prefix, exactCodeLength: exactLen, limit: limit))
         }
         combined.append(contentsOf: memSnap.userPhrases(matchingPrefix: prefix, exactCodeLength: exactLen))
         return UserMemorySnapshot.deduplicateOverlayEntries(combined, limit: limit)
     }
 
-    func lookupChineseInitialMerged(initial: Character, memSnap: UserMemorySnapshot, limit: Int) -> [LexiconEntry] {
+    func lookupChineseInitialMerged(
+        initial: Character,
+        memSnap: UserMemorySnapshot,
+        cnSnap: ChineseOverlaySnapshot? = nil,
+        limit: Int
+    ) -> [LexiconEntry] {
         var combined: [LexiconEntry] = []
         if let mmap = mmapLexicon {
             combined.append(contentsOf: mmap.lookupChineseInitial(initial: initial, limit: limit))
         }
-        if let lex = lexicon {
+        if let cnSnap {
+            if cnSnap.hasInitialEntries {
+                combined.append(contentsOf: cnSnap.lookupChineseInitial(lowerInitial: initial, limit: limit))
+            }
+        } else if let lex = lexicon {
             combined.append(contentsOf: lex.lookupChineseInitial(initial: initial, limit: limit))
         }
         return memSnap.applyUserFreqBoosts(combined, rawCode: String(initial), limit: limit, isSingleInitialKey: true, includeUserChinesePhrases: false)

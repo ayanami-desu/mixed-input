@@ -172,14 +172,16 @@ public final class NeuralRescorer: @unchecked Sendable {
     public func scoreCandidates(
         context: String,
         candidates: [String],
-        stats: inout RescorerCallStats?
+        stats: inout RescorerCallStats?,
+        isCancelled: (@Sendable () -> Bool)? = nil
     ) -> [Double]? {
         #if canImport(CoreML)
         guard !candidates.isEmpty else {
             stats = nil
             return []
         }
-        return scoreCandidatesWithKV(context: context, candidates: candidates, stats: &stats)
+        if isCancelled?() == true { return nil }
+        return scoreCandidatesWithKV(context: context, candidates: candidates, stats: &stats, isCancelled: isCancelled)
         #else
         stats = nil
         return nil

@@ -326,6 +326,55 @@ public final class EnglishOverlaySnapshot: @unchecked Sendable {
 /// Pure in-memory dynamic overlay store for user hotwords, safe workspace identifiers,
 /// and lightweight synthetic test lexicons (static production lexicon lives in `MmapLexicon`;
 /// dynamic personal memory lives in `UserMemory`).
+/// Immutable point-in-time snapshot of in-memory Chinese entries & Chinese/mixed hotwords.
+/// Grabbed once per lattice decode so `WordLatticeDecoder` performs ZERO `NSLock` acquisitions
+/// and ZERO redundant `deduplicateOverlayEntries` sorting inside its `0..<L` position loop.
+public final class ChineseOverlaySnapshot: @unchecked Sendable {
+    public static let empty = ChineseOverlaySnapshot(cnEntries: [:], cnInitialTopChars: [:])
+
+    public let hasChineseEntries: Bool
+    public let hasInitialEntries: Bool
+    private let cnEntries: [String: [LexiconEntry]]
+    private let cnInitialTopChars: [Character: [LexiconEntry]]
+
+    init(
+        cnEntries: [String: [LexiconEntry]],
+        cnInitialTopChars: [Character: [LexiconEntry]]
+    ) {
+        self.cnEntries = cnEntries
+        self.cnInitialTopChars = cnInitialTopChars
+        self.hasChineseEntries = !cnEntries.isEmpty
+        self.hasInitialEntries = !cnInitialTopChars.isEmpty
+    }
+
+    @inline(__always)
+    public func lookupChinese(lowerCode: String, limit: Int = 6) -> ArraySlice<LexiconEntry> {
+        guard hasChineseEntries, let list = cnEntries[lowerCode] else { return [] }
+        return list.prefix(limit)
+    }
+
+    @inline(__always)
+    public func lookupChineseInitial(lowerInitial: Character, limit: Int = 6) -> ArraySlice<LexiconEntry> {
+        guard hasInitialEntries, let list = cnInitialTopChars[lowerInitial] else { return [] }
+        return list.prefix(limit)
+    }
+
+    public func lookupChinesePrefix(lowerPrefix: String, exactCodeLength: Int, limit: Int = 4) -> [LexiconEntry] {
+        guard hasChineseEntries,
+              lowerPrefix.count >= 2, exactCodeLength == lowerPrefix.count + 1,
+              let lastScalar = lowerPrefix.unicodeScalars.last,
+              lastScalar.value >= 97 && lastScalar.value <= 122,
+              let nextScalar = UnicodeScalar(lastScalar.value + 1) else { return [] }
+        let upper = String(lowerPrefix.dropLast()) + String(nextScalar)
+        var out: [LexiconEntry] = []
+        for (code, entries) in cnEntries where code.count == exactCodeLength && code >= lowerPrefix && code < upper {
+            out.append(contentsOf: entries)
+        }
+        guard !out.isEmpty else { return [] }
+        return UserMemorySnapshot.deduplicateOverlayEntries(out, limit: limit)
+    }
+}
+
 public final class LexiconStore: @unchecked Sendable {
     private let lock = NSLock()
     private var cnMemory: [String: [LexiconEntry]] = [:]
@@ -339,6 +388,7 @@ public final class LexiconStore: @unchecked Sendable {
     private var hotwordCanonicalStrings: Set<String> = []
     private var hanziToCodes: [Character: Set<String>] = [:]
     private var overlaySnapshot: EnglishOverlaySnapshot = .empty
+    private var chineseSnapshot: ChineseOverlaySnapshot = .empty
     private var overlaySnapshotVersion: UInt64 = 0
     private var _mutationVersion: UInt64 = 0
 
@@ -351,6 +401,10 @@ public final class LexiconStore: @unchecked Sendable {
 
     public func englishOverlaySnapshot() -> EnglishOverlaySnapshot {
         lock.withLock { overlaySnapshot }
+    }
+
+    public func chineseOverlaySnapshot() -> ChineseOverlaySnapshot {
+        lock.withLock { chineseSnapshot }
     }
 
     public func phoneticMap() -> [Character: Set<String>] {
@@ -433,6 +487,7 @@ public final class LexiconStore: @unchecked Sendable {
                 list.append(LexiconEntry(text: text, weight: calW, isEnglish: false))
                 cnInitialTopChars[initCh] = UserMemorySnapshot.deduplicateOverlayEntries(list, limit: 20)
             }
+            rebuildChineseSnapshotLocked()
             _mutationVersion &+= 1
         }
     }
@@ -518,6 +573,7 @@ public final class LexiconStore: @unchecked Sendable {
         cnHotwordMemory = nextCnHotwordMemory
         hotwordKnownEnglishTokens = nextKnownEn
         hotwordCanonicalStrings = nextCanonicals
+        rebuildChineseSnapshotLocked()
         rebuildOverlaySnapshotLocked()
     }
 
@@ -625,6 +681,30 @@ public final class LexiconStore: @unchecked Sendable {
             extraEnglish: input.extraEnglish,
             knownEnglishTokens: input.hotwordKnownEnglishTokens,
             canonicalHotwords: input.hotwordCanonicalStrings
+        )
+    }
+
+    private func rebuildChineseSnapshotLocked() {
+        if cnMemory.isEmpty && cnHotwordMemory.isEmpty && cnInitialTopChars.isEmpty {
+            chineseSnapshot = .empty
+            return
+        }
+        var merged: [String: [LexiconEntry]] = [:]
+        merged.reserveCapacity(cnMemory.count + cnHotwordMemory.count)
+        for (code, entries) in cnMemory {
+            merged[code] = entries
+        }
+        for (code, entries) in cnHotwordMemory {
+            merged[code, default: []].append(contentsOf: entries)
+        }
+        for code in Array(merged.keys) {
+            if let list = merged[code] {
+                merged[code] = UserMemorySnapshot.deduplicateOverlayEntries(list, limit: max(24, list.count))
+            }
+        }
+        chineseSnapshot = ChineseOverlaySnapshot(
+            cnEntries: merged,
+            cnInitialTopChars: cnInitialTopChars
         )
     }
 

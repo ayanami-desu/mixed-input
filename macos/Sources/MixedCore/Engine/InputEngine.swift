@@ -152,10 +152,11 @@ public final class LexiconEngine: InputEngine, @unchecked Sendable {
         rawCode: String,
         context: TypingContext,
         limit: Int = 15,
-        includePrefixes: Bool = false
+        includePrefixes: Bool = false,
+        isCancelled: (@Sendable () -> Bool)? = nil
     ) -> (candidates: [Candidate], timings: DecodeStageTimings) {
         var timings = DecodeStageTimings()
-        let cands = decodeCore(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes, timings: &timings)
+        let cands = decodeCore(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes, timings: &timings, isCancelled: isCancelled)
         return (cands, timings)
     }
 
@@ -164,11 +165,14 @@ public final class LexiconEngine: InputEngine, @unchecked Sendable {
         context: TypingContext,
         limit: Int,
         includePrefixes: Bool,
-        timings: UnsafeMutablePointer<DecodeStageTimings>?
+        timings: UnsafeMutablePointer<DecodeStageTimings>?,
+        isCancelled: (@Sendable () -> Bool)? = nil
     ) -> [Candidate] {
+        if isCancelled?() == true { return [] }
         let t0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
-        let fullSpan = decoder.decode(rawCode: rawCode, context: context, topK: limit)
+        let fullSpan = decoder.decode(rawCode: rawCode, context: context, topK: limit, isCancelled: isCancelled)
         if let timings { timings.pointee.dpNs = DispatchTime.now().uptimeNanoseconds &- t0 }
+        if isCancelled?() == true { return [] }
 
         guard includePrefixes else { return fullSpan }
         let tp0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0

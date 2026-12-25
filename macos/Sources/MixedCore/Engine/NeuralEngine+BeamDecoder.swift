@@ -141,7 +141,8 @@ extension NeuralEngine {
         rawCode: String,
         context: String,
         beamSize: Int,
-        timings: UnsafeMutablePointer<DecodeStageTimings>? = nil
+        timings: UnsafeMutablePointer<DecodeStageTimings>? = nil,
+        isCancelled: (@Sendable () -> Bool)? = nil
     ) -> (candidates: [FsaCandidate], lattice: DecoderLattice?) {
         let tAne0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
         let rawChars = Array(rawCode.prefix(Self.maxKeys))
@@ -212,6 +213,7 @@ extension NeuralEngine {
         if let timings {
             timings.pointee.stage1AneNs = DispatchTime.now().uptimeNanoseconds &- tAne0
         }
+        if isCancelled?() == true { return ([], nil) }
 
         guard let predicted,
               let cnView = StridedCnDeltaView(array: predicted.cnArr, owner: predicted.out, rows: L, cols: vocabSize) else {
@@ -229,7 +231,8 @@ extension NeuralEngine {
                     modeBuf: modeBuf,
                     spaceBuf: spaceBuf,
                     cnDelta: cnDelta,
-                    beamSize: beamSize
+                    beamSize: beamSize,
+                    isCancelled: isCancelled
                 )
             }
         }
@@ -237,6 +240,7 @@ extension NeuralEngine {
             timings.pointee.stage1BeamNs = DispatchTime.now().uptimeNanoseconds &- tBeam0
             timings.pointee.dpNs = timings.pointee.stage1AneNs &+ timings.pointee.stage1BeamNs
         }
+        if isCancelled?() == true { return ([], nil) }
         guard let out = decoded else { return ([], nil) }
         let lattice = DecoderLattice(
             lowerBytes: lowerBytes,
@@ -247,7 +251,9 @@ extension NeuralEngine {
             tokToID: tokToID,
             idToFirstScalar: idToFirstScalar,
             spToIDsByKey: spToIDsByKey,
+            spToIDSetByKey: spToIDSetByKey,
             initToIDs: initToIDs,
+            initToRankByByte: initToRankByByte,
             softNeighborsByKey: softNeighborsByKey,
             decoderLexicon: decoderLexicon,
             defaultBgLP: defaultBgLP,
@@ -262,7 +268,8 @@ extension NeuralEngine {
         modeBuf: [Float32],
         spaceBuf: [Float32],
         cnDelta: (Int, Int) -> Double,
-        beamSize: Int
+        beamSize: Int,
+        isCancelled: (@Sendable () -> Bool)? = nil
     ) -> [FsaCandidate] {
         let L = lowerBytes.count
         let perSylTopK = (L <= 2) ? 16 : (L <= 4 ? 8 : 6)
@@ -307,6 +314,7 @@ extension NeuralEngine {
         selectedEdits.reserveCapacity(editBeamSize)
 
         for t in 0..<L {
+            if isCancelled?() == true { return [] }
             let bCh = lowerBytes[t]
             let isLast = (t == L - 1)
             let isAlpha = (bCh >= UInt8(ascii: "a") && bCh <= UInt8(ascii: "z"))

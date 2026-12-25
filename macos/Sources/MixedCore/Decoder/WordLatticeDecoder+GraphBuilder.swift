@@ -42,6 +42,16 @@ extension WordLatticeDecoder {
         var incomingStateLists: [[Int32]]
     }
 
+    struct MmapEnglishTrieScan {
+        let exactLongEnCovered: [Bool]
+        let enHits: [(elen: Int, hit: PackedLexiconHit)]
+        let enStart: [Int]
+        let enCount: [Int]
+        let mixedHits: [(elen: Int, hit: PackedLexiconHit)]
+        let mixedStart: [Int]
+        let mixedCount: [Int]
+    }
+
     struct GraphBuildState {
         let rawChars: [Character]
         let lowerStr: String
@@ -51,6 +61,8 @@ extension WordLatticeDecoder {
         let context: TypingContext
         let memSnap: UserMemorySnapshot
         let overlaySnap: EnglishOverlaySnapshot?
+        let cnSnap: ChineseOverlaySnapshot?
+        let enTrieScan: MmapEnglishTrieScan
         let topK: Int
         let exactLongEnCovered: [Bool]
         let alphaRunLength: [Int]
@@ -99,14 +111,17 @@ extension WordLatticeDecoder {
         lowerStr: String,
         context: TypingContext,
         memSnap: UserMemorySnapshot,
-        topK: Int
+        topK: Int,
+        isCancelled: (@Sendable () -> Bool)? = nil
     ) -> LatticeGraph {
         let rawChars = Array(rawCode)
         let lowerBytes = Array(lowerStr.utf8)
         let rawBytes = Array(rawCode.utf8)
         let L = lowerBytes.count
         let overlaySnap = lexicon?.englishOverlaySnapshot()
-        let exactLongEnCovered = computeExactLongEnglishMask(lowerBytes: lowerBytes)
+        let cnSnap = lexicon?.chineseOverlaySnapshot()
+        let enTrieScan = scanMmapEnglishTrie(lowerBytes: lowerBytes)
+        let exactLongEnCovered = enTrieScan.exactLongEnCovered
         var alphaRunLength = Array(repeating: 0, count: L)
         var alphaRun = 0
         for i in stride(from: L - 1, through: 0, by: -1) {
@@ -145,6 +160,8 @@ extension WordLatticeDecoder {
             context: context,
             memSnap: memSnap,
             overlaySnap: overlaySnap,
+            cnSnap: cnSnap,
+            enTrieScan: enTrieScan,
             topK: topK,
             exactLongEnCovered: exactLongEnCovered,
             alphaRunLength: alphaRunLength,
@@ -158,6 +175,16 @@ extension WordLatticeDecoder {
         )
 
         for pos in 0..<L {
+            if isCancelled?() == true {
+                state.outgoingStart[L] = state.allEdges.count
+                return LatticeGraph(
+                    length: L,
+                    allEdges: state.allEdges,
+                    outgoingStart: state.outgoingStart,
+                    outgoingCount: state.outgoingCount,
+                    incomingStateLists: state.incomingStateLists
+                )
+            }
             state.outgoingStart[pos] = state.allEdges.count
             guard state.reachable[pos] else { continue }
 
@@ -196,38 +223,90 @@ extension WordLatticeDecoder {
 
     // MARK: - Position Edge Builders
 
-    /// Protect exact >=4-char non-Xiaohe English spans (e.g. `lint`, `loki`, `google`)
-    /// from being hijacked by fuzzy Shuangpin guessing.
-    private func computeExactLongEnglishMask(lowerBytes: [UInt8]) -> [Bool] {
+    /// Single-pass `MmapLexicon` English DAT trie scan replacing 3 redundant walks
+    /// (`computeExactLongEnglishMask`, `addMixedCompoundEdges`, and `addEnglishEdges`).
+    private func scanMmapEnglishTrie(lowerBytes: [UInt8]) -> MmapEnglishTrieScan {
         let L = lowerBytes.count
         var covered = Array(repeating: false, count: L)
-        guard let mmap = mmapLexicon else { return covered }
+        var enStart = Array(repeating: 0, count: L)
+        var enCount = Array(repeating: 0, count: L)
+        var mixedStart = Array(repeating: 0, count: L)
+        var mixedCount = Array(repeating: 0, count: L)
+        guard let mmap = mmapLexicon else {
+            return MmapEnglishTrieScan(
+                exactLongEnCovered: covered,
+                enHits: [],
+                enStart: enStart,
+                enCount: enCount,
+                mixedHits: [],
+                mixedStart: mixedStart,
+                mixedCount: mixedCount
+            )
+        }
+
+        var enHits: [(elen: Int, hit: PackedLexiconHit)] = []
+        enHits.reserveCapacity(L * 4)
+        var mixedHits: [(elen: Int, hit: PackedLexiconHit)] = []
+        mixedHits.reserveCapacity(L)
+
         lowerBytes.withUnsafeBufferPointer { buf in
             for p in 0..<L {
-                let b = buf[p]
-                guard b >= UInt8(ascii: "a") && b <= UInt8(ascii: "z") else { continue }
+                let enBase = enHits.count
+                let mixedBase = mixedHits.count
+                enStart[p] = enBase
+                mixedStart[p] = mixedBase
                 let maxLen = min(L - p, 24)
-                guard maxLen >= 4 else { continue }
-                mmap.stepEnglishTrie(bytes: buf, startingAt: p, maxLength: maxLen, minLength: 4) { elen, hit in
-                    guard !hit.flags.contains(.isMixedCnEn) else { return }
-                    var allValidSp = (elen % 2 == 0)
-                    if allValidSp {
-                        var k = 0
-                        while k < elen {
-                            if !scheme.isValidExactLowerPair(buf[p + k], buf[p + k + 1]) {
-                                allValidSp = false
-                                break
+                guard maxLen >= 2 else { continue }
+                let b0 = buf[p]
+                let isAlpha0 = (b0 >= UInt8(ascii: "a") && b0 <= UInt8(ascii: "z"))
+                var lastMixedLen = -1
+                var lastMixedLenCount = 0
+
+                mmap.stepEnglishTrie(bytes: buf, startingAt: p, maxLength: maxLen, minLength: 2) { elen, hit in
+                    if hit.flags.contains(.isMixedCnEn) {
+                        guard elen <= 14 else { return }
+                        if elen == lastMixedLen {
+                            guard lastMixedLenCount < 2 else { return }
+                            lastMixedLenCount += 1
+                        } else {
+                            lastMixedLen = elen
+                            lastMixedLenCount = 1
+                        }
+                        mixedHits.append((elen, hit))
+                    } else {
+                        enHits.append((elen, hit))
+                        if isAlpha0 && elen >= 4 {
+                            var allValidSp = (elen % 2 == 0)
+                            if allValidSp {
+                                var k = 0
+                                while k < elen {
+                                    if !scheme.isValidExactLowerPair(buf[p + k], buf[p + k + 1]) {
+                                        allValidSp = false
+                                        break
+                                    }
+                                    k += 2
+                                }
                             }
-                            k += 2
+                            if !allValidSp {
+                                for i in p..<(p + elen) { covered[i] = true }
+                            }
                         }
                     }
-                    if !allValidSp {
-                        for i in p..<(p + elen) { covered[i] = true }
-                    }
                 }
+                enCount[p] = enHits.count - enBase
+                mixedCount[p] = mixedHits.count - mixedBase
             }
         }
-        return covered
+
+        return MmapEnglishTrieScan(
+            exactLongEnCovered: covered,
+            enHits: enHits,
+            enStart: enStart,
+            enCount: enCount,
+            mixedHits: mixedHits,
+            mixedStart: mixedStart,
+            mixedCount: mixedCount
+        )
     }
 
     private func addChineseEdges(at pos: Int, state: inout GraphBuildState) -> (hasExact2: Bool, hasExact4: Bool, exactBaseCnMask: UInt32) {
@@ -259,6 +338,7 @@ extension WordLatticeDecoder {
                 len: len,
                 code: slice,
                 memSnap: state.memSnap,
+                cnSnap: state.cnSnap,
                 limit: lim
             )
             if hasBaseHit {
@@ -279,7 +359,7 @@ extension WordLatticeDecoder {
         if remaining >= 3 && remaining <= 9 && remaining % 2 == 1 {
             let slice = asciiSlice(state.lowerBytes, pos: pos, len: remaining)
             let multiBonus = Double((remaining + 1) / 2 - 1) * config.multiCharWordBonus
-            for entry in lookupChineseOddMerged(prefix: slice, memSnap: state.memSnap, limit: 6) {
+            for entry in lookupChineseOddMerged(prefix: slice, memSnap: state.memSnap, cnSnap: state.cnSnap, limit: 6) {
                 addChineseWordEdge(entry: entry, pos: pos, len: remaining, rawSlice: slice, extraScore: multiBonus + config.cnSegmentPenalty - 0.10, includeInternal: true, state: &state)
             }
         }
@@ -288,7 +368,7 @@ extension WordLatticeDecoder {
         if remaining == 1 {
             let ch = Character(UnicodeScalar(state.lowerBytes[pos]))
             let rawSlice = String(state.rawChars[pos])
-            for entry in lookupChineseInitialMerged(initial: ch, memSnap: state.memSnap, limit: 6) {
+            for entry in lookupChineseInitialMerged(initial: ch, memSnap: state.memSnap, cnSnap: state.cnSnap, limit: 6) {
                 addChineseWordEdge(entry: entry, pos: pos, len: 1, rawSlice: rawSlice, extraScore: -2.4, includeInternal: false, state: &state)
             }
         }
@@ -325,32 +405,37 @@ extension WordLatticeDecoder {
 
     private func addMixedCompoundEdges(at pos: Int, isAlpha0: Bool, state: inout GraphBuildState) {
         let remaining = state.length - pos
-        if let mmap = mmapLexicon {
-            let mixedMatches = state.lowerBytes.withUnsafeBufferPointer { buf in
-                mmap.lookupMixedCnEnMatches(in: buf, startingAt: pos, maxLength: min(remaining, 14), limitPerLength: 2)
-            }
-            for (mlen, entries) in mixedMatches {
-                let rawSlice = String(state.rawChars[pos..<(pos + mlen)])
-                for entry in entries {
-                    let (firstID, lastID) = analyzeBoundaryChars(entry.text)
-                    let endState: Int32 = lastID > 0 ? Int32(lastID) : (entry.isEnglish ? Self.stateEnglish : Self.stateUnknownCjk)
-                    state.addEdge(LatticeEdge(
-                        start: pos,
-                        end: pos + mlen,
-                        text: entry.text,
-                        rawSlice: rawSlice,
-                        edgeScore: entry.score + Double(mlen) * 0.65,
-                        endState: endState,
-                        isEnglish: entry.isEnglish,
-                        isProperNoun: entry.isProperNoun,
-                        firstCjkID: firstID
-                    ))
+        let mixedCount = state.enTrieScan.mixedCount[pos]
+        if let mmap = mmapLexicon, mixedCount > 0 {
+            let startIdx = state.enTrieScan.mixedStart[pos]
+            var cachedLen = -1
+            var cachedRawSlice = ""
+            for i in startIdx..<(startIdx + mixedCount) {
+                let item = state.enTrieScan.mixedHits[i]
+                let mlen = item.elen
+                if mlen != cachedLen {
+                    cachedLen = mlen
+                    cachedRawSlice = String(state.rawChars[pos..<(pos + mlen)])
                 }
+                let entry = mmap.entry(from: item.hit)
+                let (firstID, lastID) = analyzeBoundaryChars(entry.text)
+                let endState: Int32 = lastID > 0 ? Int32(lastID) : (entry.isEnglish ? Self.stateEnglish : Self.stateUnknownCjk)
+                state.addEdge(LatticeEdge(
+                    start: pos,
+                    end: pos + mlen,
+                    text: entry.text,
+                    rawSlice: cachedRawSlice,
+                    edgeScore: entry.score + Double(mlen) * 0.65,
+                    endState: endState,
+                    isEnglish: entry.isEnglish,
+                    isProperNoun: entry.isProperNoun,
+                    firstCjkID: firstID
+                ))
             }
         }
-        if let lex = lexicon, isAlpha0, remaining >= 3 {
+        if let cnSnap = state.cnSnap, cnSnap.hasChineseEntries, isAlpha0, remaining >= 3 {
             let slice3 = asciiSlice(state.lowerBytes, pos: pos, len: 3)
-            for entry in lex.lookupChinese(spCode: slice3, limit: 2) where entry.text.contains(where: \.isASCII) {
+            for entry in cnSnap.lookupChinese(lowerCode: slice3, limit: 2) where entry.text.contains(where: \.isASCII) {
                 let rawSlice = String(state.rawChars[pos..<(pos + 3)])
                 let (firstID, lastID) = analyzeBoundaryChars(entry.text)
                 state.addEdge(LatticeEdge(
@@ -371,7 +456,6 @@ extension WordLatticeDecoder {
         let L = state.length
         let remaining = L - pos
         var exactEnLengths = Set<Int>()
-        let maxEnLen = min(remaining, 24)
         let precededByCodeSep = pos > 0 && (
             state.lowerBytes[pos - 1] == UInt8(ascii: ".")
             || state.lowerBytes[pos - 1] == UInt8(ascii: "-")
@@ -388,34 +472,35 @@ extension WordLatticeDecoder {
             return nextIdx < L && lowerBytes[nextIdx] == UInt8(ascii: ".")
         }
 
-        if let mmap = mmapLexicon {
-            lowerBytes.withUnsafeBufferPointer { buf in
-                mmap.stepEnglishTrie(bytes: buf, startingAt: pos, maxLength: maxEnLen, minLength: 2) { elen, hit in
-                    guard !hit.flags.contains(.isMixedCnEn) else { return }
-                    exactEnLengths.insert(elen)
-                    let entry = mmap.entry(from: hit)
-                    if followedByDigit(elen), let lastC = entry.text.last, lastC.isNumber { return }
-                    let rawSlice = String(state.rawChars[pos..<(pos + elen)])
-                    let hasUpper = rawSlice.contains(where: \.isUppercase)
-                    let text = (precededByCodeSep || followedByDot(elen)) && !hasUpper
-                        ? rawSlice.lowercased()
-                        : preserveExplicitUppercase(rawSlice: rawSlice, canonical: entry.text)
-                    let lenBonus = Double(elen) * (elen >= 4 ? 1.15 : 0.72)
-                    let priorAdj = (state.context.appPrior == .englishHeavy && elen <= 6) ? 3.5 : 0.0
-                    let upperBonus = hasUpper ? 3.5 : 0.0
-                    let codeCtxBonus = (precededByCodeSep || followedByDot(elen)) ? 2.5 : 0.0
-                    state.addEdge(LatticeEdge(
-                        start: pos,
-                        end: pos + elen,
-                        text: text,
-                        rawSlice: rawSlice,
-                        edgeScore: entry.score + lenBonus + priorAdj + upperBonus + codeCtxBonus - 1.4,
-                        endState: precededByCodeSep ? Self.stateLiteral : Self.stateEnglish,
-                        isEnglish: true,
-                        isProperNoun: entry.isProperNoun,
-                        isLiteralSymbol: precededByCodeSep
-                    ))
-                }
+        let enCount = state.enTrieScan.enCount[pos]
+        if let mmap = mmapLexicon, enCount > 0 {
+            let startIdx = state.enTrieScan.enStart[pos]
+            for i in startIdx..<(startIdx + enCount) {
+                let item = state.enTrieScan.enHits[i]
+                let elen = item.elen
+                exactEnLengths.insert(elen)
+                let entry = mmap.entry(from: item.hit)
+                if followedByDigit(elen), let lastC = entry.text.last, lastC.isNumber { continue }
+                let rawSlice = String(state.rawChars[pos..<(pos + elen)])
+                let hasUpper = rawSlice.contains(where: \.isUppercase)
+                let text = (precededByCodeSep || followedByDot(elen)) && !hasUpper
+                    ? rawSlice.lowercased()
+                    : preserveExplicitUppercase(rawSlice: rawSlice, canonical: entry.text)
+                let lenBonus = Double(elen) * (elen >= 4 ? 1.15 : 0.72)
+                let priorAdj = (state.context.appPrior == .englishHeavy && elen <= 6) ? 3.5 : 0.0
+                let upperBonus = hasUpper ? 3.5 : 0.0
+                let codeCtxBonus = (precededByCodeSep || followedByDot(elen)) ? 2.5 : 0.0
+                state.addEdge(LatticeEdge(
+                    start: pos,
+                    end: pos + elen,
+                    text: text,
+                    rawSlice: rawSlice,
+                    edgeScore: entry.score + lenBonus + priorAdj + upperBonus + codeCtxBonus - 1.4,
+                    endState: precededByCodeSep ? Self.stateLiteral : Self.stateEnglish,
+                    isEnglish: true,
+                    isProperNoun: entry.isProperNoun,
+                    isLiteralSymbol: precededByCodeSep
+                ))
             }
         }
 

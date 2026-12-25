@@ -11,7 +11,7 @@ extension WordLatticeDecoder {
             let validExtraPen = bothHalvesValid ? config.validSyllableFuzzyPenalty : 0.0
 
             for tr in KeyboardGeometry.fuzzyShuangpinTranspositions(for: sp4, scheme: scheme, hasExactPhraseMatch: false) {
-                for entry in lookupChineseMerged(code: tr.code, memSnap: state.memSnap, limit: 3) where entry.text.count == 2 {
+                for entry in lookupChineseMerged(code: tr.code, memSnap: state.memSnap, cnSnap: state.cnSnap, limit: 3) where entry.text.count == 2 {
                     addChineseWordEdge(entry: entry, pos: pos, len: 4, rawSlice: sp4, extraScore: config.multiCharWordBonus + config.cnSegmentPenalty + tr.penalty, isFuzzy: true, fuzzyPenalty: abs(tr.penalty), includeInternal: true, state: &state)
                 }
             }
@@ -27,7 +27,7 @@ extension WordLatticeDecoder {
                 for sub in KeyboardGeometry.fuzzyShuangpinSubstitutions(for: half.target, scheme: scheme, maxNeighborsPerPosition: 3, maxResults: 5) {
                     let cand4 = half.replaceLeft ? (sub.code + half.fixed) : (half.fixed + sub.code)
                     guard adj4Seen.insert(cand4).inserted else { continue }
-                    for entry in lookupChineseMerged(code: cand4, memSnap: state.memSnap, limit: 2) where entry.text.count == 2 {
+                    for entry in lookupChineseMerged(code: cand4, memSnap: state.memSnap, cnSnap: state.cnSnap, limit: 2) where entry.text.count == 2 {
                         addChineseWordEdge(entry: entry, pos: pos, len: 4, rawSlice: sp4, extraScore: config.multiCharWordBonus + config.cnSegmentPenalty + sub.penalty + validExtraPen, isFuzzy: true, fuzzyPenalty: abs(sub.penalty), includeInternal: true, state: &state)
                     }
                 }
@@ -48,7 +48,7 @@ extension WordLatticeDecoder {
                     KeyboardGeometry.fuzzyShuangpinTranspositions(for: sp2, scheme: scheme, allowExactTwoCharCode: false).map { ($0.code, $0.penalty) }
                     + KeyboardGeometry.fuzzyShuangpinSubstitutions(for: sp2, scheme: scheme, maxNeighborsPerPosition: 3, maxResults: 4).map { ($0.code, $0.penalty) }
                 for edit in twoKeyEdits {
-                    for entry in lookupChineseMerged(code: edit.code, memSnap: state.memSnap, limit: 2) {
+                    for entry in lookupChineseMerged(code: edit.code, memSnap: state.memSnap, cnSnap: state.cnSnap, limit: 2) {
                         addChineseWordEdge(entry: entry, pos: pos, len: 2, rawSlice: sp2, extraScore: config.cnSegmentPenalty + edit.penalty, isFuzzy: true, fuzzyPenalty: abs(edit.penalty), includeInternal: false, state: &state)
                     }
                 }
@@ -94,9 +94,9 @@ extension WordLatticeDecoder {
                             }
                         }
                     }
-                    if !hasBaseCn, let lex = lexicon {
+                    if !hasBaseCn, let cnSnap = state.cnSnap, cnSnap.hasChineseEntries {
                         let cnSlice = asciiSlice(state.lowerBytes, pos: pos, len: elen)
-                        hasBaseCn = !lex.lookupChinese(spCode: cnSlice, limit: 1).isEmpty
+                        hasBaseCn = !cnSnap.lookupChinese(lowerCode: cnSlice, limit: 1).isEmpty
                     }
                     if hasBaseCn { continue }
                 }

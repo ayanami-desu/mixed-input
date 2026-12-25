@@ -32,18 +32,43 @@ extension NeuralEngine {
         return !token.isEmpty && !predicate(token)
     }
 
+    /// Lock-free exact English lookup against a pre-captured `EnglishOverlaySnapshot`.
+    @inline(__always)
+    private static func overlayHasEnglish(
+        _ overlaySnap: EnglishOverlaySnapshot?,
+        lower: String,
+        matchingExactText: String? = nil
+    ) -> Bool {
+        guard let overlaySnap, overlaySnap.hasEntries else { return false }
+        var key = lower
+        return key.withUTF8 { buf in
+            let hits = overlaySnap.lookupExact(lowerBytes: buf, start: 0, end: buf.count)
+            if let exact = matchingExactText {
+                return hits.contains(where: { $0.isEnglish && $0.text == exact })
+            }
+            return hits.contains(where: \.isEnglish)
+        }
+    }
+
     /// Reject malformed mixed-case English permutations (e.g. `JsON`, `jSON`, `HTtP`, `ShADCN`)
     /// while preserving all-lower, TitleCase, ALL-CAPS, explicit user Shift typing, and exact canonical lexicon spellings
     /// (e.g. `PyTorch`, `SwiftUI`, `JavaScript`, `macOS`, `iOS`, `ShadCN`).
-    func hasMalformedEnglishCasing(_ text: String, rawCode: String) -> Bool {
+    func hasMalformedEnglishCasing(
+        _ text: String,
+        rawCode: String,
+        overlaySnap providedOverlay: EnglishOverlaySnapshot? = nil
+    ) -> Bool {
+        let overlaySnap = providedOverlay ?? fallback.lexicon?.englishOverlaySnapshot()
+        let mmap = fallback.mmapLexicon
+
         func isValidTokenCasing(_ w: String) -> Bool {
             guard w.count >= 2 else { return true }
             var allLower = true, allUpper = true, isTitle = true
-            for (idx, ch) in w.enumerated() {
-                if ch.isUppercase {
+            for (idx, b) in w.utf8.enumerated() {
+                if b >= 65 && b <= 90 {
                     allLower = false
                     if idx > 0 { isTitle = false }
-                } else if ch.isLowercase {
+                } else if b >= 97 && b <= 122 {
                     allUpper = false
                     if idx == 0 { isTitle = false }
                 } else {
@@ -51,14 +76,14 @@ extension NeuralEngine {
                 }
             }
             if allLower || allUpper || isTitle || rawCode.contains(w) { return true }
-            if let overlay = fallback.lexicon?.englishOverlaySnapshot(), overlay.canonicalHotwords.contains(w) {
+            if overlaySnap?.canonicalHotwords.contains(w) == true {
                 return true
             }
             let lower = w.lowercased()
-            if fallback.mmapLexicon?.lookupEnglish(key: lower, limit: 6).contains(where: { $0.text == w }) == true {
+            if mmap?.lookupEnglish(key: lower, limit: 6).contains(where: { $0.text == w }) == true {
                 return true
             }
-            if fallback.lexicon?.lookupEnglish(key: lower, limit: 6).contains(where: { $0.text == w }) == true {
+            if Self.overlayHasEnglish(overlaySnap, lower: lower, matchingExactText: w) {
                 return true
             }
             // Allow valid PascalCase/camelCase compounds of 2+ known words (e.g. SwiftUI -> Swift + UI, CoreML -> Core + ML).
@@ -69,8 +94,8 @@ extension NeuralEngine {
                 let pTitle = p.first?.isUppercase == true && p.dropFirst().allSatisfy(\.isLowercase)
                 guard pAllLower || pAllUpper || pTitle else { return false }
                 let pl = p.lowercased()
-                let isKnownEn = !(fallback.mmapLexicon?.lookupEnglish(key: pl, limit: 1).isEmpty ?? true)
-                    || !(fallback.lexicon?.lookupEnglish(key: pl, limit: 1).isEmpty ?? true)
+                let isKnownEn = (mmap?.containsEnglish(key: pl) == true)
+                    || Self.overlayHasEnglish(overlaySnap, lower: pl)
                 return (idx > 0 && p.count == 2 && pAllUpper && isKnownEn) || (p.count >= 3 && isKnownEn)
             }
         }
@@ -99,21 +124,31 @@ extension NeuralEngine {
 
     /// Check whether `text` contains any multi-character ASCII alphabetic token unknown to English lexicons/hotwords
     /// and not explicitly Shift-typed by the user in `rawCode`.
-    func hasUnknownEnglishToken(_ text: String, rawCode: String = "") -> Bool {
-        let overlaySnap = fallback.lexicon?.englishOverlaySnapshot()
+    func hasUnknownEnglishToken(
+        _ text: String,
+        rawCode: String = "",
+        overlaySnap providedOverlay: EnglishOverlaySnapshot? = nil
+    ) -> Bool {
+        let overlaySnap = providedOverlay ?? fallback.lexicon?.englishOverlaySnapshot()
+        let mmap = fallback.mmapLexicon
+
+        @inline(__always)
+        func isKnownLower(_ lower: String) -> Bool {
+            if overlaySnap?.knownEnglishTokens.contains(lower) == true { return true }
+            if mmap?.containsEnglish(key: lower) == true { return true }
+            if Self.overlayHasEnglish(overlaySnap, lower: lower) { return true }
+            return false
+        }
+
         func isKnownWord(_ w: String) -> Bool {
             guard w.count >= 2 else { return true }
             if InputTokenRules.isExplicitShiftEnglishToken(w, in: rawCode) { return true }
             let lower = w.lowercased()
-            if overlaySnap?.knownEnglishTokens.contains(lower) == true { return true }
-            if fallback.mmapLexicon?.lookupEnglish(key: lower, limit: 1).isEmpty == false { return true }
-            if fallback.lexicon?.lookupEnglish(key: lower, limit: 1).isEmpty == false { return true }
+            if isKnownLower(lower) { return true }
             if w.contains(where: \.isUppercase) && w.contains(where: \.isLowercase) {
                 let parts = Self.splitCamelCase(w).map { $0.lowercased() }
                 if parts.count >= 2 && parts.allSatisfy({ p in
-                    p.count <= 2
-                        || fallback.mmapLexicon?.lookupEnglish(key: p, limit: 1).isEmpty == false
-                        || fallback.lexicon?.lookupEnglish(key: p, limit: 1).isEmpty == false
+                    p.count <= 2 || isKnownLower(p)
                 }) {
                     return true
                 }

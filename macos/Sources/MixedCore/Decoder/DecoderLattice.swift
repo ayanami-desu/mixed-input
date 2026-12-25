@@ -23,10 +23,24 @@ final class DecoderLattice: @unchecked Sendable {
     private let cnDeltaBacking: CnDeltaBacking
     let vocabSize: Int
 
+    private static let asciiToCnPunctChar: [UInt8: Character] = [
+        UInt8(ascii: ","): "，",
+        UInt8(ascii: "."): "。",
+        UInt8(ascii: "!"): "！",
+        UInt8(ascii: "?"): "？",
+        UInt8(ascii: ";"): "；",
+        UInt8(ascii: ":"): "：",
+        UInt8(ascii: "("): "（",
+        UInt8(ascii: ")"): "）",
+        UInt8(ascii: "\\"): "、",
+    ]
+
     private let tokToID: [Character: Int32]
     private let idToFirstScalar: [UInt32]
     private let spToIDsByKey: [UInt16: [Int]]
+    private let spToIDSetByKey: [UInt16: Set<Int>]?
     private let initToIDs: [UInt8: [Int]]
+    private let initToRankByByte: [UInt8: [Int: Int]]?
     private let softNeighborsByKey: [UInt16: [NeuralEngine.SoftNeighborEntry]]
     private let decoderLexicon: MmapDecoderLexicon?
     private let defaultBgLP: Double
@@ -41,7 +55,9 @@ final class DecoderLattice: @unchecked Sendable {
         tokToID: [Character: Int32],
         idToFirstScalar: [UInt32],
         spToIDsByKey: [UInt16: [Int]],
+        spToIDSetByKey: [UInt16: Set<Int>]? = nil,
         initToIDs: [UInt8: [Int]],
+        initToRankByByte: [UInt8: [Int: Int]]? = nil,
         softNeighborsByKey: [UInt16: [NeuralEngine.SoftNeighborEntry]],
         decoderLexicon: MmapDecoderLexicon?,
         defaultBgLP: Double,
@@ -55,7 +71,9 @@ final class DecoderLattice: @unchecked Sendable {
         self.tokToID = tokToID
         self.idToFirstScalar = idToFirstScalar
         self.spToIDsByKey = spToIDsByKey
+        self.spToIDSetByKey = spToIDSetByKey
         self.initToIDs = initToIDs
+        self.initToRankByByte = initToRankByByte
         self.softNeighborsByKey = softNeighborsByKey
         self.decoderLexicon = decoderLexicon
         self.defaultBgLP = defaultBgLP
@@ -73,7 +91,9 @@ final class DecoderLattice: @unchecked Sendable {
         tokToID: [Character: Int32],
         idToFirstScalar: [UInt32],
         spToIDsByKey: [UInt16: [Int]],
+        spToIDSetByKey: [UInt16: Set<Int>]? = nil,
         initToIDs: [UInt8: [Int]],
+        initToRankByByte: [UInt8: [Int: Int]]? = nil,
         softNeighborsByKey: [UInt16: [NeuralEngine.SoftNeighborEntry]],
         decoderLexicon: MmapDecoderLexicon?,
         defaultBgLP: Double,
@@ -89,7 +109,9 @@ final class DecoderLattice: @unchecked Sendable {
         self.tokToID = tokToID
         self.idToFirstScalar = idToFirstScalar
         self.spToIDsByKey = spToIDsByKey
+        self.spToIDSetByKey = spToIDSetByKey
         self.initToIDs = initToIDs
+        self.initToRankByByte = initToRankByByte
         self.softNeighborsByKey = softNeighborsByKey
         self.decoderLexicon = decoderLexicon
         self.defaultBgLP = defaultBgLP
@@ -233,16 +255,37 @@ final class DecoderLattice: @unchecked Sendable {
                     let mCnEmit = Double(modeBuf[(t + 1) * 6 + NeuralEngine.modeCnEmit])
 
                     let deltaTerm: Double
-                    let exactIDs = spToIDsByKey[spKey]
-                    if let exactIDs, exactIDs.contains(tid) {
+                    let exactContains: Bool
+                    let exactEmpty: Bool
+                    if let setMap = spToIDSetByKey {
+                        if let exactSet = setMap[spKey] {
+                            exactContains = exactSet.contains(tid)
+                            exactEmpty = exactSet.isEmpty
+                        } else {
+                            exactContains = false
+                            exactEmpty = true
+                        }
+                    } else if let exactIDs = spToIDsByKey[spKey] {
+                        exactContains = exactIDs.contains(tid)
+                        exactEmpty = exactIDs.isEmpty
+                    } else {
+                        exactContains = false
+                        exactEmpty = true
+                    }
+                    if exactContains {
                         deltaTerm = cnDelta(t + 1, tid)
                     } else if let nbs = softNeighborsByKey[spKey] {
-                        let isExactFallback = (exactIDs == nil || exactIDs!.isEmpty)
                         var bestSoft: Double? = nil
                         for nb in nbs {
-                            guard let nbIDs = spToIDsByKey[nb.nbKey], nbIDs.contains(tid) else { continue }
+                            let nbMatches: Bool
+                            if let setMap = spToIDSetByKey {
+                                nbMatches = setMap[nb.nbKey]?.contains(tid) ?? false
+                            } else {
+                                nbMatches = spToIDsByKey[nb.nbKey]?.contains(tid) ?? false
+                            }
+                            guard nbMatches else { continue }
                             let dLP = cnDelta(t + 1, tid)
-                            let candVal = isExactFallback
+                            let candVal = exactEmpty
                                 ? (dLP + nb.geoPenalty)
                                 : (0.85 * dLP + 0.30 * nb.geoPenalty - 1.2)
                             if bestSoft == nil || candVal > bestSoft! {
@@ -270,8 +313,13 @@ final class DecoderLattice: @unchecked Sendable {
                     t += 2
                 } else {
                     // Trailing 1-key jianpin CJK character at final keystroke (`t == L - 1`).
-                    guard let initIDs = initToIDs[lowerBytes[t]],
-                          let rank = initIDs.firstIndex(of: tid) else {
+                    let resolvedRank: Int?
+                    if let rankByByte = initToRankByByte {
+                        resolvedRank = rankByByte[lowerBytes[t]]?[tid]
+                    } else {
+                        resolvedRank = initToIDs[lowerBytes[t]]?.firstIndex(of: tid)
+                    }
+                    guard let rank = resolvedRank else {
                         return nil
                     }
                     let sc = idToFirstScalar[tid]
@@ -300,9 +348,31 @@ final class DecoderLattice: @unchecked Sendable {
                 continue
             }
 
-            // Chinese punctuation mapped from ASCII key
-            let sCh = String(ch)
-            if let mapped = NeuralEngine.asciiToCnPunct[lowerBytes[t]], mapped == sCh {
+            // ASCII letter / digit / symbol (zero-alloc byte lowercase; matches unified logAddExp(EN_LOWER, EN_UPPER))
+            if let ascii = ch.asciiValue {
+                let lowByte: UInt8 = (ascii >= 65 && ascii <= 90) ? (ascii &+ 32) : ascii
+                guard lowByte == lowerBytes[t] else { return nil }
+                guard let (_, spLP) = stepSpaceLP(at: t, nextScript: 2, currentByte: lowByte) else { return nil }
+                let mBase = t * 6
+                let isAlpha = (lowByte >= UInt8(ascii: "a") && lowByte <= UInt8(ascii: "z"))
+                let mEn: Double = isAlpha
+                    ? NeuralEngine.logAddExp(
+                        Double(modeBuf[mBase + NeuralEngine.modeEnLower]),
+                        Double(modeBuf[mBase + NeuralEngine.modeEnUpper])
+                    )
+                    : Double(modeBuf[mBase + NeuralEngine.modeEnLower])
+                totalScore += mEn + spLP
+                lastCjkID = 0
+                tailCjk = NeuralEngine.TailScalars()
+                lastScript = 2
+                lastEmittedByte = lowByte
+                pendingSpace = false
+                t += 1
+                continue
+            }
+
+            // Chinese punctuation mapped from ASCII key (zero String allocation)
+            if let mapped = Self.asciiToCnPunctChar[lowerBytes[t]], mapped == ch {
                 guard let (_, spLP) = stepSpaceLP(at: t, nextScript: 1, currentByte: lowerBytes[t]) else { return nil }
                 totalScore += Double(modeBuf[t * 6 + NeuralEngine.modeCnPunct]) + spLP
                 lastCjkID = 0
@@ -314,28 +384,7 @@ final class DecoderLattice: @unchecked Sendable {
                 continue
             }
 
-            // ASCII letter / digit / symbol (matches unified logAddExp(EN_LOWER, EN_UPPER) in fsaBeamDecode)
-            guard ch.isASCII,
-                  let lowByte = ch.lowercased().utf8.first,
-                  lowByte == lowerBytes[t] else {
-                return nil
-            }
-            guard let (_, spLP) = stepSpaceLP(at: t, nextScript: 2, currentByte: lowByte) else { return nil }
-            let mBase = t * 6
-            let isAlpha = (lowByte >= UInt8(ascii: "a") && lowByte <= UInt8(ascii: "z"))
-            let mEn: Double = isAlpha
-                ? NeuralEngine.logAddExp(
-                    Double(modeBuf[mBase + NeuralEngine.modeEnLower]),
-                    Double(modeBuf[mBase + NeuralEngine.modeEnUpper])
-                )
-                : Double(modeBuf[mBase + NeuralEngine.modeEnLower])
-            totalScore += mEn + spLP
-            lastCjkID = 0
-            tailCjk = NeuralEngine.TailScalars()
-            lastScript = 2
-            lastEmittedByte = lowByte
-            pendingSpace = false
-            t += 1
+            return nil
         }
 
         // Accept exact full-span alignment (`t == L`), or `t == L - 1` for suspended trailing initial.

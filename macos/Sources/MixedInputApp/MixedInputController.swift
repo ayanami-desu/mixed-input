@@ -299,6 +299,7 @@ final class MixedInputController: IMKInputController {
         runOnMainActor {
             Self.activeController = controllerBox.value
         }
+        SharedRuntime.shared.contextProvider.refreshFrontmostBundleID()
         SharedRuntime.shared.contextProvider.clearSessionBuffer()
         SharedRuntime.shared.engineClient.notifySessionLifecycle(
             SessionLifecycleNotification(sessionID: sessionID, kind: .activate, generation: gen)

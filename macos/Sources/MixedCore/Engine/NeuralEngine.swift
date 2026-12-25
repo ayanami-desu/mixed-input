@@ -66,7 +66,9 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
     let idToFirstScalar: [UInt32]
     let tokToID: [Character: Int32]
     let spToIDsByKey: [UInt16: [Int]]
+    let spToIDSetByKey: [UInt16: Set<Int>]
     let initToIDs: [UInt8: [Int]]
+    let initToRankByByte: [UInt8: [Int: Int]]
     let softNeighborsByKey: [UInt16: [SoftNeighborEntry]]
     let vocabSize: Int
 
@@ -75,7 +77,7 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
     let vocabScalarMap: WordLatticeDecoder.VocabScalarMap
 
     let parallelFallbackQueue = DispatchQueue(label: "io.mixedinput.neural.fallback", qos: .userInteractive)
-    private let prewarmQueue = DispatchQueue(label: "io.mixedinput.neural.rescorer.prewarm", qos: .userInitiated)
+    private let prewarmQueue = DispatchQueue(label: "io.mixedinput.neural.rescorer.prewarm", qos: .utility)
     private let prewarmStateLock = NSLock()
     private var pendingPrewarmContext: String? = nil
     private var prewarmScheduled: Bool = false
@@ -170,7 +172,7 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
         let vocabURL = modelDirectory.appendingPathComponent("decoder_vocab.json")
         let lexURL = modelDirectory.appendingPathComponent("decoder_lexicon.bin")
 
-        let manifestStatus = ModelAssetManifest.loadAndVerify(in: modelDirectory)
+        let manifestStatus = ModelAssetManifest.loadAndVerify(in: modelDirectory, verifyChecksums: strictAssets)
         ModelAssetManifest.logIfDegraded(manifestStatus, directory: modelDirectory)
         if strictAssets && !manifestStatus.isHealthyForStrictMode {
             return nil
@@ -240,9 +242,16 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
             }
         }
         var initMap: [UInt8: [Int]] = [:]
+        var initRankMap: [UInt8: [Int: Int]] = [:]
         for (k, v) in vocabFile.init_to_ids {
             if let b = k.utf8.first {
                 initMap[b] = v
+                var rankTable: [Int: Int] = [:]
+                rankTable.reserveCapacity(v.count)
+                for (rank, tid) in v.enumerated() where rankTable[tid] == nil {
+                    rankTable[tid] = rank
+                }
+                initRankMap[b] = rankTable
             }
         }
         @inline(__always)
@@ -252,9 +261,14 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
             return (UInt16(u[0]) << 8) | UInt16(u[1])
         }
         var spByKey: [UInt16: [Int]] = [:]
+        var spSetByKey: [UInt16: Set<Int>] = [:]
         spByKey.reserveCapacity(vocabFile.sp_to_ids.count)
+        spSetByKey.reserveCapacity(vocabFile.sp_to_ids.count)
         for (k, v) in vocabFile.sp_to_ids {
-            if let key = spKey(k) { spByKey[key] = v }
+            if let key = spKey(k) {
+                spByKey[key] = v
+                spSetByKey[key] = Set(v)
+            }
         }
         var softByKey: [UInt16: [SoftNeighborEntry]] = [:]
         softByKey.reserveCapacity(vocabFile.soft_neighbors.count)
@@ -308,7 +322,9 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
         self.idToFirstScalar = firstScalars
         self.tokToID = charMap
         self.spToIDsByKey = spByKey
+        self.spToIDSetByKey = spSetByKey
         self.initToIDs = initMap
+        self.initToRankByByte = initRankMap
         self.softNeighborsByKey = softByKey
         self.vocabSize = vocabFile.id_to_tok.count
 
@@ -346,7 +362,9 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
         self.idToFirstScalar = base.idToFirstScalar
         self.tokToID = base.tokToID
         self.spToIDsByKey = base.spToIDsByKey
+        self.spToIDSetByKey = base.spToIDSetByKey
         self.initToIDs = base.initToIDs
+        self.initToRankByByte = base.initToRankByByte
         self.softNeighborsByKey = base.softNeighborsByKey
         self.vocabSize = base.vocabSize
         self.defaultBgLP = base.defaultBgLP
@@ -490,12 +508,20 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
         }
     }
 
+    private var isForegroundDecodeActive: Bool {
+        prewarmStateLock.lock()
+        let active = activeForegroundDecodeCount > 0
+        prewarmStateLock.unlock()
+        return active
+    }
+
     private func dispatchPrewarmLoop(rescorer: NeuralRescorer) {
         prewarmQueue.async { [weak self, rescorer] in
             while true {
                 guard let self else { return }
+                let hasPrefillWaiter = rescorer.hasForegroundPrefillWaiter
                 self.prewarmStateLock.lock()
-                if self.activeForegroundDecodeCount > 0 || rescorer.hasForegroundPrefillWaiter {
+                if hasPrefillWaiter || self.activeForegroundDecodeCount > 0 {
                     self.prewarmScheduled = false
                     self.prewarmStateLock.unlock()
                     return
@@ -509,7 +535,10 @@ public final class NeuralEngine: InputEngine, @unchecked Sendable {
                 }
                 self.prewarmStateLock.unlock()
                 if let ctx = nextCtx {
-                    rescorer.prewarmContext(ctx)
+                    rescorer.prewarmContext(ctx) { [weak self] in
+                        guard let self else { return true }
+                        return self.isForegroundDecodeActive
+                    }
                 }
             }
         }

@@ -246,6 +246,20 @@ public final class MmapLexicon: @unchecked Sendable {
         return filterEnSlice(val: val, limit: limit) { $0.contains(.isEnglish) && !$0.contains(.isMixedCnEn) }
     }
     public func lookupEnglish(key: String, limit: Int = 4) -> [LexiconEntry] { withLowerASCII(key) { lookupEnglish(bytes: $0, limit: limit) } }
+    /// Zero-allocation existence check for a non-mixed English entry matching `key` (case-insensitive ASCII).
+    public func containsEnglish(key: String) -> Bool {
+        withLowerASCII(key) { buf in
+            guard !buf.isEmpty, let val = datExactLookup(unitsOffset: enDatOff, unitCount: enDatN, bytes: buf) else { return false }
+            let poolOff = Int(val & 0x3F_FFFF), cnt = min(Int((val >> 22) & 0x1FF), enEntryCount - poolOff)
+            return withExtendedLifetime(mappedStorage) {
+                for i in 0..<max(0, cnt) {
+                    let hit = Self.readEntry(base: basePtr, poolOffset: enPoolOff, index: poolOff + i)
+                    if hit.flags.contains(.isEnglish) && !hit.flags.contains(.isMixedCnEn) { return true }
+                }
+                return false
+            }
+        }
+    }
     public func lookupMixedCnEn(code: String, limit: Int = 4) -> [LexiconEntry] {
         withLowerASCII(code) { buf in
             guard limit > 0, let val = datExactLookup(unitsOffset: enDatOff, unitCount: enDatN, bytes: buf) else { return [] }

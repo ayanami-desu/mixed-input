@@ -61,10 +61,16 @@ final class PrefixKVSlotCoordinator<Slot: PrefixKVSlot>: @unchecked Sendable {
     }
 
     /// Background prefill into unpinned `stagingSlot` followed by atomic swap into `activeSlot`.
-    /// Yields immediately if a foreground prefill waiter is active or if `prefixIDs` is already covered / in-flight.
+    /// Yields immediately if a foreground prefill waiter is active, if `shouldYield()` returns true,
+    /// if `prefillLock` is already contended by foreground, or if `prefixIDs` is already covered / in-flight.
+    /// Invariant: `shouldYield` and `runPrefill` are NEVER invoked while holding `slotStateLock`.
     @discardableResult
-    func prewarm(prefixIDs: [Int32], runPrefill: (Slot) -> Bool) -> Bool {
-        guard !prefixIDs.isEmpty else { return false }
+    func prewarm(
+        prefixIDs: [Int32],
+        shouldYield: () -> Bool = { false },
+        runPrefill: (Slot) -> Bool
+    ) -> Bool {
+        guard !prefixIDs.isEmpty, !shouldYield() else { return false }
 
         slotStateLock.lock()
         if activeSlot.coversPrefix(prefixIDs) {
@@ -81,18 +87,37 @@ final class PrefixKVSlotCoordinator<Slot: PrefixKVSlot>: @unchecked Sendable {
         }
         slotStateLock.unlock()
 
-        prefillLock.lock()
+        if shouldYield() { return false }
+
+        // Non-blocking try(): background prewarm must never queue behind foreground prefills.
+        guard prefillLock.try() else {
+            return false
+        }
         defer { prefillLock.unlock() }
+
+        if shouldYield() { return false }
 
         slotStateLock.lock()
         if activeSlot.coversPrefix(prefixIDs) {
             slotStateLock.unlock()
             return true
         }
+        if foregroundPrefillWaiterCount > 0 {
+            slotStateLock.unlock()
+            return false
+        }
         while stagingSlot.readerCount > 0 {
+            if foregroundPrefillWaiterCount > 0 {
+                slotStateLock.unlock()
+                return false
+            }
             waitingForUnpinCount += 1
             slotStateLock.wait()
             waitingForUnpinCount -= 1
+        }
+        if foregroundPrefillWaiterCount > 0 {
+            slotStateLock.unlock()
+            return false
         }
         let targetSlot = stagingSlot
         targetSlot.isValid = false
@@ -101,7 +126,7 @@ final class PrefixKVSlotCoordinator<Slot: PrefixKVSlot>: @unchecked Sendable {
         inFlightPrefillPrefixIDs = prefixIDs
         slotStateLock.unlock()
 
-        let ok = runPrefill(targetSlot)
+        let ok = shouldYield() ? false : runPrefill(targetSlot)
 
         slotStateLock.lock()
         inFlightPrefillSlot = nil

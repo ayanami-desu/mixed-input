@@ -711,7 +711,8 @@ extension InputSessionHost {
                 rawCode: decodeCode,
                 context: context,
                 limit: limit,
-                includePrefixes: includePrefixes
+                includePrefixes: includePrefixes,
+                isCancelled: isCancelled
             )
             rawCandidates = cands
             stageTimings = st

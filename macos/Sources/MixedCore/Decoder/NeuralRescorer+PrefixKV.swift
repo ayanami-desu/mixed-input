@@ -4,9 +4,10 @@ import CoreML
 
 extension NeuralRescorer {
     /// Pre-compute Prefix KV cache for `context` off the keystroke critical path (e.g. right after a commit).
-    /// Safe to call from a background queue; no-op when `context` is empty or already cached.
-    public func prewarmContext(_ context: String) {
+    /// Safe to call from a background queue; no-op when `context` is empty, already cached, or yielding to foreground.
+    public func prewarmContext(_ context: String, shouldYield: (@Sendable () -> Bool)? = nil) {
         guard !context.isEmpty else { return }
+        if shouldYield?() == true { return }
         let kv = kvPair
         let maxCtxToks = max(1, kv.prefill.cap - 1)
         let maxCtxChars = max(48, kv.prefill.cap * 3)
@@ -16,13 +17,22 @@ extension NeuralRescorer {
         let dropCount = max(0, rawCtxIDs.count - maxCtxToks)
         let keptCtxIDs = dropCount > 0 ? Array(rawCtxIDs.dropFirst(dropCount)) : rawCtxIDs
         guard !keptCtxIDs.isEmpty else { return }
+        if shouldYield?() == true { return }
 
         var fullPrefixIDs: [Int32] = [tokenizer.bosTokenID]
         fullPrefixIDs.reserveCapacity(1 + keptCtxIDs.count)
         fullPrefixIDs.append(contentsOf: keptCtxIDs)
 
-        _ = kv.slotCoordinator.prewarm(prefixIDs: fullPrefixIDs) { targetSlot in
-            self.prefillSlotLocked(prefixIDs: fullPrefixIDs, into: targetSlot, prefill: kv.prefill)
+        _ = kv.slotCoordinator.prewarm(
+            prefixIDs: fullPrefixIDs,
+            shouldYield: { shouldYield?() == true }
+        ) { targetSlot in
+            self.prefillSlotLocked(
+                prefixIDs: fullPrefixIDs,
+                into: targetSlot,
+                prefill: kv.prefill,
+                shouldYield: { kv.slotCoordinator.hasForegroundPrefillWaiter || shouldYield?() == true }
+            )
         }
     }
 
@@ -48,7 +58,8 @@ extension NeuralRescorer {
     func prefillSlotLocked(
         prefixIDs: [Int32],
         into slot: KVCacheSlot,
-        prefill: KVPrefillBucket
+        prefill: KVPrefillBucket,
+        shouldYield: (@Sendable () -> Bool)? = nil
     ) -> Bool {
         let cap = prefill.cap
         let P = min(prefixIDs.count, cap)
@@ -94,6 +105,7 @@ extension NeuralRescorer {
         prefill.prevUsedNodes = P
 
         testPrefillDelayHook?()
+        if shouldYield?() == true { return false }
 
         let ok: Bool = autoreleasepool {
             (try? prefill.model.prediction(from: prefill.inputProvider, options: slot.prefillOptions)) != nil
@@ -104,7 +116,8 @@ extension NeuralRescorer {
     func scoreCandidatesWithKV(
         context: String,
         candidates: [String],
-        stats: inout RescorerCallStats?
+        stats: inout RescorerCallStats?,
+        isCancelled: (@Sendable () -> Bool)? = nil
     ) -> [Double]? {
         let kv = kvPair
         let count = min(candidates.count, batchSize)
@@ -218,6 +231,8 @@ extension NeuralRescorer {
             return Array(repeating: -100.0, count: count)
         }
 
+        if isCancelled?() == true { return nil }
+
         let slot: KVCacheSlot
         let shouldUnpinSlot: Bool
         if context.isEmpty {
@@ -253,6 +268,7 @@ extension NeuralRescorer {
         var rootLogitsScratch: [Double] = []
 
         for plan in plans {
+            if isCancelled?() == true { return nil }
             let rootCount = plan.rootTargetIDs.count
             if rootLogitsScratch.count < rootCount {
                 rootLogitsScratch = Array(repeating: 0.0, count: rootCount)

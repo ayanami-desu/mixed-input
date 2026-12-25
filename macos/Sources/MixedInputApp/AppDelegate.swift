@@ -39,6 +39,7 @@ final class SharedRuntime: @unchecked Sendable {
     let contextProvider = ContextProvider(maxLength: ContextProvider.defaultMaxPrecedingLength)
     let engineClient = EngineXPCClient()
     private var latencyActivity: NSObjectProtocol?
+    private var appActivationObserver: NSObjectProtocol?
 
     private init() {}
 
@@ -47,6 +48,15 @@ final class SharedRuntime: @unchecked Sendable {
             options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
             reason: "Real-time IME input shell"
         )
+        contextProvider.refreshFrontmostBundleID()
+        appActivationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] notification in
+            let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            self?.contextProvider.setCachedFrontmostBundleID(app?.bundleIdentifier)
+        }
         try? FileManager.default.createDirectory(
             at: SettingsStore.appSupportDirectory,
             withIntermediateDirectories: true

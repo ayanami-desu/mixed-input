@@ -102,20 +102,24 @@ extension NeuralEngine {
         let fbGroup = DispatchGroup()
         let fbLimit = (rawCode.count <= 4) ? max(limit, 24) : min(max(limit, 16), 24)
         fbGroup.enter()
-        parallelFallbackQueue.async { [fallback] in
-            fbBox.result = fallback.decode(rawCode: rawCode, context: context, limit: fbLimit, includePrefixes: false)
+        parallelFallbackQueue.async { [fallback, isCancelled] in
+            if isCancelled?() != true {
+                fbBox.result = fallback.decoder.decode(rawCode: rawCode, context: context, topK: fbLimit, isCancelled: isCancelled)
+            }
             fbGroup.leave()
         }
 
         var lattice: DecoderLattice?
         let rawBeamCands: [FsaCandidate] = {
-            let res = runDecoderAndFSAWithLattice(rawCode: rawCode, context: context.precedingText, beamSize: 20, timings: timings)
+            let res = runDecoderAndFSAWithLattice(rawCode: rawCode, context: context.precedingText, beamSize: 20, timings: timings, isCancelled: isCancelled)
             lattice = res.lattice
             return res.candidates
         }()
+        if isCancelled?() == true { return [] }
         let tWait0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
         fbGroup.wait()
         if let timings { timings.pointee.fallbackWaitNs = DispatchTime.now().uptimeNanoseconds &- tWait0 }
+        if isCancelled?() == true { return [] }
 
         let fallbackFullSpan = fbBox.result
         if let trace {
@@ -134,6 +138,7 @@ extension NeuralEngine {
         // 2. Collect, Pangu-normalize, canonical-case (ONCE), semantically deduplicate, and align `s1`.
         let tCollect0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
         let memSnap = userMemory.snapshot()
+        let overlaySnap = fallback.lexicon?.englishOverlaySnapshot()
         let rawLower = rawCode.lowercased()
         let casingContext = CanonicalCasingResolver.ResolveContext(
             rawCode: rawCode,
@@ -146,7 +151,7 @@ extension NeuralEngine {
         @inline(__always)
         func cachedHasUnknownEn(_ text: String) -> Bool {
             if let hit = unknownEnCache[text] { return hit }
-            let val = hasUnknownEnglishToken(text, rawCode: rawCode)
+            let val = hasUnknownEnglishToken(text, rawCode: rawCode, overlaySnap: overlaySnap)
             unknownEnCache[text] = val
             return val
         }
@@ -162,11 +167,13 @@ extension NeuralEngine {
             resolveCasing: { text, segs in
                 casingContext.resolve(text: text, segments: segs)
             },
-            isMalformedEn: { [self] text in hasMalformedEnglishCasing(text, rawCode: rawCode) },
+            isMalformedEn: { [self] text in hasMalformedEnglishCasing(text, rawCode: rawCode, overlaySnap: overlaySnap) },
             hasUnknownEn: cachedHasUnknownEn,
             alignWithLattice: { text in lattice?.scoreAligned(text) }
         )
         lattice = nil
+
+        if isCancelled?() == true { return [] }
 
         guard !proposals.isEmpty else {
             return decodeViaFallback(rawCode: rawCode, context: context, limit: limit, includePrefixes: includePrefixes, timings: nil, trace: trace, stageLabel: "lexiconFallback")
@@ -218,7 +225,7 @@ extension NeuralEngine {
         if let rescorer, allowRescorer, selection.selectedIndices.count >= 2, !selection.shouldSkipRescorer {
             var stats: RescorerCallStats? = nil
             let textsToScore = selection.selectedIndices.map { proposals[$0].text }
-            if let rScores = rescorer.scoreCandidates(context: context.precedingText, candidates: textsToScore, stats: &stats) {
+            if let rScores = rescorer.scoreCandidates(context: context.precedingText, candidates: textsToScore, stats: &stats, isCancelled: isCancelled) {
                 rescorerRan = true
                 for i in 0..<min(selection.selectedIndices.count, rScores.count) {
                     proposals[selection.selectedIndices[i]].s2 = rScores[i]
@@ -236,6 +243,7 @@ extension NeuralEngine {
         if let trace {
             trace.pointee.rescorerRan = rescorerRan
         }
+        if isCancelled?() == true { return [] }
 
         // 4. Zero-fit log-probability ranking + R1/R2/R3 hard rules.
         let tPost0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
@@ -275,6 +283,7 @@ extension NeuralEngine {
         }
 
         if includePrefixes, rawCode.count >= 3 {
+            if isCancelled?() == true { return [] }
             let tPref0 = timings != nil ? DispatchTime.now().uptimeNanoseconds : 0
             let prefixFallback = fallback.decoder.interleavePrefixCandidates(rawCode: rawCode, context: context, fullSpanCandidates: result, limit: limit)
             if let timings { timings.pointee.prefixNs = DispatchTime.now().uptimeNanoseconds &- tPref0 }
@@ -361,8 +370,10 @@ extension NeuralEngine {
         guard let lmScores = rescorer.scoreCandidates(
             context: trimmedCtx,
             candidates: base.prefix(scoreN).map(\.text),
-            stats: &stats
+            stats: &stats,
+            isCancelled: isCancelled
         ), lmScores.count == scoreN, let maxLM = lmScores.max() else {
+            if isCancelled?() == true { return [] }
             if let timings {
                 timings.pointee.rescorerNs = DispatchTime.now().uptimeNanoseconds &- tRes0
                 timings.pointee.rescorerStats = stats
