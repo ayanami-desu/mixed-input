@@ -8,7 +8,12 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from mixed_ml.collect_github_corpus import PhraseFirstXiaoheEncoder
-from mixed_ml.corpus_fetch import fetch_github_repo_items, fetch_v2ex_items
+from mixed_ml.corpus_fetch import (
+    fetch_github_repo_blobs,
+    fetch_github_repo_items,
+    fetch_v2ex_items,
+    fetch_v2ex_posts,
+)
 from mixed_ml.eval.dataset import REPO_ROOT, normalize_text
 from mixed_ml.eval.holdout_builder import (
     DEFAULT_DOMAIN_QUOTAS,
@@ -593,6 +598,196 @@ class MultiSourceAdaptersAndQuotaTests(unittest.TestCase):
             self.assertFalse(out_fail.exists())
             self.assertNotIn(secret_tech, err_fail.getvalue())
             self.assertIn("quota check failed", err_fail.getvalue())
+
+    def test_fetch_github_repo_blobs_pagination_jq_and_early_stop(self):
+        seen_cmds: list[list[str]] = []
+
+        def _fake_run(cmd, capture_output=True, text=True):
+            seen_cmds.append(list(cmd))
+            endpoint = cmd[2]
+            if "/issues?" in endpoint and endpoint.endswith("&page=1"):
+                return SimpleNamespace(returncode=0, stdout="issue-p1\n", stderr="")
+            if "/issues/comments?" in endpoint and endpoint.endswith("&page=1"):
+                # Non-zero comments returncode should not stop page 2
+                return SimpleNamespace(returncode=1, stdout="", stderr="transient")
+            if "/issues?" in endpoint and endpoint.endswith("&page=2"):
+                return SimpleNamespace(returncode=0, stdout="issue-p2\n", stderr="")
+            if "/issues/comments?" in endpoint and endpoint.endswith("&page=2"):
+                return SimpleNamespace(returncode=0, stdout="comment-p2\n", stderr="")
+            if "/issues?" in endpoint and endpoint.endswith("&page=3"):
+                # Non-zero issues returncode stops pagination immediately
+                return SimpleNamespace(returncode=1, stdout="", stderr="stop")
+            return SimpleNamespace(returncode=0, stdout="should-not-run\n", stderr="")
+
+        with patch("mixed_ml.corpus_fetch.subprocess.run", side_effect=_fake_run):
+            blobs = fetch_github_repo_blobs("owner/repo", pages=4, since="2026-12-06")
+
+        self.assertEqual(blobs, ["issue-p1\n", "issue-p2\n", "comment-p2\n"])
+        self.assertEqual(len(seen_cmds), 5)
+        self.assertEqual(seen_cmds[0][3], "--jq")
+        self.assertIn('>= "2026-12-06"', seen_cmds[0][4])
+        self.assertEqual(seen_cmds[1][3], "--jq")
+        self.assertIn('>= "2026-12-06"', seen_cmds[1][4])
+
+        # Without `since`, `--jq` omits the created_at filter
+        no_since_cmds: list[list[str]] = []
+
+        def _fake_run_no_since(cmd, capture_output=True, text=True):
+            no_since_cmds.append(list(cmd))
+            return SimpleNamespace(returncode=0, stdout="ok\n", stderr="")
+
+        with patch("mixed_ml.corpus_fetch.subprocess.run", side_effect=_fake_run_no_since):
+            blobs_no_since = fetch_github_repo_blobs("owner/repo", pages=1)
+        self.assertEqual(blobs_no_since, ["ok\n", "ok\n"])
+        self.assertNotIn("created_at", no_since_cmds[0][4])
+        self.assertNotIn("created_at", no_since_cmds[1][4])
+
+    def test_fetch_v2ex_posts_dedup_reply_selection_and_raw_format(self):
+        seen_urls: list[str] = []
+
+        def _fake_http_get(url, user_agent="", timeout=12.0):
+            seen_urls.append(url)
+            if "topics/hot" in url:
+                return [
+                    {"id": 1, "title": "热帖一", "content": "正文一", "replies": 10},
+                    {"id": 2, "title": "仅标题", "content": "", "replies": 2},
+                ]
+            if "topics/latest" in url:
+                return [
+                    # Duplicate id=1 must be skipped
+                    {"id": 1, "title": "重复热帖", "content": "应被跳过", "replies": 99},
+                    {"id": 3, "title": "新帖三", "content": "正文三", "replies": 8},
+                ]
+            if "node_name=python" in url:
+                return [
+                    {"id": 4, "title": "节点帖四", "content": "正文四", "replies": 20},
+                ]
+            if "topic_id=1" in url:
+                return [{"content": "回复一"}, {"content": ""}]
+            if "topic_id=3" in url:
+                return [{"content": "回复三"}]
+            return []
+
+        with patch("mixed_ml.corpus_fetch.http_get_json", side_effect=_fake_http_get):
+            blobs, topic_count = fetch_v2ex_posts(
+                ["python"],
+                user_agent="test-agent",
+                max_reply_topics=2,
+                min_replies=6,
+                node_sleep=0,
+                reply_sleep=0,
+            )
+
+        self.assertEqual(topic_count, 4)
+        # Preserves unstripped f"{title}\n{content}" format and no timestamp required
+        self.assertEqual(
+            blobs,
+            ["热帖一\n正文一", "仅标题\n", "新帖三\n正文三", "节点帖四\n正文四", "回复一", "回复三"],
+        )
+        # max_reply_topics=2 caps replies to topic 1 and 3 (skips topic 2 < min_replies and topic 4 over cap)
+        reply_urls = [u for u in seen_urls if "replies/show" in u]
+        self.assertEqual(
+            reply_urls,
+            [
+                "https://www.v2ex.com/api/replies/show.json?topic_id=1",
+                "https://www.v2ex.com/api/replies/show.json?topic_id=3",
+            ],
+        )
+
+    def test_hybrid_collectors_encoder_none_injected_fetch_and_local_order(self):
+        enc = self._SegEncoder()
+
+        # Invalid since date raises ValueError consistently across all collectors
+        for fn in (collect_news_wiki_fresh_candidates, collect_non_it_fresh_candidates):
+            with self.assertRaisesRegex(ValueError, "Invalid since date"):
+                fn(enc, since="not-a-date", fetch_items_fn=lambda since=None: [])
+
+        # encoder=None with non-empty online items raises exact domain-specific ValueError
+        with self.assertRaisesRegex(ValueError, "encoder is required to convert online news_wiki items into candidates"):
+            collect_news_wiki_fresh_candidates(
+                None,
+                since="2026-12-05",
+                fetch_items_fn=lambda since=None: [
+                    {"text": "中国空间站完成新一轮舱外实验任务。", "date": "2026-12-14", "source": "news_rss"}
+                ],
+            )
+        with self.assertRaisesRegex(ValueError, "encoder is required to convert online non_it items into candidates"):
+            collect_non_it_fresh_candidates(
+                None,
+                since="2026-12-05",
+                fetch_items_fn=lambda since=None: [
+                    {"text": "周末去郊外徒步拍了很多风景照片。", "date": "2026-12-14", "source": "non_it_rss"}
+                ],
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            preencoded = root / "preencoded.jsonl"
+            preencoded.write_text(
+                json.dumps(
+                    {
+                        "expected": "周末在家尝试烘焙酸种全麦面包",
+                        "raw_code": "vzmozdkjuihgbwsuvsqumkmmbc",
+                        "segments": ["周末", "在家", "尝试", "烘焙", "酸种", "全麦", "面包"],
+                        "date": "2026-12-15",
+                        "source": "local_pre",
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            # encoder=None without fetch_items_fn skips online fetchers and loads pre-encoded local rows
+            with patch("mixed_ml.corpus_fetch.fetch_wikipedia_recent_items") as mock_wiki, patch(
+                "mixed_ml.corpus_fetch.fetch_rss_feed_items"
+            ) as mock_rss, patch("mixed_ml.corpus_fetch.fetch_v2ex_items") as mock_v2ex:
+                news_local_only = collect_news_wiki_fresh_candidates(
+                    None,
+                    since="2026-12-05",
+                    feed_urls=("https://example.com/feed.xml",),
+                    include_wikipedia=True,
+                    local_paths=[preencoded],
+                )
+                non_it_local_only = collect_non_it_fresh_candidates(
+                    None,
+                    since="2026-12-05",
+                    feed_urls=("https://example.com/feed.xml",),
+                    v2ex_nodes=("life",),
+                    local_paths=[preencoded],
+                )
+            mock_wiki.assert_not_called()
+            mock_rss.assert_not_called()
+            mock_v2ex.assert_not_called()
+            self.assertEqual(len(news_local_only), 1)
+            self.assertEqual(news_local_only[0]["domain"], "news_wiki")
+            self.assertEqual(len(non_it_local_only), 1)
+            self.assertEqual(non_it_local_only[0]["domain"], "non_it")
+
+            # Injected fetch_items_fn + local_paths: advances since by +1 day and preserves online-then-local order
+            seen_since: list[str | None] = []
+
+            def _fake_online(since=None):
+                seen_since.append(since)
+                return [
+                    {"text": "国际空间站完成了新一轮轨道调整测试。", "date": "2026-12-14", "source": "online_src"},
+                ]
+
+            news_hybrid = collect_news_wiki_fresh_candidates(
+                enc,
+                since="2026-12-05",
+                local_paths=[preencoded],
+                fetch_items_fn=_fake_online,
+            )
+            non_it_hybrid = collect_non_it_fresh_candidates(
+                enc,
+                since="2026-12-05",
+                local_paths=[preencoded],
+                fetch_items_fn=_fake_online,
+            )
+            self.assertEqual(seen_since, ["2026-12-06", "2026-12-06"])
+            self.assertEqual([c["source"] for c in news_hybrid], ["online_src", "local_pre"])
+            self.assertEqual([c["source"] for c in non_it_hybrid], ["online_src", "local_pre"])
 
 
 if __name__ == "__main__":
