@@ -171,6 +171,70 @@ final class PersonalLexiconStore: ObservableObject {
         scheduleWordPageLoad(debounced: false)
     }
 
+    private struct WordQuerySnapshot: Sendable {
+        let query: String
+        let filter: UserWordFilterScope
+        let sort: UserWordSortMode
+        let pageIndex: Int
+        let pageSize: Int
+    }
+
+    private func captureWordQuerySnapshot() -> WordQuerySnapshot {
+        WordQuerySnapshot(
+            query: wordSearchText,
+            filter: wordFilterScope,
+            sort: wordSortMode,
+            pageIndex: wordPageIndex,
+            pageSize: wordPageSize
+        )
+    }
+
+    private func applyDashboard(
+        _ dashboard: PersonalLexiconDashboard,
+        expectedSummaryGen: UInt64,
+        expectedQueryGen: UInt64
+    ) {
+        if summaryGeneration == expectedSummaryGen {
+            summary = dashboard.summary
+            hasLoadedStats = true
+        }
+        if queryGeneration == expectedQueryGen {
+            wordPage = dashboard.page
+            if wordPageIndex != dashboard.page.pageIndex {
+                wordPageIndex = dashboard.page.pageIndex
+            }
+        }
+    }
+
+    private func performLexiconMutation(
+        successBanner: String,
+        failureBanner: String,
+        operation: @escaping @Sendable (PersonalLexiconService, WordQuerySnapshot) async -> PersonalLexiconMutationResult
+    ) {
+        queryTask?.cancel()
+        queryGeneration &+= 1
+        summaryGeneration &+= 1
+        let expectedQueryGen = queryGeneration
+        let expectedSummaryGen = summaryGeneration
+        let snapshot = captureWordQuerySnapshot()
+        let service = lexiconService
+
+        Task { @MainActor [weak self] in
+            let result = await operation(service, snapshot)
+            if result.succeeded {
+                self?.notifyInputMethodMemoryChanged()
+            }
+            guard let self else { return }
+            self.refreshDayBoundaries()
+            self.applyDashboard(
+                result.dashboard,
+                expectedSummaryGen: expectedSummaryGen,
+                expectedQueryGen: expectedQueryGen
+            )
+            self.showTransientBanner(result.succeeded ? successBanner : failureBanner)
+        }
+    }
+
     func loadSQLiteStats() {
         refreshDayBoundaries()
         queryTask?.cancel()
@@ -178,33 +242,24 @@ final class PersonalLexiconStore: ObservableObject {
         summaryGeneration &+= 1
         let expectedQueryGen = queryGeneration
         let expectedSummaryGen = summaryGeneration
-        let query = wordSearchText
-        let filter = wordFilterScope
-        let sort = wordSortMode
-        let pageIndex = wordPageIndex
-        let pageSize = wordPageSize
+        let snapshot = captureWordQuerySnapshot()
         let service = lexiconService
 
         queryTask = Task { @MainActor [weak self] in
             let dashboard = await service.fetchDashboard(
-                query: query,
-                filter: filter,
-                sort: sort,
-                pageIndex: pageIndex,
-                pageSize: pageSize,
+                query: snapshot.query,
+                filter: snapshot.filter,
+                sort: snapshot.sort,
+                pageIndex: snapshot.pageIndex,
+                pageSize: snapshot.pageSize,
                 topLimit: 10
             )
             guard let self, !Task.isCancelled else { return }
-            if self.summaryGeneration == expectedSummaryGen {
-                self.summary = dashboard.summary
-                self.hasLoadedStats = true
-            }
-            if self.queryGeneration == expectedQueryGen {
-                self.wordPage = dashboard.page
-                if self.wordPageIndex != dashboard.page.pageIndex {
-                    self.wordPageIndex = dashboard.page.pageIndex
-                }
-            }
+            self.applyDashboard(
+                dashboard,
+                expectedSummaryGen: expectedSummaryGen,
+                expectedQueryGen: expectedQueryGen
+            )
         }
     }
 
@@ -223,11 +278,7 @@ final class PersonalLexiconStore: ObservableObject {
         queryTask?.cancel()
         queryGeneration &+= 1
         let expectedQueryGen = queryGeneration
-        let query = wordSearchText
-        let filter = wordFilterScope
-        let sort = wordSortMode
-        let pageIndex = wordPageIndex
-        let pageSize = wordPageSize
+        let snapshot = captureWordQuerySnapshot()
         let debounceDuration = debounced ? searchDebounceDuration : .zero
         let service = lexiconService
 
@@ -237,11 +288,11 @@ final class PersonalLexiconStore: ObservableObject {
                 if Task.isCancelled { return }
             }
             let page = await service.fetchPage(
-                query: query,
-                filter: filter,
-                sort: sort,
-                pageIndex: pageIndex,
-                pageSize: pageSize
+                query: snapshot.query,
+                filter: snapshot.filter,
+                sort: snapshot.sort,
+                pageIndex: snapshot.pageIndex,
+                pageSize: snapshot.pageSize
             )
             guard let self, !Task.isCancelled, self.queryGeneration == expectedQueryGen else { return }
             self.wordPage = page
@@ -252,90 +303,38 @@ final class PersonalLexiconStore: ObservableObject {
     }
 
     func deleteWord(_ item: UserWordRecord) {
-        queryTask?.cancel()
-        queryGeneration &+= 1
-        summaryGeneration &+= 1
-        let expectedQueryGen = queryGeneration
-        let expectedSummaryGen = summaryGeneration
-        let query = wordSearchText
-        let filter = wordFilterScope
-        let sort = wordSortMode
-        let pageIndex = wordPageIndex
-        let pageSize = wordPageSize
         let rawCode = item.rawCode
         let text = item.text
         let successBanner = item.isDemoted ? "已恢复「\(text)」的默认排序" : "已移除「\(text)」的个人词频"
         let failureBanner = item.isDemoted ? "恢复「\(text)」失败，请稍后重试" : "移除「\(text)」失败，请稍后重试"
-        let service = lexiconService
-
-        Task { @MainActor [weak self] in
-            let result = await service.deleteEntryAndReloadDashboard(
+        performLexiconMutation(successBanner: successBanner, failureBanner: failureBanner) { service, snapshot in
+            await service.deleteEntryAndReloadDashboard(
                 rawCode: rawCode,
                 text: text,
-                query: query,
-                filter: filter,
-                sort: sort,
-                pageIndex: pageIndex,
-                pageSize: pageSize,
+                query: snapshot.query,
+                filter: snapshot.filter,
+                sort: snapshot.sort,
+                pageIndex: snapshot.pageIndex,
+                pageSize: snapshot.pageSize,
                 topLimit: 10
             )
-            if result.succeeded {
-                self?.notifyInputMethodMemoryChanged()
-            }
-            guard let self else { return }
-            self.refreshDayBoundaries()
-            if self.summaryGeneration == expectedSummaryGen {
-                self.summary = result.dashboard.summary
-                self.hasLoadedStats = true
-            }
-            if self.queryGeneration == expectedQueryGen {
-                self.wordPage = result.dashboard.page
-                if self.wordPageIndex != result.dashboard.page.pageIndex {
-                    self.wordPageIndex = result.dashboard.page.pageIndex
-                }
-            }
-            self.showTransientBanner(result.succeeded ? successBanner : failureBanner)
         }
     }
 
     func clearAllUserMemory() {
         wordPageIndex = 0
-        queryTask?.cancel()
-        queryGeneration &+= 1
-        summaryGeneration &+= 1
-        let expectedQueryGen = queryGeneration
-        let expectedSummaryGen = summaryGeneration
-        let query = wordSearchText
-        let filter = wordFilterScope
-        let sort = wordSortMode
-        let pageSize = wordPageSize
-        let service = lexiconService
-
-        Task { @MainActor [weak self] in
-            let result = await service.clearAllAndReloadDashboard(
-                query: query,
-                filter: filter,
-                sort: sort,
-                pageIndex: 0,
-                pageSize: pageSize,
+        performLexiconMutation(
+            successBanner: "已清空全部个人词频与语境记忆",
+            failureBanner: "清空个人词库失败，请稍后重试"
+        ) { service, snapshot in
+            await service.clearAllAndReloadDashboard(
+                query: snapshot.query,
+                filter: snapshot.filter,
+                sort: snapshot.sort,
+                pageIndex: snapshot.pageIndex,
+                pageSize: snapshot.pageSize,
                 topLimit: 10
             )
-            if result.succeeded {
-                self?.notifyInputMethodMemoryChanged()
-            }
-            guard let self else { return }
-            self.refreshDayBoundaries()
-            if self.summaryGeneration == expectedSummaryGen {
-                self.summary = result.dashboard.summary
-                self.hasLoadedStats = true
-            }
-            if self.queryGeneration == expectedQueryGen {
-                self.wordPage = result.dashboard.page
-                if self.wordPageIndex != result.dashboard.page.pageIndex {
-                    self.wordPageIndex = result.dashboard.page.pageIndex
-                }
-            }
-            self.showTransientBanner(result.succeeded ? "已清空全部个人词频与语境记忆" : "清空个人词库失败，请稍后重试")
         }
     }
 

@@ -190,23 +190,9 @@ public actor PersonalLexiconService {
             readConnection = nil
         }
 
-        var handle: OpaquePointer?
-        // Open without `SQLITE_OPEN_CREATE` using READWRITE + `PRAGMA query_only = ON` so SQLite can
-        // materialize `-shm` sidecars for standalone WAL databases that have no active writer yet.
-        // Fall back to `SQLITE_OPEN_READONLY` if the database file itself is read-only on disk.
-        if sqlite3_open_v2(path, &handle, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK, let opened = handle {
-            sqlite3_exec(opened, "PRAGMA query_only = ON; PRAGMA busy_timeout = 2000;", nil, nil, nil)
-            let box = ReadConnectionBox(handle: opened, fileNumber: currentFileNumber)
-            readConnection = box
-            return box.handle
-        }
-        if let failed = handle { sqlite3_close(failed) }
-        handle = nil
-        guard sqlite3_open_v2(path, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let opened = handle else {
-            if let handle { sqlite3_close(handle) }
+        guard let opened = PersonalLexiconQuery.openReadOnlyHandle(atPath: path) else {
             return nil
         }
-        sqlite3_exec(opened, "PRAGMA busy_timeout = 2000;", nil, nil, nil)
         let box = ReadConnectionBox(handle: opened, fileNumber: currentFileNumber)
         readConnection = box
         return box.handle

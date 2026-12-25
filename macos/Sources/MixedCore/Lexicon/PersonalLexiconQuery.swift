@@ -236,22 +236,30 @@ public enum PersonalLexiconQuery {
         return PageResult(items: items, pageIndex: clampedPage, pageSize: safeSize, totalItems: totalItems, totalPages: totalPages)
     }
 
-    private static func withReadOnlyDB<T>(at dbURL: URL, body: (OpaquePointer) -> T) -> T? {
-        guard FileManager.default.fileExists(atPath: dbURL.path) else { return nil }
+    /// Opens an existing SQLite database for read-only access without `SQLITE_OPEN_CREATE`.
+    /// Uses `SQLITE_OPEN_READWRITE` + `PRAGMA query_only = ON` first so SQLite can materialize
+    /// `-shm` sidecars for standalone WAL databases that have no active writer yet, falling back
+    /// to `SQLITE_OPEN_READONLY` if the database file itself is read-only on disk.
+    internal static func openReadOnlyHandle(atPath path: String) -> OpaquePointer? {
+        guard FileManager.default.fileExists(atPath: path) else { return nil }
         var handle: OpaquePointer?
-        if sqlite3_open_v2(dbURL.path, &handle, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK, let opened = handle {
-            defer { sqlite3_close(opened) }
+        if sqlite3_open_v2(path, &handle, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK, let opened = handle {
             sqlite3_exec(opened, "PRAGMA query_only = ON; PRAGMA busy_timeout = 2000;", nil, nil, nil)
-            return body(opened)
+            return opened
         }
         if let failed = handle { sqlite3_close(failed) }
         handle = nil
-        guard sqlite3_open_v2(dbURL.path, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let opened = handle else {
+        guard sqlite3_open_v2(path, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let opened = handle else {
             if let handle { sqlite3_close(handle) }
             return nil
         }
-        defer { sqlite3_close(opened) }
         sqlite3_exec(opened, "PRAGMA busy_timeout = 2000;", nil, nil, nil)
+        return opened
+    }
+
+    private static func withReadOnlyDB<T>(at dbURL: URL, body: (OpaquePointer) -> T) -> T? {
+        guard let opened = openReadOnlyHandle(atPath: dbURL.path) else { return nil }
+        defer { sqlite3_close(opened) }
         return body(opened)
     }
 
