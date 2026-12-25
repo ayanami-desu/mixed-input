@@ -27,7 +27,6 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from collections.abc import Sequence
 from typing import Any
 
 from mixed_ml.build_wild_blind import (

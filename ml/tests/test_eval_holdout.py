@@ -22,7 +22,6 @@ from mixed_ml.eval.holdout_builder import (
     collect_v2ex_fresh_candidates,
     effective_cutoff_date,
     jaccard_similarity,
-    load_local_dated_candidates,
     main as holdout_cli_main,
     normalize_candidate_doc,
     record_holdout_access,

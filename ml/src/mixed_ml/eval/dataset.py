@@ -233,9 +233,6 @@ def largest_remainder_alloc(budget: int, sizes: dict[Any, int]) -> dict[Any, int
     return alloc
 
 
-_allocate = largest_remainder_alloc
-
-
 def _sample_docs(docs: list[Document], clause_budget: int, rng: random.Random) -> list[Document]:
     """Sample whole documents until the clause budget is met (documents are never split)."""
     order = sorted(docs, key=lambda d: d.doc_id)

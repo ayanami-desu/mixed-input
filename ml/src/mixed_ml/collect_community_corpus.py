@@ -262,7 +262,7 @@ def build_splits(
             ratio = target_ho / max(len(rows), 1)
             src_ho: list[dict[str, object]] = []
             src_tr: list[dict[str, object]] = []
-            for cat, items in sorted(by_cat.items()):
+            for _cat, items in sorted(by_cat.items()):
                 rng.shuffle(items)
                 h_n = max(1, int(round(len(items) * ratio))) if len(items) >= 5 else 0
                 src_ho.extend(items[:h_n])
