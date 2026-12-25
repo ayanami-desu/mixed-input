@@ -470,7 +470,7 @@ final class CanonicalCasingAndTraceTests: XCTestCase {
         try proc.run()
         proc.waitUntilExit()
         guard proc.terminationStatus == 0, let mmap = MmapLexicon(url: outBin) else {
-            let err = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            let err = String(data: (try? pipe.fileHandleForReading.readToEnd()) ?? Data(), encoding: .utf8) ?? ""
             XCTFail("Failed to compile synthetic MmapLexicon: \(err)")
             return
         }

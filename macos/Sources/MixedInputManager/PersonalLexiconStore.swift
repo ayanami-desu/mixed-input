@@ -90,17 +90,17 @@ final class PersonalLexiconStore: ObservableObject {
     private var hasLoadedHotwords = false
 
     private let lexiconService: PersonalLexiconService
-    private let searchDebounceNanoseconds: UInt64
+    private let searchDebounceDuration: Duration
     private var queryTask: Task<Void, Never>?
     private var queryGeneration: UInt64 = 0
     private var summaryGeneration: UInt64 = 0
 
     init(
         databaseURL: URL = SettingsStore.userDatabaseURL,
-        searchDebounceNanoseconds: UInt64 = 180_000_000
+        searchDebounceDuration: Duration = .milliseconds(180)
     ) {
         self.lexiconService = PersonalLexiconService(databaseURL: databaseURL)
-        self.searchDebounceNanoseconds = searchDebounceNanoseconds
+        self.searchDebounceDuration = searchDebounceDuration
     }
 
     var languageDistribution: [LanguageShareItem] {
@@ -232,12 +232,12 @@ final class PersonalLexiconStore: ObservableObject {
         let sort = wordSortMode
         let pageIndex = wordPageIndex
         let pageSize = wordPageSize
-        let debounceNs = debounced ? searchDebounceNanoseconds : 0
+        let debounceDuration = debounced ? searchDebounceDuration : .zero
         let service = lexiconService
 
         queryTask = Task { @MainActor [weak self] in
-            if debounceNs > 0 {
-                try? await Task.sleep(nanoseconds: debounceNs)
+            if debounceDuration > .zero {
+                try? await Task.sleep(for: debounceDuration)
                 if Task.isCancelled { return }
             }
             let page = await service.fetchPage(
@@ -484,7 +484,7 @@ final class PersonalLexiconStore: ObservableObject {
     private func showTransientBanner(_ message: String) {
         statusBanner = message
         Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 2_600_000_000)
+            try? await Task.sleep(for: .milliseconds(2600))
             if self?.statusBanner == message {
                 self?.statusBanner = nil
             }

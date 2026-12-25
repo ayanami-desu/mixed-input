@@ -739,7 +739,7 @@ final class WordLatticeDecoderTests: XCTestCase {
         try proc.run()
         proc.waitUntilExit()
         if proc.terminationStatus != 0 {
-            let err = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            let err = String(data: (try? pipe.fileHandleForReading.readToEnd()) ?? Data(), encoding: .utf8) ?? ""
             XCTFail("lexicon_compiler failed: \(err)")
         }
         return try XCTUnwrap(MmapLexicon(url: outBin))
