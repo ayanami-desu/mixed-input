@@ -21,4 +21,4 @@ where = ["src"]
 target-version = "py310"
 
 [tool.ruff.lint]
-select = ["UP006", "UP035", "UP037", "UP045"]
+select = ["UP006", "UP022", "UP035", "UP037", "UP045"]
